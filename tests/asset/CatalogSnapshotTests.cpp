@@ -518,12 +518,16 @@ TEST(CatalogSnapshotTests, MoveConstructionAndAssignment)
     auto second = std::move(first);
     EXPECT_FALSE(first);
     EXPECT_TRUE(second);
+    EXPECT_EQ(first.targetPlatform(), AssetFormat::TargetPlatform::Invalid);
+    EXPECT_EQ(second.targetPlatform(), AssetFormat::TargetPlatform::WindowsX64);
     EXPECT_EQ(second.entryCount(), 1U);
 
     CatalogSnapshot third;
     third = std::move(second);
     EXPECT_FALSE(second);
     EXPECT_TRUE(third);
+    EXPECT_EQ(second.targetPlatform(), AssetFormat::TargetPlatform::Invalid);
+    EXPECT_EQ(third.targetPlatform(), AssetFormat::TargetPlatform::WindowsX64);
     ASSERT_TRUE(third.find(*Core::AssetId::fromBytes(idBytes(4U))));
     EXPECT_EQ(*third.find(*Core::AssetId::fromBytes(idBytes(4U))), 0U);
 }

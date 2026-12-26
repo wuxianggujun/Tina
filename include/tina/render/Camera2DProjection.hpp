@@ -17,11 +17,15 @@ namespace Tina::Render {
 
 struct FixedWorldHeight2D final {
     float heightMeters = 18.0F;
+
+    friend constexpr bool operator==(const FixedWorldHeight2D&, const FixedWorldHeight2D&) noexcept = default;
 };
 
 struct PixelPerfect2D final {
     float referencePixelsPerMeter = 16.0F;
     u32 referenceHeightPixels = 288;
+
+    friend constexpr bool operator==(const PixelPerfect2D&, const PixelPerfect2D&) noexcept = default;
 };
 
 using Camera2DProjectionMode =

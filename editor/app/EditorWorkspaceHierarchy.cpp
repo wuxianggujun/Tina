@@ -2,6 +2,7 @@
 #include <tina/core/base/Types.hpp>
 
 #include <cmath>
+#include <numeric>
 
 namespace Tina::EditorApp::WorkspaceInternal {
 namespace {
@@ -102,7 +103,7 @@ auto EditorWorkspaceState::automaticHierarchyStableId(
         return std::nullopt;
     }
     const auto transformable = [this](const EditorHierarchyRow& row) noexcept {
-        if (row.stableId == 0U || !hierarchyRowVisible(row)) {
+        if (row.stableId == 0U || !row.visibleIndex) {
             return false;
         }
         const Tina::Scene::EntityId entity = findPreviewEntity(row.stableId);
@@ -151,19 +152,20 @@ auto EditorWorkspaceState::synchronizeViewportSelectionFromHierarchy() noexcept 
     viewportSelectedEntityCount_ = nextCount;
 }
 
-auto EditorWorkspaceState::hierarchyRowCollapsed(u32 stableId) const noexcept -> bool{
-    return std::find(collapsedHierarchyIds_.begin(),
-                     collapsedHierarchyIds_.end(), stableId) !=
-           collapsedHierarchyIds_.end();
+auto EditorWorkspaceState::hierarchyRowIndex(u32 stableId) const noexcept -> std::optional<u32>
+{
+    const auto it = std::lower_bound(hierarchyById_.begin(), hierarchyById_.end(), stableId,
+        [this](u32 index, u32 id) { return hierarchyRows_[index].stableId < id; });
+    if (it == hierarchyById_.end() || hierarchyRows_[*it].stableId != stableId) {
+        return std::nullopt;
+    }
+    return *it;
 }
 
-auto EditorWorkspaceState::hierarchyRow(u32 stableId) const noexcept -> const EditorHierarchyRow*{
-    const auto found = std::find_if(
-        hierarchyRows_.begin(), hierarchyRows_.end(),
-        [stableId](const EditorHierarchyRow& row) {
-            return row.stableId == stableId;
-        });
-    return found != hierarchyRows_.end() ? &*found : nullptr;
+auto EditorWorkspaceState::hierarchyRow(u32 stableId) const noexcept -> const EditorHierarchyRow*
+{
+    const auto index = hierarchyRowIndex(stableId);
+    return index ? &hierarchyRows_[*index] : nullptr;
 }
 
 auto EditorWorkspaceState::hierarchyDisplayLabel(
@@ -186,7 +188,7 @@ auto EditorWorkspaceState::hierarchyDisplayKind(
     if (stableId == 0U) {
         return workspaceMode_ == WorkspaceMode::World2D
                    ? std::string_view{"World2D document"}
-                   : std::string_view{"Prefab v4 document"};
+                   : std::string_view{"Prefab document"};
     }
     // Reports the node template so the Inspector header agrees with both the
     // hierarchy label and the kind the user picked at creation time.
@@ -204,67 +206,57 @@ auto EditorWorkspaceState::hierarchyDisplayNote(
     if (stableEntityIdForHierarchyItem(key) == 0U) {
         return workspaceMode_ == WorkspaceMode::World2D
                    ? std::string_view{"Canonical World2D scene root."}
-                   : std::string_view{"Canonical Prefab v4 scene root."};
+                   : std::string_view{"Canonical Prefab scene root."};
     }
         return workspaceMode_ == WorkspaceMode::World2D
                ? std::string_view{"Stable Node2D identity in the scene hierarchy."}
                : std::string_view{"Stable Node3D identity in the scene hierarchy."};
 }
 
-auto EditorWorkspaceState::hierarchyRowVisible(const EditorHierarchyRow& row) const noexcept -> bool{
-    if (row.stableId == 0) {
-        return true;
-    }
-    if (!hierarchyFilterUtf8_.empty()) {
-        const auto rowIterator = std::find_if(
-            hierarchyRows_.begin(), hierarchyRows_.end(),
-            [&row](const EditorHierarchyRow& candidate) {
-                return candidate.stableId == row.stableId;
-            });
-        if (rowIterator == hierarchyRows_.end()) {
-            return false;
+void EditorWorkspaceState::updateHierarchyVisibility() noexcept
+{
+    // The model reserves one slot per row. TreeView callbacks never grow this vector.
+    visibleHierarchyRows_.clear();
+    hierarchyMatchCount_ = 0;
+    const bool filtered = !hierarchyFilterUtf8_.empty();
+    if (filtered) {
+        for (auto& row : hierarchyRows_) {
+            row.filterVisible = row.stableId != 0U && hierarchyLabelContains(row.label, hierarchyFilterUtf8_);
+            if (row.filterVisible) ++hierarchyMatchCount_;
         }
-        for (auto candidate = rowIterator; candidate != hierarchyRows_.end();
-             ++candidate) {
-            if (candidate != rowIterator && candidate->level <= row.level) {
-                break;
-            }
-            if (hierarchyLabelContains(candidate->label, hierarchyFilterUtf8_)) {
-                return true;
+        // Preorder puts every parent before its descendants. Traverse backwards once
+        // to include the path to a direct match, without counting its ancestors again.
+        for (auto it = hierarchyRows_.rbegin(); it != hierarchyRows_.rend(); ++it) {
+            if (it->filterVisible && it->stableId != 0U) {
+                hierarchyRows_[it->parentRow].filterVisible = true;
             }
         }
-        return false;
     }
-    if (hierarchyRowCollapsed(0)) {
-        return false;
-    }
-    u32 parentStableId = row.parentStableId;
-    for (Tina::Core::usize depth = 0;
-         parentStableId != 0 && depth <= hierarchyRows_.size(); ++depth) {
-        if (hierarchyRowCollapsed(parentStableId)) {
-            return false;
+    for (u32 index = 0; index < hierarchyRows_.size(); ++index) {
+        auto& row = hierarchyRows_[index];
+        const auto& parent = hierarchyRows_[row.parentRow];
+        const bool visible = index == 0U || (filtered ? row.filterVisible
+            : parent.visibleIndex.has_value() && !parent.collapsed);
+        if (visible) {
+            row.visibleIndex = static_cast<u32>(visibleHierarchyRows_.size());
+            visibleHierarchyRows_.push_back(index);
+        } else {
+            row.visibleIndex.reset();
         }
-        const EditorHierarchyRow* parent = hierarchyRow(parentStableId);
-        if (parent == nullptr) {
-            return false;
-        }
-        parentStableId = parent->parentStableId;
     }
-    return parentStableId == 0;
 }
 
-auto EditorWorkspaceState::visibleHierarchyIndex(u32 stableId) const noexcept -> std::optional<u64>{
-    u64 index = 0;
-    for (const EditorHierarchyRow& row : hierarchyRows_) {
-        if (!hierarchyRowVisible(row)) {
-            continue;
-        }
-        if (row.stableId == stableId) {
-            return index;
-        }
-        ++index;
-    }
-    return std::nullopt;
+auto EditorWorkspaceState::hierarchyCountText() const -> std::string
+{
+    if (!hierarchyFilterUtf8_.empty()) return std::to_string(hierarchyMatchCount_) + " matches";
+    return std::to_string(hierarchyRows_.empty() ? 0U : hierarchyRows_.size() - 1U) + " nodes";
+}
+
+auto EditorWorkspaceState::visibleHierarchyIndex(u32 stableId) const noexcept -> std::optional<u64>
+{
+    const auto* row = hierarchyRow(stableId);
+    if (!row || !row->visibleIndex) return std::nullopt;
+    return *row->visibleIndex;
 }
 
 auto EditorWorkspaceState::hierarchyEntityLabel(
@@ -291,6 +283,8 @@ auto EditorWorkspaceState::rebuildHierarchyModel() -> Tina::Core::Status{
         const auto contentCount = workspaceMode_ == WorkspaceMode::World2D
             ? document_.entityCount() : document3D_.nodeCount();
         candidate.reserve(contentCount + 1U);
+        std::vector<u32> byId;
+        byId.reserve(contentCount + 1U);
         candidate.push_back({
             .key = HierarchyDocumentRootKey,
             .stableId = 0,
@@ -305,6 +299,7 @@ auto EditorWorkspaceState::rebuildHierarchyModel() -> Tina::Core::Status{
         struct PendingHierarchyNode final {
             Tina::Core::usize index = 0;
             u32 level = 0;
+            u32 parentRow = 0;
         };
 
         if (workspaceMode_ == WorkspaceMode::World2D) {
@@ -314,19 +309,16 @@ auto EditorWorkspaceState::rebuildHierarchyModel() -> Tina::Core::Status{
                 return Tina::Core::failure(std::move(snapshot.error()));
             }
 
-            for (Tina::Core::usize index = 0; index < entities.size(); ++index) {
-                if (entities[index].stableEntityId == 0U ||
-                    std::any_of(
-                        entities.begin(), entities.begin() +
-                            static_cast<Tina::Core::isize>(index),
-                        [&](const auto& previous) {
-                            return previous.stableEntityId ==
-                                   entities[index].stableEntityId;
-                        })) {
-                    return Tina::Core::failure(
-                        Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
-                        "World2D hierarchy contains a duplicate or zero stable ID");
-                }
+            // Reuse this buffer for the final ID index once source indices are no longer needed.
+            byId.resize(entities.size());
+            std::iota(byId.begin(), byId.end(), 0U);
+            const auto entityId = [&](u32 i) { return entities[i].stableEntityId; };
+            std::ranges::sort(byId, {}, entityId);
+            if ((!byId.empty() && entityId(byId.front()) == 0U) ||
+                std::ranges::adjacent_find(byId, {}, entityId) != byId.end()) {
+                return Tina::Core::failure(
+                    Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
+                    "World2D hierarchy contains a duplicate or zero stable ID");
             }
 
             const Tina::Core::usize documentRootIndex = entities.size();
@@ -335,18 +327,14 @@ auto EditorWorkspaceState::rebuildHierarchyModel() -> Tina::Core::Status{
             for (Tina::Core::usize index = 0; index < entities.size(); ++index) {
                 Tina::Core::usize parentIndex = documentRootIndex;
                 if (entities[index].parentStableEntityId != 0U) {
-                    const auto parent = std::find_if(
-                        entities.begin(), entities.end(), [&](const auto& candidateEntity) {
-                            return candidateEntity.stableEntityId ==
-                                   entities[index].parentStableEntityId;
-                        });
-                    if (parent == entities.end()) {
+                    const auto id = entities[index].parentStableEntityId;
+                    const auto parent = std::ranges::lower_bound(byId, id, {}, entityId);
+                    if (parent == byId.end() || entityId(*parent) != id) {
                         return Tina::Core::failure(
                             Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
                             "World2D hierarchy contains a missing parent");
                     }
-                    parentIndex = static_cast<Tina::Core::usize>(
-                        std::distance(entities.begin(), parent));
+                    parentIndex = *parent;
                 }
                 children[parentIndex].push_back(index);
             }
@@ -380,6 +368,7 @@ auto EditorWorkspaceState::rebuildHierarchyModel() -> Tina::Core::Status{
                     .parentStableId = entity.parentStableEntityId,
                     .level = current.level,
                     .expandable = !children[current.index].empty(),
+                    .parentRow = current.parentRow,
                     .label = hierarchyLabelForStableId(*kindName,
                                                        entity.stableEntityId,
                                                        entity.name),
@@ -390,6 +379,7 @@ auto EditorWorkspaceState::rebuildHierarchyModel() -> Tina::Core::Status{
                     pending.push_back({
                         .index = *child,
                         .level = current.level + 1U,
+                        .parentRow = static_cast<u32>(candidate.size() - 1U),
                     });
                 }
             }
@@ -406,17 +396,6 @@ auto EditorWorkspaceState::rebuildHierarchyModel() -> Tina::Core::Status{
             }
 
             for (Tina::Core::usize index = 0; index < nodes.size(); ++index) {
-                if (nodes[index].stableNodeId == 0U ||
-                    std::any_of(
-                        nodes.begin(), nodes.begin() +
-                            static_cast<Tina::Core::isize>(index),
-                        [&](const auto& previous) {
-                            return previous.stableNodeId == nodes[index].stableNodeId;
-                        })) {
-                    return Tina::Core::failure(
-                        Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
-                        "World3D hierarchy contains a duplicate or zero stable ID");
-                }
                 if (nodes[index].parentIndex < -1 ||
                     (nodes[index].parentIndex >= 0 &&
                      static_cast<Tina::Core::usize>(nodes[index].parentIndex) >=
@@ -469,6 +448,7 @@ auto EditorWorkspaceState::rebuildHierarchyModel() -> Tina::Core::Status{
                     .parentStableId = parentStableId,
                     .level = current.level,
                     .expandable = !children[current.index].empty(),
+                    .parentRow = current.parentRow,
                     .label = hierarchyLabelForStableId(*kindName, node.stableNodeId,
                                                        node.name),
                     .kindName = *kindName,
@@ -478,6 +458,7 @@ auto EditorWorkspaceState::rebuildHierarchyModel() -> Tina::Core::Status{
                     pending.push_back({
                         .index = *child,
                         .level = current.level + 1U,
+                        .parentRow = static_cast<u32>(candidate.size() - 1U),
                     });
                 }
             }
@@ -489,30 +470,29 @@ auto EditorWorkspaceState::rebuildHierarchyModel() -> Tina::Core::Status{
         }
 
         candidate.front().expandable = candidate.size() > 1U;
-        // Prepare for every published row before mutating the projection. The
-        // noexcept expand/collapse callback can then reuse storage without an
-        // independent authoring-count ceiling or a fallible allocation.
-        if (collapsedHierarchyIds_.capacity() < candidate.size()) {
-            const auto grown = collapsedHierarchyIds_.capacity() >
-                collapsedHierarchyIds_.max_size() / 2U
-                ? collapsedHierarchyIds_.max_size()
-                : collapsedHierarchyIds_.capacity() * 2U;
-            collapsedHierarchyIds_.reserve((std::max)(grown, candidate.size()));
+        byId.resize(candidate.size());
+        std::iota(byId.begin(), byId.end(), 0U);
+        const auto stableId = [&](u32 i) { return candidate[i].stableId; };
+        std::ranges::sort(byId, {}, stableId);
+        // Includes the synthetic document root, so a zero content ID also fails.
+        if (std::ranges::adjacent_find(byId, {}, stableId) != byId.end()) {
+            return Tina::Core::failure(Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
+                                       "Scene hierarchy contains a duplicate or zero stable ID");
         }
-        collapsedHierarchyIds_.erase(
-            std::remove_if(
-                collapsedHierarchyIds_.begin(),
-                collapsedHierarchyIds_.end(),
-                [&](u32 stableId) {
-                    const auto found = std::find_if(
-                        candidate.begin(), candidate.end(),
-                        [stableId](const EditorHierarchyRow& row) {
-                            return row.stableId == stableId && row.expandable;
-                        });
-                    return found == candidate.end();
-                }),
-            collapsedHierarchyIds_.end());
+        const auto owner = workspaceMode_ == WorkspaceMode::World2D
+            ? world2DDocumentOwnerKey_ : world3DDocumentOwnerKey_;
+        if (hierarchyOwner_ && *hierarchyOwner_ == owner) {
+            for (auto& row : candidate) {
+                const auto* previous = hierarchyRow(row.stableId);
+                row.collapsed = row.expandable && previous && previous->collapsed;
+            }
+        }
+        // Last fallible allocation. Publish the row table and ID index together.
+        visibleHierarchyRows_.reserve(candidate.size());
         hierarchyRows_.swap(candidate);
+        hierarchyById_.swap(byId);
+        hierarchyOwner_ = owner;
+        updateHierarchyVisibility();
         return Tina::Core::success();
     } catch (const std::bad_alloc&) {
         return Tina::Core::failure(
@@ -529,9 +509,7 @@ auto EditorWorkspaceState::refreshHierarchyTree(
     if (auto status = tree.invalidateTreeViewItems(hierarchyTree_); !status) {
         return status;
     }
-    std::string countText =
-        std::to_string(hierarchyRows_.empty() ? 0U : hierarchyRows_.size() - 1U);
-    countText += " nodes";
+    const auto countText = hierarchyCountText();
     if (auto status = tree.setText(hierarchyCount_, countText); !status) {
         return status;
     }
@@ -562,16 +540,7 @@ auto EditorWorkspaceState::hierarchyDataSource() noexcept -> UI::UITreeViewDataS
 
 auto EditorWorkspaceState::hierarchyItemCount(const void* state) noexcept -> u64{
     const auto* self = static_cast<const EditorWorkspaceState*>(state);
-    if (self == nullptr) {
-        return 0;
-    }
-    u64 count = 0;
-    for (const EditorHierarchyRow& row : self->hierarchyRows_) {
-        if (self->hierarchyRowVisible(row)) {
-            ++count;
-        }
-    }
-    return count;
+    return self ? static_cast<u64>(self->visibleHierarchyRows_.size()) : 0U;
 }
 
 auto EditorWorkspaceState::resolveHierarchyItem(const void* state, u64 logicalIndex,
@@ -580,56 +549,32 @@ auto EditorWorkspaceState::resolveHierarchyItem(const void* state, u64 logicalIn
     if (self == nullptr) {
         return false;
     }
-    u64 visibleIndex = 0;
-    for (const EditorHierarchyRow& row : self->hierarchyRows_) {
-        if (!self->hierarchyRowVisible(row)) {
-            continue;
-        }
-        if (visibleIndex++ != logicalIndex) {
-            continue;
-        }
-        output = UI::UITreeViewItemDescriptor{
-            .key = row.key,
-            .label = row.label,
-            .level = row.level,
-            .enabled = true,
-            .expandable = row.expandable,
-            .expanded = row.expandable &&
-                (!self->hierarchyFilterUtf8_.empty() ||
-                 !self->hierarchyRowCollapsed(row.stableId)),
-        };
-        return true;
-    }
-    return false;
+    if (logicalIndex >= self->visibleHierarchyRows_.size()) return false;
+    const auto index = self->visibleHierarchyRows_[static_cast<Tina::Core::usize>(logicalIndex)];
+    const auto& row = self->hierarchyRows_[index];
+    output = UI::UITreeViewItemDescriptor{
+        .key = row.key,
+        .label = row.label,
+        .level = row.level,
+        .enabled = true,
+        .expandable = row.expandable,
+        .expanded = row.expandable && (!self->hierarchyFilterUtf8_.empty() || !row.collapsed),
+    };
+    return true;
 }
 
-auto EditorWorkspaceState::setHierarchyExpanded(void* state, UI::UITreeViewItemKey key, bool expanded) noexcept -> bool{
+auto EditorWorkspaceState::setHierarchyExpanded(void* state, UI::UITreeViewItemKey key, bool expanded) noexcept -> bool
+{
     auto* self = static_cast<EditorWorkspaceState*>(state);
-    if (self == nullptr) {
-        return false;
-    }
-    const u32 stableId = stableEntityIdForHierarchyItem(key);
-    const auto row = std::find_if(
-        self->hierarchyRows_.begin(), self->hierarchyRows_.end(),
-        [stableId](const EditorHierarchyRow& candidate) {
-            return candidate.stableId == stableId;
-        });
-    if (row == self->hierarchyRows_.end() || !row->expandable) {
-        return false;
-    }
-    const auto collapsed = std::find(self->collapsedHierarchyIds_.begin(),
-                                     self->collapsedHierarchyIds_.end(),
-                                     stableId);
-    if (expanded) {
-        if (collapsed != self->collapsedHierarchyIds_.end()) {
-            self->collapsedHierarchyIds_.erase(collapsed);
-        }
-    } else if (collapsed == self->collapsedHierarchyIds_.end()) {
-        if (self->collapsedHierarchyIds_.size() >=
-            self->collapsedHierarchyIds_.capacity()) {
-            return false;
-        }
-        self->collapsedHierarchyIds_.push_back(stableId);
+    if (!self) return false;
+    const auto index = self->hierarchyRowIndex(stableEntityIdForHierarchyItem(key));
+    if (!index) return false;
+    auto& row = self->hierarchyRows_[*index];
+    if (row.key != key || !row.expandable) return false;
+    // Search temporarily forces ancestors open. Ignore toggles until the filter clears.
+    if (self->hierarchyFilterUtf8_.empty() && row.collapsed == expanded) {
+        row.collapsed = !expanded;
+        self->updateHierarchyVisibility();
     }
     return true;
 }

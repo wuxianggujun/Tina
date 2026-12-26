@@ -143,9 +143,7 @@ auto EditorWorkspaceState::publishPrefab2DToCatalog(
     Tina::Asset::ShaderBindingRegistry* shaderParticipant =
         shaderBindings_.has_value() ? &*shaderBindings_ : nullptr;
     Tina::Asset::CatalogReloadConfig reloadConfig{};
-    reloadConfig.package.manifest.catalog.maxEntries = 4096;
-    reloadConfig.package.manifest.catalog.maxDependencies = 16384;
-    reloadConfig.package.manifest.catalog.maxDependenciesPerAsset = 4096;
+    Tina::EditorApp::Detail::applyEditorCatalogLimits(reloadConfig.package.manifest.catalog);
     reloadConfig.package.validation.verifyTypedPayload = true;
     if (spriteParticipant != nullptr) {
         reloadConfig.bindings.sprite2D =

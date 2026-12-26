@@ -191,7 +191,7 @@ TEST(CookedAssetBatchTests, LoadsDependencyChainInOrder)
     ASSERT_TRUE(digest.has_value());
 
     const auto textureBytes = makeCookedAsset(1U, AssetFormat::AssetKind::Texture2D);
-    const auto materialBytes = makeCookedAsset(2U, AssetFormat::AssetKind::Material);
+    const auto materialBytes = TestSupport::makeMaterialWithTextureDependency();
     const auto textureId = *Core::AssetId::fromBytes(idBytes(1U));
     const auto materialId = *Core::AssetId::fromBytes(idBytes(2U));
 
@@ -236,7 +236,7 @@ TEST(CookedAssetBatchTests, FailureRollsBackAlreadyLoadedFiles)
     ASSERT_TRUE(digest.has_value());
 
     const auto textureBytes = makeCookedAsset(1U, AssetFormat::AssetKind::Texture2D);
-    const auto materialBytes = makeCookedAsset(2U, AssetFormat::AssetKind::Material);
+    const auto materialBytes = TestSupport::makeMaterialWithTextureDependency();
     const auto textureId = *Core::AssetId::fromBytes(idBytes(1U));
     const auto materialId = *Core::AssetId::fromBytes(idBytes(2U));
 
@@ -275,7 +275,7 @@ TEST(CookedAssetBatchTests, LoadsFromPrecomputedPlan)
     ASSERT_TRUE(digest.has_value());
 
     const auto textureBytes = makeCookedAsset(1U, AssetFormat::AssetKind::Texture2D);
-    const auto materialBytes = makeCookedAsset(2U, AssetFormat::AssetKind::Material);
+    const auto materialBytes = TestSupport::makeMaterialWithTextureDependency();
     const auto textureId = *Core::AssetId::fromBytes(idBytes(1U));
     const auto materialId = *Core::AssetId::fromBytes(idBytes(2U));
 
@@ -321,7 +321,7 @@ TEST(CookedAssetBatchTests, RejectsPlanRowMismatchWithoutPublish)
     ASSERT_TRUE(digest.has_value());
 
     const auto textureBytes = makeCookedAsset(1U, AssetFormat::AssetKind::Texture2D);
-    const auto materialBytes = makeCookedAsset(2U, AssetFormat::AssetKind::Material);
+    const auto materialBytes = TestSupport::makeMaterialWithTextureDependency();
     const auto textureId = *Core::AssetId::fromBytes(idBytes(1U));
     const auto materialId = *Core::AssetId::fromBytes(idBytes(2U));
 
@@ -369,7 +369,7 @@ TEST(CookedAssetBatchTests, RejectsPlanExceedingTotalCookedFileBytesBudget)
     ASSERT_TRUE(digest.has_value());
 
     const auto textureBytes = makeCookedAsset(1U, AssetFormat::AssetKind::Texture2D);
-    const auto materialBytes = makeCookedAsset(2U, AssetFormat::AssetKind::Material);
+    const auto materialBytes = TestSupport::makeMaterialWithTextureDependency();
     const auto textureId = *Core::AssetId::fromBytes(idBytes(1U));
     const auto materialId = *Core::AssetId::fromBytes(idBytes(2U));
 
@@ -418,7 +418,7 @@ TEST(CookedAssetBatchTests, AcceptsPlanWithinTotalCookedFileBytesBudget)
     ASSERT_TRUE(digest.has_value());
 
     const auto textureBytes = makeCookedAsset(1U, AssetFormat::AssetKind::Texture2D);
-    const auto materialBytes = makeCookedAsset(2U, AssetFormat::AssetKind::Material);
+    const auto materialBytes = TestSupport::makeMaterialWithTextureDependency();
     const auto textureId = *Core::AssetId::fromBytes(idBytes(1U));
     const auto materialId = *Core::AssetId::fromBytes(idBytes(2U));
 

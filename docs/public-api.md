@@ -42,7 +42,10 @@ SaveStore 删除 slot 数量配置，Editor World2D/World3D document 删除重�
 `writePackageFile` 借用输入 spans，经 `writeFileParts` 原子发布 TPCK schema 2。路径不再固定 256 字节。
 `openCatalogPackage(root, config)` 的 `packageRelativePath` 默认为 `catalog.pck`，Manifest 位于包内。
 `loadCookedAssetFromCatalog(catalog, id, config)`、批量 plan/catalog 加载和 `validateCatalogPackage(catalog, config)`
-不再接收 root；Snapshot 自持 package pin。删除旧包 API、散文件 fallback、`usePackageFile`、
+从 Snapshot 持有的包映射读取。`CatalogSnapshot::targetPlatform()` 返回 manifest 平台，空快照和移出后的快照返回 `Invalid`。
+同步加载和异步完成时，`CookedAssetFile::validateCatalogEntry(catalog, entryIndex)` 核对 ID、类型、版本、平台、内容摘要和文件长度，
+再按顺序核对依赖数量和各项的 ID、expectedKind、flags。该方法不重复计算 payload 摘要，内容校验由读取方执行。
+删除旧包 API、散文件 fallback、`usePackageFile`、
 `writeObjects` 和 `manifestRelativePath`。revision detector 不再需要 scratch PMR；详见 [ADR 0063](adr/0063-package-file-system.md)。
 
 | 层 | 使用者 | 入口 | 约束 |
@@ -1110,7 +1113,7 @@ hierarchy global pose 与 `globalPose * inverseBind` skinning matrices。Once/Lo
 finite playback speed 均为显式状态；`setClip()` 事务替换同 skeleton joint count 的 clip，失败保留旧 clip/pose。
 
 `captureWorld2DSnapshotBytes()` 将 owner-thread World 的节点名称、LocalTransform 与受支持的2D组件（含
-Marker 身份、SpriteAnimation 绑定、physics 与 resource 数据）写入唯一现行 schema-v8 snapshot（512-byte named
+Marker 身份、SpriteAnimation 绑定、physics 与 resource 数据）写入唯一现行 schema-v9 snapshot（512-byte named
 entity record，完整相机 basis）；调用方 callback 提供稳定 entity ID，并把 Sprite/normal Texture/custom Shader weak handle 映射为
 稳定 `AssetId`。shader uniform 值由 `Asset::ShaderBindingRegistry` 的 binding 拥有，不进入字节流。capture 按 hierarchy depth、stable ID 确定性排序，拒绝重复/零 ID、损坏层级和任何3D组件，
 不会静默丢字段。无 payload 的实体按 `Marker2D` 标记保存为 Marker2D 或 Node2D；标记与其他 payload-bearing
@@ -1543,8 +1546,8 @@ locator 纳入派生；因此同一相对工程路径在工程根移动后保持
 旧 per-position XOR 构造碰撞。plain `cookGltfFileToCatalogRequest()` 没有 authoring-root 参数，只能使用
 lexically-normalized locator，因此需要跨工程根稳定性时应走带 `SourceImportCaptureConfig` 的 API。
 
-当前 default AssetId derivation version 为 2，Gltf/Texture/Audio importer contract 同步为 version 2；旧 metadata
-会进入 `Reimport`/full recook，不静默复用旧 output。role tag 只用于稳定命名空间与 Material texture dependency
+默认 AssetId 派生版本为 2。Recipe、glTF、Texture、Audio 的 importer 版本依次为 5、3、2、5。
+导入器版本变化使对应 unit 进入 `Reimport`，不静默复用旧 output。role tag 只用于稳定命名空间与 Material texture dependency
 排序，不提供数学上的无碰撞保证；重复 output owner 仍会使整个候选 fail closed。
 
 `cookTextureFileToCatalogSourceResult()` 把一张 PNG/JPEG cook 为单一 RGBA8 Texture2D；它不再生成默认 Sprite
@@ -1557,6 +1560,13 @@ DESTINATION ...)` 生成等价命令，typed source 存在而省略 `SOURCE_ROOT
 Texture2D dependency 路径。media AssetId 使用 canonical source-root 相对 locator 派生；Editor 单输出 rename 保留稳定 ID。
 `cookAudioFileToCatalogSourceResult()` 将 WAV/FLAC/MP3/Ogg Vorbis/Opus 生成单一 AudioClip v2。默认 `MemoryPcm`（float32，≤16 MiB）；`EncodedStream` 把源解码后转码为 48 kHz 单 stream Ogg Opus，非 Opus payload 拒绝。其他 codec fail closed。`tina_assetc --audio-stream` 与 CMake `AUDIO_STREAMS` 走同一路径。
 
+`AssetFormat::planCookedAsset(desc)` 验证输入并计算完整对象头，包含对齐后的偏移、摘要和文件长度，不分配对象缓冲区。
+`writeCookedAssetBytes(desc, &header)` 使用相同的布局计算，成功才更新可选输出，失败保留原值。
+`cookCatalogPackage()` 只生成清单，按对象计算布局和摘要，无需复制所有 payload。发布和暂存时由 writer 返回最终对象头，避免为清单再次计算摘要。
+`cookCatalogPackage()` 与 `cookAndPublishCatalogPackage()` 在返回或发布前解析完整 manifest，校验依赖目标、类型和环。
+增量组装在合并 clean 和 dirty 后检查完整图，允许跨组依赖，禁止循环依赖。
+底层 writer 拒绝未知平台、空对象 payload、超限对象、自引用以及重复或无序的依赖。图检查仍由上层 cook 执行。
+
 `cookAndStageCatalogPackage(stagingRoot, request, config)` 先完成内存 cook，再原子取得一个调用方指定且此前
 不存在的 staging root，只在该私有目录写 catalog.pck，并强制完整包/content validation。成功返回
 owning immutable `CatalogSnapshot`，此后 staging root 必须保持 immutable；cook 失败不创建目录，publish 或
@@ -1564,11 +1574,13 @@ validation 失败可保留私有 partial stage 供诊断，但不会触碰 live 
 其中内容。`publishCatalogPackage()` 通过单个包的原子替换发布，已有 reader/view 保留旧快照。
 
 `cookAndStageIncrementalCatalogPackage(stagingRoot, baselineRoot, baseline, cleanAssetIds, dirtyRequest, config)`
-只接受已完整验证的 baseline snapshot，并在此前不存在且解析后位于 baseline 外部的 staging root 组装候选包。clean object 保留 baseline
+复用对象前检查其与 baseline snapshot 的绑定以及内容摘要，并在此前不存在且解析后位于 baseline 外部的 staging root 组装候选包。clean object 保留 baseline
 映射 pin，并直接作为分段写入 span 生成新包，不创建对象 heap 副本或使用 hardlink；dirty asset 使用唯一现行格式 cook。API 在创建 stage 前拒绝重复/冲突 AssetId、平台
 不一致、缺失或错误 kind 依赖、cycle 与无效 TileMap 跨 unit 引用，随后重建 manifest、写入并强制 full content
 validation。成功返回 immutable `CatalogSnapshot`；API 不移动或修改 live root。
 
+`captureCatalogSnapshotRevision(snapshot)` 从已挂载的包映射读取 manifest。路径发生原子替换后，旧快照仍返回原 revision。
+只有 manifest、未挂载包的快照返回 `InvalidCatalogConfig`。路径探测和快照取值分别服务变更检测与已验证状态提交。
 `captureCatalogPackageRevision(root, config)` 对包内完整 manifest bytes 计算固定大小 `ContentHash` revision；
 `pollCatalogPackageChange(root, baseline, config)` 返回 `Unchanged|Changed` 与 candidate revision。检测器只观察
 原子发布包内的 manifest，不扫描 object/source，不启动线程，也不会自动推进 baseline。调用方只有在 candidate
@@ -1591,7 +1603,7 @@ owned output AssetId/kind，并以 Catalog manifest digest + byte size 绑定产
 primary 都直接失败；项目开发期不提供旧 import-state 兼容分支。
 
 `validateSourceImportCatalogBinding(metadata, revision)` 在复用任何旧 cooked object 前确认 import state 与当前
-Catalog manifest 一致；`validateSourceImportCatalogOutputs(metadata, catalog)` 进一步要求每个 output `(AssetId, kind)`
+Catalog manifest 一致；`validateSourceImportCatalogOutputs(metadata, catalog)` 进一步要求目标平台相同、每个 output `(AssetId, kind)`
 与 Catalog entry 一一对应且不存在未归属 entry；任一不一致均禁止复用。`planSourceImports(baseline, candidate, config)` 纯比较两个已验证
 metadata view，按 stable UnitId 输出 `Added`/`Removed`/`Reimport`。target、importer kind/version、settings、source
 membership/path/content/byte size/read extent、primary edge 或 output AssetId/kind 任一变化都会使匹配 unit 整体 `Reimport`；
@@ -1605,6 +1617,7 @@ platform 的 `cookGltfFileToCatalogSourceResult()`、`cookTextureFileToCatalogSo
 glTF/GLB/external buffer/image、独立 PNG/JPEG 与五种独立音频格式 provenance。一个 authoring document 当前
 对应一个 stable unit，outputs 覆盖本次 request 的全部资产。`commitSourceImportCandidate()` 生成唯一当前 schema
 并 atomic replace；`tina_assetc` 只在对应 package 完整验证并取得 manifest revision 后调用它。
+`SourceImportMetadataView::findUnit(id)` 在严格升序的 UnitId 表上二分查找索引。空表或查无此 ID 时返回 `std::nullopt`。
 `probeSourceImportUnits()` 对完整预期 UnitId 集合协调 per-unit probe，分别保留 clean unit 并统计 removed unit；
 `probeCatalogRecipeSourceImportState()` / `probeGltfSourceImportState()` 是单描述 wrapper，走同一 batch 逻辑。
 `composeSourceImportCandidate()` 把 baseline clean unit 与本次 recooked candidate 合成唯一 current-schema graph，拒绝
@@ -1617,8 +1630,10 @@ importer，再通过 incremental stage API 复制 clean object、移除 removed 
 `Core::CancellationToken` 而非 `std::stop_token`（libc++ 至 NDK 28 仍把 stop_token 挡在实验开关后，见
 [Core](core.md)），默认构造的空 token 永不取消；拥有线程的 host 在桌面上仍可用 `std::jthread`，把它的 token 桥成一个
 `Core::CancellationSignal`。request 必须给出完整 intended
-unit span、显式且非 `Invalid` 的 target platform、source/baseline/state 与 fresh-stage 路径；实现统一执行 baseline current-schema validation、batch probe、all-clean
-零改写复用、dirty/added recook、removed output 剔除、candidate compose、fresh package 完整验证和 stage-bound state commit。
+unit span、有效目标平台、源码根目录和 baseline 包及其状态文件的路径。已有包需要重建时，必须同时提供独立的 stage 和 state 路径。
+先打开不可变快照并比对 metadata，再探测源文件。复用前始终核对所有对象的内容、平台和依赖。全部 clean 时按配置校验 typed payload 后直接复用。
+需要重建时，旧包的过期 typed 数据可被替换。新 stage 按配置统一校验保留和新生成的对象，成功后才用其快照 revision 提交 state。
+`tina_assetc` 对包含 Recipe 的混合批次也启用 typed 校验。通用 `asset Shader` 输入必须先编译为当前格式，不接受旧版二进制。
 结果明确报告 `CleanReuse|FullRecook|IncrementalRecook`、unit/object 统计、本次 recook 的
 `cookedPayloadBytes` 及 stage/state ownership，并拥有本次已经完整验证的精确 `CatalogSnapshot`；该 snapshot 的
 memory resource 必须覆盖 worker 到 owner-thread handoff。该 API 不调用 AssetSystem、不替换 live root，也不取得
@@ -1626,7 +1641,7 @@ UI/Render owner；host 可在后台调用，随后在 owner thread 安全点决�
 allocation 失败不返回部分 candidate。
 
 `planCatalogChanges(oldCatalog, newCatalog, config)` 比较两个已验证、immutable `CatalogSnapshot`，返回按
-`AssetId` 排序且每 ID 唯一的 `Added`/`Removed`/`Modified`/`Affected` 行。`Modified` 覆盖 entry metadata
+`AssetId` 排序且每 ID 唯一的 `Added`/`Removed`/`Modified`/`Affected` 行。`Modified` 覆盖目标平台、entry metadata
 和完整 dependency contract；`Affected` 是新 Catalog 中对 Added/Modified 的 reverse-dependency 传递闭包，
 直接变化优先。调用方显式提供 PMR 与 `maxChanges`，该 PMR 必须覆盖结果生命周期；容量或分配失败不返回
 部分 plan。planner 不绑定 Catalog、不使 Handle 失效，也不取得 AssetSystem/Lease/GPU owner。
@@ -1643,17 +1658,19 @@ prepare 成功后，才无分配地原子切换 root、immutable Catalog、Asset
 generation 才物理回收。任一步失败都会卸掉 staged generation、abort replacement GPU owner，并保留旧
 root/Catalog/index/Handle/registry Entry。
 
-`AssetSystem::reloadPreparedCatalog(root, std::move(snapshot), config)` 只接受 caller 已经完整验证且之后不再修改的
-owning `CatalogSnapshot`，跳过 package reopen/validation，并复用相同的 change plan、resident migration、participant
-prepare/abort 与原子 publish 事务。snapshot 只在所有 fallible owner-thread staging 成功后的 commit 点被消费；
-`CatalogReloadBusy` 及其他 commit 前失败仍把有效 snapshot 留给 caller 重试。Editor source import 只把 worker 返回的
-同一 snapshot 移交给该入口；普通路径消费者继续使用 `reloadCatalog(root)` 并由它同步打开和验证磁盘 package。
+`AssetSystemConfig::requireTypedPayloads` 控制所有支持类型的验证，覆盖首次挂载、直接绑定和热重载。
+`validateCatalogPackage(CatalogSnapshot&, config)` 需要独占快照，遍历整个包成功后才更新校验级别。
+只检查文件存在性与大小不会提升级别。校验失败也不会覆盖已经完成的验证。快照移动时一并转移校验结果。
 
-reload 默认把完整 cooked file validation buffer 放在调用期局部 pool；返回的 Catalog manifest/index 仍由
-`AssetSystem` 长期 memory resource 拥有。调用方显式覆盖 `config.package.validation.file.memoryResource` 时必须自行管理
-该 scratch resource；默认路径不会因校验大 Texture2D 而把整份 payload 留在长期 Asset pool。
+`bindCatalog(root, std::move(snapshot))` 只接受挂载了包的快照，失败时调用者仍持有快照。
+`reloadPreparedCatalog(root, std::move(snapshot), config)` 至少要求已完整校验内容。可在 `OnOpen` 时完成，
+也可由工作线程对 `OnDemand` 打开的同一映射调用 `validateCatalogPackage`。系统或 reload 配置要求 typed 校验时，
+只校验过内容的包会返回 `InvalidCatalogConfig`。修改调用参数不会提升快照的校验级别。
+`reloadCatalog(root)` 自行打开并验证候选包。两种重载都先准备 generation、索引、上传队列空间和 registry，
+成功提交时才消费快照。`CatalogReloadBusy` 和其他提交前失败允许重试。
 
-reload 允许 active resident Handle/Lease，但 pending queue、in-flight IO、tracked GPU upload 与 retirement record 必须为空；
+已挂载对象从不可变包映射读取。Catalog 索引和活动租约使用的 PMR 必须覆盖对应对象的生命周期。
+reload 允许活动 Handle 和 Lease。等待队列、在途 IO、自动或手动 GPU 上传和活动退役记录必须清空。
 非 owner thread 返回 `WrongOwnerThread`，非 quiescent 工作状态返回 `CatalogReloadBusy`。Store 按实际 replacement/dependency
 规模自动准备双驻留 generation，保留 cooked-file 字节预算与真实内存/索引范围检查，不再要求独立槽位 headroom 配置。已有 Catalog 时，低层
 `bindCatalog()` 仍受完整 idle 门禁约束，不能绕过 migration API。active frame borrow 会在 publish 前拒绝整个事务。
@@ -1743,8 +1760,19 @@ Texture2D 与 GPU mesh 的 `AssetLease&` + 对应 GPU generation handle ref over
 Lease、CookedAssetFile 与 payload 地址稳定。Catalog reload 按实际 replacement/dependency 准备双驻留，不设置迁移数量上限。
 `AssetSystemConfig::queueBudgetBytes`（默认 64 MiB metadata）与 `maxPendingRequests` 是独立的请求背压；单项 0 表示关闭，
 但两项不可同时为 0，也不从初始 Store 预留派生。payload/in-flight 字节预算与队列 metadata 分账。
-`AssetStore::residentCookedFileBytes()` 是 owner 状态的只读字节账本，覆盖 ReadyCpu/UploadQueued/ReadyGpu 及仍被 lease
-保活的 UnloadPending cooked file；publish/complete 增加，物理 erase 才减少，不把 pool 保留页或 GPU allocation 算入其中。
+`AssetStore::residentCookedFileBytes()` 和 `peakResidentCookedFileBytes()` 可在 owner 线程常数时间读取。
+计数从 publish 或 complete 开始，物理回收时扣除。仍保留 CPU 数据的 Failed、UnloadPending 以及热重载临时
+双驻留都计数。即使后续回滚，已经发生过的峰值仍保留。`uploadQueuedCount()` 同时覆盖手动和自动上传。
+
+`residencyStats()` 扫描已预留槽位，可传 `AssetFormat::AssetKind` 限定类型。`AssetResidencyStats` 分别报告
+resident、leased 和 pendingUnload 的文件数与逻辑字节数。每一代只计一次，后两类可以重叠。
+Store 析构时释放无租约的文件。存活租约仍可读取各自的文件，最后一个相关租约释放时回收该代。
+
+`Render::UploadTicketId` 使用 `Core::GenerationId<UploadTicketTag>`。只有对应 ledger 的当前代可用。
+`NullUploadLedger` 移动后身份随目标对象转移。退役、外部 ledger 的票据和空票据统一报告 `Invalid`。
+`UploadLedgerConfig::stagingBudgetBytes` 默认为 0，关闭字节限制。槽位必须足够，单次超预算提交只可独占空账本。
+`stagingBytes()` 统计 Pending 和 Ready 票据复制的字节。`peakStagingBytes()` 保留峰值。
+`AssetGpuUploadCoordinator` 不可复制或移动。Store 和外部 ledger 必须先构造并且更晚析构，借用期间地址保持固定。
 
 `Sprite2DBindingRegistry::Create(assets, device, config)` 必须在借用 `AssetSystem` 与 RenderDevice 的共享
 owner thread 调用；该线程成为 registry 的 owner，所有后续操作也必须在同一线程执行。

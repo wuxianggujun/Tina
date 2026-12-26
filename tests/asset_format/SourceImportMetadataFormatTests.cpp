@@ -269,6 +269,10 @@ TEST(SourceImportMetadataFormatTests, WritesAndParsesCanonicalMetadataDeterminis
     EXPECT_EQ(view->source(0U)->readExtent, SourceImportReadExtent::WholeFile);
     EXPECT_EQ(view->source(1U)->readExtent, SourceImportReadExtent::Prefix);
     EXPECT_EQ(view->unit(1U)->importerVersion, 5U);
+    EXPECT_EQ(view->findUnit(unitId(1U)), 0U);
+    EXPECT_EQ(view->findUnit(unitId(2U)), 1U);
+    EXPECT_FALSE(view->findUnit(unitId(3U)));
+    EXPECT_FALSE(view->findUnit({}));
     EXPECT_EQ(view->unitInputForUnit(1U, 0U)->sourceIndex, 0U);
     EXPECT_TRUE(hasSourceImportInputFlag(view->unitInputForUnit(1U, 1U)->flags,
                                         SourceImportInputFlags::Primary));
@@ -291,6 +295,7 @@ TEST(SourceImportMetadataFormatTests, ParsesCanonicalEmptyGraphBoundToManifestRe
     ASSERT_TRUE(view.has_value()) << view.error().message;
     EXPECT_EQ(view->header().fileBytes, SourceImportWire::HeaderBytes);
     EXPECT_EQ(view->header().targetPlatform, TargetPlatform::LinuxX64);
+    EXPECT_FALSE(view->findUnit(unitId(1U)));
 }
 
 TEST(SourceImportMetadataFormatTests, RejectsMagicOldSchemaFixedSizesAndReservedHeaderFields)

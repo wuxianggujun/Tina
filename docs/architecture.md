@@ -356,7 +356,7 @@ cleanup 账簿都已删除。`ASSET-HANDLE-SCENE` 的 A1-A6 与 N16.1-N16.4 已�
 2D extraction 以 writer 的 Camera2D 为唯一 basis，Scene/Particle 使用 billboard，Tile/Trail 使用 ground，
 统一输出 center + 两 half-axis 的 `Sprite2DQuad`。Render/backend 不再重建 TRS 或再次投影。
 排序的 spatial depth 与 authored order 独立；Tile 可见/stream demand 使用实际相机逆投影、map-local 查询与
-调用方持有的持久 scratch。Editor 交互与 World2D v8 相机持久化同步迁移，不保留旧几何 API（[ADR 0059](adr/0059-isometric-2d-extraction.md)）。
+调用方持有的持久 scratch。Editor 交互与 World2D v9 相机持久化同步迁移，不保留旧几何 API（[ADR 0059](adr/0059-isometric-2d-extraction.md)）。
 
 产品 2D 导航不进入 `Scene::World`。`Asset::buildTileMapNavigation2DData()` 从当前 resident
 `TileMapInstance` 的显式 solid tile layer、property-tagged visible Rectangle object 与 exact material-cost rule

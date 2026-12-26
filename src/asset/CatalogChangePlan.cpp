@@ -41,7 +41,8 @@ enum class NewEntryState : Core::u8 {
                                 const CatalogSnapshot& newCatalog, u32 newIndex,
                                 const CatalogEntry& oldEntry, const CatalogEntry& newEntry) noexcept
 {
-    return oldEntry.contentHash == newEntry.contentHash && oldEntry.assetKind == newEntry.assetKind &&
+    return oldCatalog.targetPlatform() == newCatalog.targetPlatform() &&
+           oldEntry.contentHash == newEntry.contentHash && oldEntry.assetKind == newEntry.assetKind &&
            oldEntry.assetTypeVersion == newEntry.assetTypeVersion &&
            oldEntry.cookedFileBytes == newEntry.cookedFileBytes &&
            oldEntry.dependencyCount == newEntry.dependencyCount &&

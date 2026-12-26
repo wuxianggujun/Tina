@@ -14,6 +14,7 @@
 namespace Tina::Asset {
 
 struct CatalogPackageOpenConfig;
+struct CatalogPackageValidationConfig;
 
 struct CatalogConfig final {
     // Optional validation ceilings, not preallocated capacities. Zero means use wire bounds.
@@ -58,6 +59,10 @@ class CatalogSnapshot final {
     {
         return m_resource != nullptr;
     }
+    [[nodiscard]] AssetFormat::TargetPlatform targetPlatform() const noexcept
+    {
+        return m_targetPlatform;
+    }
     [[nodiscard]] Core::u32 entryCount() const noexcept
     {
         return m_entryCount;
@@ -79,6 +84,9 @@ class CatalogSnapshot final {
     }
 
   private:
+    friend class AssetSystem;
+    friend Core::Status validateCatalogPackage(CatalogSnapshot&, CatalogPackageValidationConfig);
+    enum class Validation : Core::u8 { Manifest, Content, Typed };
     friend Core::Result<CatalogSnapshot> openCatalogPackage(std::string_view, CatalogPackageOpenConfig);
     struct StoredEntry final {
         Core::AssetId assetId;
@@ -107,6 +115,8 @@ class CatalogSnapshot final {
     StoredDependency* m_dependencies = nullptr;
     Core::u32 m_entryCount = 0;
     Core::u32 m_dependencyCount = 0;
+    AssetFormat::TargetPlatform m_targetPlatform = AssetFormat::TargetPlatform::Invalid;
+    Validation m_validation = Validation::Manifest;
     Core::PackageReader m_packageReader;
 };
 

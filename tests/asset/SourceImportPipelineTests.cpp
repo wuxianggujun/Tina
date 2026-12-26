@@ -1,6 +1,11 @@
 #include <tina/asset/AssetErrors.hpp>
+#include <tina/asset/AssetSystem.hpp>
 #include <tina/core/base/Types.hpp>
+#include <tina/asset/CatalogPackageChangeDetector.hpp>
+#include <tina/asset/CatalogPackagePublish.hpp>
 #include <tina/asset/SourceImportPipeline.hpp>
+#include <tina/asset_format/ShaderPayload.hpp>
+#include <tina/core/hash/ContentHashDigest.hpp>
 #include <tina/core/io/ReadFile.hpp>
 #include <tina/core/io/WriteFile.hpp>
 
@@ -140,6 +145,17 @@ TEST(SourceImportPipelineTests, LinuxRecipeRecooksThenReusesCommittedBaseline)
     EXPECT_EQ(second->unitOutputs.front().outputs.front().assetKind,
               first->unitOutputs.front().outputs.front().assetKind);
 
+    // The clean path opens on demand and validates the pinned mapping later.
+    // Its snapshot must carry exactly the same validation as a fresh stage.
+    {
+        auto system = AssetSystem::Create({.memoryResource = &memory, .requireTypedPayloads = true});
+        ASSERT_TRUE(system);
+        ASSERT_TRUE(system->bindCatalog(catalogRoot, std::move(first->catalog)));
+        auto reload = system->reloadPreparedCatalog(catalogRoot, std::move(second->catalog));
+        ASSERT_TRUE(reload);
+        EXPECT_TRUE(reload->residentMigrations.empty());
+    }
+
     std::filesystem::remove_all(workRoot, error);
 }
 
@@ -243,6 +259,92 @@ TEST(SourceImportPipelineTests, IncrementalTextureImportRetainsPriorPngAndMapsOu
     EXPECT_EQ(empty->catalogEntries, 0U);
 
     std::filesystem::remove_all(workRoot, error);
+}
+
+TEST(SourceImportPipelineTests, ReplacesOldRecipeShaderInNewStageAndKeepsBaseline)
+{
+    const auto root = std::filesystem::temp_directory_path() / "tina_pipeline_shader_version";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(root / "Source", ec));
+    const auto source = toUtf8(root / "Source");
+    const auto recipe = toUtf8(root / "Source" / "shader.recipe");
+    const auto baseline = toUtf8(root / "Catalog");
+    const auto state = toUtf8(root / "baseline.tmeta");
+    const auto stage = toUtf8(root / "Stage");
+    const auto stageState = toUtf8(root / "stage.tmeta");
+    const std::array binary{std::byte{0x01}, std::byte{0x02}};
+    const std::array blobs{AssetFormat::ShaderBlobDesc{
+        .profile = AssetFormat::ShaderBinaryProfile::Dxbc50, .bytes = binary}};
+    auto payload = AssetFormat::writeShaderPayloadBytes({
+        .shaderKind = AssetFormat::ShaderKind::Sprite2D, .blobs = blobs});
+    ASSERT_TRUE(payload);
+    ASSERT_TRUE(Core::writeFile(toUtf8(root / "Source" / "sprite.shaderpayload"), *payload));
+    constexpr std::string_view text = "platform WindowsX64\n"
+        "asset Shader 010000000000000000000000000000a4 sprite.shaderpayload\n";
+    ASSERT_TRUE(Core::writeFile(recipe, std::as_bytes(std::span(text.data(), text.size()))));
+    auto captured = loadCatalogCookRecipeSourceFile(recipe, {.sourceRootUtf8 = source});
+    ASSERT_TRUE(captured);
+    ASSERT_EQ(captured->request.assets.size(), 1U);
+    ASSERT_EQ(captured->sourceImports.units.size(), 1U);
+    const auto id = captured->request.assets.front().assetId;
+    captured->sourceImports.units.front().importerVersion = 4U;
+
+    // Build only the old envelope here. Production typed readers must still reject it.
+    constexpr auto shader = AssetFormat::AssetKind::Shader;
+    (*payload)[0] = std::byte{4};
+    auto object = AssetFormat::writeCookedAssetBytes({
+        .assetKind = shader, .assetTypeVersion = 4U, .assetId = id, .payload = *payload});
+    ASSERT_TRUE(object);
+    const auto hash = Core::digestContentHashV1(*payload);
+    ASSERT_TRUE(hash);
+    const std::array entries{AssetFormat::CookedManifestWriteEntry{
+        .assetId = id, .contentHash = *hash, .assetKind = shader,
+        .assetTypeVersion = 4U, .cookedFileBytes = object->size()}};
+    const auto manifest = AssetFormat::writeCookedManifestBytes({.entries = entries});
+    ASSERT_TRUE(manifest);
+    const std::array objects{CatalogPackageObjectBlob{shader, id, *object}};
+    ASSERT_TRUE(publishCatalogPackage(baseline, DefaultCatalogPackageRelativePath, *manifest, objects));
+    const auto prior = captureCatalogPackageRevision(baseline);
+    ASSERT_TRUE(prior);
+    ASSERT_TRUE(commitSourceImportCandidate(state, captured->sourceImports,
+        {.manifestDigest = prior->manifestDigest, .manifestBytes = prior->manifestBytes}));
+
+    std::pmr::unsynchronized_pool_resource memory;
+    CatalogPackageStageConfig config{};
+    config.validation.manifest.catalog.memoryResource = &memory;
+    config.validation.validation.file.memoryResource = &memory;
+    config.validation.validation.verifyTypedPayload = true;
+    config.validation.objectValidation = CatalogObjectValidation::OnOpen;
+    EXPECT_FALSE(openCatalogPackage(baseline, config.validation));
+    const std::array units{SourceImportPipelineUnit{.sourceUtf8Path = recipe}};
+    SourceImportPipelineRequest request{
+        .sourceRootUtf8 = source, .targetPlatform = AssetFormat::TargetPlatform::WindowsX64,
+        .units = units, .baselineCatalogRootUtf8 = baseline, .baselineStateUtf8Path = state,
+        .stageCatalogRootUtf8 = stage, .stageStateUtf8Path = stageState, .stageConfig = config};
+    {
+        auto result = executeSourceImportPipeline(request);
+        ASSERT_TRUE(result) << result.error().message;
+        EXPECT_EQ(result->mode, SourceImportPipelineMode::FullRecook);
+        EXPECT_EQ(result->probeReason, SourceImportProbeReason::ImporterVersionChanged);
+        EXPECT_EQ(result->objectsReused, 0U);
+        EXPECT_TRUE(result->importStateCommitted);
+        auto entry = result->catalog.entry(0U);
+        ASSERT_TRUE(entry);
+        EXPECT_EQ(entry->assetTypeVersion, AssetFormat::ShaderWire::SchemaVersion);
+        const auto after = captureCatalogPackageRevision(baseline);
+        ASSERT_TRUE(after);
+        EXPECT_EQ(*after, *prior);
+        request.baselineCatalogRootUtf8 = stage;
+        request.baselineStateUtf8Path = stageState;
+        request.stageCatalogRootUtf8 = {};
+        request.stageStateUtf8Path = {};
+        auto clean = executeSourceImportPipeline(request);
+        ASSERT_TRUE(clean) << clean.error().message;
+        EXPECT_EQ(clean->mode, SourceImportPipelineMode::CleanReuse);
+        EXPECT_FALSE(clean->importStateCommitted);
+    }
+    std::filesystem::remove_all(root, ec);
 }
 
 TEST(SourceImportPipelineTests, ImporterVersionMigrationForcesFullRecookWithoutReuse)

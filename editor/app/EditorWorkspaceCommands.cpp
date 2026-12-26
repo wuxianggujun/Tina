@@ -1752,7 +1752,7 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
                     : "Canonical World2D document saved atomically";
             break;
         case Tina::Editor::EditorDocumentKind::World3D:
-            authoringFeedback_ = "Canonical Prefab v4 document saved atomically";
+            authoringFeedback_ = "Canonical Prefab document saved atomically";
             break;
         case Tina::Editor::EditorDocumentKind::TileMap2D:
             authoringFeedback_ = "Canonical TileMap root and chunks saved root-last";
@@ -2254,8 +2254,6 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
         }
         break;
     case EditorCommand::PlayStartOrResume:
-        pendingAudioPreviewPlay_ = false;
-        pendingAudioPreviewStop_ = true;
         if (!playSession_.has_value()) {
             status = Tina::Core::failure(
                 Tina::Core::CoreErrorCode::Internal,
@@ -2301,6 +2299,9 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
                 document3D_.revision(), document3D_.payloadBytes());
         }
         if (status) {
+            queuedAudioPreview_.reset();
+            pendingAudioPreview_.reset();
+            pendingAudioPreviewStop_ = audioPreviewVoice_.hasValue();
             requiresPreviewValidation = true;
             ++counters_.playStarts;
             authoringFeedback_ = "Isolated scene simulation started from a canonical snapshot";
@@ -3103,12 +3104,21 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
         status = executeCommandPaletteSelection(tree);
         break;
     case EditorCommand::AudioPreviewPlay:
+        if (!audioPreviewAvailable() || !queuedAudioPreview_) {
+            authoringFeedback_ = audioPreviewAvailable()
+                ? "Select an AudioClip or AudioPlayer2D to preview"
+                : "Audio preview requires a playback device";
+            queuedAudioPreview_.reset();
+            break;
+        }
         pendingAudioPreviewStop_ = false;
-        pendingAudioPreviewPlay_ = true;
+        pendingAudioPreview_ = queuedAudioPreview_;
+        queuedAudioPreview_.reset();
         authoringFeedback_ = "Audio preview requested";
         break;
     case EditorCommand::AudioPreviewStop:
-        pendingAudioPreviewPlay_ = false;
+        queuedAudioPreview_.reset();
+        pendingAudioPreview_.reset();
         pendingAudioPreviewStop_ = true;
         authoringFeedback_ = "Audio preview stop requested";
         break;

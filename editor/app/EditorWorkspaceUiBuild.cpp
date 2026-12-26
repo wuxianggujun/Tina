@@ -612,11 +612,9 @@ auto EditorWorkspaceState::buildLeftDockUi(
     if (!hierarchyHeader) {
         return Tina::Core::failure(std::move(hierarchyHeader.error()));
     }
-    std::string hierarchyCountText =
-        std::to_string(hierarchyRows_.empty() ? 0U : hierarchyRows_.size() - 1U);
-    hierarchyCountText += " nodes";
+    const auto badgeText = hierarchyCountText();
     if (auto status = storeNode(ui.createBadge(
-                                    hierarchyHeader->actions, hierarchyCountText,
+                                    hierarchyHeader->actions, badgeText,
                                     fixedSize(72.0F, 20.0F)),
                                 hierarchyCount_);
         !status) {

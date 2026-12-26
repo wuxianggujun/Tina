@@ -235,6 +235,8 @@ class SourceImportMetadataView final {
     [[nodiscard]] std::optional<SourceImportSource> source(Core::u32 index) const noexcept;
     [[nodiscard]] std::optional<std::string_view> sourcePath(Core::u32 index) const noexcept;
     [[nodiscard]] std::optional<SourceImportUnit> unit(Core::u32 index) const noexcept;
+    // The parser guarantees a strictly increasing UnitId table.
+    [[nodiscard]] std::optional<Core::u32> findUnit(SourceImportUnitId id) const noexcept;
     [[nodiscard]] std::optional<SourceImportUnitInput> unitInput(Core::u32 index) const noexcept;
     [[nodiscard]] std::optional<SourceImportUnitInput> unitInputForUnit(Core::u32 unitIndex,
                                                                        Core::u32 inputIndex) const noexcept;

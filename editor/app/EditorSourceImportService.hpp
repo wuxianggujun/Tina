@@ -113,6 +113,14 @@ struct EditorSourceImportServiceConfig final {
 using EditorSourceImportWorker = std::function<Core::Result<EditorSourceImportWorkResult>(
     const EditorSourceImportRequest&, std::stop_token)>;
 
+// These are validation ceilings. The snapshot allocates only the entries present.
+inline void applyEditorCatalogLimits(Asset::CatalogConfig& catalog) noexcept
+{
+    catalog.maxEntries = 4096U;
+    catalog.maxDependencies = 16384U;
+    catalog.maxDependenciesPerAsset = AssetFormat::Wire::MaxDependenciesPerAsset;
+}
+
 [[nodiscard]] Asset::CatalogPackageStageConfig
 makeEditorSourceImportStageConfig(std::pmr::memory_resource& transientMemory) noexcept;
 

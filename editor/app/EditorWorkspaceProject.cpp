@@ -767,6 +767,9 @@ auto EditorWorkspaceState::commitProjectSwitchDocumentTabs(
     fxPreview_.reset();
     fxPreviewRevision_ = 0;
     fxPreviewPlaying_ = true;
+    queuedAudioPreview_.reset();
+    pendingAudioPreview_.reset();
+    audioSelection_ = {};
     pendingAudioPreviewStop_ = audioPreviewVoice_.hasValue();
     fxTrailPhase_ = 0.0F;
     synchronizeViewportSelectionFromHierarchy();
@@ -895,9 +898,7 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     Tina::Asset::ShaderBindingRegistry* shaderParticipant =
         shaderBindings_.has_value() ? &*shaderBindings_ : nullptr;
     Tina::Asset::CatalogReloadConfig reloadConfig{};
-    reloadConfig.package.manifest.catalog.maxEntries = 1024;
-    reloadConfig.package.manifest.catalog.maxDependencies = 4096;
-    reloadConfig.package.manifest.catalog.maxDependenciesPerAsset = 64;
+    Tina::EditorApp::Detail::applyEditorCatalogLimits(reloadConfig.package.manifest.catalog);
     reloadConfig.package.validation.verifyTypedPayload = true;
     if (spriteParticipant != nullptr) {
         reloadConfig.bindings.sprite2D =
@@ -1025,6 +1026,9 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     pendingProjectAssetDrop_.reset();
     commitProjectSwitchDocumentTabs(std::move(*candidateTabs));
     activeProjectWorkspace_ = std::move(workspace);
+    // Equal IDs in different projects have unrelated expansion state.
+    hierarchyOwner_.reset();
+    hierarchyRefreshPending_ = true;
     autosaveEpoch_ = {};
     autosaveRecords_ = {};
     autosavePromptedCount_ = 0;
@@ -1372,9 +1376,9 @@ auto EditorWorkspaceState::refreshProjectCatalog() -> Tina::Core::Status{
     Tina::Asset::ShaderBindingRegistry* shaderParticipant =
         shaderBindings_.has_value() ? &*shaderBindings_ : nullptr;
     Tina::Asset::CatalogReloadConfig reloadConfig{};
-    reloadConfig.package.manifest.catalog.maxEntries = 1024;
-    reloadConfig.package.manifest.catalog.maxDependencies = 4096;
-    reloadConfig.package.manifest.catalog.maxDependenciesPerAsset = 64;
+    if (activeProjectWorkspace_) {
+        Tina::EditorApp::Detail::applyEditorCatalogLimits(reloadConfig.package.manifest.catalog);
+    }
     reloadConfig.package.validation.verifyTypedPayload = true;
     if (spriteParticipant != nullptr) {
         reloadConfig.bindings.sprite2D =

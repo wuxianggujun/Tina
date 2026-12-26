@@ -119,7 +119,7 @@ function(tina_add_bgfx_embedded_shader TARGET SHADER_NAME VERTEX_SHADER FRAGMENT
     _tina_resolve_bgfx_shaderc(
         "tina_add_bgfx_embedded_shader" SHADERC_COMMAND SHADERC_DEPENDS)
 
-    set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/shaders/${SHADER_NAME}")
+    set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/shaders/$<CONFIG>/${SHADER_NAME}")
     set(SHADER_INCLUDE_DIR "${BGFX_DIR}/src")
 
     tina_bgfx_shader_profiles(SHADER_PROFILES)
@@ -160,6 +160,7 @@ function(tina_add_bgfx_embedded_shader TARGET SHADER_NAME VERTEX_SHADER FRAGMENT
                     ${SHADERC_DEPENDS}
                     "${SHADER_SOURCE}"
                     "${VARYING_DEF}"
+                    "${SHADER_INCLUDE_DIR}/bgfx_shader.sh"
                     ${ARGN}
                 COMMENT "Compiling ${SHADER_NAME} ${SHADER_STAGE} shader for ${SHADER_PROFILE}"
                 VERBATIM
@@ -192,7 +193,7 @@ function(tina_add_bgfx_embedded_vertex_shader TARGET SHADER_NAME VERTEX_SHADER V
     _tina_resolve_bgfx_shaderc(
         "tina_add_bgfx_embedded_vertex_shader" SHADERC_COMMAND SHADERC_DEPENDS)
 
-    set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/shaders/${SHADER_NAME}")
+    set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/shaders/$<CONFIG>/${SHADER_NAME}")
     set(SHADER_INCLUDE_DIR "${BGFX_DIR}/src")
 
     tina_bgfx_shader_profiles(SHADER_PROFILES)
@@ -226,6 +227,7 @@ function(tina_add_bgfx_embedded_vertex_shader TARGET SHADER_NAME VERTEX_SHADER V
                 ${SHADERC_DEPENDS}
                 "${VERTEX_SHADER}"
                 "${VARYING_DEF}"
+                "${SHADER_INCLUDE_DIR}/bgfx_shader.sh"
                 ${ARGN}
             COMMENT "Compiling ${SHADER_NAME} vertex shader for ${SHADER_PROFILE}"
             VERBATIM
@@ -243,4 +245,84 @@ function(tina_add_bgfx_embedded_vertex_shader TARGET SHADER_NAME VERTEX_SHADER V
         ${GENERATED_HEADERS}
     )
     target_include_directories("${TARGET}" PRIVATE "${SHADER_OUTPUT_DIR}")
+endfunction()
+
+# Custom fragments are standalone Shader payloads. Build only the profiles
+# enabled for this executable, including when using a separate host cooker.
+function(_tina_add_desktop_shader_sample target kind source filename)
+    tina_add_desktop_frontend("${target}" SOURCES DesktopMain.cpp CONTENT "${target}_core")
+    _tina_resolve_bgfx_shaderc("${target}" shaderc shaderc_depends)
+    tina_find_assetc(assetc)
+    if(assetc MATCHES "NOTFOUND")
+        message(FATAL_ERROR "${target} requires a host tina_assetc (${assetc}). Set TINA_ASSETC_EXECUTABLE.")
+    endif()
+    if(NOT TINA_ASSETC_EXECUTABLE AND TARGET tina_assetc)
+        set(assetc_dependency tina_assetc)
+    else()
+        set(assetc_dependency "${assetc}")
+    endif()
+    if(NOT Tina_SHADER_INCLUDE_DIR)
+        set(Tina_SHADER_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/src/render/bgfx/shaders")
+    endif()
+    if(NOT Tina_BGFX_SHADER_INCLUDE_DIR)
+        set(Tina_BGFX_SHADER_INCLUDE_DIR "${BGFX_DIR}/src")
+    endif()
+
+    if(kind STREQUAL "Sprite2D")
+        set(varying tina_sprite2d_fixture.def.sc)
+        set(headers tina_sprite2d.sh tina_lighting_limits.sh)
+    elseif(kind STREQUAL "Mesh3D")
+        set(varying tina_opaque3d_mr.def.sc)
+        set(headers tina_mesh3d.sh tina_lighting_limits.sh tina_alpha_mask.sh)
+    elseif(kind STREQUAL "PostProcess")
+        set(varying tina_postprocess.def.sc)
+        set(headers tina_postprocess.sh)
+    else()
+        message(FATAL_ERROR "Unknown shader kind '${kind}' for ${target}")
+    endif()
+    list(APPEND headers ${ARGN})
+    list(TRANSFORM headers PREPEND "${Tina_SHADER_INCLUDE_DIR}/")
+    set(varying "${Tina_SHADER_INCLUDE_DIR}/${varying}")
+    set(input "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/${source}")
+
+    tina_bgfx_shader_profiles(specs)
+    set(profile_args)
+    set(profiles)
+    foreach(spec IN LISTS specs)
+        string(REPLACE "|" ";" parts "${spec}")
+        list(GET parts 0 profile)
+        if(profile STREQUAL "glsl")
+            set(profile glsl330)
+        elseif(profile STREQUAL "essl")
+            set(profile essl300)
+        endif()
+        list(APPEND profiles "${profile}")
+        list(APPEND profile_args --shader-profile "${profile}")
+    endforeach()
+    list(JOIN profiles "-" variant)
+    set(generated "${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>/${variant}")
+    set(payload "${generated}/${filename}")
+    add_custom_command(
+        OUTPUT "${payload}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${generated}"
+        COMMAND "${assetc}" --shader-source "${input}" --shader-out "${payload}"
+            --shader-kind "${kind}" --shaderc "${shaderc}" --shader-varying-def "${varying}"
+            --shader-include "${Tina_SHADER_INCLUDE_DIR}" --shader-include "${Tina_BGFX_SHADER_INCLUDE_DIR}"
+            ${profile_args}
+        DEPENDS "${assetc_dependency}" ${shaderc_depends} "${input}" "${varying}" ${headers}
+            "${Tina_BGFX_SHADER_INCLUDE_DIR}/bgfx_shader.sh"
+            "${CMAKE_CURRENT_FUNCTION_LIST_FILE}" "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
+        COMMENT "Cooking ${source} for ${variant}"
+        VERBATIM
+    )
+    # A shader edit need not relink the executable. Only the cheap staging
+    # step runs unconditionally. CMP0112 NEW keeps TARGET_FILE_DIR acyclic.
+    set(destination "$<TARGET_FILE_DIR:${target}>")
+    add_custom_target("${target}_payload"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${destination}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${payload}" "${destination}/${filename}"
+        DEPENDS "${payload}"
+        VERBATIM
+    )
+    add_dependencies("${target}" "${target}_payload")
 endfunction()

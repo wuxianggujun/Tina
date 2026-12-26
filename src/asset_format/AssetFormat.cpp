@@ -651,12 +651,34 @@ void writeFixed(std::vector<std::byte>& bytes, usize offset, const std::array<st
     std::copy(value.begin(), value.end(), bytes.begin() + static_cast<Tina::Core::isize>(offset));
 }
 
+Core::Status validateWriteDependencies(Core::AssetId owner, std::span<const CookedAssetWriteDependency> dependencies)
+{
+    if (dependencies.size() > Wire::MaxDependenciesPerAsset)
+    {
+        return Core::failure(AssetFormatErrorCode::SizeLimitExceeded, "dependency count exceeds max");
+    }
+    for (usize index = 0; index < dependencies.size(); ++index)
+    {
+        const auto& dependency = dependencies[index];
+        if (!dependency.assetId || !isKnownAssetKind(dependency.expectedKind) ||
+            !isKnownDependencyFlags(dependency.flags))
+        {
+            return Core::failure(AssetFormatErrorCode::InvalidIdentity, "dependency requires valid id, kind, and flags");
+        }
+        if (dependency.assetId == owner || (index > 0 && dependency.assetId <= dependencies[index - 1U].assetId))
+        {
+            return Core::failure(AssetFormatErrorCode::InvalidDependency, "invalid dependency order or self-reference");
+        }
+    }
+    return Core::success();
+}
+
 } // namespace
 
-Core::Result<std::vector<std::byte>> writeCookedAssetBytes(const CookedAssetWriteDesc& desc)
+Core::Result<CookedAssetHeader> planCookedAsset(const CookedAssetWriteDesc& desc)
 {
     if (!isKnownAssetKind(desc.assetKind) || !desc.assetId || desc.assetTypeVersion == 0 ||
-        desc.targetPlatform == TargetPlatform::Invalid)
+        !isKnownTargetPlatform(desc.targetPlatform))
     {
         return Core::failure(AssetFormatErrorCode::InvalidIdentity, "cooked asset write requires valid identity fields");
     }
@@ -665,28 +687,13 @@ Core::Result<std::vector<std::byte>> writeCookedAssetBytes(const CookedAssetWrit
     {
         return Core::failure(AssetFormatErrorCode::InvalidLayout, "payloadAlignment must be a power of two within limit");
     }
-    if (desc.dependencies.size() > Wire::MaxDependenciesPerAsset)
+    if (auto validation = validateWriteDependencies(desc.assetId, desc.dependencies); !validation)
     {
-        return Core::failure(AssetFormatErrorCode::SizeLimitExceeded, "dependency count exceeds max");
+        return Core::failure(std::move(validation.error()));
     }
-    if (desc.payload.size() > Wire::MaxPayloadBytes)
+    if (desc.payload.empty() || desc.payload.size() > Wire::MaxPayloadBytes)
     {
-        return Core::failure(AssetFormatErrorCode::SizeLimitExceeded, "payload exceeds max");
-    }
-
-    Core::ContentHash contentHash = desc.contentHash;
-    if (desc.computeContentHash)
-    {
-        auto digest = Core::digestContentHashV1(desc.payload);
-        if (!digest)
-        {
-            return Core::failure(std::move(digest.error()));
-        }
-        contentHash = *digest;
-    }
-    if (!contentHash)
-    {
-        return Core::failure(AssetFormatErrorCode::InvalidIdentity, "content hash must be non-zero");
+        return Core::failure(AssetFormatErrorCode::SizeLimitExceeded, "payload is empty or exceeds max");
     }
 
     const u64 dependencyEnd =
@@ -706,48 +713,79 @@ Core::Result<std::vector<std::byte>> writeCookedAssetBytes(const CookedAssetWrit
         return Core::failure(AssetFormatErrorCode::SizeLimitExceeded, "cooked file exceeds max");
     }
 
+    Core::ContentHash contentHash = desc.contentHash;
+    if (desc.computeContentHash)
+    {
+        auto digest = Core::digestContentHashV1(desc.payload);
+        if (!digest)
+        {
+            return Core::failure(std::move(digest.error()));
+        }
+        contentHash = *digest;
+    }
+    if (!contentHash)
+    {
+        return Core::failure(AssetFormatErrorCode::InvalidIdentity, "content hash must be non-zero");
+    }
+
+    return CookedAssetHeader{
+        .schemaMajor = Wire::SchemaMajor,
+        .schemaMinor = Wire::SchemaMinor,
+        .assetKind = desc.assetKind,
+        .assetTypeVersion = desc.assetTypeVersion,
+        .targetPlatform = desc.targetPlatform,
+        .hashAlgorithm = HashAlgorithm::Xxh3_128V1,
+        .assetId = desc.assetId,
+        .contentHash = contentHash,
+        .dependencyOffset = Wire::CookedAssetHeaderBytes,
+        .dependencyCount = static_cast<u32>(desc.dependencies.size()),
+        .payloadOffset = payloadOffset,
+        .payloadBytes = static_cast<u64>(desc.payload.size()),
+        .payloadAlignment = desc.payloadAlignment,
+        .fileBytes = fileBytes,
+    };
+}
+
+Core::Result<std::vector<std::byte>> writeCookedAssetBytes(const CookedAssetWriteDesc& desc,
+                                                           CookedAssetHeader* writtenHeader)
+{
+    auto planned = planCookedAsset(desc);
+    if (!planned) return Core::failure(std::move(planned.error()));
+    const auto& header = *planned;
     try
     {
-        std::vector<std::byte> bytes(static_cast<usize>(fileBytes), std::byte{0});
+        std::vector<std::byte> bytes(static_cast<usize>(header.fileBytes), std::byte{0});
         writeFixed(bytes, 0U, Wire::CookedAssetMagic);
-        writeU16(bytes, 8U, Wire::SchemaMajor);
-        writeU16(bytes, 10U, Wire::SchemaMinor);
+        writeU16(bytes, 8U, header.schemaMajor);
+        writeU16(bytes, 10U, header.schemaMinor);
         writeU32(bytes, 12U, Wire::CookedAssetHeaderBytes);
-        writeU16(bytes, 16U, static_cast<u16>(desc.assetKind));
-        writeU16(bytes, 18U, desc.assetTypeVersion);
-        writeU16(bytes, 20U, static_cast<u16>(desc.targetPlatform));
+        writeU16(bytes, 16U, static_cast<u16>(header.assetKind));
+        writeU16(bytes, 18U, header.assetTypeVersion);
+        writeU16(bytes, 20U, static_cast<u16>(header.targetPlatform));
         writeU8(bytes, 22U, static_cast<u8>(EndianTag::Little));
-        writeU8(bytes, 23U, static_cast<u8>(HashAlgorithm::Xxh3_128V1));
-        writeFixed(bytes, 32U, desc.assetId.bytes());
-        writeFixed(bytes, 48U, contentHash.bytes());
-        writeU64(bytes, 64U, Wire::CookedAssetHeaderBytes);
-        writeU32(bytes, 72U, static_cast<u32>(desc.dependencies.size()));
+        writeU8(bytes, 23U, static_cast<u8>(header.hashAlgorithm));
+        writeFixed(bytes, 32U, header.assetId.bytes());
+        writeFixed(bytes, 48U, header.contentHash.bytes());
+        writeU64(bytes, 64U, header.dependencyOffset);
+        writeU32(bytes, 72U, header.dependencyCount);
         writeU32(bytes, 76U, Wire::DependencyEntryBytes);
-        writeU64(bytes, 80U, payloadOffset);
-        writeU64(bytes, 88U, static_cast<u64>(desc.payload.size()));
-        writeU32(bytes, 96U, desc.payloadAlignment);
-        writeU64(bytes, 104U, fileBytes);
+        writeU64(bytes, 80U, header.payloadOffset);
+        writeU64(bytes, 88U, header.payloadBytes);
+        writeU32(bytes, 96U, header.payloadAlignment);
+        writeU64(bytes, 104U, header.fileBytes);
 
         for (usize index = 0; index < desc.dependencies.size(); ++index)
         {
             const auto& dependency = desc.dependencies[index];
-            if (!dependency.assetId || !isKnownAssetKind(dependency.expectedKind) ||
-                !isKnownDependencyFlags(dependency.flags))
-            {
-                return Core::failure(AssetFormatErrorCode::InvalidIdentity,
-                                     "dependency requires valid id, kind, and flags");
-            }
             const auto offset = Wire::CookedAssetHeaderBytes + index * Wire::DependencyEntryBytes;
             writeFixed(bytes, offset, dependency.assetId.bytes());
             writeU16(bytes, offset + 16U, static_cast<u16>(dependency.expectedKind));
             writeU16(bytes, offset + 18U, static_cast<u16>(dependency.flags));
         }
 
-        if (!desc.payload.empty())
-        {
-            std::copy(desc.payload.begin(), desc.payload.end(),
-                      bytes.begin() + static_cast<Tina::Core::isize>(payloadOffset));
-        }
+        std::copy(desc.payload.begin(), desc.payload.end(),
+                  bytes.begin() + static_cast<Tina::Core::isize>(header.payloadOffset));
+        if (writtenHeader) *writtenHeader = header;
         return bytes;
     } catch (const std::bad_alloc&)
     {
@@ -757,7 +795,7 @@ Core::Result<std::vector<std::byte>> writeCookedAssetBytes(const CookedAssetWrit
 
 Core::Result<std::vector<std::byte>> writeCookedManifestBytes(const CookedManifestWriteDesc& desc)
 {
-    if (desc.targetPlatform == TargetPlatform::Invalid)
+    if (!isKnownTargetPlatform(desc.targetPlatform))
     {
         return Core::failure(AssetFormatErrorCode::InvalidIdentity, "manifest requires target platform");
     }
@@ -771,7 +809,7 @@ Core::Result<std::vector<std::byte>> writeCookedManifestBytes(const CookedManife
     {
         const auto& entry = desc.entries[index];
         if (!entry.assetId || !isKnownAssetKind(entry.assetKind) || !entry.contentHash || entry.assetTypeVersion == 0 ||
-            entry.cookedFileBytes == 0)
+            entry.cookedFileBytes == 0 || entry.cookedFileBytes > Wire::MaxCookedFileBytes)
         {
             return Core::failure(AssetFormatErrorCode::InvalidIdentity, "manifest entry identity is invalid");
         }
@@ -779,15 +817,15 @@ Core::Result<std::vector<std::byte>> writeCookedManifestBytes(const CookedManife
         {
             return Core::failure(AssetFormatErrorCode::InvalidLayout, "manifest entries must be strictly AssetId-sorted");
         }
-        if (entry.dependencies.size() > Wire::MaxDependenciesPerAsset)
+        if (entry.dependencies.size() > Wire::MaxManifestDependencies - dependencyCount)
         {
-            return Core::failure(AssetFormatErrorCode::SizeLimitExceeded, "per-entry dependency count exceeds max");
+            return Core::failure(AssetFormatErrorCode::SizeLimitExceeded, "manifest dependency count exceeds max");
+        }
+        if (auto validation = validateWriteDependencies(entry.assetId, entry.dependencies); !validation)
+        {
+            return Core::failure(std::move(validation.error()));
         }
         dependencyCount += static_cast<u32>(entry.dependencies.size());
-    }
-    if (dependencyCount > Wire::MaxManifestDependencies)
-    {
-        return Core::failure(AssetFormatErrorCode::SizeLimitExceeded, "manifest dependency count exceeds max");
     }
 
     const u64 dependencyOffset =
@@ -836,12 +874,6 @@ Core::Result<std::vector<std::byte>> writeCookedManifestBytes(const CookedManife
             for (usize localIndex = 0; localIndex < entry.dependencies.size(); ++localIndex)
             {
                 const auto& dependency = entry.dependencies[localIndex];
-                if (!dependency.assetId || !isKnownAssetKind(dependency.expectedKind) ||
-                    !isKnownDependencyFlags(dependency.flags))
-                {
-                    return Core::failure(AssetFormatErrorCode::InvalidIdentity,
-                                         "manifest dependency identity or flags invalid");
-                }
                 const auto dependencyIndex = dependencyFirst + static_cast<u32>(localIndex);
                 const auto dependencyEntryOffset =
                     dependencyOffset + static_cast<u64>(dependencyIndex) * Wire::DependencyEntryBytes;

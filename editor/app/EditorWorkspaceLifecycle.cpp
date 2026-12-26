@@ -214,11 +214,7 @@ auto EditorWorkspaceState::refreshFileDropFeedbackUi(
 
 auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept -> void{
 #if defined(TINA_EDITOR_AUDIO_MINIAUDIO)
-    if (audioPreviewDevice_) {
-        audioPreviewDevice_->stop();
-        audioPreviewDevice_->attachMixer(nullptr);
-        audioPreviewDevice_.reset();
-    }
+    closeAudioPreviewDevice();
 #endif
     editorSettings_.leftDockFraction = leftDockVisibleFraction_;
     editorSettings_.inspectorFraction = inspectorVisibleFraction_;
@@ -514,7 +510,7 @@ auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tin
                 // gizmos a Sprite2D leaf instead of the scene root that parents the
                 // authored camera.
                 for (const EditorHierarchyRow& row : hierarchyRows_) {
-                    if (row.kindName != "Sprite2D" || !hierarchyRowVisible(row)) {
+                    if (row.kindName != "Sprite2D" || !row.visibleIndex) {
                         continue;
                     }
                     const Tina::Scene::EntityId entity = findPreviewEntity(row.stableId);
@@ -1928,7 +1924,7 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     }
     if (pendingCommandPaletteRun_.has_value() &&
         !pendingEditorCommand_.has_value()) {
-        pendingEditorCommand_ = *pendingCommandPaletteRun_;
+        queueEditorCommand(*pendingCommandPaletteRun_);
         pendingCommandPaletteRun_.reset();
         if (auto status = executeEditorCommand(*tree); !status) {
             return status;
@@ -2256,9 +2252,7 @@ auto EditorWorkspaceState::processEditorShortcuts(
     tileBrushShiftActive_ = shift;
     tileBrushAltActive_ = actions.isActive(EditorShortcutActions::Alt);
     const auto queue = [this](EditorCommand command) noexcept {
-        if (!pendingEditorCommand_.has_value()) {
-            pendingEditorCommand_ = command;
-        }
+        queueEditorCommand(command);
     };
 
     if (commandPaletteOpen_) {
@@ -2417,6 +2411,9 @@ auto EditorWorkspaceState::queueEditorCommand(EditorCommand command) noexcept ->
     if (pendingEditorCommand_.has_value()) {
         return false;
     }
+    if (command == EditorCommand::AudioPreviewPlay) {
+        queuedAudioPreview_ = resolveAudioPreviewTarget();
+    }
     pendingEditorCommand_ = command;
     return true;
 }
@@ -2514,20 +2511,14 @@ auto EditorWorkspaceState::updateHierarchySearch(
             Tina::Core::CoreErrorCode::OutOfMemory,
             "Editor hierarchy search filter allocation failed");
     }
+    updateHierarchyVisibility();
     if (auto status = tree.invalidateTreeViewItems(hierarchyTree_); !status) {
         return status;
     }
 
-    u64 visibleEntityCount = 0U;
-    for (const EditorHierarchyRow& row : hierarchyRows_) {
-        if (row.stableId != 0U && hierarchyRowVisible(row)) {
-            ++visibleEntityCount;
-        }
-    }
     std::string countText;
     try {
-        countText = std::to_string(visibleEntityCount);
-        countText += hierarchyFilterUtf8_.empty() ? " nodes" : " matches";
+        countText = hierarchyCountText();
     } catch (const std::bad_alloc&) {
         return Tina::Core::failure(
             Tina::Core::CoreErrorCode::OutOfMemory,

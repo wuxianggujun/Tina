@@ -1,5 +1,6 @@
 #include <tina/asset/AssetStore.hpp>
 
+#include <algorithm>
 #include <limits>
 #include <exception>
 #include <thread>
@@ -19,6 +20,13 @@ struct AssetStoreLifetime final {
         residentCookedFileBytes -= bytes;
         (void)pool.erase(handle.id);
     }
+    void accountPayload(Core::u64 bytes) noexcept
+    {
+        residentCookedFileBytes += bytes;
+        peakResidentCookedFileBytes = (std::max)(residentCookedFileBytes, peakResidentCookedFileBytes);
+    }
+    Core::u64 peakResidentCookedFileBytes = 0;
+    Core::u32 uploadQueuedCount = 0;
     AssetStore::Pool pool;
     Core::u64 residentCookedFileBytes = 0;
     const std::thread::id ownerThread = std::this_thread::get_id();
@@ -123,6 +131,22 @@ AssetStore::~AssetStore() noexcept
     {
         std::terminate();
     }
+    // A surviving lease shares the pool, but only its own payload is pinned.
+    // Do not retain unrelated file buffers and old package mappings until the
+    // last surviving lease happens to be released.
+    if (m_lifetime && m_lifetime.use_count() > 1)
+    {
+        m_lifetime->pool.forEachOccupied([this](Pool::Id id, const Record& record) noexcept {
+            if (record.leaseCount == 0U)
+            {
+                m_lifetime->erase(AssetHandle{.id = id}, record);
+            }
+            else
+            {
+                m_lifetime->pool.tryGet(id)->state = AssetLogicalState::UnloadPending;
+            }
+        });
+    }
 }
 
 AssetStore::AssetStore(AssetStore&& other) noexcept
@@ -187,6 +211,39 @@ Core::u64 AssetStore::residentCookedFileBytes() const noexcept
     return onOwnerThread() ? m_lifetime->residentCookedFileBytes : 0;
 }
 
+Core::u64 AssetStore::peakResidentCookedFileBytes() const noexcept
+{
+    return onOwnerThread() ? m_lifetime->peakResidentCookedFileBytes : 0U;
+}
+
+Core::u32 AssetStore::uploadQueuedCount() const noexcept
+{
+    return onOwnerThread() ? m_lifetime->uploadQueuedCount : 0U;
+}
+
+AssetResidencyStats AssetStore::residencyStats(std::optional<AssetFormat::AssetKind> kind) const noexcept
+{
+    AssetResidencyStats stats{};
+    if (!onOwnerThread()) return stats;
+    m_lifetime->pool.forEachOccupied([&](Pool::Id, const Record& record) noexcept {
+        if (!record.payload || (kind && *kind != record.assetKind)) return;
+        const auto bytes = static_cast<Core::u64>(record.payload.bytes().size());
+        ++stats.residentFiles;
+        stats.residentBytes += bytes;
+        if (record.leaseCount != 0U)
+        {
+            ++stats.leasedFiles;
+            stats.leasedBytes += bytes;
+        }
+        if (record.state == AssetLogicalState::UnloadPending)
+        {
+            ++stats.pendingUnloadFiles;
+            stats.pendingUnloadBytes += bytes;
+        }
+    });
+    return stats;
+}
+
 bool AssetStore::onOwnerThread() const noexcept
 {
     return m_lifetime != nullptr && m_lifetime->onOwnerThread();
@@ -243,7 +300,7 @@ Core::Result<AssetHandle> AssetStore::publish(CookedAssetFile asset)
     {
         return Core::failure(std::move(id.error()).withContext("AssetStore::publish", "emplace"));
     }
-    m_lifetime->residentCookedFileBytes += cookedFileBytes;
+    m_lifetime->accountPayload(cookedFileBytes);
     return AssetHandle{.id = *id};
 }
 
@@ -306,9 +363,9 @@ Core::Status AssetStore::complete(AssetHandle handle, CookedAssetFile asset) noe
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "cannot complete with empty cooked asset");
     }
-    if (asset.header().assetId != record->assetId)
+    if (asset.header().assetId != record->assetId || asset.header().assetKind != record->assetKind)
     {
-        return Core::failure(AssetErrorCode::CatalogEntryMismatch, "completed asset id does not match slot");
+        return Core::failure(AssetErrorCode::CatalogEntryMismatch, "completed asset id or kind does not match slot");
     }
     const auto cookedFileBytes = static_cast<Core::u64>(asset.bytes().size());
     if (cookedFileBytes > (std::numeric_limits<Core::u64>::max)() - m_lifetime->residentCookedFileBytes)
@@ -316,9 +373,8 @@ Core::Status AssetStore::complete(AssetHandle handle, CookedAssetFile asset) noe
         return Core::failure(Core::CoreErrorCode::CapacityExceeded,
                              "asset store resident cooked-file byte count overflowed");
     }
-    record->assetKind = asset.header().assetKind;
     record->payload = std::move(asset);
-    m_lifetime->residentCookedFileBytes += cookedFileBytes;
+    m_lifetime->accountPayload(cookedFileBytes);
     record->state = AssetLogicalState::ReadyCpu;
     return Core::success();
 }
@@ -354,6 +410,7 @@ Core::Status AssetStore::beginUpload(AssetHandle handle) noexcept
     {
         return Core::failure(AssetErrorCode::AssetNotReady, "only ReadyCpu assets can begin upload");
     }
+    ++m_lifetime->uploadQueuedCount;
     record->state = AssetLogicalState::UploadQueued;
     return Core::success();
 }
@@ -369,6 +426,7 @@ Core::Status AssetStore::completeGpu(AssetHandle handle) noexcept
     {
         return Core::failure(AssetErrorCode::AssetNotReady, "only UploadQueued assets can complete GPU");
     }
+    --m_lifetime->uploadQueuedCount;
     record->state = AssetLogicalState::ReadyGpu;
     return Core::success();
 }
@@ -385,6 +443,7 @@ Core::Status AssetStore::failGpu(AssetHandle handle) noexcept
         return Core::failure(AssetErrorCode::AssetNotReady, "only UploadQueued assets can fail GPU");
     }
     // Keep CPU payload for diagnosis/retry; mark Failed.
+    --m_lifetime->uploadQueuedCount;
     record->state = AssetLogicalState::Failed;
     return Core::success();
 }
@@ -401,6 +460,7 @@ Core::Status AssetStore::rollbackGpuUpload(AssetHandle handle) noexcept
         return Core::failure(AssetErrorCode::AssetNotReady,
                              "only UploadQueued assets with CPU payload can roll back GPU upload");
     }
+    --m_lifetime->uploadQueuedCount;
     record->state = AssetLogicalState::ReadyCpu;
     return Core::success();
 }
@@ -525,8 +585,9 @@ Core::Status AssetStore::unload(AssetHandle handle) noexcept
     {
         return Core::success();
     }
-    if (record->state == AssetLogicalState::Queued || record->state == AssetLogicalState::Loading ||
-        record->state == AssetLogicalState::Failed)
+    // Failed GPU uploads can still have CPU leases. Retire those payloads
+    // through the same UnloadPending path as any other leased generation.
+    if (record->state == AssetLogicalState::Queued || record->state == AssetLogicalState::Loading)
     {
         if (record->leaseCount != 0U)
         {

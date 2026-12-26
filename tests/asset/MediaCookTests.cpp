@@ -321,7 +321,7 @@ TEST_F(MediaCookTests, EveryAudioCodecUsesTheSameRecipeAndDirectCookerWithUtf8Pa
         ASSERT_TRUE(fromRecipe) << fromRecipe.error().message;
         ASSERT_EQ(fromRecipe->request.assets.size(), 1U);
         EXPECT_EQ(fromRecipe->request.assets[0].payload, direct->request.assets[0].payload);
-        EXPECT_EQ(fromRecipe->sourceImports.units[0].importerVersion, 4U);
+        EXPECT_EQ(fromRecipe->sourceImports.units[0].importerVersion, 5U);
         EXPECT_EQ(direct->sourceImports.units[0].importerVersion, 5U);
         EXPECT_EQ(direct->sourceImports.sources[0].fileBytes, encoded.size());
         EXPECT_EQ(direct->sourceImports.sources[0].path, toUtf8(relative));

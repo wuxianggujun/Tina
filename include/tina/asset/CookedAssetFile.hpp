@@ -52,6 +52,8 @@ class CookedAssetFile final {
     }
     [[nodiscard]] std::span<const std::byte> payload() const noexcept;
     [[nodiscard]] std::optional<AssetFormat::AssetDependency> dependency(Core::u32 index) const noexcept;
+    // Compare metadata and every dependency, without hashing or copying the payload again.
+    [[nodiscard]] Core::Status validateCatalogEntry(const CatalogSnapshot& catalog, Core::u32 entryIndex) const;
 
   private:
     friend Core::Result<CookedAssetFile> makeCookedAssetFileFromBytes(std::pmr::vector<std::byte>,
@@ -78,7 +80,7 @@ class CookedAssetFile final {
     Core::PackageFileView bytes, CookedAssetFileLoadConfig config);
 
 // Resolves the virtual object in the pinned catalog package and requires the
-// cooked header to match the Catalog entry identity/kind/typeVersion/contentHash/cookedFileBytes.
+// cooked header, target platform and ordered dependencies to match the manifest.
 [[nodiscard]] Core::Result<CookedAssetFile> loadCookedAssetFromCatalog(const CatalogSnapshot& catalog,
                                                                        Core::AssetId assetId,
                                                                        CookedAssetFileLoadConfig config);

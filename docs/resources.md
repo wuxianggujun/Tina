@@ -197,9 +197,11 @@ commit 后进入 fixed-capacity pending retirement，backend 暂时拒绝时由 
 package 的完整生成/验证、manifest revision caller-driven polling、tool-side source provenance capture、验证后 state commit、
 多 unit clean/dirty fresh-stage executor、all-clean 零改写复用与 package OS watcher hint 均已具备。
 
-已经拥有 fully validated immutable snapshot 的 host 可改用 `reloadPreparedCatalog()` 跳过磁盘 package 的再次打开与
-验证；它只在原子 publish 点消费 snapshot，所有 commit 前失败均保留 caller owner。`reloadCatalog(root)` 仍是普通
-path-based 同步消费者入口，并始终自行打开和完整验证候选 package。
+预加载工作线程可以对同一包映射执行 `validateCatalogPackage`，在校验成功后把快照移交给 owner。
+`reloadPreparedCatalog()` 检查快照保存的校验结果，省去再次打开和读取包。要求完整内容校验的入口拒绝仅加载过
+清单或只核过大小的快照。启用 `requireTypedPayloads` 后所有受支持类型都要通过解析与依赖检查。
+手动 `beginGpuUploadForOwner()` 也阻止迁移和移动。完成上传后可用同一快照重试。提交前按变化条目预留上传空间，
+按 AssetId 排序合并迁移记录和旧索引，保留上传计划原有的依赖先行顺序。
 
 `captureCatalogPackageRevision()` 对原子发布包内的完整 manifest 计算 `ContentHash`；
 `pollCatalogPackageChange()` 将当前 candidate 与调用方已接受的 baseline 比较。poll 不自动接受 candidate，
@@ -241,10 +243,10 @@ sRGB mip chain 的单一 Texture2D；它不扩展 recipe 的内联像素语法�
 `--import-state` 时仍可 stateless full cook，但 `--texture` 继续要求显式 `--source-root`，使默认 AssetId 只由
 canonical root-relative locator 派生，不受 checkout 绝对路径影响。执行 Cooker 前，工具先核对现有 manifest revision、完整 output ownership，以及每个预期
 import unit 的 current importer contract、primary locator 与所有已记录 source fingerprint：
-`WholeFile` 要求完整 size/hash 一致，`Prefix` 只重读先前实际消费的 byte 数。全部 clean 时整包复用，返回
-`cookMode=clean-reuse`，不解析 recipe/cgltf，不读取 cooked object，也不重写 manifest/object/state；旧 schema、
-revision/contract/source 变化，或 unit Added/Removed 时，只有 dirty/added unit 运行 importer；clean unit 的 cooked bytes
-从已完整验证的 baseline 逐字节复制，removed unit 不进入候选包。mixed 结果只能写入调用方指定且此前不存在的
+`WholeFile` 要求完整 size/hash 一致，`Prefix` 只重读先前实际消费的 byte 数。全部 clean 时返回 `cookMode=clean-reuse`，
+不重新执行 importer，也不改写 manifest、object 或 state。复用前仍要读取对象，核对内容摘要、平台和有序依赖，CLI 还校验 typed payload。
+metadata 缺失、schema 不符、revision 或 output 集合失配时，须在新目录全量重建。能够绑定 baseline 的批次只重做 dirty/added unit。clean unit 的 cooked bytes
+从已核对内容与依赖的 baseline 逐字节复制，removed unit 不进入候选包。mixed 结果只能写入调用方指定且此前不存在的
 `--stage-out`，重建完整 manifest 并 full validate 后，才把与该 stage revision 绑定的 state 写到
 `--stage-import-state`；stage root 必须位于 live root 外部，candidate state 必须此前不存在且位于 live/stage root 外部。
 该过程不修改 `--out` live root 或旧 state，也不把 fresh stage 物理替换成固定 live 目录；Runtime
@@ -254,7 +256,7 @@ reload 要求 Store 为 replacement generation 保留双驻留 headroom；任何
 跨 reload 继续服务的 active Sprite/Mesh registry 放入 `config.bindings`。遗漏 participant 不会被隐式发现；watcher hint、
 revision baseline 接受与 reload 调度也仍由 host 显式编排。
 
-`executeSourceImportPipeline(request, stopToken)` 把 recipe/glTF/Texture/Audio 的上述 probe/cook/compose/stage 流程收敛为 Asset 公共工具边界：输入必须是
+`executeSourceImportPipeline(request, cancellation)` 把 recipe/glTF/Texture/Audio 的上述 probe/cook/compose/stage 流程收敛为 Asset 公共工具边界：输入必须是
 完整 intended unit span 和显式 target platform，输出区分 `CleanReuse` / `FullRecook` / `IncrementalRecook`，并报告 unit/object 统计、stage/state
 ownership，同时拥有精确的 fully validated `CatalogSnapshot`。它同步执行且不替换 live Catalog、不接触 UI/AssetSystem；
 取消、验证、容量或 IO 失败不发布部分结果。EditorApp worker 只适配该 API，owner thread 通过
@@ -269,8 +271,8 @@ glTF Cooker 只允许显式指定首 mesh/material/prefab ID，其他输出及�
 canonical root-relative path。glTF、recipe 和多输出 unit 当前没有 rename map：重命名表现为旧 unit Removed + 新 unit
 Added；使用 Source Import root 时移动工程根不会改变默认 output ID。
 
-默认 output identity 当前为 derivation version 2；glTF importer contract 为3，recipe 为4（包含 Font、Fx2D v2 与
-Shader v4），Texture 为2，Audio 为3。旧 metadata 会被判定为 Reimport/full recook，
+默认 output identity 的派生版本为 2。Recipe、glTF、Texture、Audio 的 importer 版本依次为 5、3、2、5。
+Recipe 5 对应 Shader v5、World2D v9 和 Fx2D v3。导入器版本变化会触发所属 unit 重建，
 即使 source 字节未变也不能复用旧 payload；既有 output identity 不因此改变。role tag 只用于稳定命名空间和 Material texture
 dependency 排序，不代表数学上的无碰撞保证；重复 output owner 仍由 Catalog/source-import transaction fail closed。
 
@@ -297,12 +299,10 @@ kind/type 与 Catalog entry 对齐检查；它不替代包签名或信任策略�
   owning `CookedAssetFile`，State 上传并绑定唯一 GPU owner，失败回滚和 `onExit` 都显式 retirement；
 - `TileMapStream` 持有 root/tileset lease 与 demanded chunk handle/lease；必须先把 `AssetSystem` 和 stream
   放到最终地址，再创建借用 `stream.map()` 的 collision adapter，且 stream 必须先于 AssetSystem 析构；
-- `UploadTicket` 只表达 **CPU 侧 staging 所有权**，不是 GPU 完成证明。ADR 0016 最初把它设想为 upload 本身、
-  由 backend fence 推向 `Ready`/`Failed`，但 `RENDER-FENCE` 最终采用了另一套证明（1×1 `BLIT_DST | READ_BACK`
-  marker 的 `bgfx::read()` ready frame），于是它只保留了自己真正实现的那一半。因此**没有 `Failed` 状态**：
-  `submit()` 当场完成拷贝，要么返回 ticket 要么立即失败，ticket 存在之后不存在可失败的后续环节；
-  `UploadTicketState::Failed` 及其死分支已于 2026-08-28 删除。注意 `AssetLogicalState::Failed`
-  是另一回事，仍可达（`submit()` 自身失败时经 `failGpu()` 进入）；
+- `UploadTicketId` 标识持有 CPU 暂存副本的 ledger、槽位与代次。`submit()` 成功后进入 Pending，
+  Null 路径的 `poll()` 转到 Ready，`retire()` 释放副本并让旧票据失效。真实 GPU 完成由 bgfx readback marker 证明。
+  若上传尚未完成时票据被外部提前退役，下一次轮询把该资源置为 Failed，保留 CPU 数据供 `retryGpuUpload()` 使用。
+  已完成资源的票据失效只清理跟踪记录。
 - `AssetRetirementLedger` 只按 UploadStaging/GpuTexture2D/GpuMesh/GpuShader 记录
   `DestroyQueued`、`Retiring` 两种活动状态；完成后移除记录，纯 CPU logical unload 只由 AssetStore 记录。
   retirement 身份包含 weak Handle、kind 和精确 ticket/GPU generation；同一 CPU Asset 可有多个独立 GPU owner。
@@ -335,7 +335,8 @@ allocator 不追踪 direct key。registry 管理期间不得混用两种写入�
 allocator candidate 覆盖。
 
 Sprite/Tileset resolve 不缓存 Cooked payload 指针：Sprite 输入若自身是 live Texture2D，直接查对应 Entry；若是
-authored Sprite，则读取恰好一个 expected kind 为 Texture2D、flags 为 `Required` 的 cooked dependency。Tileset 只走
+authored Sprite，则读取恰好一个 expected kind 为 Texture2D、flags 为 `Required` 的 cooked dependency。
+`parseSpriteFromCooked` 同样检查这一条件。给 `makeSpriteRenderInput` 传入尺寸参考纹理时必须与该依赖的 AssetId 一致。Tileset 只走
 后一条严格 dependency 路径。随后统一验证 registry 中对应 Texture handle/payload/binding。低层 `resolve*()` 返回 key/0；产品 extraction 使用 `intern*FrameResource()` 把同一
 binding intern 到当前 packet，首次登记保留 entry borrow pin，同帧重复登记去重并释放重复 pin。
 `retireTextureBinding()` 使用原 exact handle，因此 Store weak handle 已 stale 时仍能把 Entry 的 Lease/GPU
@@ -384,17 +385,21 @@ UnloadPending -- last lease released --> generation erased / stale Handle
 ```
 
 `AssetSystem::request()` 先按 Catalog DAG 生成 dependencies-first 计划并去重。配置 Task System 时，
-`pump()` 将文件读取派发到 IO domain，完成后通过 Main queue 回到 owner thread做 parse/validate/publish；
+IO worker 从当前包映射读取并校验，`pump()` 在 owner 线程按派发顺序提交已完成的结果。
+任务队列已满时保留请求并累计 `ioBackpressure`。提交之前先为自动上传准备空间，分配失败时保留尚未消费的结果。
 未配置 Task System 时走同步 IO。当前没有独立 CPU decode worker stage，不能把 `scheduleCpu()` 写成现状。
 
 同步 `load()`、异步 `request()/pump()`、状态转换、Store publish/unload 都是 owner-thread API。协作取消会
 丢弃迟到结果，但不能强制终止已经进入系统调用的文件线程。
 
-可选 `AssetGpuUploadCoordinator` 的 ready/pending 表只把 Store 预留作为初始 hint，支持从零按需增长；pending 表几何预留
-先于 ledger submit，接管 ticket 后不再为记录分配。`NullUploadLedger` 自身的 staging/ticket 背压保持独立。
-协调器把 Cooked payload bytes 复制到 `NullUploadLedger`，用于验证预算、ticket、ReadyGpu 与 unload/retirement 状态机；
-`retireOnGpuReady=true` 是 Null staging 路径行为。真实 bgfx texture/
-mesh 产品上传使用 `RenderDevice` typed upload 和 key binding；handle-based `AssetSystem::retireTexture2D` /
+可选 `AssetGpuUploadCoordinator` 在提交票据前准备跟踪空间。ReadyCpu 和 Pending 队列按顺序出队时使用游标并分批压缩。
+小轮询预算会轮流访问票据，保留 Ready 副本时后续 Pending 票据也能推进。协调器析构会退役自己持有的票据，
+将尚未完成的逻辑上传回滚为 ReadyCpu。它不负责释放同一个 ledger 上的其他提交。
+
+Null 路径复制整份 cooked 文件，含头、依赖和 payload。`retireOnGpuReady=false` 时 Ready 仍占用槽位和暂存预算，
+需取消或退役后才归还。`UploadLedgerFull` 表示暂时背压，队首资源回到 ReadyCpu，下次 pump 再试。
+`stagingBudgetBytes=0` 关闭字节预算，超大文件只允许在空 ledger 中单独提交，以免一直无法上传。
+实际的 bgfx 纹理和网格上传使用 `RenderDevice` typed upload 和 key binding；handle-based `AssetSystem::retireTexture2D` /
 `retireGpuMesh` 会先 acquire `AssetLease`，把 lease 转入 render completion pin；保留 CPU 驻留与
 AssetId lookup。Texture2D 与 GPU mesh 均提供 `AssetLease&` + 对应 GPU generation handle ref overload：
 只有 backend 接受 retirement 后才消费两个 owner；owner-thread、kind/store/state、PMR payload allocation、
@@ -412,7 +417,7 @@ RenderDevice 必须覆盖有 live GPU pin 的 AssetSystem 生命周期。`AssetS
 
 | 领域 | 已有 schema/parser/writer |
 | --- | --- |
-| 2D | `Texture2D`、`Font` v1、`Sprite`、`SpriteAnimationClip`、`Tileset`、`TileMap` v3 root、`TileMapChunk` v1、`NavigationGrid2D` v1、`Fx2D` v2、`Prefab2D` v1 |
+| 2D | `Texture2D`、`Font` v1、`Sprite`、`SpriteAnimationClip`、`Tileset`、`TileMap` v3 root、`TileMapChunk` v1、`NavigationGrid2D` v1、`Fx2D` v3、`Prefab2D` v1 |
 | 3D | `StaticMesh`、`SkinnedMesh`、`AnimationClip3D`、`Material`、`Prefab`、`EnvironmentMap` |
 | Audio | `AudioClip` v2 MemoryPcm float32 或 EncodedStream Ogg Opus |
 
@@ -503,19 +508,19 @@ locale 应授权空值，它会成功解析为空串而非 `MissingText`。
 recipe 动词 `prefab2d <id> <snapshotPath>` 校验并收集依赖。World2D 用 `PrefabInstance2D` 引用它，
 `instantiateWorld2DSnapshot` 展开实例。详见 [ADR 0068](adr/0068-prefab2d-catalog-instances.md)。
 
-`Fx2D` v2 固定268 bytes并要求恰好一个 required Sprite dependency。recipe `fx2d` 的39个 authored values
+`Fx2D` v3 固定 268 bytes，要求恰好一个 required Sprite dependency。recipe `fx2d` 的39个 authored values
 完整描述 Particle capacity/count/seed/stable-key、位置/速度/寿命/尺寸/颜色/旋转/排序，以及 Trail
 capacity/lifetime/width/stable-key/UV/颜色/排序；parser 校验 finite range、capacity、reserved 字段与 dependency
 对账。`Fx2DAuthoringDocument` 保存 canonical payload并提供 bounded replace/Undo/Redo；Scene factory 将解析结果
 创建 ParticleSystem、initial burst 与 Trail，不取得 Sprite Lease。三份颜色分别是 start/end/trail 的
 `ColorTransform`，每份32 bytes；recipe 对应三个 token 都是 `mR,mG,mB,mA,aR,aG,aB,aA` 八个逗号分隔
-float（无空格），不接受旧 packed integer。v1 文件直接拒绝，现存 recipe 必须一起重写。
+float（无空格），不接受旧 packed integer。旧版本文件直接拒绝，源 recipe 必须使用当前颜色格式。
 
-`AssetKind::Shader` 已有公开 typed payload（`include/tina/asset_format/ShaderPayload.hpp` schema v4）、
+`AssetKind::Shader` 已有公开 typed payload（`include/tina/asset_format/ShaderPayload.hpp` schema v5）、
 `tina_assetc --shader-source` cooker，以及 Sprite2D 产品消费闭环：`Asset::uploadShaderFromCooked` 把
 cooked 词汇映射到 `IRenderDevice::createShader`，`Scene::SpriteRenderer2D::shader` 经成对的
 shader/uniform resolver 被 extraction intern 成 `FrameResourceKind::Shader` / `ShaderUniforms`
-（当前 World2D snapshot schema v8 持久化该 `AssetId`，uniform 值属 registry binding 不落盘），bgfx 在 submit 前 fail closed（缺 program / 缺 uniform binding / 未声明的 author
+（当前 World2D snapshot schema v9 持久化该 `AssetId`，uniform 值属 registry binding 不落盘），bgfx 在 submit 前 fail closed（缺 program / 缺 uniform binding / 未声明的 author
 uniform 一律 `InvalidFrameResource` 或 `ShaderNotFound`，不再静默回落到引擎 fragment）。作者
 uniform 上限 16；反射表仍是 64，因为引擎 `tina_mesh3d.sh` 自己声明了 32 个。可交付消费者是
 `samples/2d_custom_shader`（两相 `u_pulse` 像素差 + 引擎对照精灵的 2×2 象限采样）与
@@ -525,7 +530,7 @@ uniform 上限 16；反射表仍是 64，因为引擎 `tina_mesh3d.sh` 自己声
 `RenderMesh3DItem`/`RenderMesh3DBatch`/`RenderSkinnedMesh3DItem` 都携带该 ref 对（蒙皮 item 不
 batch，故 ref 挂在 item 上）。一份 cooked Mesh3D fragment binary 同时链接刚性与蒙皮 vertex
 stage，因此没有独立的 SkinnedMesh3D kind，作者也只 cook 一次。绘制契约见 [Render](rendering.md)
-的「Mesh3D 自定义 fragment」。Sprite 的 v4 varying 增加第二个 float4 加色通道，所有自定义 shader 必须重新 cook。
+的「Mesh3D 自定义 fragment」。Sprite varying 的第二个 float4 保存加色通道。OpenGL 目标使用 GLSL 330。旧 Shader 必须从源重新编译，通用 `asset Shader` 只接收当前格式且不超过 16 MiB 的 payload。
 
 `AssetKind::Font` 现在是手绘 bitmap font 的 typed schema v1：`BitmapFontPayload.hpp` 保存 glyph/kerning/page metrics，
 page 顺序与 required Texture2D dependency 的 AssetId 升序一致。`bitmapfont <id> <source.json>` 一次 cook
@@ -561,7 +566,7 @@ Texture2D dependency 标志（baseColor / metallicRoughness / normal / emissive�
 
 上述 wire、glTF、typed validation、registry、主绘制、三类灯光 static/skinned 阴影，以及 Editor/独立产品
 的 alpha/四路依赖消费已接通。MASK recipe 支持 `[alpha] [alphaCutoff] [textureId]`，cutoff 仅用于 Mask，
-末尾 canonical texture ID 先于数字识别。当前 Shader schema v4 的引擎 Mesh3D 入口负责 MASK/emissive/输出变换，
+末尾 canonical texture ID 先于数字识别。当前 Shader schema v5 的引擎 Mesh3D 入口负责 MASK/emissive/输出变换，
 旧二进制需重新 cook。编译/测试证据与真实 GPU 或 Editor 导入视觉验收分别记录，不互相替代。
 
 Prefab v5 在每个 node payload 中直接保存 Mesh/Material `AssetId`、Camera/Light、可选 Physics3D 和 Animation3D
@@ -629,7 +634,7 @@ Opaque3D→Transparent3D→Sprite2D→UI 的确定性 pass scheduler 已完成�
 - Navigation2D 的 runtime-derived/Cooked immutable weighted grid、动态 blocker、确定性四向/对角 A*、Editor bake
   与 fresh authoring overlay 已闭环；`Asset::PhysicsNavigationSync2D` 提供显式 Physics2D→Navigation2D 动态 blocker
   同步，Cooked 数据只包含静态 Tile solid，Navigation 不反向生成 Physics collider；
-- 密码学包签名和通用跨平台 Cooker 的扩展仍需独立设计与验收。Font typed v1 与 Shader v4 的源码消费面
+- 密码学包签名和通用跨平台 Cooker 的扩展仍需独立设计与验收。Font typed v1 与 Shader v5 的源码消费面
   见上节；位图字的实际像素/交互效果仍应独立验证，不以 CPU 契约或编译成功冒充视觉证据；
 - Linux 当前 tip GCC13/Clang22（含 sanitizer）复验已由 `TEST-001` 关闭；可选 Wayland/真显示器是独立扩展。
 

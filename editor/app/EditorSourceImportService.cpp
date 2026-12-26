@@ -438,9 +438,7 @@ Asset::CatalogPackageStageConfig
 makeEditorSourceImportStageConfig(std::pmr::memory_resource& transientMemory) noexcept
 {
     Asset::CatalogPackageStageConfig config{};
-    config.validation.manifest.catalog.maxEntries = 4096;
-    config.validation.manifest.catalog.maxDependencies = 16384;
-    config.validation.manifest.catalog.maxDependenciesPerAsset = 4096;
+    Tina::EditorApp::Detail::applyEditorCatalogLimits(config.validation.manifest.catalog);
     // The validated snapshot crosses the worker boundary. Its allocations must outlive the
     // request-local validation pool, while file buffers remain transient and are released here.
     config.validation.manifest.catalog.memoryResource = std::pmr::new_delete_resource();

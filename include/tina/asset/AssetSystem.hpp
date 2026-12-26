@@ -90,8 +90,9 @@ struct AssetSystemConfig final {
     AssetGpuUploadConfig gpuUpload{};
     // When true and uploadLedger is set, newly ReadyCpu handles are auto-tracked for upload.
     bool autoGpuUpload = true;
-    // When true, openAndBindCatalog verifies all known typed 2D payloads and dependencies.
-    bool requireTyped2dPayloads = false;
+    // Require typed validation for every supported kind, including externally
+    // opened snapshots passed to bindCatalog or reloadPreparedCatalog.
+    bool requireTypedPayloads = false;
 };
 
 struct AssetPumpStats final {
@@ -172,17 +173,19 @@ class AssetSystem final {
 
     [[nodiscard]] static Core::Result<AssetSystem> Create(AssetSystemConfig config);
 
-    [[nodiscard]] Core::Status bindCatalog(std::string_view catalogRootUtf8, CatalogSnapshot catalog);
+    // Requires a mounted package. Pre-commit failure leaves the caller's snapshot intact.
+    [[nodiscard]] Core::Status bindCatalog(std::string_view catalogRootUtf8, CatalogSnapshot&& catalog);
 
     // Opens and fully validates a candidate package, then stages replacement generations for
     // resident Modified/Affected assets and newly required dependencies. Commit swaps the
     // Catalog/root/index only after every fallible step succeeds. Previous leases retain their
     // old payload; residentMigrations maps stale weak handles to their new generations.
-    // Queued/in-flight work, tracked uploads, and live retirement records remain a busy boundary.
+    // Queued/in-flight work, manual or tracked uploads and live retirements block migration.
     [[nodiscard]] Core::Result<CatalogReloadResult>
     reloadCatalog(std::string_view catalogRootUtf8, CatalogReloadConfig config = {});
 
-    // Commits a package snapshot that was already fully validated by a cooker/import worker.
+    // Requires full content validation of the pinned package. Typed validation must
+    // also have run when requested by this system or the reload configuration.
     // The snapshot is consumed only after every fallible owner-thread staging step succeeds, so
     // callers retain it across CatalogReloadBusy and other pre-commit failures.
     [[nodiscard]] Core::Result<CatalogReloadResult>
@@ -303,7 +306,7 @@ class AssetSystem final {
                 Core::usize queueBudgetBytes, Core::usize maxPendingRequests, AssetAsyncBudget asyncBudget,
                 Core::u32 defaultPumpBudget,
                 Task::ITaskSystem* taskSystem, Render::NullUploadLedger* uploadLedger,
-                AssetGpuUploadConfig gpuUploadConfig, bool autoGpuUpload, bool requireTyped2dPayloads);
+                AssetGpuUploadConfig gpuUploadConfig, bool autoGpuUpload, bool requireTypedPayloads);
 
     void forgetHandle(AssetHandle handle) noexcept;
     [[nodiscard]] bool isCatalogReloadIdle() const noexcept;
@@ -316,8 +319,6 @@ class AssetSystem final {
     void prepareCatalogOpenConfig(CatalogPackageOpenConfig& config,
                                   bool requireFullValidation,
                                   std::pmr::memory_resource& transientValidationMemory) const noexcept;
-    [[nodiscard]] Core::Status commitCatalogWhenIdle(std::string_view catalogRootUtf8,
-                                                      CatalogSnapshot catalog);
     [[nodiscard]] std::optional<Core::u32> findIndex(Core::AssetId assetId) const noexcept;
     [[nodiscard]] Core::Status insertIndex(Core::AssetId assetId, AssetHandle handle);
     void eraseIndexAt(Core::u32 index) noexcept;
@@ -331,7 +332,8 @@ class AssetSystem final {
     [[nodiscard]] Core::Status completeOnMain(AssetHandle handle, Core::AssetId assetId,
                                               CookedAssetFile cooked,
                                               std::optional<Core::Error> failure);
-    [[nodiscard]] Core::Status noteReadyCpu(AssetHandle handle);
+    [[nodiscard]] Core::Status reserveReadyUpload();
+    void queueReadyUpload(AssetHandle handle) noexcept;
     [[nodiscard]] Core::Status mergeGpuStats(AssetPumpStats& stats) noexcept;
     [[nodiscard]] Core::Status requireOwnerThread() const noexcept;
     [[nodiscard]] AssetStore& mutableStoreForOwner() noexcept;
@@ -349,14 +351,12 @@ class AssetSystem final {
     AssetAsyncBudget m_asyncBudget{};
     Core::u32 m_defaultPumpBudget = 0;
     Task::ITaskSystem* m_taskSystem = nullptr;
-    Render::NullUploadLedger* m_uploadLedger = nullptr;
-    AssetGpuUploadConfig m_gpuUploadConfig{};
-    std::unique_ptr<AssetGpuUploadCoordinator> m_gpuUpload;
     AssetRetirementLedger m_retirement{};
+    std::unique_ptr<AssetGpuUploadCoordinator> m_gpuUpload;
     Render::IRenderDevice* m_gpuRetirementDevice = nullptr;
     std::thread::id m_ownerThread{};
     bool m_autoGpuUpload = true;
-    bool m_requireTyped2dPayloads = false;
+    bool m_requireTypedPayloads = false;
     CatalogSnapshot m_catalog{};
     std::pmr::string m_catalogRoot;
     std::pmr::vector<IndexEntry> m_index;

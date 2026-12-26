@@ -39,14 +39,14 @@ if(TINA_BUILD_RENDER_BGFX OR TINA_BUILD_SHADERS)
         target_compile_definitions(bgfx PRIVATE BGFX_CONFIG_RENDERER_DIRECT3D11=1)
     endif()
 
-    # l-smash is the MP4 demuxer for tina_assetc. Upstream only creates it together
-    # with texturev, whose image/tool closure Tina deliberately does not build.
+    # Only video_demux and video_playback consume this MP4 demuxer. Keep it
+    # out of the default build unless a selected sample pulls it in.
     set(TINA_LSMASH_DIR "${BGFX_DIR}/3rdparty/l-smash")
     file(GLOB_RECURSE TINA_LSMASH_SOURCES CONFIGURE_DEPENDS
         "${TINA_LSMASH_DIR}/*.c"
         "${TINA_LSMASH_DIR}/*.h"
     )
-    add_library(tina_lsmash STATIC ${TINA_LSMASH_SOURCES})
+    add_library(tina_lsmash STATIC EXCLUDE_FROM_ALL ${TINA_LSMASH_SOURCES})
     target_include_directories(tina_lsmash
         PUBLIC "${BGFX_DIR}/3rdparty"
         PRIVATE "${TINA_LSMASH_DIR}"

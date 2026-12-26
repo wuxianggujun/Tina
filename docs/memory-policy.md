@@ -51,6 +51,20 @@ count ceiling 为 0 时不附加数量限制。同步/异步加载和增量 cook
 queue 使用 head cursor 摊销压缩，逻辑 metadata 字节预算计入 queued + in-flight，不能当作实际 heap/working-set 指标。
 跨帧 pin 不进入 FrameArena。详见 [ADR 0063](adr/0063-package-file-system.md)，实测与源码状态分开记录。
 
+### 资源占用的统计口径
+
+| 指标 | 计算方式 | 读取成本 |
+| --- | --- | --- |
+| `residentCookedFileBytes()` 与峰值 | 每个常驻 generation 的完整 cooked 文件长度，含未回收的旧版本 | O(1) |
+| `residencyStats(kind)` | 按资源类型统计文件总量、持有租约的文件和等待卸载的文件。后两项可能重叠 | O(预留槽位) |
+| `stagingBytes()` 与峰值 | Null 上传 ledger 当前拥有的副本长度，直到票据退役 | O(1) |
+
+快照映射可能共享文件页。单个租约可能保留整份包的映射，PMR 也可能在释放后保留内存页。
+以上逻辑字节数不能推算进程工作集、堆峰值或显存。暂存预算只限制并发复制，不执行自动 LRU 驱逐。
+诊断扫描适合按需采样。每帧面板应优先使用常数时间的计数器。
+
+### 稳定分块与按需增长
+
 Core `GenerationPool` 已提供显式稳定分块 `reserve()`；`tryEmplace()` 不隐式增长。Gameplay Timer/Action/subscriber、
 Navigation2D/3D blocker、PhysicsNavigationSync2D registration 已按需增长；Blackboard 改为稀疏 typed table；
 Action/BT/FSM 不再附加任意节点数量上限。Scene2DRuntime 先按 authored 节点数预留 side tables，voice tracking 随

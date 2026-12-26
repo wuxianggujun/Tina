@@ -119,7 +119,7 @@ out\build\windows-msvc-vnext-bgfx-product-2d\bin\Debug\tina_sample_2d.exe --fram
   split-sum IBL、directional CSM、spot/point shadow、逐帧有界 light snapshot 与 deterministic pass
   scheduler 已落地（见 [测试](docs/testing.md) RENDER-001，全部 Done）；
 - GPU 资源寿命有两件容易混为一谈的事：Texture/Mesh/EnvironmentMap/RenderTexture 已有独立 retirement，
-  而**通用** GPU submission fence 不在当前契约内。内建后处理已接通 GPU，PostProcess Shader v3 将自定义
+  而**通用** GPU submission fence 不在当前契约内。内建后处理已接通 GPU，PostProcess Shader v5 将自定义
   fragment 接入同一资源链；运行证据与跨 GPU 视觉 golden 单独记录，不以源码完成替代；
 - UI：24 控件 showcase、虚拟化 ListView/TreeView、Runtime facade，以及 2D Scene Explorer 和 3D
   Asset/Scene collections 已接入产品门禁；具体测试数量以本轮直接运行的 GoogleTest 输出为准；

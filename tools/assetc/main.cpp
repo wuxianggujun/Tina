@@ -488,39 +488,6 @@ probeStateName(Tina::Asset::SourceImportProbeState state) noexcept
     return "unknown";
 }
 
-[[nodiscard]] Tina::Asset::CatalogPackageOpenConfig
-catalogOpenConfig(std::pmr::memory_resource& memory, bool validateObjects,
-                  bool verifyTypedPayload)
-{
-    return Tina::Asset::CatalogPackageOpenConfig{
-        .manifest =
-            Tina::Asset::CatalogFileLoadConfig{
-                .catalog =
-                    Tina::Asset::CatalogConfig{
-                        .maxEntries = 1024,
-                        .maxDependencies = 4096,
-                        .maxDependenciesPerAsset = 64,
-                        .memoryResource = &memory,
-                    },
-            },
-        .objectValidation = validateObjects ? Tina::Asset::CatalogObjectValidation::OnOpen
-                                            : Tina::Asset::CatalogObjectValidation::OnDemand,
-        .validation =
-            Tina::Asset::CatalogPackageValidationConfig{
-                .file = Tina::Asset::CookedAssetFileLoadConfig{.memoryResource = &memory},
-                .verifyContent = true,
-                .verifyTypedPayload = verifyTypedPayload,
-            },
-    };
-}
-
-[[nodiscard]] bool verifyTypedPayloads(const Options& options) noexcept
-{
-    return std::none_of(options.imports.begin(), options.imports.end(), [](const ImportOption& input) {
-        return input.kind == ImportKind::Recipe;
-    });
-}
-
 [[nodiscard]] std::string_view modeName(const Options& options) noexcept
 {
     if (options.imports.empty())
@@ -677,7 +644,6 @@ appendCookRequest(Tina::Asset::CatalogCookRequest& combined,
         return Tina::Core::failure(Tina::Asset::AssetErrorCode::InvalidCatalogConfig,
                                    "source import units target different platforms");
     }
-    combined.assets.reserve(combined.assets.size() + source.assets.size());
     for (auto& asset : source.assets)
     {
         combined.assets.push_back(std::move(asset));
@@ -853,11 +819,14 @@ resolveImportTargetPlatform(const Options& options,
 }
 
 [[nodiscard]] Tina::Asset::CatalogPackageStageConfig
-stageConfig(std::pmr::memory_resource& memory, bool verifyTypedPayload)
+stageConfig(std::pmr::memory_resource& memory)
 {
-    return Tina::Asset::CatalogPackageStageConfig{
-        .validation = catalogOpenConfig(memory, false, verifyTypedPayload),
-    };
+    Tina::Asset::CatalogPackageStageConfig config{};
+    // The CLI accepts any valid wire size. Editor budgets belong to the Editor.
+    config.validation.manifest.catalog.memoryResource = &memory;
+    config.validation.validation.file.memoryResource = &memory;
+    config.validation.validation.verifyTypedPayload = true;
+    return config;
 }
 
 [[nodiscard]] int runShaderCompile(const Options& options)
@@ -932,6 +901,7 @@ int main(int argc, char** argv)
         else
         {
             Tina::Asset::CatalogCookRequest combined{};
+            combined.assets.reserve(options.imports.size());
             bool hasTargetPlatform = false;
             for (const auto& input : options.imports)
             {
@@ -960,7 +930,7 @@ int main(int argc, char** argv)
                                                 ? std::string_view(options.outRoot)
                                                 : std::string_view(options.stageOutRoot);
         auto staged = Tina::Asset::cookAndStageCatalogPackage(
-            targetRoot, *request, stageConfig(memory, verifyTypedPayloads(options)));
+            targetRoot, *request, stageConfig(memory));
         if (!staged)
         {
             printError(staged.error());
@@ -991,7 +961,7 @@ int main(int argc, char** argv)
             .baselineStateUtf8Path = options.importStatePath,
             .stageCatalogRootUtf8 = options.stageOutRoot,
             .stageStateUtf8Path = options.stageImportStatePath,
-            .stageConfig = stageConfig(memory, verifyTypedPayloads(options)),
+            .stageConfig = stageConfig(memory),
         });
     };
     auto imported = executePipeline(*importTargetPlatform);

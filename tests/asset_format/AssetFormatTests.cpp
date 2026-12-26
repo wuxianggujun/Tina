@@ -582,6 +582,76 @@ TEST(CookedAssetWriterTests, WriteThenParseRoundTripWithComputedHash)
     EXPECT_TRUE(hasDependencyFlag(dependency->flags, DependencyFlags::Deferred));
 }
 
+TEST(CookedAssetWriterTests, RejectsInvalidPlatformsEmptyPayloadsAndNonCanonicalDependencies)
+{
+    const auto id = *Core::AssetId::fromBytes(idBytes(3U));
+    const std::array payload{std::byte{0xAA}};
+    CookedAssetWriteDesc desc{.assetKind = AssetKind::Material, .assetId = id};
+    EXPECT_FALSE(writeCookedAssetBytes(desc));
+    desc.payload = payload;
+    desc.targetPlatform = static_cast<TargetPlatform>(0xffffU);
+    EXPECT_FALSE(writeCookedAssetBytes(desc));
+    EXPECT_FALSE(writeCookedManifestBytes({.targetPlatform = desc.targetPlatform}));
+    desc.targetPlatform = TargetPlatform::WindowsX64;
+    ASSERT_TRUE(writeCookedAssetBytes(desc));
+    const auto hash = *Core::digestContentHashV1(payload);
+    std::array entries{CookedManifestWriteEntry{.assetId = id, .contentHash = hash,
+        .assetKind = AssetKind::Material, .cookedFileBytes = Wire::MaxCookedFileBytes + 1U}};
+    EXPECT_FALSE(writeCookedManifestBytes({.entries = entries}));
+    entries[0].cookedFileBytes = 256U;
+    const CookedAssetWriteDependency a{*Core::AssetId::fromBytes(idBytes(1U)), AssetKind::Texture2D};
+    const CookedAssetWriteDependency b{*Core::AssetId::fromBytes(idBytes(2U)), AssetKind::Texture2D};
+    const CookedAssetWriteDependency self{id, AssetKind::Material};
+    for (const auto& deps : {std::array{a, a}, std::array{b, a}, std::array{a, self}})
+    {
+        desc.dependencies = deps;
+        entries[0].dependencies = deps;
+        auto object = writeCookedAssetBytes(desc);
+        auto manifest = writeCookedManifestBytes({.entries = entries});
+        ASSERT_FALSE(object);
+        ASSERT_FALSE(manifest);
+        EXPECT_EQ(object.error().code, AssetFormatErrorCode::InvalidDependency);
+        EXPECT_EQ(manifest.error().code, AssetFormatErrorCode::InvalidDependency);
+    }
+}
+
+TEST(CookedAssetWriterTests, HeaderPlanMatchesWrittenFileAndFailedWritesPreserveOutput)
+{
+    const std::array payload{std::byte{0x11}, std::byte{0x22}, std::byte{0x33}};
+    const std::array deps{CookedAssetWriteDependency{
+        .assetId = *Core::AssetId::fromBytes(idBytes(1U)), .expectedKind = AssetKind::Texture2D}};
+    CookedAssetWriteDesc desc{.assetKind = AssetKind::Material, .assetTypeVersion = 3U,
+        .targetPlatform = TargetPlatform::LinuxX64, .assetId = *Core::AssetId::fromBytes(idBytes(2U)),
+        .dependencies = deps, .payload = payload};
+    CookedAssetHeader written{};
+    for (const auto alignment : {1U, 16U, Wire::MaxPayloadAlignment})
+    {
+        desc.payloadAlignment = alignment;
+        auto plan = planCookedAsset(desc);
+        ASSERT_TRUE(plan);
+        auto bytes = writeCookedAssetBytes(desc, &written);
+        ASSERT_TRUE(bytes);
+        auto parsed = parseCookedAssetView(*bytes);
+        ASSERT_TRUE(parsed);
+        EXPECT_EQ(plan->fileBytes, bytes->size());
+        EXPECT_EQ(plan->payloadOffset, parsed->header().payloadOffset);
+        EXPECT_EQ(plan->payloadOffset % alignment, 0U);
+        EXPECT_EQ(plan->contentHash, parsed->header().contentHash);
+        EXPECT_EQ(written.fileBytes, plan->fileBytes);
+        EXPECT_EQ(written.contentHash, plan->contentHash);
+        EXPECT_EQ(written.targetPlatform, desc.targetPlatform);
+        EXPECT_EQ(written.assetTypeVersion, desc.assetTypeVersion);
+        ASSERT_TRUE(verifyCookedAssetContentHash(*parsed));
+    }
+    const auto previous = written;
+    desc.payloadAlignment = 3U;
+    EXPECT_FALSE(planCookedAsset(desc));
+    EXPECT_FALSE(writeCookedAssetBytes(desc, &written));
+    EXPECT_EQ(written.payloadAlignment, previous.payloadAlignment);
+    EXPECT_EQ(written.fileBytes, previous.fileBytes);
+    EXPECT_EQ(written.contentHash, previous.contentHash);
+}
+
 TEST(CookedAssetWriterTests, RejectsUnknownDependencyFlagBits)
 {
     constexpr std::array<std::byte, 1> Payload{std::byte{0xAA}};

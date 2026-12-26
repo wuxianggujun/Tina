@@ -46,6 +46,10 @@ struct CatalogPackageChangeDetectorConfig final {
 captureCatalogPackageRevision(std::string_view catalogRootUtf8,
                               CatalogPackageChangeDetectorConfig config = {});
 
+// Reads only the manifest from the immutable package already held by this snapshot.
+[[nodiscard]] Core::Result<CatalogPackageRevision>
+captureCatalogSnapshotRevision(const CatalogSnapshot& snapshot);
+
 // Compares a fresh candidate with an accepted baseline. The detector never advances the baseline;
 // callers accept probe.candidate only after the corresponding package validation/reload succeeds.
 [[nodiscard]] Core::Result<CatalogPackageChangeProbe>

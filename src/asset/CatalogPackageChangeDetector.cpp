@@ -25,7 +25,47 @@ catalogPackagePath(std::string_view catalogRootUtf8, std::string_view packageRel
     return std::string(generic.begin(), generic.end());
 }
 
+[[nodiscard]] Core::Result<CatalogPackageRevision>
+readRevision(const Core::PackageReader& package, Core::u64 maxManifestBytes)
+{
+    auto manifestBytes = package.viewFile(CatalogManifestVirtualPath, maxManifestBytes);
+    if (!manifestBytes)
+    {
+        return Core::failure(std::move(manifestBytes.error()).withContext(
+            "captureCatalogPackageRevision", "readManifest"));
+    }
+    if (manifestBytes->bytes().empty())
+    {
+        return Core::failure(AssetErrorCode::InvalidCatalogConfig,
+                             "catalog manifest must not be empty");
+    }
+    auto digest = Core::digestContentHashV1(manifestBytes->bytes());
+    if (!digest)
+    {
+        return Core::failure(std::move(digest.error()).withContext(
+            "captureCatalogPackageRevision", "digestManifest"));
+    }
+    return CatalogPackageRevision{
+        .manifestDigest = *digest,
+        .manifestBytes = static_cast<Core::u64>(manifestBytes->bytes().size()),
+    };
+}
+
 } // namespace
+
+Core::Result<CatalogPackageRevision> captureCatalogSnapshotRevision(const CatalogSnapshot& snapshot)
+try
+{
+    if (!snapshot.packageReader())
+    {
+        return Core::failure(AssetErrorCode::InvalidCatalogConfig, "snapshot has no mounted package");
+    }
+    return readRevision(snapshot.packageReader(), AssetFormat::Wire::MaxManifestFileBytes);
+}
+catch (const std::bad_alloc&)
+{
+    return Core::failure(AssetErrorCode::AllocationFailed, "snapshot revision allocation failed");
+}
 
 Core::Result<CatalogPackageRevision>
 captureCatalogPackageRevision(std::string_view catalogRootUtf8,
@@ -47,27 +87,7 @@ try
     }
     auto package = Core::PackageReader::Open(*packagePath, config.package);
     if (!package) return Core::failure(std::move(package.error()));
-    auto manifestBytes = package->viewFile(CatalogManifestVirtualPath, config.maxManifestBytes);
-    if (!manifestBytes)
-    {
-        return Core::failure(std::move(manifestBytes.error()).withContext(
-            "captureCatalogPackageRevision", "readManifest"));
-    }
-    if (manifestBytes->bytes().empty())
-    {
-        return Core::failure(AssetErrorCode::InvalidCatalogConfig,
-                             "catalog manifest must not be empty");
-    }
-    auto digest = Core::digestContentHashV1(manifestBytes->bytes());
-    if (!digest)
-    {
-        return Core::failure(std::move(digest.error()).withContext(
-            "captureCatalogPackageRevision", "digestManifest"));
-    }
-    return CatalogPackageRevision{
-        .manifestDigest = *digest,
-        .manifestBytes = static_cast<Core::u64>(manifestBytes->bytes().size()),
-    };
+    return readRevision(*package, config.maxManifestBytes);
 }
 catch (const std::bad_alloc&)
 {

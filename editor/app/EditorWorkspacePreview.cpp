@@ -871,7 +871,9 @@ auto EditorWorkspaceState::previewAssetBindingsHaveActiveFrameBorrows() const no
 }
 
 auto EditorWorkspaceState::releasePreviewAssetBindings() noexcept -> Tina::Core::Status{
+    queuedAudioPreview_.reset();
     if (auto status = stopAudioPreview(audioPreviewEngine_); !status) return status;
+    audioInspectorInfo_ = {};
     if (auto status = releasePlayWorld2D(); !status) return status;
     if (auto status = releasePlayWorld3D(); !status) return status;
     releasePlayAnimators();

@@ -143,39 +143,6 @@ appendSource(CandidateBuilder& builder, const SourceImportCapturedSource& source
     return Core::success();
 }
 
-[[nodiscard]] std::optional<Core::u32>
-findUnitIndex(const AssetFormat::SourceImportMetadataView& baseline,
-              SourceImportUnitId unitId) noexcept
-{
-    Core::u32 first = 0;
-    Core::u32 count = baseline.header().unitCount;
-    while (count > 0U)
-    {
-        const Core::u32 step = count / 2U;
-        const Core::u32 index = first + step;
-        const auto unit = baseline.unit(index);
-        if (!unit)
-        {
-            return std::nullopt;
-        }
-        if (unit->unitId < unitId)
-        {
-            first = index + 1U;
-            count -= step + 1U;
-        }
-        else
-        {
-            count = step;
-        }
-    }
-    if (first >= baseline.header().unitCount)
-    {
-        return std::nullopt;
-    }
-    const auto unit = baseline.unit(first);
-    return unit && unit->unitId == unitId ? std::optional<Core::u32>{first} : std::nullopt;
-}
-
 [[nodiscard]] Core::Status appendBaselineUnit(CandidateBuilder& builder,
                                               const AssetFormat::SourceImportMetadataView& baseline,
                                               Core::u32 unitIndex,
@@ -286,7 +253,7 @@ composeSourceImportCandidate(const SourceImportCandidateComposeDesc& desc)
                 return Core::failure(AssetErrorCode::InvalidCatalogConfig,
                                      "retained source import unit ids are duplicated");
             }
-            const auto unitIndex = findUnitIndex(*desc.baseline, unitId);
+            const auto unitIndex = desc.baseline->findUnit(unitId);
             if (!unitIndex)
             {
                 return Core::failure(AssetErrorCode::InvalidCatalogConfig,

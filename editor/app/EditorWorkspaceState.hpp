@@ -32,6 +32,7 @@
 #include <tina/asset/CatalogPackage.hpp>
 #include <tina/asset/CatalogPackageChangeDetector.hpp>
 #include <tina/asset/CatalogPackagePublish.hpp>
+#include <tina/asset/CookedAssetFile.hpp>
 #include <tina/asset/Mesh3DBindingRegistry.hpp>
 #include <tina/asset/Mesh3DShaderOverride.hpp>
 #include <tina/asset/MediaCook.hpp>
@@ -1562,9 +1563,7 @@ restoreSourceImportUnitOutputs(
             return Tina::Core::failure(std::move(metadata.error()));
         }
         Tina::Asset::CatalogPackageOpenConfig openConfig{};
-        openConfig.manifest.catalog.maxEntries = 4096;
-        openConfig.manifest.catalog.maxDependencies = 16384;
-        openConfig.manifest.catalog.maxDependenciesPerAsset = 4096;
+        Tina::EditorApp::Detail::applyEditorCatalogLimits(openConfig.manifest.catalog);
         openConfig.manifest.catalog.memoryResource = &validationMemory;
         openConfig.validation.file.memoryResource = &validationMemory;
         openConfig.validation.verifyTypedPayload = true;
@@ -1572,9 +1571,7 @@ restoreSourceImportUnitOutputs(
         if (!catalog) {
             return Tina::Core::failure(std::move(catalog.error()));
         }
-        auto revision = Tina::Asset::captureCatalogPackageRevision(
-            pathToUtf8(catalogRoot),
-            {});
+        auto revision = Tina::Asset::captureCatalogSnapshotRevision(*catalog);
         if (!revision) {
             return Tina::Core::failure(std::move(revision.error()));
         }
@@ -1675,9 +1672,7 @@ restoreSourceImportUnitOutputs(
                                        "Editor active authoring Catalog escaped its project cache");
         }
         Tina::Asset::CatalogPackageOpenConfig openConfig{};
-        openConfig.manifest.catalog.maxEntries = 4096;
-        openConfig.manifest.catalog.maxDependencies = 16384;
-        openConfig.manifest.catalog.maxDependenciesPerAsset = 4096;
+        Tina::EditorApp::Detail::applyEditorCatalogLimits(openConfig.manifest.catalog);
         openConfig.manifest.catalog.memoryResource = &validationMemory;
         openConfig.validation.file.memoryResource = &validationMemory;
         openConfig.validation.verifyTypedPayload = true;
@@ -1946,12 +1941,15 @@ struct EditorAssetResources final {
             },
             .memoryResource = &resources.memory,
         },
-        .requireTyped2dPayloads = true,
+        .requireTypedPayloads = true,
     });
     if (!system) {
         return Tina::Core::failure(std::move(system.error()));
     }
     Tina::Asset::CatalogPackageOpenConfig openConfig{};
+    if (resources.initialProjectWorkspace) {
+        Tina::EditorApp::Detail::applyEditorCatalogLimits(openConfig.manifest.catalog);
+    }
     openConfig.validation.verifyTypedPayload = true;
     if (auto status = system->openAndBindCatalog(resources.catalogRootUtf8, openConfig); !status) {
         return status;
@@ -3044,6 +3042,10 @@ struct EditorHierarchyRow final {
     u32 parentStableId = 0;
     u32 level = 0;
     bool expandable = false;
+    bool collapsed = false;
+    bool filterVisible = false;
+    u32 parentRow = 0;
+    std::optional<u32> visibleIndex{};
     std::string label{};
     // Node template display name, shared with the creation picker so the
     // hierarchy and the Inspector report the same kind vocabulary.
@@ -4770,6 +4772,14 @@ class EditorWorkspaceState final : public Tina::IGameState {
         bool loop = false;
     };
     [[nodiscard]] std::optional<AudioPreviewTarget> resolveAudioPreviewTarget() const noexcept;
+    [[nodiscard]] bool audioPreviewAvailable() const noexcept
+    {
+#if defined(TINA_EDITOR_AUDIO_MINIAUDIO)
+        return audioPreviewEngine_ != nullptr;
+#else
+        return false;
+#endif
+    }
     [[nodiscard]] Tina::Core::Status refreshAudioPreviewUi(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status tickAudioPreview(Tina::Audio::AudioEngine* audio);
@@ -5088,7 +5098,9 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] static u64 projectAssetItemCount(const void* state) noexcept;
     static bool resolveProjectAssetItem(const void* state, u64 logicalIndex,
                                         UI::UIVirtualGridViewItemDescriptor& output) noexcept;
-    [[nodiscard]] bool hierarchyRowCollapsed(u32 stableId) const noexcept;
+    [[nodiscard]] std::optional<u32> hierarchyRowIndex(u32 stableId) const noexcept;
+    void updateHierarchyVisibility() noexcept;
+    [[nodiscard]] std::string hierarchyCountText() const;
     [[nodiscard]] const EditorHierarchyRow*
     hierarchyRow(u32 stableId) const noexcept;
     [[nodiscard]] std::string_view hierarchyDisplayLabel(
@@ -5097,8 +5109,6 @@ class EditorWorkspaceState final : public Tina::IGameState {
         UI::UITreeViewItemKey key) const noexcept;
     [[nodiscard]] std::string_view hierarchyDisplayNote(
         UI::UITreeViewItemKey key) const noexcept;
-    [[nodiscard]] bool
-    hierarchyRowVisible(const EditorHierarchyRow& row) const noexcept;
     [[nodiscard]] std::optional<u64>
     visibleHierarchyIndex(u32 stableId) const noexcept;
     [[nodiscard]] static std::string hierarchyEntityLabel(
@@ -5487,18 +5497,35 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId audioPreviewPlayButton_{};
     UI::UINodeId audioPreviewStopButton_{};
     UI::UINodeId audioPreviewStatus_{};
+    struct AudioInspectorInfo final {
+        Tina::Core::AssetId assetId{};
+        Tina::Core::ContentHash contentHash{};
+        u32 sampleRate = 0;
+        bool streaming = false;
+    };
+    AudioInspectorInfo audioInspectorInfo_{};
+    struct AudioSelection final {
+        u64 revision = 0;
+        u32 stableId = 0;
+        std::optional<AudioPreviewTarget> target{};
+    };
+    mutable AudioSelection audioSelection_{};
     Tina::Audio::AudioEngine* audioPreviewEngine_ = nullptr;
     Tina::Audio::AudioVoiceId audioPreviewVoice_{};
-    Tina::Asset::AssetLease audioPreviewLease_{};
+    // Keep the package mapping alive until the voice and the decoder have retired.
+    Tina::Asset::CookedAssetFile audioPreviewFile_{};
     bool audioPreviewStopQueued_ = false;
     std::optional<Tina::Audio::EncodedPcmStreamer> audioPreviewStreamer_{};
-    Tina::Core::AssetId audioPreviewAssetId_{};
-    bool audioPreviewPlaying_ = false;
-    bool pendingAudioPreviewPlay_ = false;
+    // The command queue and mixer retirement can span different owner ticks.
+    std::optional<AudioPreviewTarget> queuedAudioPreview_{};
+    std::optional<AudioPreviewTarget> pendingAudioPreview_{};
     bool pendingAudioPreviewStop_ = false;
 #if defined(TINA_EDITOR_AUDIO_MINIAUDIO)
     std::optional<Tina::Audio::MiniaudioDevice> audioPreviewDevice_{};
+    void closeAudioPreviewDevice() noexcept;
     bool audioPreviewDeviceFailed_ = false;
+    double audioPreviewIdleSeconds_ = 0.0;
+    double audioDeviceRetrySeconds_ = 0.0;
 #endif
     UI::UINodeId sceneAddSearchInput_{};
     UI::UINodeId sceneAddDescription_{};
@@ -5773,7 +5800,11 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UIRoutedPointerListenerToken animationTimelinePointerListener_{};
     UI::UITreeViewItemKey selectionKey_ = UI::InvalidUITreeViewItemKey;
     std::vector<EditorHierarchyRow> hierarchyRows_{};
-    std::vector<u32> collapsedHierarchyIds_{};
+    // One index in stable ID order and one in visible tree order. No per-row allocations.
+    std::vector<u32> hierarchyById_{};
+    std::vector<u32> visibleHierarchyRows_{};
+    std::optional<Tina::Editor::EditorDocumentKey> hierarchyOwner_{};
+    u32 hierarchyMatchCount_ = 0;
     std::string hierarchyFilterUtf8_{};
     ProjectAssetViewMode projectAssetViewMode_ = ProjectAssetViewMode::Grid;
     std::optional<ProjectAssetViewMode> pendingProjectAssetViewMode_{};

@@ -90,7 +90,8 @@ class RejectingMemoryResource final : public std::pmr::memory_resource {
 }
 
 [[nodiscard]] Core::Result<CatalogSnapshot> makeCatalog(const std::vector<EntrySpec>& specs,
-                                                        std::pmr::memory_resource& memory)
+                                                        std::pmr::memory_resource& memory,
+                                                        AssetFormat::TargetPlatform platform = AssetFormat::TargetPlatform::WindowsX64)
 {
     std::vector<std::vector<AssetFormat::CookedAssetWriteDependency>> ownedDependencies;
     ownedDependencies.reserve(specs.size());
@@ -128,7 +129,8 @@ class RejectingMemoryResource final : public std::pmr::memory_resource {
         });
     }
 
-    auto bytes = AssetFormat::writeCookedManifestBytes(AssetFormat::CookedManifestWriteDesc{.entries = entries});
+    auto bytes = AssetFormat::writeCookedManifestBytes(AssetFormat::CookedManifestWriteDesc{
+        .targetPlatform = platform, .entries = entries});
     if (!bytes)
     {
         return Core::failure(bytes.error());
@@ -153,6 +155,20 @@ void expectChange(const CatalogChangePlan& plan, Core::usize index, Core::u8 idS
     ASSERT_LT(index, plan.changes.size());
     EXPECT_EQ(plan.changes[index].assetId, assetId(idSeed));
     EXPECT_EQ(plan.changes[index].kind, kind);
+}
+
+TEST(CatalogChangePlanTests, PlatformChangeInvalidatesIdenticalEntries)
+{
+    std::pmr::unsynchronized_pool_resource memory;
+    const std::vector specs{entry(1U, 11U, AssetFormat::AssetKind::Texture2D)};
+    auto oldCatalog = makeCatalog(specs, memory);
+    auto newCatalog = makeCatalog(specs, memory, AssetFormat::TargetPlatform::LinuxX64);
+    ASSERT_TRUE(oldCatalog);
+    ASSERT_TRUE(newCatalog);
+    auto plan = planCatalogChanges(*oldCatalog, *newCatalog, {.memoryResource = &memory, .maxChanges = 1U});
+    ASSERT_TRUE(plan);
+    ASSERT_EQ(plan->modifiedCount, 1U);
+    expectChange(*plan, 0U, 1U, CatalogChangeKind::Modified);
 }
 
 TEST(CatalogChangePlanTests, ClassifiesAddedRemovedAndEveryModifiedField)

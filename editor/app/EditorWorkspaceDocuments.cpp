@@ -210,6 +210,8 @@ auto EditorWorkspaceState::switchActiveAuthoringDocument(Tina::Editor::EditorDoc
                                        "World2D tab state has the wrong document kind");
         }
         std::swap(document_, *target);
+        // Distinct tabs can have equal revisions and entity IDs.
+        audioSelection_ = {};
         break;
     }
     case Tina::Editor::EditorDocumentKind::World3D: {

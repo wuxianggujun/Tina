@@ -48,6 +48,7 @@ parseShaderFromCooked(const CookedAssetFile& file);
 [[nodiscard]] Core::Result<AssetFormat::EnvironmentMapPayloadView>
 parseEnvironmentMapFromCooked(const CookedAssetFile& file);
 
+// Requires a current Sprite with exactly one required Texture2D dependency.
 [[nodiscard]] Core::Result<AssetFormat::SpritePayloadView>
 parseSpriteFromCooked(const CookedAssetFile& file);
 

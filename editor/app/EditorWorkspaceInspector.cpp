@@ -472,17 +472,26 @@ auto EditorWorkspaceState::publishInspector(Tina::PrimaryWindowUITreeUpdater& tr
         note += std::to_string(asset->cookedFileBytes);
         note += " B";
         if (asset->assetKind == Tina::AssetFormat::AssetKind::AudioClip) {
-            const auto* file = loadedAsset(asset->assetId, Tina::AssetFormat::AssetKind::AudioClip);
-            if (file != nullptr) {
-                auto clip = Tina::Asset::parseAudioClipFromCooked(*file);
-                if (clip) {
-                    note += clip->storage == Tina::AssetFormat::AudioClipStorage::EncodedStream
-                                ? " | Stream Opus"
-                                : " | Memory PCM";
-                    note += " | ";
-                    note += std::to_string(clip->sampleRate);
-                    note += " Hz";
+            const Tina::Asset::CookedAssetFile* file = nullptr;
+            if (audioPreviewFile_ && audioPreviewFile_.header().assetId == asset->assetId) {
+                file = &audioPreviewFile_;
+            } else if (const auto handle = loadedAsset(asset->assetId, asset->assetKind)) {
+                file = assetResources_.system->tryGet(handle);
+            }
+            if (file && (audioInspectorInfo_.assetId != asset->assetId ||
+                         audioInspectorInfo_.contentHash != file->header().contentHash)) {
+                // PCM validation scans every sample. Keep only scalar metadata.
+                audioInspectorInfo_ = {asset->assetId, file->header().contentHash};
+                if (auto clip = Tina::Asset::parseAudioClipFromCooked(*file); clip) {
+                    audioInspectorInfo_.sampleRate = clip->sampleRate;
+                    audioInspectorInfo_.streaming = clip->storage == Tina::AssetFormat::AudioClipStorage::EncodedStream;
                 }
+            }
+            if (file && audioInspectorInfo_.sampleRate != 0U) {
+                note += audioInspectorInfo_.streaming ? " | Stream Opus" : " | Memory PCM";
+                note += " | ";
+                note += std::to_string(audioInspectorInfo_.sampleRate);
+                note += " Hz";
             }
         }
         if (auto status = tree.setText(inspectorNote_, note); !status) {

@@ -15,7 +15,7 @@ Editor 快捷键与 Play 输入使用独立 Action：`S` 显式绑定 `Save` / `
 `Duplicate` / `PlayerRight`。UI consume/claim 同时拦截全部绑定；保存/复制仍由 Ctrl 与 Editor 状态判定，
 角色移动仍由 Play 状态判定。不再把两种业务含义塞进一个 Action，见 [ADR 0060](adr/0060-input-binding-fanout.md)。
 
-Editor 的当前闭环同时覆盖 schema-v8 World2D snapshot (512-byte named entity records)、schema-v5 Prefab (304-byte named node records)、TileMap schema-v3 root +
+Editor 的当前闭环同时覆盖 schema-v9 World2D snapshot (512-byte named entity records)、schema-v5 Prefab (304-byte named node records)、TileMap schema-v3 root +
 TileMapChunk schema-v1 payload family，以及 SpriteAnimationClip schema-v2（含 per-frame notify events 和
 Timeline event marker authoring）。Hierarchy/Inspector/Timeline 把一次
 用户意图提交为一个 authoring revision，Undo/Redo 切换已经验证的 revision，Preview 直接把当前 canonical bytes
@@ -77,10 +77,14 @@ switch。`UV Min/Max` 授权 `World2DSpriteOverrideFlags::UvRect`：
 `TileMap2D`、`FxEmitter2D`、`NavigationRegion2D`、`AudioPlayer2D` 与 `PrefabInstance2D` 发布 Resource 区段（resource slot + `Active`
 switch），经 `applyWorld2DResourceNodeProperties` 重新绑定各自 template 声明的 `requiredResourceAssetKind`。
 `AudioPlayer2D` 额外发布 `Loop`；打开后写入 `audioLoopMode=1`，其它 resource kind 保持该行折叠，强行写入则 fail closed。
-选中 `AudioClip` 资产或 `AudioPlayer2D` 节点时 Inspector 提供 Play/Stop 试听：MemoryPcm 走
-`AudioEngine::playPcm`，EncodedStream 走 `EncodedPcmStreamer`（专用解码线程 + owner pump），
-不另建第二套音频栈。Inspector 注记显示 Memory PCM / Stream Opus。AudioPlayer2D 跟随 Loop；资产试听为一次播放。
-有 miniaudio device 的产品构建才能从扬声器听到声音。
+选中 AudioClip 资产或 AudioPlayer2D 节点时，Inspector 提供 Play 和 Stop。资产播放一次，节点遵循 Loop。
+界面按当前文档修订号和实体 ID 缓存试听目标，也缓存非音频节点的查询结果。切换项目或 World2D 文档时清空。
+同一内容的采样率和存储方式只在 Inspector 首次读取时解析，缓存只保留 AssetId、内容摘要和标量。
+Play 命令入队时固定 AssetId 和 Loop。等待上一条声音结束时切换选区不会改变请求。Stop、进入场景 Play 或切换项目会取消待播请求。
+试听通过 loadCookedAssetFromCatalog 从当前包取得单个文件的只读视图。它不会发布新的资源句柄，也不会加载或卸载场景依赖。
+MemoryPcm 使用 AudioEngine::playPcm，EncodedStream 使用 EncodedPcmStreamer。混音器结束读取、解码线程停止后才释放包视图。
+试听和场景共用 miniaudio 设备。仅在请求试听或场景存在播放中的声音时打开，连续空闲 2 秒后关闭。静音场景直接进入 Play 不打开设备。
+没有 miniaudio 后端时禁用试听。若打开失败，手动 Play 可立即重试，仍有声音等待的场景每隔 2 秒重试一次。
 auto-demo 2D 场景覆盖全部 16 种 World2D node kind（17 个实体：根 Node2D 外另有一个容器 Node2D）。
 其中 `AudioPlayer2D` 打开 Loop，`CollisionShape2D` 挂在 `StaticBody2D` 下；Resource 节点使用 fixture 内已有或占位 AssetId，不必先从 Add Node 创建就能点 Inspector。
 Fx2D 的 `BlendMode` 在 cooked Fx2D payload 上，由 E7 FX 面板以 `0`（Premultiplied）/`1`（Additive）编辑；场景里的 `FxEmitter2D` 节点仍只绑定 Resource AssetId。
@@ -313,7 +317,9 @@ Move Up、Move Down、Move to Root、Copy、Paste、Save as Prefab2D、Place Pre
 viewport 画布右键使用同一套对象操作：位移小于 5 logical px 打开菜单，超过则视为拖动（3D orbit；2D 右键不平移）。命中节点时菜单为 Rename / Duplicate / Delete / Focus / Move to Root / Create Node Here；点在空白处则为 Create Node / Paste / Frame All。空白处 Paste 把子树放到场景根（parent 0）。
 `Ctrl+C` / `Ctrl+V` 复制/粘贴当前选择的子树（进程内 clipboard，stable ID 全部重派生，一次 Paste 一条 revision）；跨 2D/3D 工作区粘贴会拒绝。`Save as Prefab2D...` 把该子树写成 Catalog `Prefab2D` 资产（单根、空 gameplay、根 transform 归 identity），并用 `PrefabInstance2D` 替换原树；改资产后下一次 preview rebuild 更新全部实例。`Place Prefab2D Instance...` 把 Project Assets 当前选中的 Prefab2D 放到选择/右键目标下。Prefab2D 文档内禁止再放 PrefabInstance2D。CollisionShape2D 不能作 Prefab 根。已打开项目时，dirty 的 World2D/World3D/Fx2D 会按 settings 间隔（默认 5 分钟）原子写入 `<project>/.tina/cache/autosave/`；成功 Save 清理对应文件，Project Open 若发现更新的备份则提示 Restore/Discard。Project Assets 的 `Locate Source` 在 Windows 上打开资源管理器并选中源文件。
 Editor 不再设置独立的 128 个 entity/node 上限；document 数量由当前 AssetFormat schema 校验，Hierarchy 状态按实际
-行数准备。64 项 materialized window 只是可滚动的 UI 呈现窗口，不限制文档节点数。schema、history 预算或分配失败
+行数准备。Hierarchy 为已发布的先序行维护按 stable ID 排序的索引和单独的可见行索引。TreeView 读取行数与按位置取行均为常数时间。
+搜索保留命中节点及其祖先，计数只包含直接命中的节点。清空搜索恢复此前的折叠状态，切换项目后清除原项目的折叠状态。
+64 项 materialized window 只是可滚动的 UI 呈现窗口，不限制文档节点数。schema、history 预算或分配失败
 只拒绝当前创建事务并保留已发布的 document/hierarchy。
 `Add` 先打开第一方 Create Node picker `UIDialog`，列出当前 workspace 的 node template：World2D 为
 registry 中的全部 17 种 kind，World3D 为 `Node3D`、`Mesh3D`、
@@ -665,6 +671,10 @@ TileMap visible object layer
 - `snapshotBytes()` / `payloadBytes()` 是唯一 preview/cook 输入，不生成第二份语义相近的 editor wire payload。
 
 ## 容量边界
+
+项目 Catalog 在导入、切换、重新打开、刷新和 Prefab2D/TileMap 保存时使用同一组校验上限。每个包允许 4096 个条目和 16384 条依赖，单个条目最多 4096 条依赖。
+快照按实际数量分配。下表的 Project Asset 描述符上限独立于项目 Catalog 预算。单独使用 `--catalog` 时沿用该入口自己的预算。
+状态栏从当前文档对应的 wire 常量读取版本号，TileMap 同时显示 root 和 chunk 版本。
 
 | 预算 | 默认 | hard limit / 规则 |
 | --- | ---: | --- |

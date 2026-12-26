@@ -28,6 +28,16 @@ Core::Result<Render::RenderSprite2DInput> makeSpriteRenderInput(const CookedAsse
         return Core::failure(std::move(sprite.error()));
     }
 
+    // The typed parser verified the sole required texture dependency. A different
+    // texture would produce an incorrect UV scale even when the dimensions match.
+    if (textureAsset != nullptr &&
+        (!*textureAsset || textureAsset->header().assetKind != AssetFormat::AssetKind::Texture2D ||
+         textureAsset->header().assetId != spriteAsset.dependency(0U)->assetId))
+    {
+        return Core::failure(AssetErrorCode::CatalogEntryMismatch,
+                             "Sprite size texture does not match its cooked dependency");
+    }
+
     float widthMeters = params.widthMeters;
     float heightMeters = params.heightMeters;
     if (widthMeters <= 0.0F || heightMeters <= 0.0F)

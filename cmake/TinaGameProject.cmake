@@ -139,6 +139,17 @@ function(tina_add_sample_core target)
     set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
 endfunction()
 
+# In static builds TARGET_RUNTIME_DLLS is empty and copy_if_different has no source.
+function(_tina_stage_frontend_dlls target)
+    if(WIN32)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND "$<$<BOOL:$<TARGET_RUNTIME_DLLS:${target}>>:${CMAKE_COMMAND}>"
+                "$<$<BOOL:$<TARGET_RUNTIME_DLLS:${target}>>:-E;copy_if_different;$<TARGET_RUNTIME_DLLS:${target}>;$<TARGET_FILE_DIR:${target}>>"
+            COMMAND_EXPAND_LISTS VERBATIM
+        )
+    endif()
+endfunction()
+
 # A command-line frontend for a portable sample. It intentionally does not add a platform
 # bootstrap, copy windowing DLLs, or install a product: headless probes and benchmarks retain
 # their existing stdout/exit-code contract while sharing the same directory structure as games.
@@ -168,16 +179,8 @@ function(tina_add_cli_frontend target)
     # one output directory rather than two that have to be kept equal.
     tina_game_project_set_frontend_output_dir(${target} "cli")
 
-    if(ARG_COPY_RUNTIME_DLLS AND WIN32)
-        # Guarded on a non-empty list: with no DLL dependencies the genex expands to nothing
-        # and `cmake -E copy_if_different <dir>` is a usage error, so the POST_BUILD step
-        # fails the whole target. The hand-written blocks this helper replaced had the same
-        # bug; it only stayed invisible while every such target happened to have a DLL.
-        add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND "$<$<BOOL:$<TARGET_RUNTIME_DLLS:${target}>>:${CMAKE_COMMAND}>"
-                "$<$<BOOL:$<TARGET_RUNTIME_DLLS:${target}>>:-E;copy_if_different;$<TARGET_RUNTIME_DLLS:${target}>;$<TARGET_FILE_DIR:${target}>>"
-            COMMAND_EXPAND_LISTS
-        )
+    if(ARG_COPY_RUNTIME_DLLS)
+        _tina_stage_frontend_dlls(${target})
     endif()
 endfunction()
 
@@ -229,15 +232,8 @@ function(tina_add_desktop_frontend target)
         # tina_product_data_file() stages assets into, so the build tree and an installed
         # copy have one layout.
         tina_install_product(${target})
-    elseif(WIN32)
-        # Copied into the output directory rather than left to PATH: the sample tree
-        # hand-wrote this same block twelve times, and a missing DLL fails at launch with a
-        # dialog that names no target.
-        add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_RUNTIME_DLLS:${target}>" "$<TARGET_FILE_DIR:${target}>"
-            COMMAND_EXPAND_LISTS
-        )
+    else()
+        _tina_stage_frontend_dlls(${target})
     endif()
 endfunction()
 

@@ -7,6 +7,7 @@
 #include <tina/render/UploadTicket.hpp>
 
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace Tina::Asset {
@@ -18,7 +19,7 @@ struct AssetGpuUploadConfig final {
     // Max Pending tickets to poll toward Ready per pumpUploads call. 0 means all pending.
     Core::u32 pollBudget = 8;
     // When true, completeGpu() on poll Ready and retire the ticket immediately (Null ledger path).
-    // Real bgfx path will keep ticket until fence; set false when wiring real backends.
+    // False retains the staging copy until cancelUpload or coordinator teardown.
     bool retireOnGpuReady = true;
 };
 
@@ -41,10 +42,16 @@ class AssetGpuUploadCoordinator final {
                               AssetGpuUploadConfig config = {},
                               AssetRetirementLedger* retirement = nullptr);
 
+    ~AssetGpuUploadCoordinator() noexcept;
+    AssetGpuUploadCoordinator(const AssetGpuUploadCoordinator&) = delete;
+    AssetGpuUploadCoordinator& operator=(const AssetGpuUploadCoordinator&) = delete;
+    AssetGpuUploadCoordinator(AssetGpuUploadCoordinator&&) = delete;
+    AssetGpuUploadCoordinator& operator=(AssetGpuUploadCoordinator&&) = delete;
+
     // Enqueue a ReadyCpu handle for GPU upload tracking (idempotent if already tracked).
     [[nodiscard]] Core::Status track(AssetHandle handle);
 
-    // 1) submit up to submitBudget ReadyCpu tracked assets (copy payload bytes to ledger)
+    // 1) submit up to submitBudget ReadyCpu tracked assets (copy cooked files to ledger)
     // 2) poll up to pollBudget pending tickets → completeGpu / failGpu
     [[nodiscard]] Core::Result<AssetGpuUploadStats> pumpUploads();
 
@@ -83,7 +90,25 @@ class AssetGpuUploadCoordinator final {
     AssetRetirementLedger* m_retirement = nullptr;
     AssetGpuUploadConfig m_config{};
     std::vector<AssetHandle> m_readyCpuQueue{};
+    Core::usize m_readyHead = 0;
+    [[nodiscard]] Core::Status reserveAdditionalReady(Core::usize count);
+    void consumeReady() noexcept;
+    [[nodiscard]] auto readyBegin() noexcept
+    {
+        return m_readyCpuQueue.begin() + static_cast<Core::isize>(m_readyHead);
+    }
     std::vector<PendingUpload> m_pending{};
+    Core::usize m_pendingHead = 0;
+    Core::usize m_nextPoll = 0; // relative to the active prefix
+    [[nodiscard]] auto pendingBegin() noexcept
+    {
+        return m_pending.begin() + static_cast<Core::isize>(m_pendingHead);
+    }
+    [[nodiscard]] std::span<const PendingUpload> activePending() const noexcept
+    {
+        return std::span<const PendingUpload>{m_pending}.subspan(m_pendingHead);
+    }
+    void erasePending(Core::usize index) noexcept;
     Core::u32 m_retryCount = 0;
 };
 

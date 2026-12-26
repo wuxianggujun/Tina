@@ -38,6 +38,34 @@ detectorConfig(Core::u64 maxManifestBytes = 64U)
     };
 }
 
+TEST(CatalogPackageChangeDetectorTests, SnapshotRevisionStaysWithTheMountedPackageAfterReplacement)
+{
+    std::pmr::unsynchronized_pool_resource memory;
+    const auto root = std::filesystem::temp_directory_path() / "tina_catalog_pinned_revision";
+    removeDirectory(root);
+    const auto path = root / "catalog.pck";
+    auto first = AssetFormat::writeCookedManifestBytes({.targetPlatform = AssetFormat::TargetPlatform::WindowsX64});
+    auto second = AssetFormat::writeCookedManifestBytes({.targetPlatform = AssetFormat::TargetPlatform::LinuxX64});
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(second);
+    ASSERT_TRUE(writeManifestPackage(path, *first));
+    EXPECT_FALSE(captureCatalogSnapshotRevision(CatalogSnapshot{}));
+    {
+        auto mounted = openCatalogPackage(toUtf8(root), {.manifest = {.catalog = {.memoryResource = &memory}}});
+        ASSERT_TRUE(mounted);
+        const auto before = captureCatalogPackageRevision(toUtf8(root));
+        ASSERT_TRUE(before);
+        ASSERT_TRUE(writeManifestPackage(path, *second));
+        const auto pinned = captureCatalogSnapshotRevision(*mounted);
+        const auto latest = captureCatalogPackageRevision(toUtf8(root));
+        ASSERT_TRUE(pinned);
+        ASSERT_TRUE(latest);
+        EXPECT_EQ(*before, *pinned);
+        EXPECT_NE(*latest, *pinned);
+    }
+    removeDirectory(root);
+}
+
 TEST(CatalogPackageChangeDetectorTests, ReportsChangedUntilCandidateIsAccepted)
 {
     std::pmr::unsynchronized_pool_resource memory;

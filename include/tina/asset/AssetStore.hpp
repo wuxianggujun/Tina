@@ -11,6 +11,7 @@
 
 #include <memory>
 #include <memory_resource>
+#include <optional>
 #include <utility>
 
 namespace Tina::Asset {
@@ -26,6 +27,17 @@ enum class AssetLogicalState : Core::u8 {
     Failed = 6,
     UnloadPending = 7,
     Unloaded = 8,
+};
+
+// Logical cooked-file lengths. Leased and pending-unload files are subsets
+// of resident files and can overlap. Count each generation once, even with many leases.
+struct AssetResidencyStats final {
+    Core::u64 residentBytes = 0;
+    Core::u64 leasedBytes = 0;
+    Core::u64 pendingUnloadBytes = 0;
+    Core::u32 residentFiles = 0;
+    Core::u32 leasedFiles = 0;
+    Core::u32 pendingUnloadFiles = 0;
 };
 
 struct AssetStoreConfig final {
@@ -91,6 +103,11 @@ class AssetStore final {
     [[nodiscard]] Core::usize activeCount() const noexcept;
     [[nodiscard]] Core::usize availableCount() const noexcept;
     [[nodiscard]] Core::u64 residentCookedFileBytes() const noexcept;
+    [[nodiscard]] Core::u64 peakResidentCookedFileBytes() const noexcept;
+    [[nodiscard]] Core::u32 uploadQueuedCount() const noexcept;
+    // Owner-thread diagnostic scan over reserved slots. Use the byte counters on hot paths.
+    [[nodiscard]] AssetResidencyStats residencyStats(
+        std::optional<AssetFormat::AssetKind> kind = std::nullopt) const noexcept;
     [[nodiscard]] bool onOwnerThread() const noexcept;
 
     // Prepares free slots before a batch publishes new generations. Existing
@@ -127,7 +144,7 @@ class AssetStore final {
     [[nodiscard]] bool hasCpuPayload(AssetHandle handle) const noexcept;
     [[nodiscard]] bool isGpuReady(AssetHandle handle) const noexcept;
 
-    // Strong acquire: ReadyCpu or ReadyGpu (CPU payload must exist).
+    // Strong acquire: ReadyCpu, UploadQueued or ReadyGpu (CPU payload must exist).
     [[nodiscard]] Core::Result<AssetLease> acquire(AssetHandle handle);
 
     [[nodiscard]] Core::Status unload(AssetHandle handle) noexcept;

@@ -222,7 +222,7 @@ renameWorld3DNode(World3DAuthoringDocument& document,
                   Core::u32 stableNodeId,
                   std::string_view name);
 
-// Prefab v4 cannot represent an empty hierarchy, so deleting a subtree that
+// Prefab cannot represent an empty hierarchy, so deleting a subtree that
 // contains every remaining node fails without changing the document.
 [[nodiscard]] Core::Result<EditorSceneOperationResult>
 deleteWorld3DNodeSubtree(World3DAuthoringDocument& document,

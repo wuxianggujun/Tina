@@ -3,6 +3,7 @@
 #include <tina/asset/CatalogChangePlan.hpp>
 #include <tina/asset/CatalogCook.hpp>
 #include <tina/asset/CatalogPackage.hpp>
+#include <tina/asset/CatalogPackageChangeDetector.hpp>
 #include <tina/asset/CatalogPackageLoad.hpp>
 #include <tina/asset/CookedAssetFile.hpp>
 #include <tina/asset_format/AssetFormatErrors.hpp>
@@ -221,6 +222,72 @@ TEST(CatalogCookTests, CookAndPublishFromRequest)
     EXPECT_EQ(catalog->entryCount(), 2U);
     EXPECT_EQ(catalog->dependencyCount(), 1U);
     std::filesystem::remove_all(root, ec);
+}
+
+TEST(CatalogCookTests, InvalidDependencyGraphCannotReplacePublishedPackage)
+{
+    std::pmr::unsynchronized_pool_resource memory;
+    const auto root = std::filesystem::temp_directory_path() / "tina_catalog_keep_valid_publish";
+    removeDirectory(root);
+    const auto path = toUtf8(root);
+    ASSERT_TRUE(cookAndPublishCatalogPackage(path, makeTextureMaterialRequest()));
+    const auto before = captureCatalogPackageRevision(path);
+    ASSERT_TRUE(before);
+
+    auto missing = makeTextureMaterialRequest();
+    missing.assets.erase(missing.assets.begin());
+    auto rejected = cookAndPublishCatalogPackage(path, missing);
+    ASSERT_FALSE(rejected);
+    EXPECT_EQ(rejected.error().code, AssetFormat::AssetFormatErrorCode::MissingDependency);
+    auto cycle = makeTextureMaterialRequest();
+    cycle.assets.front().dependencies.push_back({.assetId = cycle.assets.back().assetId,
+                                                .expectedKind = AssetFormat::AssetKind::Material});
+    rejected = cookAndPublishCatalogPackage(path, cycle);
+    ASSERT_FALSE(rejected);
+    EXPECT_EQ(rejected.error().code, AssetErrorCode::DependencyCycle);
+    auto mismatch = makeTextureMaterialRequest();
+    mismatch.assets.back().dependencies.front().expectedKind = AssetFormat::AssetKind::Sprite;
+    EXPECT_FALSE(cookAndPublishCatalogPackage(path, mismatch));
+    const auto after = captureCatalogPackageRevision(path);
+    ASSERT_TRUE(after);
+    EXPECT_EQ(*after, *before);
+    {
+        auto config = makeStageConfig(memory).validation;
+        config.objectValidation = CatalogObjectValidation::OnOpen;
+        config.validation.verifyContent = true;
+        auto retained = openCatalogPackage(path, config);
+        ASSERT_TRUE(retained);
+        EXPECT_EQ(retained->entryCount(), 2U);
+        EXPECT_EQ(retained->dependencyCount(), 1U);
+    }
+    removeDirectory(root);
+}
+
+TEST(CatalogCookTests, ManifestOnlyCookMatchesPublishedBytesForUnsortedInputs)
+{
+    std::pmr::unsynchronized_pool_resource memory;
+    auto request = makeTextureMaterialRequest();
+    request.targetPlatform = AssetFormat::TargetPlatform::LinuxX64;
+    std::ranges::reverse(request.assets);
+    auto summary = cookCatalogPackage(request);
+    ASSERT_TRUE(summary) << summary.error().message;
+    EXPECT_EQ(summary->entryCount, 2U);
+    EXPECT_EQ(summary->dependencyCount, 1U);
+    const auto root = std::filesystem::temp_directory_path() / "tina_cook_manifest_matches_publish";
+    removeDirectory(root);
+    {
+        auto staged = cookAndStageCatalogPackage(toUtf8(root), request, makeStageConfig(memory));
+        ASSERT_TRUE(staged) << staged.error().message;
+        auto manifest = staged->packageReader().viewFile(CatalogManifestVirtualPath,
+                                                         AssetFormat::Wire::MaxManifestFileBytes);
+        ASSERT_TRUE(manifest);
+        EXPECT_TRUE(std::ranges::equal(summary->manifestBytes, manifest->bytes()));
+    }
+    removeDirectory(root);
+    request.assets.front().payload.clear();
+    EXPECT_FALSE(cookCatalogPackage(request));
+    EXPECT_FALSE(cookAndPublishCatalogPackage(toUtf8(root), request));
+    EXPECT_FALSE(std::filesystem::exists(root));
 }
 
 TEST(CatalogCookTests, StagesIntoFreshRootAndReturnsValidatedCatalog)
@@ -1227,7 +1294,13 @@ TEST(CatalogCookSourceTests, CapturesRecipeSharedGenericPayloadAndWavWithoutDupl
     std::filesystem::create_directories(root / "audio", errorCode);
     ASSERT_FALSE(errorCode);
 
-    const std::array payloadBytes{std::byte{'S'}, std::byte{'H'}, std::byte{'A'}, std::byte{'R'}, std::byte{'E'}};
+    const std::array binary{std::byte{0x22}, std::byte{0x33}};
+    const std::array blobs{AssetFormat::ShaderBlobDesc{
+        .profile = AssetFormat::ShaderBinaryProfile::Dxbc50, .bytes = binary}};
+    const auto shared = AssetFormat::writeShaderPayloadBytes({
+        .shaderKind = AssetFormat::ShaderKind::Sprite2D, .blobs = blobs});
+    ASSERT_TRUE(shared);
+    const auto& payloadBytes = *shared;
     const auto wavBytes = makeMonoPcm16Wav();
     const auto payloadPath = root / "payloads" / "shared.bin";
     const auto wavPath = root / "audio" / "click.wav";
@@ -1236,15 +1309,15 @@ TEST(CatalogCookSourceTests, CapturesRecipeSharedGenericPayloadAndWavWithoutDupl
     ASSERT_TRUE(Core::writeFile(toUtf8(wavPath), wavBytes).has_value());
 
     const auto shaderId = *Core::AssetId::fromBytes(idBytes(20U));
-    const auto fontId = *Core::AssetId::fromBytes(idBytes(21U));
+    const auto secondShaderId = *Core::AssetId::fromBytes(idBytes(21U));
     const auto audioId = *Core::AssetId::fromBytes(idBytes(22U));
     const auto shaderText = shaderId.canonicalText();
-    const auto fontText = fontId.canonicalText();
+    const auto secondShaderText = secondShaderId.canonicalText();
     const auto audioText = audioId.canonicalText();
     std::string recipe = "platform WindowsX64\nasset Shader ";
     recipe.append(shaderText.data(), shaderText.size());
-    recipe += " payloads/shared.bin\nasset Font ";
-    recipe.append(fontText.data(), fontText.size());
+    recipe += " payloads/shared.bin\nasset Shader ";
+    recipe.append(secondShaderText.data(), secondShaderText.size());
     recipe += " payloads/shared.bin\naudioclip ";
     recipe.append(audioText.data(), audioText.size());
     recipe += " file audio/click.wav\n";
@@ -1287,7 +1360,7 @@ TEST(CatalogCookSourceTests, CapturesRecipeSharedGenericPayloadAndWavWithoutDupl
 
     const auto& unit = result->sourceImports.units.front();
     EXPECT_EQ(unit.importerKind, SourceImporterKind::CatalogRecipe);
-    EXPECT_EQ(unit.importerVersion, 4U);
+    EXPECT_EQ(unit.importerVersion, 5U);
     const auto expectedUnitId = deriveSourceImportUnitId(SourceImporterKind::CatalogRecipe, "pack.recipe");
     const auto expectedSettingsHash =
         digestSourceImportSettings(catalogRecipeSettingsBytes(AssetFormat::TargetPlatform::WindowsX64));
@@ -1469,6 +1542,20 @@ TEST(CatalogCookTests, GenericShaderRecipeUsesCurrentPayloadVersion)
     EXPECT_EQ(request->assets[0].assetKind, AssetFormat::AssetKind::Shader);
     EXPECT_EQ(request->assets[0].assetTypeVersion, AssetFormat::ShaderWire::SchemaVersion);
 
+    const auto rejectedRoot = dir / "rejected";
+    auto invalid = *request;
+    --invalid.assets.front().assetTypeVersion;
+    EXPECT_FALSE(cookAndPublishCatalogPackage(toUtf8(rejectedRoot), invalid));
+    invalid = *request;
+    invalid.assets.front().payload[0] = static_cast<std::byte>(AssetFormat::ShaderWire::SchemaVersion - 1U);
+    EXPECT_FALSE(cookAndPublishCatalogPackage(toUtf8(rejectedRoot), invalid));
+    ASSERT_TRUE(Core::writeFile(toUtf8(dir / "sprite_fs.shaderpayload"), invalid.assets.front().payload));
+    EXPECT_FALSE(parseCatalogCookRecipe(recipe, toUtf8(dir)));
+    invalid.assets.front().payload = *payload;
+    invalid.assets.front().payload.resize(AssetFormat::ShaderWire::HeaderBytes + 1U);
+    EXPECT_FALSE(cookAndStageCatalogPackage(toUtf8(rejectedRoot), invalid, makeStageConfig(memory)));
+    EXPECT_FALSE(std::filesystem::exists(rejectedRoot));
+
     const auto outRoot = dir / "out";
     ASSERT_TRUE(cookAndPublishCatalogPackage(toUtf8(outRoot), *request).has_value());
     auto catalog = openCatalogPackage(
@@ -1492,6 +1579,9 @@ TEST(CatalogCookTests, GenericShaderRecipeUsesCurrentPayloadVersion)
                 },
         });
     ASSERT_TRUE(catalog.has_value()) << catalog.error().message;
+    EXPECT_FALSE(cookAndStageIncrementalCatalogPackage(
+        toUtf8(rejectedRoot), toUtf8(outRoot), *catalog, {}, invalid, makeStageConfig(memory)));
+    EXPECT_FALSE(std::filesystem::exists(rejectedRoot));
     auto asset = loadCookedAssetFromCatalog(*catalog, shaderId,
                                             CookedAssetFileLoadConfig{.memoryResource = &memory});
     ASSERT_TRUE(asset.has_value()) << asset.error().message;

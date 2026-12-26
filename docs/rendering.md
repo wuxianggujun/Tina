@@ -55,7 +55,7 @@ bgfx 每个 Sprite vertex 为 48 bytes：position.xy + uv.xy + 两个 float4 Col
 颜色**不是 batch key**，同纹理/材质的不同染色仍可合批。自定义 Sprite fragment 的首行必须声明
 `$input v_texcoord0, v_color0, v_color1, v_worldPos` 并包含 `tina_sprite2d.sh`，用 `tinaSpriteColor(sampled, v_color0, v_color1)`
 取得 clamp-alpha 后的 straight color，完成光照后自行且仅一次 premultiply。
-Shader payload 已到 v4，必须重新 cook；World2D v8 与 Fx2D v2 保存完整八个 float，无 RGBA8 fallback。
+Shader payload v5 要求重新 cook。World2D v9 与 Fx2D v3 保存完整八个 float，无 RGBA8 fallback。
 
 Editor Sprite Inspector 按 Multiply RG/BA、Add RG/BA 编辑八个 float，支持负数/HDR 与逐通道 Mixed；
 未编辑的混合通道保留各选中节点自己的值。显示采用可 round-trip 的 float 精度。
@@ -377,7 +377,7 @@ order 保留完整 i32，仅在相同空间深度决胜，不与 depth 相加或
 显式失败。Tile/FX 的非空 extraction 必须在相机之后，空 FX 不要求相机。
 
 等距 Camera 的 width/height/elevation step/view height 为 authored basis，而非默认常量；forward projection、
-inverse picking 和 World2D v8 持久化使用同一组值，见 [ADR 0059](adr/0059-isometric-2d-extraction.md)。
+inverse picking 和 World2D v9 持久化使用同一组值，见 [ADR 0059](adr/0059-isometric-2d-extraction.md)。
 
 `RenderSceneBuilder` 事务式构建 Camera、Sprite 和 Mesh。`RenderSceneCapacity` 指定单帧上限。
 Sprite、静态网格、静态批次、蒙皮网格、粒子、透明 draw、骨骼调色板的启动预留依次为 128、32、16、4、32、32、128，
@@ -602,7 +602,7 @@ spot shadow / 六张 point shadow face / emissive）。所以作者上限**按 k
 接受它等于让多出来的 sampler 去读引擎刚绑在那个 stage 上的纹理。stage 在 upload 按反射顺序一次分配好，
 不是每 draw 挑，否则会和引擎的固定分配撞车。常量由公开的 `GpuShaderTextureStages` 统一定义，
 cooker 与 backend 共用。PostProcess 保留 stage 0/1 给 source/auxiliary，作者从 stage 2 开始，最多 8 张纹理。
-Shader payload 当前为 schema v4，旧二进制必须重新 cook；sample cook 的文件依赖包含 cooker executable，
+Shader payload 当前为 schema v5，旧二进制必须重新 cook；sample cook 的文件依赖包含 cooker executable，
 避免工具已升级而增量构建仍交付旧 schema payload。
 
 绑定时校验的是"这个 id 是本设备的活资源"，不只是形状：draw 阶段没有报错渠道，只能回落默认纹理。已发布

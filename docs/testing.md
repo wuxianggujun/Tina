@@ -362,7 +362,7 @@ executable。`tina_ui_tests` 为 667/667，`tina_runtime_ui_tests` 为 130/130�
   bitmap tint 与 Emoji opacity 区分；Sprite 顶点 RGBA 浮点乘加，不增加 batch key。
 - `tina_serialization_tests`：DTO 与全宽整数、UTF-8、archive 深度/节点/字节预算、stable type ID、
   virtual-base factory、未知类型/错误 factory、detached 对象图与 SaveStore 字节往返。
-- World2D/FX fixture 随唯一现行 schema 迁移至 v8/512-byte entity、v2/268-byte payload；Shader payload 为 v4。
+- World2D/FX fixture 随唯一现行 schema 迁移至 v9/512-byte entity、v3/268-byte payload。Shader payload 为 v5。
 
 这些是测试覆盖入口，不是运行通过记录。当前实施按 compile-only 收口；未授权时不运行 GoogleTest、
 Editor 或 sample。像素正确性、实际导入和交互仍需单独运行验收。
@@ -1122,7 +1122,7 @@ Null/bgfx resource/batch 定向 filter，闭环后再跑产品视觉差分与完
 | `tina_sample_asset` | Catalog→Task→AssetSystem→ReadyGpu/Lease | 可见纹理/mesh |
 | `tina_sample_2d_infrastructure` | CPU/Null Camera2D/Sprite extraction | Catalog/产品 UI/GPU |
 | `tina_sample_2d_infrastructure_bgfx` | fixture Sprite2D（含 Additive glow）、位图标题、Canvas 指南针、mixer loop BGM、Action `pauseAll`/`resumeAll` | 正式 Catalog TileMap 产品；人工看/听请加 `--interactive --frame-delay-ms=16` |
-| `tina_sample_2d` | Catalog TileMap v3 root + deferred TileMapChunk、NavigationGrid2D v1 与 Fx2D v2；每帧 visual=10/collision=20 demand→pump→commit；Navigation live derive 与 Cooked data bit-exact，并验证 weighted A*、dynamic blocker、分步取消与 revision；PhysicsNavigationSync2D 将显式注册 crate body 的 transform/AABB 同步为 dynamic blocker；SpriteAnimation notify 被产品消费；Fx2D factory 驱动 fixed-capacity Particle/Trail；Physics 含 Box/Circle/Capsule/ConvexPolygon/Chain、sensor enter/exit 与 Distance/Revolute/Prismatic joint；Sprite2D 使用 packet-local `FrameResourceRef`；schema 29 保留既有证据并新增 navigation physics sync counters | Registry transaction/PMR/owner-thread 压力、跨 GPU lighting golden、可见 FX effect graph/GPU simulation、更多高级约束、Linux |
+| `tina_sample_2d` | Catalog TileMap v3 root + deferred TileMapChunk、NavigationGrid2D v1 与 Fx2D v3；每帧 visual=10/collision=20 demand→pump→commit；Navigation live derive 与 Cooked data bit-exact，并验证 weighted A*、dynamic blocker、分步取消与 revision；PhysicsNavigationSync2D 将显式注册 crate body 的 transform/AABB 同步为 dynamic blocker；SpriteAnimation notify 被产品消费；Fx2D factory 驱动 fixed-capacity Particle/Trail；Physics 含 Box/Circle/Capsule/ConvexPolygon/Chain、sensor enter/exit 与 Distance/Revolute/Prismatic joint；Sprite2D 使用 packet-local `FrameResourceRef`；schema 29 保留既有证据并新增 navigation physics sync counters | Registry transaction/PMR/owner-thread 压力、跨 GPU lighting golden、可见 FX effect graph/GPU simulation、更多高级约束、Linux |
 | `tina_sample_2d_custom_shader` | Sprite2D 自定义 fragment 端到端：`tina_assetc --shader-source` cook 出带 profile 表的 payload、`uploadShaderFromCooked`、packet-local Shader/ShaderUniforms ref；两相 pinned `u_pulse.x` 上 custom 区域 RGB 均值差 `>= 8` 而引擎对照区域差 `== 0`，并在对照精灵四象限上断言 2×2 棋盘（红/绿/蓝/白）证明 UV/采样正确 | 自定义 fragment 消费引擎 lighting（见 `tina_sample_2d_shader_lighting`）；Mesh3D 自定义 draw 路径 |
 | `tina_sample_2d_shader_materials` | 同一 program 三套独立 uniform binding：`minimumMaterialSeparation` 断言三种 material 之间的像素差有下界，`maximumSameMaterialDelta == 0` 断言同 material 的两个精灵逐字节相同，`flatMaterialSpread == 0` 排除「整帧变亮」这类伪证据。**value 表按名匹配**：第三个 material 故意把两个 value 倒序发布，`flatMaterialTexelDistance == 0` 断言它落在自己 UV 指向的那个纹素上（左上象限色）——按位取值会让 UV 出界钳到别的边缘色，**同样平坦**，所以 `flatMaterialSpread` 对这类缺陷失明。负对照实测：强制设备按位取值 → spread 仍 0、distance 110、exit 1 | 逐 material 纹理切换；author 侧 material authoring UI |
 | `tina_sample_2d_shader_lighting` | 自定义 fragment **读**引擎契约而非替换它：`s_normalTex`、`u_spriteLightParams`、`u_spriteLightPosRadius`、`u_spriteLightColors`、`u_spriteShadowSegments`。六个精灵交错排布使相邻 draw 不共享 (shader, normal) 组合，证据是帧内差分——`normalVsFlatSeparation`、`normalLeftVsRight`、`shadowedVsLit`、`engineControlSpread`，整帧亮度变化无法满足 | 跨 GPU lighting exact golden；多光源/多遮挡的组合爆炸 |
@@ -1793,3 +1793,23 @@ known limitations: <...>
 ```
 
 测试日志不得包含 token、凭据、用户名或不必要的绝对路径。
+
+### 资源清单与写入一致性
+
+`CookedAssetWriterTests.HeaderPlanMatchesWrittenFileAndFailedWritesPreserveOutput` 覆盖三种对齐、对象头回读和写入失败时的输出保护。
+`CatalogCookTests.ManifestOnlyCookMatchesPublishedBytesForUnsortedInputs` 以逆序输入生成清单，与实际暂存包中的 manifest 逐字节比较，同时覆盖空 payload 被拒绝的路径。
+
+### 资源上传与热重载回归
+
+- `NullUploadLedgerTest` 检查跨 ledger 票据隔离、移动所有权、暂存软预算、PMR 分配失败后的重试。
+- `AssetGpuUploadTests` 检查保留 Ready 票据时的小预算轮询、提前退役和槽位复用、共享 ledger 的析构清理。
+- `AssetStoreTests` 和 `GenerationPoolTest` 检查错误类型、按类型统计、失败上传的延迟回收及存活租约的独立释放。
+- `AssetSystemCatalogReloadTests` 和 `SourceImportPipelineTests` 覆盖校验级别、干净基线复用、手动上传忙时重试和依赖先行。
+- `AssetSpriteRenderTests` 拒绝 ID 不匹配的参考纹理。`SceneExtractTest.CameraAndMeshEqualityIncludesProjectionViewportAndLocalBounds`
+  覆盖相机投影、视口和网格局部包围球的值比较。
+
+`tina_sample_asset --frames=60 --staging-budget-bytes=1` 可观察单个超大文件的推进。无 `--catalog` 时使用合成 Sprite 和纹理。
+成功时 `peakStagingBytes` 可以超过 1，`stagingBytes` 应归零。`gpuBackpressure` 累计提交受阻次数，实际次数取决于 IO 完成顺序。
+`residentCookedFileBytes`、`leasedCookedFileBytes`、`texture2DResidentBytes` 取自根资源卸载前。
+`pendingUnloadBytes` 在仍持有租约时采样。释放后 `pendingUnloadBytesAfterRelease` 应归零，
+`residentBytesAfterRelease` 可能仍包含根资源依赖。`peakResidentCookedFileBytes` 记录整个 Store 生命周期峰值。

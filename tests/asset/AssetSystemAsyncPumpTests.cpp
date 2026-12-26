@@ -310,6 +310,7 @@ TEST(AssetSystemAsyncPumpTests, IoQueueFullPreservesQueuedRequestForStableRetry)
     auto rejected = system->pump(1);
     ASSERT_TRUE(rejected.has_value()) << rejected.error().message;
     EXPECT_EQ(rejected->dispatchedIo, 0U);
+    EXPECT_EQ(rejected->ioBackpressure, 1U);
     EXPECT_EQ(rejected->becameFailed, 0U);
     EXPECT_EQ(system->pendingCount(), 1U);
     EXPECT_EQ(system->inFlightCount(), 0U);
@@ -603,6 +604,45 @@ TEST(AssetSystemAsyncPumpTests, CompletionRejectsCookedTypeVersionMismatch)
     auto drained = system->pump();
     ASSERT_TRUE(drained);
     EXPECT_EQ(drained->inFlightBytes, 0U);
+    removePackage(package);
+}
+
+TEST(AssetSystemAsyncPumpTests, SyncAndAsyncRejectEqualSizeDependencySubstitution)
+{
+    TrackingMemoryResource resource;
+    const auto package = writeTextureMaterialPackage("tina_async_dependency_mismatch");
+    const auto changed = TestSupport::makeMaterialWithTextureDependency(3U);
+    ASSERT_EQ(changed.size(), package.materialBytes.size());
+    const auto path = AssetFormat::makeCookedArtifactPath(AssetFormat::AssetKind::Material, package.materialId);
+    ASSERT_TRUE(path);
+    ASSERT_TRUE(TestSupport::replacePackageEntry(package.root, path->view(), changed));
+    auto catalog = openCatalogPackage(toUtf8(package.root), {
+        .manifest = {.catalog = {.memoryResource = &resource}},
+        .objectValidation = CatalogObjectValidation::OnDemand,
+    });
+    ASSERT_TRUE(catalog);
+    auto direct = loadCookedAssetFromCatalog(*catalog, package.materialId, {.memoryResource = &resource});
+    ASSERT_FALSE(direct);
+    EXPECT_EQ(direct.error().code, AssetErrorCode::CatalogEntryMismatch);
+
+    ControlledTaskSystem tasks;
+    auto system = AssetSystem::Create(asyncConfig(resource, tasks));
+    ASSERT_TRUE(system);
+    ASSERT_TRUE(system->bindCatalog(toUtf8(package.root), std::move(*catalog)));
+    auto handle = system->requestOne(package.materialId);
+    ASSERT_TRUE(handle);
+    ASSERT_TRUE(system->pump(8));
+    ASSERT_EQ(tasks.queuedIo(), 2U);
+    tasks.runIoAt(0);
+    tasks.runIoAt(0);
+    auto result = system->pump(8);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, AssetErrorCode::CatalogEntryMismatch);
+    EXPECT_EQ(system->state(*handle), AssetLogicalState::Failed);
+    auto drained = system->pump();
+    ASSERT_TRUE(drained);
+    EXPECT_EQ(drained->inFlightBytes, 0U);
+    EXPECT_EQ(system->inFlightCount(), 0U);
     removePackage(package);
 }
 

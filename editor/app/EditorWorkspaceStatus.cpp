@@ -1,5 +1,10 @@
 ﻿#include "EditorWorkspaceState.hpp"
 
+#include <tina/asset_format/Fx2DPayload.hpp>
+#include <tina/asset_format/SpriteAnimationClipPayload.hpp>
+#include <tina/asset_format/TileMapChunkPayload.hpp>
+#include <tina/asset_format/TileMapPayload.hpp>
+
 #include <format>
 
 namespace Tina::EditorApp::WorkspaceInternal {
@@ -1241,28 +1246,29 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     if (auto status = refreshAudioPreviewUi(tree); !status) {
         return status;
     }
-    std::string_view documentKindLabel = "No document";
+    std::string documentKindLabel = "No document";
     std::string_view documentItemLabel = "items";
     if (const auto* activeTab = documentTabs_.activeTab(); activeTab != nullptr) {
         switch (activeTab->key.kind) {
         case Tina::Editor::EditorDocumentKind::World2D:
-            documentKindLabel = "World2D v1";
+            documentKindLabel = std::format("World2D v{}", Tina::AssetFormat::World2DSnapshotWire::SchemaVersion);
             documentItemLabel = "entities";
             break;
         case Tina::Editor::EditorDocumentKind::World3D:
-        documentKindLabel = "Prefab v4";
+            documentKindLabel = std::format("Prefab v{}", Tina::AssetFormat::PrefabWire::SchemaVersion);
             documentItemLabel = "nodes";
             break;
         case Tina::Editor::EditorDocumentKind::TileMap2D:
-            documentKindLabel = "TileMap v3/v1";
+            documentKindLabel = std::format("TileMap v{}/v{}", Tina::AssetFormat::TileMapWire::SchemaVersion,
+                                             Tina::AssetFormat::TileMapChunkWire::SchemaVersion);
             documentItemLabel = "layers";
             break;
         case Tina::Editor::EditorDocumentKind::SpriteAnimation2D:
-            documentKindLabel = "SpriteAnimationClip v2";
+            documentKindLabel = std::format("SpriteAnimationClip v{}", Tina::AssetFormat::SpriteAnimationClipWire::SchemaVersion);
             documentItemLabel = "frames";
             break;
         case Tina::Editor::EditorDocumentKind::Fx2D:
-            documentKindLabel = "Fx2D v3";
+            documentKindLabel = std::format("Fx2D v{}", Tina::AssetFormat::Fx2DWire::SchemaVersion);
             documentItemLabel = "particles";
             break;
         case Tina::Editor::EditorDocumentKind::AssetInspector:
@@ -1271,7 +1277,7 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
             break;
         }
     }
-    std::string statusDocument{documentKindLabel};
+    std::string statusDocument = std::move(documentKindLabel);
     statusDocument += "  |  ";
     statusDocument += std::to_string(activeDocumentItemCount());
     statusDocument += ' ';
