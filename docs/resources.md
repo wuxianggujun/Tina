@@ -256,6 +256,9 @@ reload 要求 Store 为 replacement generation 保留双驻留 headroom；任何
 跨 reload 继续服务的 active Sprite/Mesh registry 放入 `config.bindings`。遗漏 participant 不会被隐式发现；watcher hint、
 revision baseline 接受与 reload 调度也仍由 host 显式编排。
 
+若现有 Catalog 含旧外层版本的 Shader，非空导入批次会在新 stage 全量重建，即使导入状态仍记录当前 importer 版本。
+旧包仍须通过内容和依赖完整性检查。开启 typed validation 时，Shader 的外层版本和内部 payload 均会校验。
+
 `executeSourceImportPipeline(request, cancellation)` 把 recipe/glTF/Texture/Audio 的上述 probe/cook/compose/stage 流程收敛为 Asset 公共工具边界：输入必须是
 完整 intended unit span 和显式 target platform，输出区分 `CleanReuse` / `FullRecook` / `IncrementalRecook`，并报告 unit/object 统计、stage/state
 ownership，同时拥有精确的 fully validated `CatalogSnapshot`。它同步执行且不替换 live Catalog、不接触 UI/AssetSystem；

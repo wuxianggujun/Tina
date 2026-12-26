@@ -9,6 +9,7 @@
 #include "SourceImportExecutor.hpp"
 #include <tina/asset/SourceImportPlan.hpp>
 #include <tina/asset_format/AssetFormatErrors.hpp>
+#include <tina/asset_format/ShaderPayload.hpp>
 #include <tina/core/io/ReadFile.hpp>
 #include <tina/core/text/Utf8.hpp>
 
@@ -502,6 +503,25 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
         loaded->baseline.reset();
         loaded->probeState = SourceImportProbeState::Dirty;
         loaded->probeReason = SourceImportProbeReason::SettingsChanged;
+    }
+    if (loaded->baseline && !request.units.empty())
+    {
+        for (Core::u32 i = 0; i < loaded->catalog.entryCount(); ++i)
+        {
+            if (auto stopped = checkStopped(cancellation); !stopped)
+                return Core::failure(std::move(stopped.error()));
+            const auto entry = loaded->catalog.entry(i);
+            if (entry && entry->assetKind == AssetFormat::AssetKind::Shader &&
+                entry->assetTypeVersion != AssetFormat::ShaderWire::SchemaVersion)
+            {
+                // Keep the mounted package for integrity checks and stage isolation.
+                // Its old Shader objects cannot be retained by an incremental cook.
+                loaded->baseline.reset();
+                loaded->probeState = SourceImportProbeState::Dirty;
+                loaded->probeReason = SourceImportProbeReason::ImporterVersionChanged;
+                break;
+            }
+        }
     }
     if (request.units.empty() && !loaded->baseline)
     {

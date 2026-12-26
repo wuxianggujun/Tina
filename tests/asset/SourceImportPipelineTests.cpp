@@ -288,9 +288,8 @@ TEST(SourceImportPipelineTests, ReplacesOldRecipeShaderInNewStageAndKeepsBaselin
     ASSERT_EQ(captured->request.assets.size(), 1U);
     ASSERT_EQ(captured->sourceImports.units.size(), 1U);
     const auto id = captured->request.assets.front().assetId;
-    captured->sourceImports.units.front().importerVersion = 4U;
-
-    // Build only the old envelope here. Production typed readers must still reject it.
+    // Keep the current importer metadata so the stale object itself forces migration.
+    // Production typed readers must still reject the old envelope.
     constexpr auto shader = AssetFormat::AssetKind::Shader;
     (*payload)[0] = std::byte{4};
     auto object = AssetFormat::writeCookedAssetBytes({
@@ -322,6 +321,10 @@ TEST(SourceImportPipelineTests, ReplacesOldRecipeShaderInNewStageAndKeepsBaselin
         .sourceRootUtf8 = source, .targetPlatform = AssetFormat::TargetPlatform::WindowsX64,
         .units = units, .baselineCatalogRootUtf8 = baseline, .baselineStateUtf8Path = state,
         .stageCatalogRootUtf8 = stage, .stageStateUtf8Path = stageState, .stageConfig = config};
+    auto withoutStage = request;
+    withoutStage.stageCatalogRootUtf8 = {};
+    withoutStage.stageStateUtf8Path = {};
+    EXPECT_FALSE(executeSourceImportPipeline(withoutStage));
     {
         auto result = executeSourceImportPipeline(request);
         ASSERT_TRUE(result) << result.error().message;
