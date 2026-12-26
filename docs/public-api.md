@@ -1,5 +1,17 @@
 # Public API
 
+## 本次接口迁移
+
+- `ShaderBinaryProfile::Glsl330` 和 `GpuShaderBinaryProfile::Glsl330` 对应 `glsl330`。Shader schema v5 要求重新烹制所有 Shader 资产。
+- `AudioEngineConfig::streamSlotCapacity` 独立控制流式并发。设置为 0 只允许 clip。默认容量、槽回收与计数见 [音频](audio.md#流式内存预算)。
+- `Scene::resolveWorldCamera2DInput` 读取已更新的 WorldTransform，`RenderCamera2D::fromInput` 应用像素吸附。地图需求和渲染使用相同坐标。
+- `IRenderDevice::statistics()` 返回最近提交的 `lastPrimaryScene`、2D 批次与纹理切换、上传字节和可选 `RenderBackendSample`。
+  `gpuFrame` 标识计时来源帧。缺失计数用空 optional，Null 设备不提供硬件样本。累计值和帧值的区分见 [面板说明](editor-2d.md#performance-面板)。
+
+公开结构布局已变化，SDK 和应用需要一起重编。
+
+## 接口范围
+
 本文描述当前 `include/tina` 公共面和 CMake target。它不是未来 SDK 愿望清单；尚未存在的能力（通用
 event queue、通用 GPU submission fence 等）列在末尾。State 栈、FramePin、startup-only shadow extent 配置与 present-return CPU completion
 首切片**已经存在**。

@@ -144,7 +144,7 @@ using TestSupport::writeTextureMaterialPackage;
     };
     const std::array blobs{
         AssetFormat::ShaderBlobDesc{
-            .profile = AssetFormat::ShaderBinaryProfile::Glsl120,
+            .profile = AssetFormat::ShaderBinaryProfile::Glsl330,
             .bytes = bytes,
         },
     };

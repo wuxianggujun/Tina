@@ -54,6 +54,19 @@ namespace {
     return Math::Quaternion{.x = 0.0F, .y = 0.0F, .z = std::sin(half), .w = std::cos(half)};
 }
 
+[[nodiscard]] bool planar(const Scene::WorldTransform& t) noexcept
+{
+    return Scene::isValid(t) && std::abs(t.rotation.x) < 1.0e-5F && std::abs(t.rotation.y) < 1.0e-5F &&
+           t.scale.x > 1.0e-6F && t.scale.y > 1.0e-6F && std::abs(t.scale.x - t.scale.y) <= 1.0e-5F * t.scale.x;
+}
+
+[[nodiscard]] Math::Vec2 rotateXY(float x, float y, float angle) noexcept
+{
+    const float c = std::cos(angle);
+    const float s = std::sin(angle);
+    return {c * x - s * y, s * x + c * y};
+}
+
 } // namespace
 
 Core::Status Scene2DPhysicsBridge::build(const Scene::World& world, Physics2D::PhysicsWorld2D& physicsWorld,
@@ -88,6 +101,9 @@ try
         m_stats = {};
     };
 
+    // Reserve before creating external objects so push_back cannot strand a body.
+    m_bodies.reserve((std::min)(world.liveEntities().size(), config.bodyCapacity));
+    m_shapes.reserve((std::min)(world.liveEntities().size(), config.shapeCapacity));
     for (const Scene::EntityId entity : world.liveEntities())
     {
         const Scene::PhysicsBody2D* body = world.physicsBody2D(entity);
@@ -96,11 +112,11 @@ try
             continue;
         }
         const Scene::WorldTransform* transform = world.worldTransform(entity);
-        if (transform == nullptr)
+        if (transform == nullptr || !planar(*transform))
         {
             rollback();
             return Core::failure(Scene::SceneErrorCode::InvalidTransform,
-                                 "Scene2DPhysicsBridge requires a published world transform per body");
+                                 "Physics2D requires planar transforms with positive uniform XY scale");
         }
         if (m_bodies.size() == config.bodyCapacity)
         {
@@ -131,14 +147,16 @@ try
         m_bodies.push_back(BodyEntry{
             .entity = entity,
             .body = *created,
-            .parented = world.parent(entity).hasValue(),
         });
     }
 
+    // The table is immutable until shutdown. Use the full generation ID to
+    // find an ancestor without scanning every body at every hierarchy level.
+    std::ranges::sort(m_bodies, {}, &BodyEntry::entity);
     for (const Scene::EntityId entity : world.liveEntities())
     {
         const Scene::PhysicsShape2D* shape = world.physicsShape2D(entity);
-        if (shape == nullptr)
+        if (shape == nullptr || !shape->enabled)
         {
             continue;
         }
@@ -165,6 +183,8 @@ try
             return Core::failure(Scene::SceneErrorCode::CapacityExceeded,
                                  "Scene2DPhysicsBridge shape capacity is exhausted");
         }
+        // CollisionShape2D stores metre values in the owning body's space.
+        // Its editor node has no independent transform in the physics model.
         auto created = physicsWorld.createShape(
             owner, Physics2D::PhysicsShape2DDesc{
                        .kind = physicsShapeKindFor(shape->kind),
@@ -203,15 +223,11 @@ catch (const std::bad_alloc&)
 Core::Status Scene2DPhysicsBridge::applyTo(Scene::World& world,
                                            const Physics2D::PhysicsWorld2D& physicsWorld)
 {
-    for (const BodyEntry& entry : m_bodies)
+    if (m_bodies.empty()) { return Core::success(); }
+    if (auto status = world.updateWorldTransforms(); !status) { return status; }
+    for (BodyEntry& entry : m_bodies)
     {
-        // A parented entity's LocalTransform is relative to its parent while the
-        // body is in world space; writing one into the other would compound the
-        // parent transform every frame.
-        if (entry.parented)
-        {
-            continue;
-        }
+        entry.changed = false;
         const Scene::LocalTransform* current = world.localTransform(entry.entity);
         if (current == nullptr)
         {
@@ -224,11 +240,50 @@ Core::Status Scene2DPhysicsBridge::applyTo(Scene::World& world,
         {
             return Core::failure(std::move(state.error()));
         }
-        Scene::LocalTransform updated = *current;
-        updated.position.x = state->positionMeters.x;
-        updated.position.y = state->positionMeters.y;
-        updated.rotation = planarRotation(state->angleRadians);
-        if (Core::Status status = world.setLocalTransform(entry.entity, updated); !status)
+        auto& updated = entry.projected;
+        updated = *current;
+        auto position = state->positionMeters;
+        float angle = state->angleRadians;
+        const auto parent = world.parent(entry.entity);
+        if (parent.hasValue())
+        {
+            const auto* pose = world.worldTransform(parent);
+            if (!pose || !planar(*pose))
+                return Core::failure(Scene::SceneErrorCode::InvalidTransform, "Physics2D cannot invert this parent");
+            float parentAngle = planarAngleRadians(pose->rotation);
+            Math::Vec2 origin{pose->position.x, pose->position.y};
+            // Apply the nearest simulated ancestor's rigid delta to all intervening
+            // ordinary nodes. This also works when the child precedes it in storage.
+            for (auto id = parent; id.hasValue(); id = world.parent(id))
+            {
+                const auto ancestor = bodyFor(id);
+                if (!ancestor.hasValue()) { continue; }
+                const auto* old = world.worldTransform(id);
+                if (!old || !planar(*old))
+                    return Core::failure(Scene::SceneErrorCode::InvalidTransform, "Invalid Physics2D ancestor");
+                auto now = physicsWorld.bodyState(ancestor);
+                if (!now) { return Core::failure(std::move(now.error())); }
+                const float delta = now->angleRadians - planarAngleRadians(old->rotation);
+                origin = now->positionMeters + rotateXY(origin.x - old->position.x, origin.y - old->position.y, delta);
+                parentAngle += delta;
+                break;
+            }
+            position = rotateXY(position.x - origin.x, position.y - origin.y, -parentAngle);
+            position.x /= pose->scale.x;
+            position.y /= pose->scale.y;
+            angle -= parentAngle;
+        }
+        updated.position.x = position.x;
+        updated.position.y = position.y;
+        updated.rotation = planarRotation(angle);
+        if (!Scene::isValid(updated) || (parent.hasValue() && !Scene::supportsTrsComposition(*world.worldTransform(parent), updated)))
+            return Core::failure(Scene::SceneErrorCode::InvalidTransform, "Physics2D projection would require shear");
+        entry.changed = updated != *current;
+    }
+    for (const auto& entry : m_bodies)
+    {
+        if (!entry.changed) { continue; }
+        if (Core::Status status = world.setLocalTransform(entry.entity, entry.projected); !status)
         {
             return status;
         }
@@ -262,8 +317,8 @@ Core::Status Scene2DPhysicsBridge::shutdown(Physics2D::PhysicsWorld2D& physicsWo
 
 Physics2D::PhysicsBodyId Scene2DPhysicsBridge::bodyFor(Scene::EntityId entity) const noexcept
 {
-    const auto found = std::ranges::find(m_bodies, entity, &BodyEntry::entity);
-    return found == m_bodies.end() ? Physics2D::PhysicsBodyId{} : found->body;
+    const auto found = std::ranges::lower_bound(m_bodies, entity, {}, &BodyEntry::entity);
+    return found != m_bodies.end() && found->entity == entity ? found->body : Physics2D::PhysicsBodyId{};
 }
 
 Scene::EntityId Scene2DPhysicsBridge::entityFor(Physics2D::PhysicsBodyId body) const noexcept

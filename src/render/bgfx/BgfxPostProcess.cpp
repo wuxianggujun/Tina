@@ -1,12 +1,16 @@
 #include "BgfxPostProcess.hpp"
 
 #include <tina/render/RenderErrors.hpp>
-#include <bgfx/embedded_shader.h>
+#include "BgfxEmbeddedShader.hpp"
+
+#if !defined(TINA_BGFX_D3D11_ONLY)
 
 #include "vs_tina_postprocess_glsl.bin.h"
 #include "vs_tina_postprocess_spv.bin.h"
 #include "fs_tina_postprocess_glsl.bin.h"
 #include "fs_tina_postprocess_spv.bin.h"
+#endif
+
 #if BX_PLATFORM_WINDOWS
 #include "vs_tina_postprocess_dxbc.bin.h"
 #include "fs_tina_postprocess_dxbc.bin.h"
@@ -21,30 +25,8 @@
 namespace Tina::Render::Bgfx {
 namespace {
 constexpr bgfx::EmbeddedShader EmbeddedShaders[] = {
-    {"vs_tina_postprocess", {
-#if BX_PLATFORM_WINDOWS
-        {bgfx::RendererType::Direct3D11, vs_tina_postprocess_dxbc, sizeof(vs_tina_postprocess_dxbc)},
-        {bgfx::RendererType::Direct3D12, vs_tina_postprocess_dxbc, sizeof(vs_tina_postprocess_dxbc)},
-#endif
-        {bgfx::RendererType::OpenGL, vs_tina_postprocess_glsl, sizeof(vs_tina_postprocess_glsl)},
-        {bgfx::RendererType::Vulkan, vs_tina_postprocess_spv, sizeof(vs_tina_postprocess_spv)},
-#if defined(TINA_RENDER_BGFX_MOBILE_SHADERS)
-        {bgfx::RendererType::OpenGLES, vs_tina_postprocess_essl, sizeof(vs_tina_postprocess_essl)},
-        {bgfx::RendererType::Metal, vs_tina_postprocess_mtl, sizeof(vs_tina_postprocess_mtl)},
-#endif
-        {bgfx::RendererType::Count, nullptr, 0}}},
-    {"fs_tina_postprocess", {
-#if BX_PLATFORM_WINDOWS
-        {bgfx::RendererType::Direct3D11, fs_tina_postprocess_dxbc, sizeof(fs_tina_postprocess_dxbc)},
-        {bgfx::RendererType::Direct3D12, fs_tina_postprocess_dxbc, sizeof(fs_tina_postprocess_dxbc)},
-#endif
-        {bgfx::RendererType::OpenGL, fs_tina_postprocess_glsl, sizeof(fs_tina_postprocess_glsl)},
-        {bgfx::RendererType::Vulkan, fs_tina_postprocess_spv, sizeof(fs_tina_postprocess_spv)},
-#if defined(TINA_RENDER_BGFX_MOBILE_SHADERS)
-        {bgfx::RendererType::OpenGLES, fs_tina_postprocess_essl, sizeof(fs_tina_postprocess_essl)},
-        {bgfx::RendererType::Metal, fs_tina_postprocess_mtl, sizeof(fs_tina_postprocess_mtl)},
-#endif
-        {bgfx::RendererType::Count, nullptr, 0}}},
+    TINA_EMBEDDED_SHADER(vs_tina_postprocess),
+    TINA_EMBEDDED_SHADER(fs_tina_postprocess),
     BGFX_EMBEDDED_SHADER_END()
 };
 }

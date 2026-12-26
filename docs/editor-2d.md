@@ -1,5 +1,14 @@
 # Editor 2D / 3D
 
+## Performance 面板
+
+单击底部 `Performance` 展开，再次单击或使用折叠按钮收起。工作区保存选中的面板。FPS 按 `realDelta` 的采样区间计算，
+首个有效帧后每约 250 ms 更新。只有展开时才读取和刷新诊断明细。窗口较小时可上下滚动。
+
+主场景提供可见、剔除和仅投影物体数。2D 批次与主纹理切换包含离屏 pass。CPU submit 只覆盖渲染线程提交，GPU 计时可能滞后。
+工作集和 Private 来自 Windows 进程统计。显存分类可能为估算值，网格、瞬态缓冲和可复用空间与这些分类可能重叠，禁止相加推算总量。
+Uploads 是累计 Texture2D 上传量，Scene 是七类提交数组的预留量，括号内为当帧扩容次数。音频 Miss 为累计欠载帧数。缺失的设备读数显示 `n/a`。
+
 ## 产品场景
 
 Editor 快捷键与 Play 输入使用独立 Action：`S` 显式绑定 `Save` / `PlayerBackward`，`D` 显式绑定
@@ -154,7 +163,7 @@ Command Bar 中央的 `2D/3D` 是 workspace selector，`View > Workspace` 提供
 只呈现从 Project Assets 实际打开的 scene/Catalog document，Undo/Redo/Save 已并入 Command Bar。内建 World2D/World3D/TileMap/Animation
 session 都是 workspace/context 的内部状态，不再重复显示成顶层文档标签；没有可关闭的项目文档时关闭按钮也折叠。
 2D Viewport Header 以 `Scene/TileMap` 切换当前 authoring context。底部面板默认收起，Status Bar 的
-`Animation` / `Output` 按钮用于打开或切换底部面板，再次点击当前按钮会收起；Animation authoring 位于
+`Animation` / `Output` / `History` / `Performance` 按钮用于打开或切换底部面板，再次点击当前按钮会收起。Animation authoring 位于
 Animation 面板，Output 以有界三列 DataGrid 显示 `Level | Context | Message` 历史；Layout Debugger 使用 committed
 layout snapshot 提供节点树、authored/resolved 布局参数、几何与 basis 详情、界面拾取和非侵入式 bounds overlay，
 并在所有构建配置中可用。Layout Debugger 使用 Root 级悬浮面板，不再占用底部面板空间。可通过
@@ -280,6 +289,10 @@ document tab 时整个 strip 为 `Collapsed`，不会保留空白横栏。
 拒绝时恢复 canonical 字段并保持 document/history/preview 不变。多选 batch 对每个 optional 缺失字段保留原值，并要求
 全部 selected stable ID 都存在后才原子发布。2D Rotation Z 总是发布 X/Y 为零的平面 Z quaternion；3D Euler XYZ
 合并当前未编辑分量后发布完整规范化 quaternion，并保留 hierarchy、Mesh/Material 与 visibility。GPU preview 同步读取完整 canonical TRS。
+World2D Play 在 `updateFrame` 设置预览相机、发布 TileMap 需求、调用 `AssetSystem::pump()` 并 `commitReady()`。
+每次 pump 使用资源系统配置的预算，默认 8 项。提取阶段只消费已提交的地图。相机中心、等距投影和像素吸附与渲染共用计算。
+未提供 TaskSystem 时 pump 仍执行同步 I/O。暂停表面跳过地图调度与提取。3D 编辑器采用 Runtime 的提交上限，数组按需增长。
+
 `EditorTransformGizmo` 在 preview layer 使用 routed pointer capture，并以固定容量 snapshot 提供 Translate、Rotate、Scale，
 支持 World/Local orientation、translation/rotation/scale snapping，以及 2D/3D axis、plane、rotation ring 与 uniform scale
 handle。EditorApp 的 group transaction 只捕获 selected transformable roots；同时选中 parent/child 时过滤 child，group pivot
@@ -334,8 +347,10 @@ Command Bar 或 Edit menu 的 active-document Undo/Redo。按下 Play 时才复�
 并用 `advance()` 返回的 step 数按 `fixedStepSeconds` 推进它们，帧切换时只改写该 entity 的 sprite handle，
 节点自身的 size/pivot/tint/flip/sorting 全部保留。clip 解析失败或某帧 sprite 未解析只让该节点退化为静态 sprite，
 不使整个 play session 失败。animator 在 preview 重建时同步重建（world 换了，旧 entity 句柄即失效），编辑态不持有 animator。
-Physics 尚未参与 **2D** Play：`Scene::World` 目前没有 Physics2D body 组件，接入需要先冻结 Scene↔Physics2D 的桥接契约；
-这不适用于前述隔离 World3D Play，它已通过 `Scene3DPhysicsBridge` 消费 Physics3D。
+2D Play 在隔离 world 上建立 `Scene2DRuntime`，展开的 Prefab 子节点也参与动画、特效和物理更新。
+启用 Physics2D 且场景有刚体时，按 Play 的固定步长创建独立物理世界。暂停期间保留资源，单步只推进一次。
+瓦片流按视口相机更新需求、推进加载并提交，Stop 或更换预览时先释放运行时，再释放 world 和资源。
+AudioPlayer2D 沿用显式播放约定。
 
 普通工作区信息、路径与状态摘要统一使用 Theme primary text；warning/error 只用于真实可恢复异常或失败反馈，
 不再把常规信息染成 warning 黄色。

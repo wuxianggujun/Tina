@@ -159,21 +159,26 @@ class BgfxCaptureCallback final : public bgfx::CallbackI {
 
     void cacheWrite(uint64_t /*id*/, const void* /*data*/, uint32_t /*size*/) override {}
 
-    void screenShot(const char* /*filePath*/, uint32_t width, uint32_t height, uint32_t pitch,
-                    bgfx::TextureFormat::Enum /*format*/, const void* data, uint32_t size,
+    void screenShot(const char* filePath, uint32_t width, uint32_t height, uint32_t pitch,
+                    bgfx::TextureFormat::Enum format, const void* data, uint32_t size,
                     bool yflip) override
     {
         std::lock_guard lock(mutex_);
-        if (!pending_ || data == nullptr || width == 0 || height == 0 || pitch < width * 4U ||
-            size < pitch * height)
+        // A delayed response to a timed-out request must not complete a later capture.
+        if (!pending_ || ready_ || !filePath || std::strcmp(filePath, requestName_) != 0) { return; }
+        ready_ = true;
+        if (!data || width == 0 || height == 0 || width > pitch / 4U || height > size / pitch ||
+            (format != bgfx::TextureFormat::BGRA8 && format != bgfx::TextureFormat::RGBA8))
         {
-            ready_ = true;
             return;
         }
 
+        const auto bytes = static_cast<Tina::Core::usize>(width) * height * 4U;
+        if (bytes > capture_.rgba8Pixels.max_size()) { return; }
+        try { capture_.rgba8Pixels.resize(bytes); }
+        catch (const std::bad_alloc&) { return; }
         capture_.width = width;
         capture_.height = height;
-        capture_.rgba8Pixels.assign(static_cast<Tina::Core::usize>(width) * height * 4U, std::byte{0});
         const auto* srcBase = static_cast<const Tina::Core::u8*>(data);
         for (uint32_t y = 0; y < height; ++y)
         {
@@ -181,9 +186,14 @@ class BgfxCaptureCallback final : public bgfx::CallbackI {
             const auto* srcRow = srcBase + static_cast<Tina::Core::usize>(srcY) * pitch;
             auto* dstRow = reinterpret_cast<Tina::Core::u8*>(
                 capture_.rgba8Pixels.data() + static_cast<Tina::Core::usize>(y) * width * 4U);
+            if (format == bgfx::TextureFormat::RGBA8)
+            {
+                std::memcpy(dstRow, srcRow, static_cast<Tina::Core::usize>(width) * 4U);
+                continue;
+            }
             for (uint32_t x = 0; x < width; ++x)
             {
-                // bgfx screenshot is BGRA; convert to RGBA8 top-left.
+                // Only BGRA needs red and blue swapped.
                 const auto* px = srcRow + static_cast<Tina::Core::usize>(x) * 4U;
                 dstRow[x * 4U + 0U] = px[2];
                 dstRow[x * 4U + 1U] = px[1];
@@ -192,7 +202,6 @@ class BgfxCaptureCallback final : public bgfx::CallbackI {
             }
         }
         ok_ = true;
-        ready_ = true;
     }
 
     void captureBegin(uint32_t /*width*/, uint32_t /*height*/, uint32_t /*pitch*/,
@@ -204,13 +213,15 @@ class BgfxCaptureCallback final : public bgfx::CallbackI {
 
     void captureFrame(const void* /*data*/, uint32_t /*size*/) override {}
 
-    void beginCapture()
+    [[nodiscard]] const char* beginCapture()
     {
         std::lock_guard lock(mutex_);
         pending_ = true;
         ready_ = false;
         ok_ = false;
         capture_ = {};
+        std::snprintf(requestName_, sizeof(requestName_), "tina-primary-frame-%llu", ++requestId_);
+        return requestName_;
     }
 
     [[nodiscard]] bool isReady() const
@@ -237,6 +248,8 @@ class BgfxCaptureCallback final : public bgfx::CallbackI {
 
   private:
     mutable std::mutex mutex_{};
+    unsigned long long requestId_ = 0;
+    char requestName_[48]{};
     bool pending_ = false;
     bool ready_ = false;
     bool ok_ = false;
@@ -279,8 +292,7 @@ struct BgfxSceneViews final {
         for (auto& view : point) view += base;
     }
 };
-// Reset flags that are fixed for the device lifetime. Vsync and MSAA are OR'd
-// in separately: MSAA at creation, vsync whenever setVsyncEnabled changes it.
+// Reset flags for the device. Vsync can change, MSAA belongs to the swap chain.
 // Android Vulkan present can leave the SurfaceView black while the CPU loop
 // keeps running unless the GPU is flushed after each submit (Adreno 730 /
 // 120 Hz LTPO is the measured case). bgfx's Vulkan backend only honours this
@@ -621,6 +633,7 @@ struct BgfxViewRect final {
 
 struct DecodedNativeWindowBinding final {
     bgfx::PlatformData platformData{};
+    bgfx::SwapChain swapChain{};
 };
 
 [[nodiscard]] void* toNativePointer(Tina::Core::uintptr value) noexcept
@@ -628,7 +641,7 @@ struct DecodedNativeWindowBinding final {
     return reinterpret_cast<void*>(value);
 }
 
-[[nodiscard]] Core::Result<bgfx::PlatformData>
+[[nodiscard]] Core::Result<DecodedNativeWindowBinding>
 toBgfxPlatformData(const Integration::Detail::NativeWindowBinding& binding)
 {
     if (binding.nativeWindow == 0 || binding.bindingRevision == 0)
@@ -655,8 +668,9 @@ toBgfxPlatformData(const Integration::Detail::NativeWindowBinding& binding)
                              "The native window binding kind is not a known value");
     }
 
-    bgfx::PlatformData platformData{};
-    platformData.nwh = toNativePointer(binding.nativeWindow);
+    DecodedNativeWindowBinding decoded{};
+    auto& platformData = decoded.platformData;
+    decoded.swapChain.nwh = toNativePointer(binding.nativeWindow);
 
     switch (binding.kind)
     {
@@ -669,7 +683,7 @@ toBgfxPlatformData(const Integration::Detail::NativeWindowBinding& binding)
             return Core::failure(RenderErrorCode::InvalidNativeWindowBinding,
                                  "The X11 native window binding is missing its Display pointer");
         }
-        platformData.ndt = toNativePointer(binding.nativeDisplay);
+        decoded.swapChain.ndt = toNativePointer(binding.nativeDisplay);
         platformData.type = bgfx::NativeWindowHandleType::Default;
         break;
     case Integration::Detail::NativeWindowBindingKind::Wayland:
@@ -678,7 +692,7 @@ toBgfxPlatformData(const Integration::Detail::NativeWindowBinding& binding)
             return Core::failure(RenderErrorCode::InvalidNativeWindowBinding,
                                  "The Wayland native window binding is missing its wl_display pointer");
         }
-        platformData.ndt = toNativePointer(binding.nativeDisplay);
+        decoded.swapChain.ndt = toNativePointer(binding.nativeDisplay);
         platformData.type = bgfx::NativeWindowHandleType::Wayland;
         break;
     case Integration::Detail::NativeWindowBindingKind::Android:
@@ -721,7 +735,7 @@ toBgfxPlatformData(const Integration::Detail::NativeWindowBinding& binding)
     // No default label: every enumerator is handled above, so adding a binding kind must
     // fail to compile here rather than fall through to a runtime rejection.
 
-    return platformData;
+    return decoded;
 }
 
 [[nodiscard]] Core::Result<DecodedNativeWindowBinding>
@@ -733,15 +747,7 @@ decodeNativeWindowBinding(const Integration::NativeWindowSurfaceLease& lease)
         return Core::failure(std::move(binding.error()));
     }
 
-    auto platformData = toBgfxPlatformData(*binding);
-    if (!platformData)
-    {
-        return Core::failure(std::move(platformData.error()));
-    }
-
-    return DecodedNativeWindowBinding{
-        .platformData = *platformData,
-    };
+    return toBgfxPlatformData(*binding);
 }
 
 [[nodiscard]] RenderSurfaceId toRenderSurfaceId(Integration::WindowSurfaceId surface) noexcept
@@ -946,11 +952,10 @@ preflightOpaque3D(RenderSceneView scene, FrameResourceTableView resources,
     }
 
     const bgfx::Caps* const caps = bgfx::getCaps();
-    if (requirements->instanceCount != 0 &&
-        (caps == nullptr || (caps->supported & BGFX_CAPS_INSTANCING) == 0))
+    if (caps == nullptr)
     {
         return Core::failure(Core::CoreErrorCode::Unsupported,
-                             "The active bgfx renderer does not support Opaque3D instancing");
+                             "The active renderer has no device capabilities");
     }
     PreparedOpaque3D prepared{.requirements = *requirements};
     // Blend never casts a depth shadow. Opaque/Mask static and skinned items do.
@@ -1313,7 +1318,7 @@ class BgfxRenderDevice final : public IRenderDevice {
     BgfxRenderDevice(const BgfxRenderDevice&) = delete;
     BgfxRenderDevice& operator=(const BgfxRenderDevice&) = delete;
 
-    [[nodiscard]] Core::Status initialize(const bgfx::PlatformData& platformData)
+    [[nodiscard]] Core::Status initialize(const DecodedNativeWindowBinding& binding, u32 surfaceFlags)
     {
         const RenderSurfaceExtent initialBackbuffer =
             BgfxSurfaceFramePlanner::bootstrapBackbufferExtent(committedSurfaceState_);
@@ -1324,25 +1329,28 @@ class BgfxRenderDevice final : public IRenderDevice {
         // renderer is named explicitly, because bgfx's own scoring never selects Vulkan
         // on Android even though it is compiled in there.
         init.type = requestedRenderer_;
-        init.platformData = platformData;
-        init.resolution.width = initialBackbuffer.width;
-        init.resolution.height = initialBackbuffer.height;
-        init.resolution.reset = resetFlags_;
+        init.platformData = binding.platformData;
+        swapChain_ = binding.swapChain;
+        swapChain_.width = initialBackbuffer.width;
+        swapChain_.height = initialBackbuffer.height;
+        swapChain_.flags |= surfaceFlags;
+        init.reset = resetFlags_;
 #if defined(__ANDROID__)
         // Match ANativeWindow RGBX_8888. bgfx's BGRA8 default presents as a
         // black SurfaceView on Adreno (Ace 2 PHK110) and then fights reset()
         // every frame if createSwapChain silently switches format.
-        init.resolution.formatColor = bgfx::TextureFormat::RGBA8;
+        swapChain_.formatColor = bgfx::TextureFormat::RGBA8;
 #endif
+        init.swapChain = swapChain_;
         // Tina submits from the RenderDevice owner thread only. Explicitly
         // right-size bgfx's two frame-local render-item arrays and its per-
         // encoder uniform buffers instead of accepting the 65K/8-encoder
         // general-purpose defaults.
         init.limits.maxEncoders = 1;
         init.limits.numDrawCalls = drawCallCapacity_;
-        init.limits.numDrawCallPeakFrames = 0;
-        init.limits.maxTransientVbSize = transientVertexBufferBytes_;
-        init.limits.maxTransientIbSize = transientIndexBufferBytes_;
+        // Keep the upstream peak observation window so idle storage can shrink.
+        init.limits.minTransientVbSize = transientVertexBufferBytes_;
+        init.limits.minTransientIbSize = transientIndexBufferBytes_;
         // M11-D1: required for requestScreenShot / product pixel evidence.
         init.callback = &captureCallback_;
         // Without this the backend never probes the decoder, so caps->codecs stays zero and
@@ -1402,10 +1410,9 @@ class BgfxRenderDevice final : public IRenderDevice {
                                  "The active bgfx renderer exposes no usable scene/retirement view range");
         }
         maximumViews_ = caps->limits.maxViews;
-        constexpr u64 RequiredRetirementCaps =
-            BGFX_CAPS_TEXTURE_BLIT | BGFX_CAPS_TEXTURE_READ_BACK;
-        retirementMarkerSupported_ =
-            caps != nullptr && (caps->supported & RequiredRetirementCaps) == RequiredRetirementCaps;
+        constexpr u64 markerFlags = BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK;
+        retirementMarkerSupported_ = bgfx::isTextureValid(0, false, 1, bgfx::TextureFormat::RGBA8,
+                                                          markerFlags);
         if (retirementMarkerSupported_)
         {
             constexpr std::array<u8, 4> MarkerPixel{0x54, 0x49, 0x4e, 0x41};
@@ -1421,7 +1428,7 @@ class BgfxRenderDevice final : public IRenderDevice {
 
             retirementMarkerReadback_ = bgfx::createTexture2D(
                 1, 1, false, 1, bgfx::TextureFormat::RGBA8,
-                BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+                markerFlags);
             if (!bgfx::isValid(retirementMarkerReadback_))
             {
                 return Core::failure(RenderErrorCode::DeviceInitializationFailed,
@@ -2364,6 +2371,9 @@ class BgfxRenderDevice final : public IRenderDevice {
             resetFlagsDirty_ = false;
         }
 
+        statistics_.lastPrimaryScene = frame.primaryWorldScene.statistics();
+        statistics_.lastSpriteBatches = 0;
+        statistics_.lastSpriteTextureSwitches = 0;
         for (usize index = 0; index < preparedOffscreenSceneCount; ++index)
         {
             const RenderOffscreenPassView& pass = frame.postProcess.offscreenPasses[index];
@@ -2439,12 +2449,12 @@ class BgfxRenderDevice final : public IRenderDevice {
         if (capturingThisFrame)
         {
             captureArmed_ = false;
-            captureCallback_.beginCapture();
-            bgfx::requestScreenShot(BGFX_INVALID_HANDLE, "tina-primary-frame");
+            bgfx::requestScreenShot(BGFX_INVALID_HANDLE, captureCallback_.beginCapture());
         }
 
         submitRetirementMarkerIfNeeded();
         const u32 currentFrame = bgfx::frame();
+        statistics_.backend = readBackendSample();
         completeRetirementsThrough(currentFrame);
         frameOpen_ = false;
         ++statistics_.presented;
@@ -2454,6 +2464,36 @@ class BgfxRenderDevice final : public IRenderDevice {
             awaitCaptureDelivery();
         }
         return Core::success();
+    }
+
+    [[nodiscard]] static std::optional<RenderBackendSample> readBackendSample() noexcept
+    {
+        const auto* stats = bgfx::getStats();
+        if (!stats) { return std::nullopt; }
+        const auto elapsed = [](auto begin, auto end, auto frequency) -> std::optional<double> {
+            if (frequency <= 0 || begin < 0 || end <= begin) { return std::nullopt; }
+            return static_cast<double>(end - begin) * 1000.0 / static_cast<double>(frequency);
+        };
+        const auto bytes = [](auto value) -> std::optional<u64> {
+            if (value < 0) { return std::nullopt; }
+            return static_cast<u64>(value);
+        };
+        RenderBackendSample sample{};
+        sample.cpuSubmitMilliseconds = elapsed(stats->cpuTimeBegin, stats->cpuTimeEnd, stats->cpuTimerFreq);
+        sample.gpuMilliseconds = elapsed(stats->gpuTimeBegin, stats->gpuTimeEnd, stats->gpuTimerFreq);
+        if (sample.gpuMilliseconds) { sample.gpuFrame = stats->gpuFrameNum; }
+        sample.drawCalls = stats->numDraw;
+        sample.gpuBytes = bytes(stats->gpuMemoryUsed);
+        sample.textureBytes = bytes(stats->gpuMemoryUsedByType[bgfx::MemoryType::Texture]);
+        sample.renderTargetBytes = bytes(stats->gpuMemoryUsedByType[bgfx::MemoryType::RenderTarget]);
+        sample.bufferBytes = bytes(stats->gpuMemoryUsedByType[bgfx::MemoryType::Buffer]);
+        sample.reusableBytes = bytes(stats->gpuMemoryReusable);
+        if (stats->transientVbUsed >= 0 && stats->transientIbUsed >= 0)
+        {
+            sample.transientBufferBytes = static_cast<u64>(stats->transientVbUsed) +
+                                          static_cast<u64>(stats->transientIbUsed);
+        }
+        return sample;
     }
 
     [[nodiscard]] RenderStatistics statistics() const noexcept override
@@ -2542,7 +2582,7 @@ class BgfxRenderDevice final : public IRenderDevice {
             if (retirementMarkerSupported_ && retirementTimeline_.pendingCount() != 0U)
             {
                 // Flushes an open frame without presenting and waits only for
-                // readTexture-provided completion frames. A bounded failure
+                // readback completion frames. A bounded failure
                 // falls back to bgfx::shutdown as the final hard drain.
                 drainRetirementsWithMarkers();
             }
@@ -3044,6 +3084,8 @@ class BgfxRenderDevice final : public IRenderDevice {
             renderTextureResources_.shutdown();
             syncRenderTextureResourceAccounting();
             statistics_.liveRenderTextures = 0;
+            statistics_.liveMeshBytes = 0;
+            statistics_.backend.reset();
             postProcess_.shutdown();
             accountDestroyedResources(accountedPostProcessNativeCount_);
             accountedPostProcessNativeCount_ = 0;
@@ -3286,18 +3328,13 @@ class BgfxRenderDevice final : public IRenderDevice {
 
     void resetBackbuffer(RenderSurfaceExtent extent) noexcept
     {
-        bgfx::reset(extent.width, extent.height, resetFlags_);
+        swapChain_.width = extent.width;
+        swapChain_.height = extent.height;
+        bgfx::reset(resetFlags_, &swapChain_);
         appliedBackbuffer_ = extent;
     }
 
     // Points bgfx at the surface's current native window and rebuilds the backbuffer.
-    //
-    // setPlatformData() is documented "must be called before bgfx::init", but its
-    // implementation only forbids changing the display type and context after init
-    // (bgfx.cpp:448-458) -- the native window handle is explicitly allowed, and
-    // renderer_vk.cpp:7622-7626 recreates the surface when it observes a different nwh
-    // on the following reset. This is the same path bgfx's own Android example relies
-    // on, and it is why a rebind does not need bgfx::shutdown().
     [[nodiscard]] Core::Status rebindNativeSurface()
     {
         auto binding = decodeNativeWindowBinding(lease_);
@@ -3305,7 +3342,12 @@ class BgfxRenderDevice final : public IRenderDevice {
         {
             return Core::failure(std::move(binding.error()));
         }
-        bgfx::setPlatformData(binding->platformData);
+        if (binding->swapChain.ndt != swapChain_.ndt)
+        {
+            return Core::failure(RenderErrorCode::InvalidNativeWindowBinding,
+                                 "Surface rebind requires the original display");
+        }
+        swapChain_.nwh = binding->swapChain.nwh;
         // Forced because the extent may be unchanged across the rebind: without this a
         // same-size resume would skip the reset that actually rebuilds the swapchain.
         const RenderSurfaceExtent extent =
@@ -3324,10 +3366,10 @@ class BgfxRenderDevice final : public IRenderDevice {
         }
 
         bgfx::setViewMode(retirementMarkerView_, bgfx::ViewMode::Sequential);
-        bgfx::blit(retirementMarkerView_, retirementMarkerReadback_, 0, 0,
-                   retirementMarkerSource_, 0, 0, 1, 1);
-        const u32 readyFrame = bgfx::readTexture(retirementMarkerReadback_,
-                                                 retirementMarkerBytes_.data());
+        const bgfx::TextureRegion readback{.handle = retirementMarkerReadback_};
+        const bgfx::TextureRegion source{.handle = retirementMarkerSource_};
+        bgfx::blit(retirementMarkerView_, readback, source);
+        const u32 readyFrame = bgfx::read(readback, retirementMarkerBytes_.data());
         if (!retirementTimeline_.beginMarker(readyFrame))
         {
             std::terminate();
@@ -4690,6 +4732,7 @@ class BgfxRenderDevice final : public IRenderDevice {
         {
             for (const RenderMesh3DBatch& batch : scene.mesh3DBatches())
             {
+                if (batch.cameraItemCount == 0) { continue; }
                 const FrameResourceDescriptor* meshResource =
                     resources.resolve(batch.mesh, FrameResourceKind::Mesh3DGeometry);
                 const FrameResourceDescriptor* materialResource =
@@ -4715,7 +4758,7 @@ class BgfxRenderDevice final : public IRenderDevice {
 
                 bgfx::setVertexBuffer(0, geometry->vertexBuffer);
                 bgfx::setIndexBuffer(geometry->indexBuffer);
-                bgfx::setInstanceDataBuffer(&instanceBuffer, batch.firstItem, batch.itemCount);
+                bgfx::setInstanceDataBuffer(&instanceBuffer, batch.firstItem, batch.cameraItemCount);
                 bindMaterialAndFrameUniforms(materialKey);
 
                 // The engine program unless this batch named a custom shader. Uniform and sampler
@@ -4777,7 +4820,7 @@ class BgfxRenderDevice final : public IRenderDevice {
         {
             for (const RenderSkinnedMesh3DItem& item : scene.opaqueSkinnedMeshes3D())
             {
-                submitSkinnedItem(item, sceneViews_.opaque, kOpaque3DState);
+                if (!item.shadowOnly) { submitSkinnedItem(item, sceneViews_.opaque, kOpaque3DState); }
             }
             return;
         }
@@ -5007,6 +5050,7 @@ class BgfxRenderDevice final : public IRenderDevice {
             encodeSprite2DLighting(scene.sprite2DLighting()->descriptor(), lightPositionsAndRadii,
                                    lightColors, shadowSegments, lightParams);
         }
+        bgfx::TextureHandle previousTexture = BGFX_INVALID_HANDLE;
         u32 batchBegin = 0;
         while (batchBegin < prepared.requirements.spriteCount)
         {
@@ -5150,6 +5194,12 @@ class BgfxRenderDevice final : public IRenderDevice {
             bgfx::setIndexBuffer(&transientIndices, firstIndex, indexCount);
             bgfx::submit(sceneViews_.sprite, batchProgram);
             ++statistics_.sprite2DDrawsSubmitted;
+            ++statistics_.lastSpriteBatches;
+            if (batchBegin != 0 && previousTexture.idx != texture.idx)
+            {
+                ++statistics_.lastSpriteTextureSwitches;
+            }
+            previousTexture = texture;
             batchBegin = batchEnd;
         }
     }
@@ -5624,6 +5674,7 @@ class BgfxRenderDevice final : public IRenderDevice {
         slot.retirementPhase = RetirementPhase::None;
         ++statistics_.liveResources;
         statistics_.uploadedTextureLevels += desc.levels.size();
+        for (const auto& level : desc.levels) { statistics_.uploadedTextureBytes += level.bytes.size(); }
         return GpuTextureId{resourceOwnerId(), index, slot.identity.value()};
     }
 
@@ -6096,6 +6147,8 @@ class BgfxRenderDevice final : public IRenderDevice {
         MeshSlot& slot = meshes_[slotIndex];
         slot.vertexBuffer = vb;
         slot.indexBuffer = ib;
+        slot.bufferBytes = static_cast<u64>(vertexBytes) + indexBytes;
+        statistics_.liveMeshBytes += slot.bufferBytes;
         slot.skinVertexBuffer = BGFX_INVALID_HANDLE;
         slot.vertexCount = desc.vertexCount;
         slot.indexCount = desc.indexCount;
@@ -6187,6 +6240,9 @@ class BgfxRenderDevice final : public IRenderDevice {
 
         MeshSlot& slot = meshes_[meshId->index];
         slot.skinVertexBuffer = skinBuffer;
+        const auto skinBytes = static_cast<u64>(desc.vertexCount) * sizeof(BgfxOpaque3DSkinVertex);
+        slot.bufferBytes += skinBytes;
+        statistics_.liveMeshBytes += skinBytes;
         slot.jointCount = desc.jointCount;
         slot.skinned = true;
         ++statistics_.liveResources;
@@ -6227,6 +6283,8 @@ class BgfxRenderDevice final : public IRenderDevice {
             return Core::failure(RenderErrorCode::MeshNotFound,
                                  "GPU mesh handle is stale or destroyed");
         }
+        statistics_.liveMeshBytes -= slot.bufferBytes;
+        slot.bufferBytes = 0;
         slot.live = false;
         slot.identity.advanceAfterRelease();
         for (auto it = mesh3DBindings_.begin(); it != mesh3DBindings_.end();)
@@ -6679,8 +6737,7 @@ class BgfxRenderDevice final : public IRenderDevice {
         }
 
         captureInFlight_ = true;
-        captureCallback_.beginCapture();
-        bgfx::requestScreenShot(BGFX_INVALID_HANDLE, "tina-primary-frame");
+        bgfx::requestScreenShot(BGFX_INVALID_HANDLE, captureCallback_.beginCapture());
         awaitCaptureDelivery();
         captureInFlight_ = false;
         if (!captureCallback_.isReady())
@@ -7174,6 +7231,7 @@ class BgfxRenderDevice final : public IRenderDevice {
     // Resolved at creation; Count means "let bgfx score it".
     bgfx::RendererType::Enum requestedRenderer_ = bgfx::RendererType::Count;
     u32 resetFlags_ = kDefaultResetFlags;
+    bgfx::SwapChain swapChain_{};
     u32 maximumViews_ = 0;
     // Set when resetFlags_ changed without a geometry change, so the next
     // submitted frame re-applies them at the current extent.
@@ -7372,6 +7430,7 @@ class BgfxRenderDevice final : public IRenderDevice {
         // Valid only for skinned slots; retires together with the other buffers.
         bgfx::VertexBufferHandle skinVertexBuffer = BGFX_INVALID_HANDLE;
         BgfxMeshResourceSlotGeneration identity{};
+        u64 bufferBytes = 0;
         u32 vertexCount = 0;
         u32 indexCount = 0;
         u16 jointCount = 0;
@@ -7429,6 +7488,11 @@ class BgfxRenderDevice final : public IRenderDevice {
 // as such instead of quietly running on something else.
 [[nodiscard]] Core::Result<bgfx::RendererType::Enum> resolveRendererType(RendererApi requested)
 {
+#if defined(TINA_BGFX_D3D11_ONLY)
+    if (requested != RendererApi::Automatic && requested != RendererApi::Direct3D11)
+        return Core::failure(RenderErrorCode::DeviceInitializationFailed, "This distribution supports only Direct3D 11");
+    return bgfx::RendererType::Direct3D11;
+#else
     RendererApi api = requested;
     if (api == RendererApi::Automatic)
     {
@@ -7454,6 +7518,7 @@ class BgfxRenderDevice final : public IRenderDevice {
     }
     return Core::failure(RenderErrorCode::DeviceInitializationFailed,
                          "The requested graphics API is not a supported Render::RendererApi value");
+#endif
 }
 
 } // namespace
@@ -7493,21 +7558,22 @@ Core::Result<std::unique_ptr<IRenderDevice>> createBgfxRenderDevice(const Render
                              "Render transient buffer budget overflows the backend allocation size");
     }
     u32 resetFlags = kDefaultResetFlags;
+    u32 surfaceFlags = 0;
     switch (params.msaaSamples)
     {
     case 0:
         break;
     case 2:
-        resetFlags |= BGFX_RESET_MSAA_X2;
+        surfaceFlags = BGFX_SWAP_CHAIN_MSAA_X2;
         break;
     case 4:
-        resetFlags |= BGFX_RESET_MSAA_X4;
+        surfaceFlags = BGFX_SWAP_CHAIN_MSAA_X4;
         break;
     case 8:
-        resetFlags |= BGFX_RESET_MSAA_X8;
+        surfaceFlags = BGFX_SWAP_CHAIN_MSAA_X8;
         break;
     case 16:
-        resetFlags |= BGFX_RESET_MSAA_X16;
+        surfaceFlags = BGFX_SWAP_CHAIN_MSAA_X16;
         break;
     default:
         return Core::failure(RenderErrorCode::InvalidSurfaceState,
@@ -7559,7 +7625,7 @@ Core::Result<std::unique_ptr<IRenderDevice>> createBgfxRenderDevice(const Render
                                  params,
                                  resetFlags, *rendererType));
 
-        if (auto status = renderDevice->initialize(nativeBinding->platformData); !status)
+        if (auto status = renderDevice->initialize(*nativeBinding, surfaceFlags); !status)
         {
             return Core::failure(std::move(status.error()));
         }

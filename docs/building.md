@@ -13,8 +13,13 @@
 | Linux Clang | Clang 22.x + GCC/libstdc++ 15.x | chainload toolchain；sanitizer 使用独立 preset |
 
 项目不使用 C++ Modules；CMake 显式关闭 Modules dependency scan。依赖由 vcpkg manifest/baseline
-管理。基础音频需要 miniaudio/Vorbis/Opus；`xxHash` 与 `mikktspace` 已 vendored 到 `thirdparty/`，bgfx 源码由
-`thirdparty/bgfx.cmake` 锁定。Null preset 也能离线解码五种音频格式，但不需要窗口、声卡或图形后端。
+管理。基础音频需要 miniaudio/Vorbis/Opus。`thirdparty/` 下的 bgfx.cmake、bgfx、bx、bimg 是并列子模块。
+执行 `git submodule update --init --recursive` 即可取得锁定的四个版本。更新 bgfx.cmake 时同步其三个 FetchContent
+修订并重新检查 Android Vulkan 补丁。当前 bgfx API 为 178，交换链独立保存窗口、尺寸、格式和 MSAA。
+Null preset 也能离线解码五种音频格式，但不需要窗口、声卡或图形后端。
+Windows 单后端发行可选 `-DTINA_BGFX_D3D11_ONLY=ON -DTINA_RENDER_BGFX_MOBILE_SHADERS=OFF`。
+此时只启用 D3D11，内置 shader 只生成 DXBC，显式请求其他图形 API 会报错。默认构建保留多后端。
+比较包体时使用同一游戏、同一资源的 Release 分发文件。shaderc、PDB 和编译缓存不计入游戏大小。
 `TINA_BUILD_LEGACY=ON` 会立即失败。
 
 ## 编译、运行与测试是独立请求

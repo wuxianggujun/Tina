@@ -723,7 +723,7 @@ Core::Status Scene2DRuntime::pumpAudioStreams()
     if (!m_voices || m_audio == nullptr) { return Core::success(); }
     for (TrackedVoice& tracked : *m_voices)
     {
-        if (!tracked.streamer.has_value() || tracked.streamer->finished()) { continue; }
+        if (tracked.stopQueued || !tracked.streamer || tracked.streamer->finished()) { continue; }
         if (auto status = tracked.streamer->pump(); !status)
         {
             return status;
@@ -741,7 +741,6 @@ Core::Status Scene2DRuntime::releaseFinishedVoices()
     if (m_audio == nullptr) {
         return Core::failure(Core::CoreErrorCode::Internal, "tracked voices lost their AudioEngine owner");
     }
-    if (auto status = pumpAudioStreams(); !status) { return status; }
     // isVoiceLive is false once a terminal completion retired the transient voice,
     // which is exactly when its clip payload is no longer being read.
     Core::Status result = Core::success();
@@ -753,6 +752,7 @@ Core::Status Scene2DRuntime::releaseFinishedVoices()
         }
         return !*live;
     });
+    if (result && m_state == Scene2DRuntimeState::Ready) { return pumpAudioStreams(); }
     return result;
 }
 
@@ -767,7 +767,8 @@ Core::Status Scene2DRuntime::stopTrackedVoices() noexcept
     Core::Status firstFailure = Core::success();
     for (TrackedVoice& tracked : *m_voices) {
         if (tracked.stopQueued) { continue; }
-        if (auto status = m_audio->enqueueStop(tracked.voice); !status) {
+        if (auto status = tracked.streamer ? tracked.streamer->cancel() : m_audio->enqueueStop(tracked.voice);
+            !status) {
             firstFailure = std::move(status);
             break;
         }

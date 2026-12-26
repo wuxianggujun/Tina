@@ -88,9 +88,10 @@ try {
         workspaceMode_ != WorkspaceMode::World2D) {
         return Tina::Core::success();
     }
-    for (const auto& binding : previewBindings_) {
+    // Authoring bindings intentionally exclude expanded prefab descendants.
+    for (const auto entity : previewWorld_->liveEntities()) {
         const Tina::Scene::SpriteAnimationBinding2D* animation =
-            previewWorld_->spriteAnimationBinding2D(binding.entity);
+            previewWorld_->spriteAnimationBinding2D(entity);
         if (animation == nullptr || !animation->clip) {
             continue;
         }
@@ -153,7 +154,7 @@ try {
         } else {
             animator->pause();
         }
-        PlayAnimatorBinding entry{.entity = binding.entity};
+        PlayAnimatorBinding entry{.entity = entity};
         entry.animator.emplace(std::move(*animator));
         playAnimators_.push_back(std::move(entry));
     }
@@ -163,6 +164,53 @@ try {
     releasePlayAnimators();
     return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
                                "Play animator staging allocation failed");
+}
+
+auto EditorWorkspaceState::releasePlayWorld2D() noexcept -> Tina::Core::Status {
+    if (playWorld2D_) {
+        if (auto status = playWorld2D_->runtime.shutdown(); !status) return status;
+        playWorld2D_.reset();
+    }
+    return Tina::Core::success();
+}
+
+auto EditorWorkspaceState::buildPlayWorld2D(const Tina::Scene::World& world) -> Tina::Core::Status
+try {
+    auto owner = std::make_unique<World2DPlayOwner>();
+    if (!assetResources_.system) {
+        auto assets = Tina::Asset::AssetSystem::Create({.memoryResource = &assetResources_.memory});
+        if (!assets) return Tina::Core::failure(std::move(assets.error()));
+        owner->emptyAssets.emplace(std::move(*assets));
+    }
+    auto& assets = owner->emptyAssets ? *owner->emptyAssets : *assetResources_.system;
+    Tina::Gameplay2D::Scene2DRuntimeConfig config{};
+    config.memoryResource = &assetResources_.memory;
+#if defined(TINA_HAS_PHYSICS2D)
+    Tina::Physics2D::PhysicsWorld2DConfig physicsConfig{};
+    physicsConfig.fixedDeltaSeconds = static_cast<float>(playSession_->config().fixedStepSeconds);
+    Tina::Core::usize bodies = 0, shapes = 0;
+    for (auto id : world.liveEntities()) {
+        if (world.physicsBody2D(id)) ++bodies;
+        if (world.physicsShape2D(id)) ++shapes;
+    }
+    if (bodies != 0) {
+        config.physics.bodyCapacity = physicsConfig.bodyCapacity = bodies;
+        config.physics.shapeCapacity = physicsConfig.shapeCapacity = (std::max)(shapes, Tina::Core::usize{1});
+        auto physics = Tina::Physics2D::PhysicsWorld2D::Create(physicsConfig);
+        if (!physics) return Tina::Core::failure(std::move(physics.error()));
+        owner->physics.emplace(std::move(*physics));
+    }
+#endif
+    if (auto status = owner->runtime.build(world, assets, audioPreviewEngine_,
+#if defined(TINA_HAS_PHYSICS2D)
+                                           owner->physics ? &*owner->physics : nullptr,
+#endif
+                                           config); !status) return status;
+    if (auto status = releasePlayWorld2D(); !status) return status;
+    playWorld2D_ = std::move(owner);
+    return Tina::Core::success();
+} catch (const std::bad_alloc&) {
+    return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory, "World2D Play allocation failed");
 }
 
 auto EditorWorkspaceState::releasePlayWorld3D() noexcept -> Tina::Core::Status{
@@ -189,12 +237,25 @@ auto EditorWorkspaceState::advancePlayAnimators(u32 steps) -> Tina::Core::Status
         }
         return Tina::Core::success();
     }
-    if (steps == 0U || playAnimators_.empty() || !previewWorld_.has_value()) {
+    if (playWorld2D_) {
+        if (auto status = playWorld2D_->runtime.releaseFinishedVoices(); !status) return status;
+    }
+    if (steps == 0U || !previewWorld_.has_value()) {
         return Tina::Core::success();
     }
     const Tina::Core::Duration step{
         playSession_.has_value() ? playSession_->config().fixedStepSeconds
                                  : 1.0 / 60.0};
+    if (playWorld2D_) {
+        for (u32 index = 0; index < steps; ++index) {
+            if (auto status = playWorld2D_->runtime.fixedUpdate(step); !status) return status;
+#if defined(TINA_HAS_PHYSICS2D)
+            if (playWorld2D_->physics) {
+                if (auto status = playWorld2D_->runtime.fixedUpdatePhysics(*previewWorld_); !status) return status;
+            }
+#endif
+        }
+    }
     for (PlayAnimatorBinding& entry : playAnimators_) {
         if (!entry.animator.has_value()) {
             continue;

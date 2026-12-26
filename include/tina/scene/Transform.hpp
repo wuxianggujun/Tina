@@ -69,7 +69,10 @@ struct WorldTransform final {
     const WorldTransform& parent,
     const LocalTransform& local) noexcept
 {
-    return isUniformScale(parent.scale) || Math::isIdentity(local.rotation);
+    // A rotation about Z commutes with equal X/Y scaling even when the
+    // parent's Z scale differs. This is the usual 2D ({s, s, 1}) case.
+    return isUniformScale(parent.scale) || Math::isIdentity(local.rotation) ||
+           (parent.scale.x == parent.scale.y && local.rotation.x == 0.0F && local.rotation.y == 0.0F);
 }
 
 [[nodiscard]] inline bool tryCompose(

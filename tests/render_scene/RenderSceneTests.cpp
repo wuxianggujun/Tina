@@ -1542,7 +1542,43 @@ TEST(RenderSceneBuilderTest, TwoDimensionalAndPerspectiveCamerasCanShareOneWorld
     EXPECT_EQ(committed->statistics().perspectiveCameraCount, 1U);
 }
 
-TEST(RenderSceneBuilderTest, ReusesFixedStorageAcrossThreeHundredFrames)
+TEST(RenderSceneBuilderTest, GrowthFailureRollsBackAndWarmFramesReuseStorage)
+{
+    FrameResourceScope resources;
+    CountingResource resource;
+    {
+        auto builder = RenderSceneBuilder::Create(RenderSceneCapacity{.spriteCapacity = 257}, resource);
+        ASSERT_TRUE(builder);
+        const auto fill = [&]() -> Core::Status {
+            if (auto status = builder->beginFrame(); !status) { return status; }
+            if (auto status = builder->writer().setCamera2D(camera()); !status) { return status; }
+            for (u32 index = 1; index <= 257; ++index) {
+                auto status = builder->writer().addSprite2D(sprite(resources, 1, index, 0.0F, 0.0F));
+                if (!status) { return status; }
+            }
+            return Core::success();
+        };
+        resource.rejectAllocations = true;
+        auto failed = fill();
+        ASSERT_FALSE(failed);
+        EXPECT_EQ(failed.error().code, RenderErrorCode::RenderSceneStorageAllocationFailed);
+        EXPECT_FALSE(builder->commit());
+        resource.rejectAllocations = false;
+        ASSERT_TRUE(fill());
+        auto warm = builder->commit();
+        ASSERT_TRUE(warm);
+        EXPECT_EQ(warm->sprites2D().size(), 257U);
+        EXPECT_EQ(warm->statistics().itemStorageGrowths, 2U);
+        resource.rejectAllocations = true;
+        ASSERT_TRUE(fill());
+        auto reused = builder->commit();
+        ASSERT_TRUE(reused);
+        EXPECT_EQ(reused->statistics().itemStorageGrowths, 0U);
+    }
+    EXPECT_EQ(resource.allocations, resource.deallocations);
+}
+
+TEST(RenderSceneBuilderTest, ReusesWarmStorageAcrossThreeHundredFrames)
 {
     FrameResourceScope resources;
     CountingResource resource;

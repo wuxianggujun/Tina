@@ -83,7 +83,7 @@ TEST(AssetGpuShaderTests, UploadsTypedShaderToNullDevice)
     std::pmr::unsynchronized_pool_resource memory;
     const std::array bytes{std::byte{0x01}, std::byte{0x02}};
     const std::array blobs{
-        AssetFormat::ShaderBlobDesc{.profile = AssetFormat::ShaderBinaryProfile::Glsl120,
+        AssetFormat::ShaderBlobDesc{.profile = AssetFormat::ShaderBinaryProfile::Glsl330,
                                     .bytes = bytes},
         AssetFormat::ShaderBlobDesc{.profile = AssetFormat::ShaderBinaryProfile::SpirV,
                                     .bytes = bytes},
@@ -121,7 +121,7 @@ TEST(AssetGpuShaderTests, CookedFieldsReachRenderWithoutLoss)
     const std::array dxbc{std::byte{0x31}};
     const std::array essl{std::byte{0x41}, std::byte{0x42}};
     const std::array blobs{
-        AssetFormat::ShaderBlobDesc{.profile = AssetFormat::ShaderBinaryProfile::Glsl120,
+        AssetFormat::ShaderBlobDesc{.profile = AssetFormat::ShaderBinaryProfile::Glsl330,
                                     .bytes = glsl},
         AssetFormat::ShaderBlobDesc{.profile = AssetFormat::ShaderBinaryProfile::SpirV,
                                     .bytes = spirv},
@@ -141,7 +141,7 @@ TEST(AssetGpuShaderTests, CookedFieldsReachRenderWithoutLoss)
     ASSERT_TRUE(shader.has_value()) << shader.error().message;
     EXPECT_EQ(device.kind, Render::GpuShaderKind::Mesh3D);
     ASSERT_EQ(device.binaries.size(), blobs.size());
-    EXPECT_EQ(device.binaries[0].profile, Render::GpuShaderBinaryProfile::Glsl120);
+    EXPECT_EQ(device.binaries[0].profile, Render::GpuShaderBinaryProfile::Glsl330);
     EXPECT_EQ(device.binaries[0].bytes, std::vector<std::byte>(glsl.begin(), glsl.end()));
     EXPECT_EQ(device.binaries[1].profile, Render::GpuShaderBinaryProfile::SpirV);
     EXPECT_EQ(device.binaries[1].bytes, std::vector<std::byte>(spirv.begin(), spirv.end()));
@@ -155,16 +155,13 @@ TEST(AssetGpuShaderTests, RejectsMismatchedCookedAssetTypeVersion)
 {
     const std::array bytes{std::byte{0x01}};
     const std::array blobs{
-        AssetFormat::ShaderBlobDesc{.profile = AssetFormat::ShaderBinaryProfile::Glsl120,
+        AssetFormat::ShaderBlobDesc{.profile = AssetFormat::ShaderBinaryProfile::Glsl330,
                                     .bytes = bytes},
     };
     auto payload = AssetFormat::writeShaderPayloadBytes(
         AssetFormat::ShaderPayloadDesc{.shaderKind = AssetFormat::ShaderKind::Sprite2D, .blobs = blobs});
     ASSERT_TRUE(payload.has_value()) << payload.error().message;
-    // The next version, not the previous one: Shader schema is still v1, and v0 is rejected as an
-    // invalid identity by both writeCookedAssetBytes and parseCookedAssetHeader, so it can never
-    // reach this gate. A future version is the reachable mismatch -- an asset cooked by a newer
-    // engine and read by this one -- and it exercises the same header check.
+    // A future version exercises the cooked header check independently of payload parsing.
     auto cooked = AssetFormat::writeCookedAssetBytes(AssetFormat::CookedAssetWriteDesc{
         .assetKind = AssetFormat::AssetKind::Shader,
         .assetTypeVersion = AssetFormat::ShaderWire::SchemaVersion + 1U,

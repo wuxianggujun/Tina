@@ -20,7 +20,7 @@ namespace {
     case bgfx::RendererType::Direct3D12:
         return GpuShaderBinaryProfile::Dxbc50;
     case bgfx::RendererType::OpenGL:
-        return GpuShaderBinaryProfile::Glsl120;
+        return GpuShaderBinaryProfile::Glsl330;
     case bgfx::RendererType::OpenGLES:
         return GpuShaderBinaryProfile::Essl300;
     case bgfx::RendererType::Vulkan:

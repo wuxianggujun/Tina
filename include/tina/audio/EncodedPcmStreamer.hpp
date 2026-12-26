@@ -20,7 +20,7 @@ struct EncodedPcmStreamDesc final {
 
 // Dedicated decode thread pages encoded bytes into PCM chunks. Owner-thread
 // pump() only submits those chunks into the mixer ring. mixRealtime never
-// decodes or reads the bitstream.
+// decodes or reads the bitstream. Keep encoded bytes alive until destruction.
 class EncodedPcmStreamer final {
 public:
     EncodedPcmStreamer() noexcept;
@@ -35,6 +35,7 @@ public:
         EncodedPcmStreamDesc desc = {}) noexcept;
 
     [[nodiscard]] AudioVoiceId voice() const noexcept { return m_voice; }
+    // True once the producer has signaled EOF or stopped. Voice retirement is separate.
     [[nodiscard]] bool finished() const noexcept;
 
     [[nodiscard]] Core::Status pump() noexcept;
@@ -48,6 +49,7 @@ private:
     AudioVoiceId m_voice{};
     std::shared_ptr<Shared> m_shared{};
     std::thread m_thread{};
+    bool m_finished = false;
 
     void stopDecodeThread() noexcept;
 };

@@ -2,7 +2,9 @@
 
 #include <tina/render/RenderErrors.hpp>
 
-#include <bgfx/embedded_shader.h>
+#include "BgfxEmbeddedShader.hpp"
+
+#if !defined(TINA_BGFX_D3D11_ONLY)
 
 #include "fs_tina_opaque3d_mr_glsl.bin.h"
 #include "fs_tina_opaque3d_mr_spv.bin.h"
@@ -16,6 +18,8 @@
 #include "vs_tina_opaque3d_skinned_spv.bin.h"
 #include "vs_tina_opaque3d_skinned_depth_glsl.bin.h"
 #include "vs_tina_opaque3d_skinned_depth_spv.bin.h"
+
+#endif
 
 #if BX_PLATFORM_WINDOWS
 #include "fs_tina_opaque3d_mr_dxbc.bin.h"
@@ -45,127 +49,13 @@ namespace Tina::Render::Bgfx::ShaderDetail {
 namespace {
 
 constexpr bgfx::EmbeddedShader EmbeddedShaders[] = {
-    {
-        "vs_tina_opaque3d_mr",
-        {
-#if BX_PLATFORM_WINDOWS
-            {bgfx::RendererType::Direct3D11, vs_tina_opaque3d_mr_dxbc,
-             sizeof(vs_tina_opaque3d_mr_dxbc)},
-#endif
-            {bgfx::RendererType::OpenGL, vs_tina_opaque3d_mr_glsl,
-             sizeof(vs_tina_opaque3d_mr_glsl)},
-#if defined(TINA_RENDER_BGFX_MOBILE_SHADERS)
-            {bgfx::RendererType::OpenGLES, vs_tina_opaque3d_mr_essl,
-             sizeof(vs_tina_opaque3d_mr_essl)},
-            // Metal, not the GLES entry above: Apple deprecated OpenGL ES, so bgfx selects
-            // Metal on every modern iOS device and a missing entry fails program creation.
-            {bgfx::RendererType::Metal, vs_tina_opaque3d_mr_mtl,
-             sizeof(vs_tina_opaque3d_mr_mtl)},
-#endif
-            {bgfx::RendererType::Vulkan, vs_tina_opaque3d_mr_spv, sizeof(vs_tina_opaque3d_mr_spv)},
-            {bgfx::RendererType::Count, nullptr, 0},
-        },
-    },
-    {
-        "fs_tina_opaque3d_mr",
-        {
-#if BX_PLATFORM_WINDOWS
-            {bgfx::RendererType::Direct3D11, fs_tina_opaque3d_mr_dxbc,
-             sizeof(fs_tina_opaque3d_mr_dxbc)},
-#endif
-            {bgfx::RendererType::OpenGL, fs_tina_opaque3d_mr_glsl,
-             sizeof(fs_tina_opaque3d_mr_glsl)},
-#if defined(TINA_RENDER_BGFX_MOBILE_SHADERS)
-            {bgfx::RendererType::OpenGLES, fs_tina_opaque3d_mr_essl,
-             sizeof(fs_tina_opaque3d_mr_essl)},
-            {bgfx::RendererType::Metal, fs_tina_opaque3d_mr_mtl,
-             sizeof(fs_tina_opaque3d_mr_mtl)},
-#endif
-            {bgfx::RendererType::Vulkan, fs_tina_opaque3d_mr_spv, sizeof(fs_tina_opaque3d_mr_spv)},
-            {bgfx::RendererType::Count, nullptr, 0},
-        },
-    },
-    {
-        "vs_tina_opaque3d_skinned",
-        {
-#if BX_PLATFORM_WINDOWS
-            {bgfx::RendererType::Direct3D11, vs_tina_opaque3d_skinned_dxbc,
-             sizeof(vs_tina_opaque3d_skinned_dxbc)},
-#endif
-            {bgfx::RendererType::OpenGL, vs_tina_opaque3d_skinned_glsl,
-             sizeof(vs_tina_opaque3d_skinned_glsl)},
-#if defined(TINA_RENDER_BGFX_MOBILE_SHADERS)
-            {bgfx::RendererType::OpenGLES, vs_tina_opaque3d_skinned_essl,
-             sizeof(vs_tina_opaque3d_skinned_essl)},
-            {bgfx::RendererType::Metal, vs_tina_opaque3d_skinned_mtl,
-             sizeof(vs_tina_opaque3d_skinned_mtl)},
-#endif
-            {bgfx::RendererType::Vulkan, vs_tina_opaque3d_skinned_spv,
-             sizeof(vs_tina_opaque3d_skinned_spv)},
-            {bgfx::RendererType::Count, nullptr, 0},
-        },
-    },
-    {
-        "vs_tina_opaque3d_csm_depth",
-        {
-#if BX_PLATFORM_WINDOWS
-            {bgfx::RendererType::Direct3D11, vs_tina_opaque3d_csm_depth_dxbc,
-             sizeof(vs_tina_opaque3d_csm_depth_dxbc)},
-#endif
-            {bgfx::RendererType::OpenGL, vs_tina_opaque3d_csm_depth_glsl,
-             sizeof(vs_tina_opaque3d_csm_depth_glsl)},
-#if defined(TINA_RENDER_BGFX_MOBILE_SHADERS)
-            {bgfx::RendererType::OpenGLES, vs_tina_opaque3d_csm_depth_essl,
-             sizeof(vs_tina_opaque3d_csm_depth_essl)},
-            {bgfx::RendererType::Metal, vs_tina_opaque3d_csm_depth_mtl,
-             sizeof(vs_tina_opaque3d_csm_depth_mtl)},
-#endif
-            {bgfx::RendererType::Vulkan, vs_tina_opaque3d_csm_depth_spv,
-             sizeof(vs_tina_opaque3d_csm_depth_spv)},
-            {bgfx::RendererType::Count, nullptr, 0},
-        },
-    },
-    {
-        "vs_tina_opaque3d_skinned_depth",
-        {
-#if BX_PLATFORM_WINDOWS
-            {bgfx::RendererType::Direct3D11, vs_tina_opaque3d_skinned_depth_dxbc,
-             sizeof(vs_tina_opaque3d_skinned_depth_dxbc)},
-#endif
-            {bgfx::RendererType::OpenGL, vs_tina_opaque3d_skinned_depth_glsl,
-             sizeof(vs_tina_opaque3d_skinned_depth_glsl)},
-#if defined(TINA_RENDER_BGFX_MOBILE_SHADERS)
-            {bgfx::RendererType::OpenGLES, vs_tina_opaque3d_skinned_depth_essl,
-             sizeof(vs_tina_opaque3d_skinned_depth_essl)},
-            {bgfx::RendererType::Metal, vs_tina_opaque3d_skinned_depth_mtl,
-             sizeof(vs_tina_opaque3d_skinned_depth_mtl)},
-#endif
-            {bgfx::RendererType::Vulkan, vs_tina_opaque3d_skinned_depth_spv,
-             sizeof(vs_tina_opaque3d_skinned_depth_spv)},
-            {bgfx::RendererType::Count, nullptr, 0},
-        },
-    },
-    {
-        "fs_tina_opaque3d_csm_depth",
-        {
-#if BX_PLATFORM_WINDOWS
-            {bgfx::RendererType::Direct3D11, fs_tina_opaque3d_csm_depth_dxbc,
-             sizeof(fs_tina_opaque3d_csm_depth_dxbc)},
-#endif
-            {bgfx::RendererType::OpenGL, fs_tina_opaque3d_csm_depth_glsl,
-             sizeof(fs_tina_opaque3d_csm_depth_glsl)},
-#if defined(TINA_RENDER_BGFX_MOBILE_SHADERS)
-            {bgfx::RendererType::OpenGLES, fs_tina_opaque3d_csm_depth_essl,
-             sizeof(fs_tina_opaque3d_csm_depth_essl)},
-            {bgfx::RendererType::Metal, fs_tina_opaque3d_csm_depth_mtl,
-             sizeof(fs_tina_opaque3d_csm_depth_mtl)},
-#endif
-            {bgfx::RendererType::Vulkan, fs_tina_opaque3d_csm_depth_spv,
-             sizeof(fs_tina_opaque3d_csm_depth_spv)},
-            {bgfx::RendererType::Count, nullptr, 0},
-        },
-    },
-    {nullptr, {{bgfx::RendererType::Count, nullptr, 0}}},
+    TINA_EMBEDDED_SHADER(vs_tina_opaque3d_mr),
+    TINA_EMBEDDED_SHADER(fs_tina_opaque3d_mr),
+    TINA_EMBEDDED_SHADER(vs_tina_opaque3d_skinned),
+    TINA_EMBEDDED_SHADER(vs_tina_opaque3d_csm_depth),
+    TINA_EMBEDDED_SHADER(vs_tina_opaque3d_skinned_depth),
+    TINA_EMBEDDED_SHADER(fs_tina_opaque3d_csm_depth),
+    BGFX_EMBEDDED_SHADER_END()
 };
 
 [[nodiscard]] Core::Error unsupportedShaderError(const char* context)

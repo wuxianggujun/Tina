@@ -102,6 +102,7 @@ struct AudioPcmStreamState final {
     Core::u32 sampleRate = 0;
     bool playing = false;
     bool eofSignaled = false;
+    bool stopPending = false;
     bool cancelPending = false;
     // A bounded completion ring may defer, but never drop, stream terminal
     // completion. The stream remains queryable until a later pump publishes it.
@@ -145,9 +146,10 @@ struct AudioEngineConfig final {
     // Fixed command/completion ring capacities at Create (M11-A8).
     Core::usize commandCapacity = 64;
     Core::usize completionCapacity = 64;
-    // Tina-owned fixed storage reserved at Create for every voice. Must be at
-    // least AudioPcmStreamMinBufferFrames. Individual stream descriptors may
-    // request a smaller logical capacity, never below that minimum.
+    // Independent PCM ring pool. At most voiceCapacity slots are reserved.
+    // Zero disables streaming without allocating any PCM rings.
+    Core::usize streamSlotCapacity = 4;
+    // Each slot holds up to this many frames at AudioPcmStreamMaxChannels.
     Core::usize streamBufferFrameCapacity = 16384;
 };
 
@@ -166,6 +168,9 @@ struct AudioEngineStats final {
     Core::usize completedCancelled = 0;
     Core::usize boundClipVoices = 0;
     Core::usize streamingVoices = 0;
+    Core::usize streamSlotCapacity = 0;
+    Core::usize streamSlotHighWater = 0;
+    Core::usize streamStorageBytes = 0;
     Core::usize streamBufferedFrames = 0;
     Core::usize activeMixVoices = 0;
     Core::u64 mixFramesRendered = 0;

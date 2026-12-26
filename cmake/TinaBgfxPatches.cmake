@@ -1,8 +1,6 @@
 # Applies Tina's own patches to the vendored bgfx working tree.
 #
-# Why a patch file rather than edits in place: bgfx is a submodule of the
-# bgfx.cmake submodule, so Tina records only a commit SHA for it and never the
-# file contents. Edits made directly in thirdparty/bgfx.cmake/bgfx survive in
+# Tina records only a commit SHA for the bgfx submodule. Edits in thirdparty/bgfx survive in
 # one working tree and vanish on a fresh clone -- and the Android Vulkan present
 # path fails as a black SurfaceView with audio still running, which reads like a
 # renderer bug rather than a missing patch. Upstream is bkaradzic/bgfx, so the
@@ -12,7 +10,7 @@
 # compile differently per target. The patch's own content is guarded by
 # BX_PLATFORM_ANDROID, so it is inert elsewhere.
 
-set(TINA_BGFX_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/bgfx.cmake/bgfx")
+set(TINA_BGFX_SOURCE_DIR "${BGFX_DIR}")
 set(TINA_BGFX_PATCH_DIR "${CMAKE_CURRENT_SOURCE_DIR}/patches")
 
 set(TINA_BGFX_PATCHES

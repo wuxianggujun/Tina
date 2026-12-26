@@ -19,6 +19,8 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <memory_resource>
+#include <stdexcept>
 #include <numbers>
 #include <optional>
 #include <string_view>
@@ -221,7 +223,7 @@ struct ShadowOccluder2DCandidate final {
     World& world,
     Render::RenderSceneWriter& writer,
     float ambientLightScale,
-    const Render::RenderCamera2D* cullingCamera) noexcept
+    const Render::RenderCamera2D* cullingCamera)
 {
     if (!std::isfinite(ambientLightScale) || ambientLightScale < 0.0F) {
         return Core::failure(
@@ -229,8 +231,9 @@ struct ShadowOccluder2DCandidate final {
             "Scene 2D ambient light scale must be finite and non-negative");
     }
 
-    std::vector<PointLight2DCandidate> candidates;
-    candidates.reserve(32);
+    std::array<std::byte, 8192> storage;
+    std::pmr::monotonic_buffer_resource scratch(storage.data(), storage.size());
+    std::pmr::vector<PointLight2DCandidate> candidates{&scratch};
     bool hasPointLight = false;
 
     for (const EntityId entity : world.liveEntities()) {
@@ -257,17 +260,6 @@ struct ShadowOccluder2DCandidate final {
                 SceneErrorCode::InvalidComponent,
                 "Scene PointLight2D extraction overflowed");
         }
-    }
-
-    for (const EntityId entity : world.liveEntities()) {
-        const PointLight2D* component = world.pointLight2D(entity);
-        if (component == nullptr || !component->active) {
-            continue;
-        }
-        const WorldTransform* transform = world.worldTransform(entity);
-        const float colorR = component->color.red * component->intensity;
-        const float colorG = component->color.green * component->intensity;
-        const float colorB = component->color.blue * component->intensity;
         const auto projectPosition = [cullingCamera](const Math::Vec3& position) {
             if (cullingCamera != nullptr && cullingCamera->isometricProjection.has_value()) {
                 return cullingCamera->isometricProjection->project(
@@ -304,8 +296,7 @@ struct ShadowOccluder2DCandidate final {
         return Core::success();
     }
 
-    std::vector<ShadowOccluder2DCandidate> occluderCandidates;
-    occluderCandidates.reserve(64);
+    std::pmr::vector<ShadowOccluder2DCandidate> occluderCandidates{&scratch};
     for (const EntityId entity : world.liveEntities()) {
         const ShadowOccluder2D* component = world.shadowOccluder2D(entity);
         if (component == nullptr || !component->active) {
@@ -369,7 +360,7 @@ struct ShadowOccluder2DCandidate final {
                  const PointLight2DCandidate& right) noexcept {
                   return left.stableKey < right.stableKey;
               });
-    std::vector<Render::Sprite2DPointLight> lights;
+    std::pmr::vector<Render::Sprite2DPointLight> lights{&scratch};
     lights.reserve(candidates.size());
     for (const auto& candidate : candidates) {
         lights.push_back(candidate.light);
@@ -379,7 +370,7 @@ struct ShadowOccluder2DCandidate final {
            const ShadowOccluder2DCandidate& right) noexcept {
             return left.stableKey < right.stableKey;
         });
-    std::vector<Render::Sprite2DShadowSegment> shadowSegments;
+    std::pmr::vector<Render::Sprite2DShadowSegment> shadowSegments{&scratch};
     shadowSegments.reserve(occluderCandidates.size());
     for (const auto& candidate : occluderCandidates) {
         shadowSegments.push_back(candidate.segment);
@@ -392,11 +383,29 @@ struct ShadowOccluder2DCandidate final {
     });
 }
 
+struct ShadowCoverage final {
+    bool directional = false;
+    std::optional<Render::Mesh3DPointLight> point;
+    std::optional<Render::Mesh3DSpotLight> spot;
+
+    bool mayCast(const Math::Sphere& bounds, Render::Mesh3DAlphaMode mode) const noexcept
+    {
+        if (mode == Render::Mesh3DAlphaMode::Blend) return false;
+        const auto overlaps = [&bounds](const auto& light) {
+            const Math::Vec3 offset = bounds.center - Math::Vec3{light.positionX, light.positionY, light.positionZ};
+            const float radius = light.influenceRadius + bounds.radius;
+            return Math::dot(offset, offset) <= radius * radius;
+        };
+        return directional || (point && overlaps(*point)) || (spot && overlaps(*spot));
+    }
+};
+
 [[nodiscard]] Core::Status publishMesh3DLights(
     World& world,
     Render::RenderSceneWriter& writer,
+    ShadowCoverage& coverage,
     float ambientLightScale,
-    const Render::RenderPerspectiveCamera* cullingCamera) noexcept
+    const Render::RenderPerspectiveCamera* cullingCamera)
 {
     if (!std::isfinite(ambientLightScale) || ambientLightScale < 0.0F) {
         return Core::failure(
@@ -404,8 +413,9 @@ struct ShadowOccluder2DCandidate final {
             "Scene ambient light scale must be finite and non-negative");
     }
 
-    std::vector<DirectionalLightCandidate> candidates;
-    candidates.reserve(8);
+    std::array<std::byte, 8192> storage;
+    std::pmr::monotonic_buffer_resource scratch(storage.data(), storage.size());
+    std::pmr::vector<DirectionalLightCandidate> candidates{&scratch};
     bool hasDirectionalLight = false;
 
     for (const EntityId entity : world.liveEntities()) {
@@ -459,7 +469,7 @@ struct ShadowOccluder2DCandidate final {
                       return left.stableKey < right.stableKey;
                   });
     }
-    std::vector<Render::Mesh3DDirectionalLight> lights;
+    std::pmr::vector<Render::Mesh3DDirectionalLight> lights{&scratch};
     lights.reserve(candidates.size());
     std::optional<Render::Mesh3DCascadedDirectionalShadow> cascadedDirectionalShadow;
     for (usize index = 0; index < candidates.size(); ++index) {
@@ -481,8 +491,7 @@ struct ShadowOccluder2DCandidate final {
         };
     }
 
-    std::vector<PointLight3DCandidate> pointCandidates;
-    pointCandidates.reserve(32);
+    std::pmr::vector<PointLight3DCandidate> pointCandidates{&scratch};
     bool hasPointLight = false;
     for (const EntityId entity : world.liveEntities()) {
         const PointLight3D* component = world.pointLight3D(entity);
@@ -507,22 +516,14 @@ struct ShadowOccluder2DCandidate final {
                 SceneErrorCode::InvalidComponent,
                 "Scene PointLight3D extraction overflowed");
         }
-    }
-
-    for (const EntityId entity : world.liveEntities()) {
-        const PointLight3D* component = world.pointLight3D(entity);
-        if (component == nullptr || !component->active) {
-            continue;
-        }
-        const WorldTransform* transform = world.worldTransform(entity);
         const Render::Mesh3DPointLight light{
             .positionX = transform->position.x,
             .positionY = transform->position.y,
             .positionZ = transform->position.z,
             .influenceRadius = component->influenceRadiusMeters,
-            .colorR = component->color.red * component->intensity,
-            .colorG = component->color.green * component->intensity,
-            .colorB = component->color.blue * component->intensity,
+            .colorR = colorR,
+            .colorG = colorG,
+            .colorB = colorB,
         };
         if (cullingCamera != nullptr &&
             !sphereIntersectsPerspectiveCamera(
@@ -540,8 +541,7 @@ struct ShadowOccluder2DCandidate final {
         });
     }
 
-    std::vector<SpotLight3DCandidate> spotCandidates;
-    spotCandidates.reserve(32);
+    std::pmr::vector<SpotLight3DCandidate> spotCandidates{&scratch};
     bool hasSpotLight = false;
     for (const EntityId entity : world.liveEntities()) {
         const SpotLight3D* component = world.spotLight3D(entity);
@@ -578,16 +578,6 @@ struct ShadowOccluder2DCandidate final {
                 SceneErrorCode::InvalidComponent,
                 "Scene SpotLight3D extraction overflowed");
         }
-    }
-
-    for (const EntityId entity : world.liveEntities()) {
-        const SpotLight3D* component = world.spotLight3D(entity);
-        if (component == nullptr || !component->active) {
-            continue;
-        }
-        const WorldTransform* transform = world.worldTransform(entity);
-        const Math::Vec3 directionFromLight = Math::rotate(
-            Math::normalized(transform->rotation), Math::Vec3{0.0F, 0.0F, -1.0F});
         const Render::Mesh3DSpotLight light{
             .positionX = transform->position.x,
             .positionY = transform->position.y,
@@ -596,11 +586,11 @@ struct ShadowOccluder2DCandidate final {
             .directionFromLightX = directionFromLight.x,
             .directionFromLightY = directionFromLight.y,
             .directionFromLightZ = directionFromLight.z,
-            .innerConeCosine = spotLightConeCosine(component->innerConeHalfAngleDegrees),
-            .outerConeCosine = spotLightConeCosine(component->outerConeHalfAngleDegrees),
-            .colorR = component->color.red * component->intensity,
-            .colorG = component->color.green * component->intensity,
-            .colorB = component->color.blue * component->intensity,
+            .innerConeCosine = innerConeCosine,
+            .outerConeCosine = outerConeCosine,
+            .colorR = colorR,
+            .colorG = colorG,
+            .colorB = colorB,
         };
         if (cullingCamera != nullptr &&
             !sphereIntersectsPerspectiveCamera(
@@ -628,7 +618,7 @@ struct ShadowOccluder2DCandidate final {
                       return left.stableKey < right.stableKey;
                   });
     }
-    std::vector<Render::Mesh3DPointLight> pointLights;
+    std::pmr::vector<Render::Mesh3DPointLight> pointLights{&scratch};
     pointLights.reserve(pointCandidates.size());
     std::optional<Render::Mesh3DPointLightShadow> pointLightShadow;
     for (usize index = 0; index < pointCandidates.size(); ++index) {
@@ -656,7 +646,7 @@ struct ShadowOccluder2DCandidate final {
                       return left.stableKey < right.stableKey;
                   });
     }
-    std::vector<Render::Mesh3DSpotLight> spotLights;
+    std::pmr::vector<Render::Mesh3DSpotLight> spotLights{&scratch};
     spotLights.reserve(spotCandidates.size());
     std::optional<Render::Mesh3DSpotLightShadow> spotLightShadow;
     for (usize index = 0; index < spotCandidates.size(); ++index) {
@@ -677,6 +667,9 @@ struct ShadowOccluder2DCandidate final {
             .normalBiasMeters = source.normalBiasMeters,
         };
     }
+    coverage.directional = cascadedDirectionalShadow.has_value();
+    if (pointLightShadow) coverage.point = pointLights[pointLightShadow->pointLightIndex];
+    if (spotLightShadow) coverage.spot = spotLights[spotLightShadow->spotLightIndex];
     return writer.setMesh3DLighting(Render::Mesh3DLightingDesc{
         .directionalLights =
             std::span<const Render::Mesh3DDirectionalLight>{lights.data(), lights.size()},
@@ -711,11 +704,65 @@ Render::Sprite2DTransform resolveSprite2DTransform(
     };
 }
 
+Core::Result<Render::RenderCamera2DInput> resolveWorldCamera2DInput(
+    const World& world, EntityId activeCameraEntity, Render::Camera2DSurfaceViewport viewport)
+{
+    const Camera2D* camera = world.camera2D(activeCameraEntity);
+    const WorldTransform* transform = world.worldTransform(activeCameraEntity);
+    if (camera == nullptr || transform == nullptr) {
+        return Core::failure(
+            SceneErrorCode::CorruptHierarchy,
+            "Scene active Camera2D lost its entity during extract");
+    }
+    if (!isValid(*camera) || !isValid(*transform)) {
+        return Core::failure(
+            SceneErrorCode::InvalidComponent,
+            "Scene active Camera2D or its WorldTransform is invalid");
+    }
+
+    float cameraCenterX = transform->position.x;
+    float cameraCenterY = transform->position.y;
+    float cameraRotation = rotationRadiansAroundZ(transform->rotation);
+    if (const auto* isometric =
+            std::get_if<Render::IsometricProjection2D>(&camera->projection))
+    {
+        if (std::abs(rotationRadiansAroundZ(transform->rotation)) > 1.0e-5F)
+        {
+            return Core::failure(
+                SceneErrorCode::InvalidComponent,
+                "Isometric Camera2D transform rotation must be zero");
+        }
+        const Render::IsometricWorldPoint2D projected = isometric->project(
+            Render::IsometricGridPoint2D{
+                .x = transform->position.x,
+                .y = transform->position.y,
+                .elevation = transform->position.z,
+            });
+        cameraCenterX = projected.x;
+        cameraCenterY = projected.y;
+        // Grid projection defines the screen basis; rotation was rejected
+        // above so no second, ambiguous basis can be applied.
+        cameraRotation = 0.0F;
+    }
+    const Render::Camera2DProjectionQuery query{
+        .stableCameraKey = stableEntityKey(activeCameraEntity),
+        .centerX = cameraCenterX,
+        .centerY = cameraCenterY,
+        .rotationRadians = cameraRotation,
+        .projection = camera->projection,
+        .normalizedViewport = camera->normalizedViewport,
+        .pixelSnap = camera->pixelSnap,
+        .surfaceViewport = viewport,
+    };
+    return Render::makeResolvedCamera2DInput(query);
+}
+
 Core::Status extractRenderSceneFromWorld(
     World& world,
     Render::RenderSceneWriter& writer,
     Render::FrameResourceSink& frameResources,
     ExtractRenderSceneParams params) noexcept
+try
 {
     if (const Core::Status status = world.updateWorldTransforms(); !status) {
         return status;
@@ -742,61 +789,8 @@ Core::Status extractRenderSceneFromWorld(
     }
 
     if (activeCameraCount == 1) {
-        const Camera2D* camera = world.camera2D(activeCameraEntity);
-        const WorldTransform* transform = world.worldTransform(activeCameraEntity);
-        if (camera == nullptr || transform == nullptr) {
-            return Core::failure(
-                SceneErrorCode::CorruptHierarchy,
-                "Scene active Camera2D lost its entity during extract");
-        }
-        if (!isValid(*camera) || !isValid(*transform)) {
-            return Core::failure(
-                SceneErrorCode::InvalidComponent,
-                "Scene active Camera2D or its WorldTransform is invalid");
-        }
-
-        // Suspended surface: skip World camera without failing the extract.
-        if (params.surfaceViewport.pixelWidth == 0
-            || params.surfaceViewport.pixelHeight == 0) {
-            // Continue to sprites only when a camera was authored but surface is
-            // suspended - still skip setCamera2D so pure-UI / suspended frames
-            // remain valid.
-        } else {
-            float cameraCenterX = transform->position.x;
-            float cameraCenterY = transform->position.y;
-            float cameraRotation = rotationRadiansAroundZ(transform->rotation);
-            if (const auto* isometric =
-                    std::get_if<Render::IsometricProjection2D>(&camera->projection))
-            {
-                if (std::abs(rotationRadiansAroundZ(transform->rotation)) > 1.0e-5F)
-                {
-                    return Core::failure(
-                        SceneErrorCode::InvalidComponent,
-                        "Isometric Camera2D transform rotation must be zero");
-                }
-                const Render::IsometricWorldPoint2D projected = isometric->project(
-                    Render::IsometricGridPoint2D{
-                        .x = transform->position.x,
-                        .y = transform->position.y,
-                        .elevation = transform->position.z,
-                    });
-                cameraCenterX = projected.x;
-                cameraCenterY = projected.y;
-                // Grid projection defines the screen basis; rotation was rejected
-                // above so no second, ambiguous basis can be applied.
-                cameraRotation = 0.0F;
-            }
-            const Render::Camera2DProjectionQuery query{
-                .stableCameraKey = stableEntityKey(activeCameraEntity),
-                .centerX = cameraCenterX,
-                .centerY = cameraCenterY,
-                .rotationRadians = cameraRotation,
-                .projection = camera->projection,
-                .normalizedViewport = camera->normalizedViewport,
-                .pixelSnap = camera->pixelSnap,
-                .surfaceViewport = params.surfaceViewport,
-            };
-            auto resolved = Render::makeResolvedCamera2DInput(query);
+        if (params.surfaceViewport.pixelWidth != 0 && params.surfaceViewport.pixelHeight != 0) {
+            auto resolved = resolveWorldCamera2DInput(world, activeCameraEntity, params.surfaceViewport);
             if (!resolved) {
                 return Core::failure(std::move(resolved.error()).withContext(
                     "extractRenderSceneFromWorld", "Camera2D projection resolve"));
@@ -836,6 +830,15 @@ Core::Status extractRenderSceneFromWorld(
                 SceneErrorCode::UnresolvedSprite,
                 "Scene SpriteRenderer2D has no resolvable sprite asset");
         }
+        const WorldTransform* transform = world.worldTransform(entity);
+        if (transform == nullptr || !isValid(*transform)) {
+            return Core::failure(SceneErrorCode::InvalidTransform, "Invalid SpriteRenderer2D world transform");
+        }
+        const auto quad = projection.billboard(resolveSprite2DTransform(*sprite, *transform));
+        if (!quad.isValid()) {
+            return Core::failure(SceneErrorCode::TransformOverflow, "Invalid projected sprite quad");
+        }
+        if (writer.cullSprite2D(quad)) { continue; }
         auto texture = params.spriteBindingResolver(sprite->sprite, frameResources);
         if (!texture) {
             return Core::failure(std::move(texture.error()));
@@ -894,20 +897,6 @@ Core::Status extractRenderSceneFromWorld(
             shader = *resolvedShader;
             shaderUniforms = *resolvedUniforms;
         }
-        const WorldTransform* transform = world.worldTransform(entity);
-        if (transform == nullptr || !isValid(*transform)) {
-            return Core::failure(
-                SceneErrorCode::InvalidTransform,
-                "Scene SpriteRenderer2D WorldTransform is unavailable or invalid");
-        }
-
-        const Render::Sprite2DQuad quad = projection.billboard(resolveSprite2DTransform(*sprite, *transform));
-        if (!quad.isValid()) {
-            return Core::failure(
-                SceneErrorCode::TransformOverflow,
-                "Scene sprite extract produced non-finite render values");
-        }
-
         float u0 = 0.0F;
         float v0 = 0.0F;
         float u1 = 1.0F;
@@ -1029,10 +1018,12 @@ Core::Status extractRenderSceneFromWorld(
         }
     }
 
+    ShadowCoverage coverage{};
     if (const Core::Status status =
             publishMesh3DLights(
                 world,
                 writer,
+                coverage,
                 params.ambientLightScale,
                 resolvedPerspectiveCamera ? &*resolvedPerspectiveCamera : nullptr);
         !status) {
@@ -1071,7 +1062,7 @@ Core::Status extractRenderSceneFromWorld(
                 SceneErrorCode::InvalidTransform,
                 "Scene MeshRenderer3D WorldTransform or transformed bounds are invalid");
         }
-        if (resolvedPerspectiveCamera
+        if (resolvedPerspectiveCamera && !coverage.mayCast(*worldBounds, mesh->alphaMode)
             && !sphereIntersectsPerspectiveCamera(
                 worldBounds->center.x,
                 worldBounds->center.y,
@@ -1165,7 +1156,7 @@ Core::Status extractRenderSceneFromWorld(
                 SceneErrorCode::InvalidTransform,
                 "Scene SkinnedMeshRenderer3D WorldTransform or transformed bounds are invalid");
         }
-        if (resolvedPerspectiveCamera
+        if (resolvedPerspectiveCamera && !coverage.mayCast(*worldBounds, mesh->alphaMode)
             && !sphereIntersectsPerspectiveCamera(
                 worldBounds->center.x,
                 worldBounds->center.y,
@@ -1256,6 +1247,12 @@ Core::Status extractRenderSceneFromWorld(
     }
 
     return Core::success();
+}
+catch (const std::bad_alloc&) {
+    return Core::failure(Core::CoreErrorCode::OutOfMemory, "Scene extraction allocation failed");
+}
+catch (const std::length_error&) {
+    return Core::failure(SceneErrorCode::CapacityExceeded, "Scene extraction storage limit exceeded");
 }
 
 } // namespace Tina::Scene

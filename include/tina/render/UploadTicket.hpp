@@ -19,7 +19,7 @@ namespace Tina::Render {
 // It is deliberately NOT a GPU completion mechanism. ADR 0016 originally cast the
 // ticket as the upload itself, to be driven toward Ready by a backend fence, but
 // RENDER-FENCE settled on a separate proof: a 1x1 BLIT_DST | READ_BACK marker whose
-// readTexture() ready frame completes the retirement timeline. So the ticket kept
+// readback ready frame completes the retirement timeline. So the ticket kept
 // only the half it actually implements -- who owns the staging bytes and when they
 // are freed -- and GPU resource retirement does not reuse it (docs/rendering.md).
 //

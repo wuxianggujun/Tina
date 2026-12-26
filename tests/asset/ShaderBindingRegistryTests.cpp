@@ -226,7 +226,7 @@ class RejectingFrameResourceSink final : public Render::FrameResourceSink {
 {
     static constexpr std::array bytes{std::byte{0x01}, std::byte{0x02}};
     const std::array blobs{
-        AssetFormat::ShaderBlobDesc{.profile = AssetFormat::ShaderBinaryProfile::Glsl120, .bytes = bytes},
+        AssetFormat::ShaderBlobDesc{.profile = AssetFormat::ShaderBinaryProfile::Glsl330, .bytes = bytes},
     };
     auto cooked = AssetFormat::writeCookedShaderAsset(
         assetId(seed), AssetFormat::ShaderPayloadDesc{.shaderKind = AssetFormat::ShaderKind::Sprite2D, .blobs = blobs});

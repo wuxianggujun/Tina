@@ -1636,14 +1636,14 @@ auto EditorWorkspaceState::updateViewportCollisionShapeVisuals(
     }
     // Preview components already contain the restored descriptor. Reading them
     // avoids allocating and reparsing the complete World2D snapshot every frame.
-    for (const auto& binding : previewBindings_) {
-        const auto* shapeComponent = previewWorld_->physicsShape2D(binding.entity);
+    for (const auto entity : previewWorld_->liveEntities()) {
+        const auto* shapeComponent = previewWorld_->physicsShape2D(entity);
         if (shapeComponent == nullptr || !shapeComponent->enabled) {
             continue;
         }
         // Match Scene2DPhysicsBridge: shape payloads are body-local and do not
         // inherit a separate shape-node TRS or scaling.
-        auto body = binding.entity;
+        auto body = entity;
         while (body.hasValue() && previewWorld_->physicsBody2D(body) == nullptr) {
             body = previewWorld_->parent(body);
         }
@@ -1666,7 +1666,7 @@ auto EditorWorkspaceState::updateViewportCollisionShapeVisuals(
                 transform->position.z};
         };
         const auto center = worldPoint(shape.localCenterX, shape.localCenterY);
-        const bool selected = viewportSelectionContains(binding.stableEntityId);
+        const bool selected = viewportSelectionContains(stableIdForPreviewEntity(entity));
         // Sensors read as outlines you can pass through, solid shapes as barriers.
         const UI::UIStraightSrgba8Color color =
             shape.sensor ? UI::rgb(0xE0C060, selected ? 245 : 200)

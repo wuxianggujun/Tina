@@ -587,6 +587,7 @@ auto EditorWorkspaceState::buildWorkspaceUi(UiBuildContext& ui, UI::UINodeId par
     if (auto status = buildHistoryPanelUi(ui, bottomPanelHost_, historyPanel_); !status) {
         return status;
     }
+    if (auto status = buildPerformancePanelUi(ui); !status) { return status; }
     return ui.tree.setSplitViewParts(
         bottomPanelSplitView_, viewport, bottomPanelSplitter_, bottomPanelHost_);
 }
@@ -4188,6 +4189,55 @@ auto EditorWorkspaceState::buildLayoutDebuggerUi(
     return Tina::Core::success();
 }
 
+auto EditorWorkspaceState::buildPerformancePanelUi(UiBuildContext& ui) -> Tina::Core::Status
+{
+    auto& layout = performancePanelLayout_;
+    layout = growingRegion();
+    layout.flexContainer.direction = UI::UIFlexDirection::Column;
+    layout.flexContainer.gap.row = ui.productTheme.spacing.space2;
+    layout.padding = UI::UIEdgeSpacing::All(ui.productTheme.spacing.space4);
+    layout.visibility = UI::UIVisibility::Collapsed;
+    if (auto status = storeNode(ui.createSurface(bottomPanelHost_, layout, UI::UISurfaceVariant::Filled),
+                                performancePanel_); !status) { return status; }
+    auto header = EditorPanelHeader::Build(ui.tree, performancePanel_, ui.productTheme,
+        "Performance", ui.sectionText, fillWidth(ui.productTheme.controls.buttonHeight));
+    if (!header) { return Tina::Core::failure(std::move(header.error())); }
+    if (auto status = storeNode(ui.createIconButton(header->actions, EditorIcon::ChevronDown,
+                                "Hide Performance panel"), performanceCollapseButton_); !status) { return status; }
+
+    UI::UINodeId scroll{}, content{};
+    if (auto status = storeNode(ui.tree.createElement(performancePanel_,
+            UI::makeScrollViewElement(growingRegion())), scroll); !status) { return status; }
+    if (auto status = ui.tree.setScrollViewStyle(scroll, UI::UIScrollViewStyle{
+            .axes = UI::UIScrollAxes::Vertical,
+            .scrollBarVisibility = UI::UIScrollBarVisibility::Auto,
+            .wheelStep = ui.productTheme.controls.listRowHeight}); !status) { return status; }
+    UI::UILayoutStyle list{};
+    list.size.width = UI::UILayoutLength::Percent(100.0F);
+    list.flexItem.shrink = 0.0F;
+    list.flexContainer.direction = UI::UIFlexDirection::Column;
+    list.flexContainer.gap.row = ui.productTheme.spacing.space2;
+    if (auto status = storeNode(ui.createPanel(scroll, list), content); !status) { return status; }
+    for (Tina::Core::usize row = 0; row < performanceReadouts_.size(); row += 2) {
+        UI::UINodeId pair{};
+        auto line = fillWidth(20.0F);
+        line.flexItem.shrink = 0.0F;
+        line.flexContainer.direction = UI::UIFlexDirection::Row;
+        line.flexContainer.gap.column = ui.productTheme.spacing.space3;
+        if (auto status = storeNode(ui.createPanel(content, line), pair); !status) { return status; }
+        for (Tina::Core::usize index = row; index < row + 2; ++index) {
+            auto cell = fixedSize(0.0F, 20.0F);
+            cell.flexItem.grow = 1.0F;
+            cell.flexItem.basis = UI::UILayoutLength::Px(0.0F);
+            auto& node = performanceReadouts_[index];
+            if (auto status = storeNode(ui.createLabel(pair, {}, cell,
+                    row == 0 ? ui.compactText : ui.secondaryText), node); !status) { return status; }
+            if (auto status = setSingleLineEllipsis(ui.tree, node); !status) { return status; }
+        }
+    }
+    return Tina::Core::success();
+}
+
 auto EditorWorkspaceState::buildStatusBarUi(UiBuildContext& ui, UI::UINodeId parent) -> Tina::Core::Status
 {
     UI::UINodeId statusBar{};
@@ -4276,9 +4326,9 @@ auto EditorWorkspaceState::buildStatusBarUi(UiBuildContext& ui, UI::UINodeId par
         !status) {
         return status;
     }
-    constexpr std::array<std::string_view, 3> BottomPanelLabels{
-        "Animation", "Output", "History"};
-    constexpr std::array<float, 3> BottomPanelButtonWidths{82.0F, 72.0F, 72.0F};
+    constexpr std::array<std::string_view, BottomPanels.size()> BottomPanelLabels{
+        "Animation", "Output", "History", "Performance"};
+    constexpr std::array<float, BottomPanels.size()> BottomPanelButtonWidths{82.0F, 72.0F, 72.0F, 108.0F};
     for (u32 index = 0; index < bottomPanelButtons_.size(); ++index) {
         if (auto status = storeNode(
                 ui.createSegmentedButton(
@@ -5973,11 +6023,6 @@ auto EditorWorkspaceState::registerUiCallbacks(
             return status;
         }
     }
-    constexpr std::array BottomPanels{
-        BottomPanelKind::Animation,
-        BottomPanelKind::Output,
-        BottomPanelKind::History,
-    };
     for (u32 index = 0; index < bottomPanelButtons_.size(); ++index) {
         if (auto status = ui.tree.setButtonAction(
                 bottomPanelButtons_[index],
@@ -5996,6 +6041,7 @@ auto EditorWorkspaceState::registerUiCallbacks(
         std::pair{animationCollapseButton_, BottomPanelKind::Animation},
         std::pair{outputCollapseButton_, BottomPanelKind::Output},
         std::pair{historyCollapseButton_, BottomPanelKind::History},
+        std::pair{performanceCollapseButton_, BottomPanelKind::Performance},
     };
     for (const auto& [button, panel] : bottomPanelCollapseBindings) {
         if (auto status = ui.tree.setButtonAction(

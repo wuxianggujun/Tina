@@ -66,9 +66,8 @@ class Scene2DPhysicsBridge final {
     // PhysicsWorld2D::step(); the caller then runs World::updateWorldTransforms()
     // to republish the hierarchy.
     //
-    // Entities with a parent are skipped: their LocalTransform is relative to that
-    // parent while the body is in world space, and writing one into the other
-    // would compound the parent transform every frame.
+    // Projects through the current parent, including this step's nearest body
+    // ancestor. The hierarchy must admit a planar, positive uniform transform.
     [[nodiscard]] Core::Status applyTo(Scene::World& world,
                                        const Physics2D::PhysicsWorld2D& physicsWorld);
 
@@ -83,9 +82,8 @@ class Scene2DPhysicsBridge final {
     struct BodyEntry final {
         Scene::EntityId entity{};
         Physics2D::PhysicsBodyId body{};
-        // True when the entity has a parent, so applyTo must not write world-space
-        // physics output into a parent-relative LocalTransform.
-        bool parented = false;
+        Scene::LocalTransform projected{};
+        bool changed = false;
     };
 
     std::vector<BodyEntry> m_bodies{};

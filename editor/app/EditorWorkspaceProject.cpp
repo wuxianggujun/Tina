@@ -767,7 +767,7 @@ auto EditorWorkspaceState::commitProjectSwitchDocumentTabs(
     fxPreview_.reset();
     fxPreviewRevision_ = 0;
     fxPreviewPlaying_ = true;
-    (void)stopAudioPreview(audioPreviewEngine_);
+    pendingAudioPreviewStop_ = audioPreviewVoice_.hasValue();
     fxTrailPhase_ = 0.0F;
     synchronizeViewportSelectionFromHierarchy();
     counters_.documentTabCount = documentTabs_.tabCount();

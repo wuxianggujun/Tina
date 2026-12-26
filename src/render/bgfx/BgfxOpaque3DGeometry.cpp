@@ -432,7 +432,8 @@ checkedOpaque3DFrame(RenderSceneView scene, FrameResourceTableView resources)
     usize nextItem = 0;
     for (const RenderMesh3DBatch& batch : batches)
     {
-        if (batch.itemCount == 0 || static_cast<usize>(batch.firstItem) != nextItem ||
+        if (batch.itemCount == 0 || batch.cameraItemCount > batch.itemCount ||
+            static_cast<usize>(batch.firstItem) != nextItem ||
             static_cast<usize>(batch.itemCount) > opaqueMeshes.size() - nextItem)
         {
             return invalidFrame("Opaque3D batches must cover mesh items contiguously");
@@ -448,7 +449,8 @@ checkedOpaque3DFrame(RenderSceneView scene, FrameResourceTableView resources)
         for (; nextItem < batchEnd; ++nextItem)
         {
             const RenderMesh3DItem& item = opaqueMeshes[nextItem];
-            if (item.mesh != batch.mesh || item.material != batch.material ||
+            if (item.shadowOnly != (nextItem - batch.firstItem >= batch.cameraItemCount) ||
+                item.mesh != batch.mesh || item.material != batch.material ||
                 item.submeshIndex != batch.submeshIndex || item.doubleSided != batch.doubleSided ||
                 !finiteInstance(item))
             {

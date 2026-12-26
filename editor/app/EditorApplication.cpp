@@ -100,8 +100,8 @@ class EditorApplication final : public Tina::IGameApplication {
     config.primaryWindow.initialLogicalExtent = {WindowLogicalWidth, WindowLogicalHeight};
     config.primaryWindow.initiallyVisible = true;
     config.renderSceneCapacities.spriteCapacity = EditorViewportSpriteCapacity;
-    config.renderSceneCapacities.mesh3DItemCapacity = 8;
-    config.renderSceneCapacities.mesh3DBatchCapacity = 4;
+    // Mesh arrays now grow on demand. Keep the runtime submission limits so
+    // larger projects can open without reserving their maximum at startup.
     // Both workspace modes are authored into one retained tree. Their fixed
     // toolbar chrome owns roughly 56 icon tooltips before form/dialog actions,
     // so the general-purpose default of 64 is too small for the Editor.

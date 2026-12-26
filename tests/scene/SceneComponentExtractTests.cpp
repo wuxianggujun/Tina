@@ -475,7 +475,7 @@ TEST_F(SceneSpriteAssetTest, ExtractsSingleCameraAndSpritesIntoRenderScene)
         .spriteBindingResolver = bindings.resolver(),
     };
     ASSERT_TRUE(extractRenderSceneFromWorld(world, writer, params));
-    EXPECT_EQ(testFramePacket().resourceCount(), 2U);
+    EXPECT_EQ(testFramePacket().resourceCount(), 1U);
 
     auto view = builder->commit();
     ASSERT_TRUE(view);
@@ -485,8 +485,10 @@ TEST_F(SceneSpriteAssetTest, ExtractsSingleCameraAndSpritesIntoRenderScene)
     EXPECT_FLOAT_EQ(view->camera2D()->worldHeight, 9.0F);
     EXPECT_NEAR(view->camera2D()->worldWidth, 9.0F * (1280.0F / 720.0F), 1.0e-4F);
 
-    // Hidden sprite pruned; far sprite may be culled by camera frustum.
-    ASSERT_GE(view->sprites2D().size(), 1U);
+    // The far sprite never takes a slot in the frame's resource table.
+    ASSERT_EQ(view->sprites2D().size(), 1U);
+    EXPECT_EQ(view->statistics().culledSpriteCount, 1U);
+    EXPECT_EQ(view->statistics().submittedSpriteCount, 2U);
     bool foundNear = false;
     for (const Render::RenderSprite2DItem& item : view->sprites2D()) {
         if (textureBindingKey(item.texture) == 1U) {
@@ -503,7 +505,7 @@ TEST_F(SceneSpriteAssetTest, ExtractsSingleCameraAndSpritesIntoRenderScene)
         EXPECT_NE(textureBindingKey(item.texture), 3U);
     }
     EXPECT_TRUE(foundNear);
-    EXPECT_EQ(bindings.resolveCalls, 2U);
+    EXPECT_EQ(bindings.resolveCalls, 1U);
 }
 
 TEST_F(SceneSpriteAssetTest, MissingResolverRejectsVisibleSprite)
@@ -3039,6 +3041,43 @@ TEST_F(SceneMeshAssetTest, ExtractsPerspectiveCameraAndResolvedMeshIntoRenderSce
               11U);
     EXPECT_EQ(bindings.meshResolveCalls, 1U);
     EXPECT_EQ(bindings.materialResolveCalls, 1U);
+}
+
+TEST_F(SceneMeshAssetTest, DirectionalShadowKeepsOffscreenCastersOutsideTheCameraDrawRange)
+{
+    World world = makeWorld();
+    const auto camera = world.createEntity().value();
+    ASSERT_TRUE(world.setPerspectiveCamera3D(camera, fixturePerspectiveCamera()));
+    const auto sun = world.createEntity().value();
+    ASSERT_TRUE(world.setDirectionalLight3D(sun, DirectionalLight3D{
+        .cascadedShadow = CascadedDirectionalShadow3D{.maximumDistanceMeters = 72.0F},
+    }));
+    const auto outside = world.createEntity(translated(6.0F, 0.0F, -5.0F)).value();
+    const auto inside = world.createEntity(translated(0.0F, 0.0F, -5.0F)).value();
+    ASSERT_TRUE(world.setMeshRenderer3D(outside, fixtureMesh(meshA_, materialA_)));
+    ASSERT_TRUE(world.setMeshRenderer3D(inside, fixtureMesh(meshA_, materialA_)));
+    TestMeshBindings bindings{.store = &store()};
+    bindings.bind(meshA_, 7);
+    bindings.bind(materialA_, 11);
+    auto builder = Render::RenderSceneBuilder::Create();
+    ASSERT_TRUE(builder);
+    ASSERT_TRUE(builder->beginFrame({.primarySurfaceAspectRatio = 1.0F}));
+    auto writer = builder->writer();
+    ASSERT_TRUE(extractRenderSceneFromWorld(world, writer, ExtractRenderSceneParams{
+        .surfaceViewport = {.pixelWidth = 1000, .pixelHeight = 1000},
+        .mesh3DBindingResolver = bindings.meshResolver(),
+        .material3DBindingResolver = bindings.materialResolver(),
+    }));
+    const auto view = builder->commit();
+    ASSERT_TRUE(view) << view.error().message;
+    ASSERT_EQ(view->meshes3D().size(), 2U);
+    EXPECT_FALSE(view->meshes3D()[0].shadowOnly);
+    EXPECT_TRUE(view->meshes3D()[1].shadowOnly);
+    EXPECT_EQ(view->statistics().visibleMesh3DCount, 1U);
+    EXPECT_EQ(view->statistics().shadowOnlyMesh3DCount, 1U);
+    ASSERT_EQ(view->mesh3DBatches().size(), 1U);
+    EXPECT_EQ(view->mesh3DBatches()[0].cameraItemCount, 1U);
+    EXPECT_EQ(view->mesh3DBatches()[0].itemCount, 2U);
 }
 
 TEST_F(SceneMeshAssetTest, CullsStaticAndSkinnedMeshesBeforeResolvingFrameResources)

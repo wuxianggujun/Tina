@@ -31,7 +31,7 @@ uploadFragment(Render::IRenderDevice& device,
                Render::GpuShaderKind kind = Render::GpuShaderKind::Sprite2D)
 {
     const std::array binaries{
-        Render::GpuShaderBinary{.profile = Render::GpuShaderBinaryProfile::Glsl120,
+        Render::GpuShaderBinary{.profile = Render::GpuShaderBinaryProfile::Glsl330,
                                 .bytes = kBinaryBytes},
         Render::GpuShaderBinary{.profile = Render::GpuShaderBinaryProfile::SpirV,
                                 .bytes = kBinaryBytes},
@@ -77,7 +77,7 @@ constexpr std::array<std::byte, 4> kWhitePixel{std::byte{0xFF}, std::byte{0xFF},
 TEST(ShaderUploadDescTest, AcceptsEveryProfileInAscendingOrder)
 {
     const std::array binaries{
-        Render::GpuShaderBinary{.profile = Render::GpuShaderBinaryProfile::Glsl120,
+        Render::GpuShaderBinary{.profile = Render::GpuShaderBinaryProfile::Glsl330,
                                 .bytes = kBinaryBytes},
         Render::GpuShaderBinary{.profile = Render::GpuShaderBinaryProfile::SpirV,
                                 .bytes = kBinaryBytes},
@@ -99,7 +99,7 @@ TEST(ShaderUploadDescTest, AcceptsEveryProfileInAscendingOrder)
 TEST(ShaderUploadDescTest, AcceptsMesh3DBecauseBothDrawPathsCanBindIt)
 {
     const std::array binaries{
-        Render::GpuShaderBinary{.profile = Render::GpuShaderBinaryProfile::Glsl120,
+        Render::GpuShaderBinary{.profile = Render::GpuShaderBinaryProfile::Glsl330,
                                 .bytes = kBinaryBytes},
     };
     EXPECT_TRUE(Render::validateShaderUploadDesc(
@@ -143,7 +143,7 @@ TEST(ShaderUploadDescTest, PostProcessHasItsOwnProgramAndSamplerWindow)
 TEST(ShaderUploadDescTest, RejectsInvalidKindProfileAndBinaryTable)
 {
     const std::array oneBinary{
-        Render::GpuShaderBinary{.profile = Render::GpuShaderBinaryProfile::Glsl120,
+        Render::GpuShaderBinary{.profile = Render::GpuShaderBinaryProfile::Glsl330,
                                 .bytes = kBinaryBytes},
     };
     auto invalidKind = Render::validateShaderUploadDesc(
@@ -184,7 +184,7 @@ TEST(ShaderUploadDescTest, RejectsInvalidKindProfileAndBinaryTable)
     const std::array descending{
         Render::GpuShaderBinary{.profile = Render::GpuShaderBinaryProfile::SpirV,
                                 .bytes = kBinaryBytes},
-        Render::GpuShaderBinary{.profile = Render::GpuShaderBinaryProfile::Glsl120,
+        Render::GpuShaderBinary{.profile = Render::GpuShaderBinaryProfile::Glsl330,
                                 .bytes = kBinaryBytes},
     };
     auto unsorted = Render::validateShaderUploadDesc(
@@ -196,7 +196,7 @@ TEST(ShaderUploadDescTest, RejectsInvalidKindProfileAndBinaryTable)
     // An empty binary would reach the backend's shader compiler as a zero-length blob, which is a
     // cook defect the device must not launder into a successful upload.
     const std::array emptyBinary{
-        Render::GpuShaderBinary{.profile = Render::GpuShaderBinaryProfile::Glsl120},
+        Render::GpuShaderBinary{.profile = Render::GpuShaderBinaryProfile::Glsl330},
     };
     auto empty = Render::validateShaderUploadDesc(
         Render::GpuShaderUploadDesc{.shaderKind = Render::GpuShaderKind::Sprite2D,
@@ -213,7 +213,7 @@ TEST(ShaderUploadDescTest, RejectsMoreBinariesThanTheMaximum)
     std::array<Render::GpuShaderBinary, Render::GpuShaderUploadDesc::MaximumBinaryCount + 1U> many{};
     for (auto& binary : many)
     {
-        binary.profile = Render::GpuShaderBinaryProfile::Glsl120;
+        binary.profile = Render::GpuShaderBinaryProfile::Glsl330;
         binary.bytes = kBinaryBytes;
     }
     auto tooMany = Render::validateShaderUploadDesc(

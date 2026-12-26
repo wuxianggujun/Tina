@@ -368,6 +368,7 @@ class NullRenderDevice final : public IRenderDevice {
             statistics_.postProcessPassesPlanned += schedule->passes().size();
         }
 
+        statistics_.lastPrimaryScene = frame.primaryWorldScene.statistics();
         frameOpen_ = true;
         ++statistics_.submitted;
         return RenderFrameSubmission::Submitted(nextSubmissionIndex_++);
@@ -431,6 +432,7 @@ class NullRenderDevice final : public IRenderDevice {
         // that quietly dropped the mip tail is visible from the published statistics
         // instead of only from pixels no headless test can see.
         statistics_.uploadedTextureLevels += desc.levels.size();
+        for (const auto& level : desc.levels) { statistics_.uploadedTextureBytes += level.bytes.size(); }
         return GpuTextureId{resourceOwnerId(), index, 1};
     }
 

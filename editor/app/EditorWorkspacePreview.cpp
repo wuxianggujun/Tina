@@ -871,6 +871,8 @@ auto EditorWorkspaceState::previewAssetBindingsHaveActiveFrameBorrows() const no
 }
 
 auto EditorWorkspaceState::releasePreviewAssetBindings() noexcept -> Tina::Core::Status{
+    if (auto status = stopAudioPreview(audioPreviewEngine_); !status) return status;
+    if (auto status = releasePlayWorld2D(); !status) return status;
     if (auto status = releasePlayWorld3D(); !status) return status;
     releasePlayAnimators();
     previewWorld_.reset();
@@ -1266,6 +1268,10 @@ auto EditorWorkspaceState::validateRuntimePreview() -> Tina::Core::Status{
         counters_.selectedTransformScaleY = probeTransform->scale.y;
         counters_.selectedTransformScaleZ = probeTransform->scale.z;
     }
+    if (playSessionActive()) {
+        if (auto status = world->updateWorldTransforms(); !status) return status;
+        if (auto status = buildPlayWorld2D(*world); !status) return status;
+    } else if (auto status = releasePlayWorld2D(); !status) return status;
     previewWorld_.emplace(std::move(*world));
     previewBindings_ = std::move(*bindings);
     previewCamera2D_ = *editorCamera;
@@ -1669,6 +1675,7 @@ try {
             ); !status) return status;
     }
     if (auto status = releasePlayWorld3D(); !status) return status;
+    if (auto status = releasePlayWorld2D(); !status) return status;
     releasePlayAnimators();
     previewWorld_.emplace(std::move(*world));
     playWorld3D_ = std::move(playCandidate);

@@ -122,6 +122,39 @@ TEST(Scene2DPhysicsBridgeTest, SimulationDrivesLocalTransformOneWay)
     ASSERT_TRUE(bridge.shutdown(physicsWorld));
 }
 
+TEST(Scene2DPhysicsBridgeTest, NestedBodiesUseTheCurrentParentPoseAndPreserveLocalDepth)
+{
+    auto world = makeWorld();
+    // Store the child first so the result cannot rely on parent-first iteration.
+    const auto child = world.createEntity({.position = {3.0F, 2.0F, 7.0F}}).value();
+    const auto parent = world.createEntity({.position = {1.0F, 4.0F, 0.0F}, .scale = {2.0F, 2.0F, 1.0F}}).value();
+    const auto pivot = world.createEntity({.position = {0.5F, 1.0F, 0.0F}}).value();
+    ASSERT_TRUE(world.setParent(pivot, parent, Scene::ReparentMode::KeepLocal));
+    ASSERT_TRUE(world.setParent(child, pivot, Scene::ReparentMode::KeepLocal));
+    ASSERT_TRUE(world.setPhysicsBody2D(parent, {.kind = Scene::PhysicsBodyKind2D::Character,
+                                               .linearVelocityX = 2.0F, .angularVelocityRadiansPerSecond = 1.0F}));
+    ASSERT_TRUE(world.setPhysicsBody2D(child, {.kind = Scene::PhysicsBodyKind2D::Rigid}));
+    ASSERT_TRUE(world.setPhysicsShape2D(child, {.enabled = false}));
+    ASSERT_TRUE(world.updateWorldTransforms());
+    auto physics = makePhysicsWorld();
+    Scene2DPhysicsBridge bridge;
+    ASSERT_TRUE(bridge.build(world, physics));
+    EXPECT_EQ(bridge.stats().shapeCount, 0U);
+    for (int step = 0; step < 5; ++step) {
+        ASSERT_TRUE(physics.step());
+        ASSERT_TRUE(bridge.applyTo(world, physics));
+        ASSERT_TRUE(world.updateWorldTransforms());
+        const auto expected = physics.bodyState(bridge.bodyFor(child));
+        ASSERT_TRUE(expected);
+        const auto* pose = world.worldTransform(child);
+        ASSERT_NE(pose, nullptr);
+        EXPECT_NEAR(pose->position.x, expected->positionMeters.x, 1.0e-4F);
+        EXPECT_NEAR(pose->position.y, expected->positionMeters.y, 1.0e-4F);
+        EXPECT_FLOAT_EQ(world.localTransform(child)->position.z, 7.0F);
+    }
+    ASSERT_TRUE(bridge.shutdown(physics));
+}
+
 TEST(Scene2DPhysicsBridgeTest, CapacityAndRebuildFailClosed)
 {
     Scene::World world = makeWorld();

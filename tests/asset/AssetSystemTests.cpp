@@ -92,6 +92,29 @@ TEST(AssetSystemTests, ZeroReserveGrowsDuringBindLoadDedupeAcquireAndUnload)
     removePackage(package);
 }
 
+TEST(AssetSystemTests, BlockingLoadDoesNotReplaceAQueuedDependency)
+{
+    TrackingMemoryResource resource;
+    const auto package = writeTextureMaterialPackage("tina_asset_queued_dependency");
+    auto system = AssetSystem::Create({.memoryResource = &resource});
+    ASSERT_TRUE(system);
+    auto catalog = openPackageCatalog(resource, package);
+    ASSERT_TRUE(catalog);
+    ASSERT_TRUE(system->bindCatalog(toUtf8(package.root), std::move(catalog)));
+    auto queued = system->requestOne(package.textureId);
+    ASSERT_TRUE(queued);
+    const auto blocked = system->loadOne(package.materialId);
+    ASSERT_FALSE(blocked);
+    EXPECT_EQ(blocked.error().code, AssetErrorCode::AssetNotReady);
+    EXPECT_EQ(system->find(package.textureId), *queued);
+    EXPECT_FALSE(system->find(package.materialId));
+    ASSERT_TRUE(system->pump());
+    ASSERT_TRUE(system->loadOne(package.materialId));
+    EXPECT_EQ(system->find(package.textureId), *queued);
+    EXPECT_EQ(system->store().activeCount(), 2U);
+    removePackage(package);
+}
+
 TEST(AssetSystemTests, LoadAllAndBudgetGate)
 {
     TrackingMemoryResource resource;

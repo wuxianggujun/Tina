@@ -57,7 +57,7 @@ struct ProfileSpec final {
 // by ShaderCompileRequest::profiles, so a subset is always still ascending -- appending a spec
 // whose enum value sorts before an earlier one would silently break that.
 constexpr std::array<ProfileSpec, 5> kKnownProfiles{{
-    {AssetFormat::ShaderBinaryProfile::Glsl120, "linux", "120"},
+    {AssetFormat::ShaderBinaryProfile::Glsl330, "linux", "330"},
     {AssetFormat::ShaderBinaryProfile::SpirV, "linux", "spirv"},
     // DXBC needs shaderc's HLSL path, which needs the Windows SDK, so it is Windows-host only.
     {AssetFormat::ShaderBinaryProfile::Dxbc50, "windows", "s_5_0"},
@@ -68,7 +68,7 @@ constexpr std::array<ProfileSpec, 5> kKnownProfiles{{
     // Metal, the renderer bgfx selects on modern iOS now that Apple has deprecated OpenGL ES.
     // Cookable from any host: shaderc goes GLSL -> SPIR-V -> MSL through SPIRV-Cross and emits a
     // bgfx binary holding Metal *source*, so no Apple toolchain is involved. `metal` with no
-    // version suffix is shaderc's own alias for 1210, matching bgfxToolUtils.cmake.
+    // version suffix selects the same default used by the embedded shaders.
     {AssetFormat::ShaderBinaryProfile::Metal, "ios", "metal"},
 }};
 
@@ -89,8 +89,11 @@ constexpr std::array<ProfileSpec, 5> kKnownProfiles{{
 [[nodiscard]] std::array<AssetFormat::ShaderBinaryProfile, 5> defaultProfileStorage() noexcept
 {
     // Ascending by enum value, which is the payload's own blob ordering requirement.
+#if defined(TINA_BGFX_D3D11_ONLY)
+    return {AssetFormat::ShaderBinaryProfile::Dxbc50};
+#else
     return {
-        AssetFormat::ShaderBinaryProfile::Glsl120,
+        AssetFormat::ShaderBinaryProfile::Glsl330,
         AssetFormat::ShaderBinaryProfile::SpirV,
 #if defined(_WIN32)
         AssetFormat::ShaderBinaryProfile::Dxbc50,
@@ -100,6 +103,7 @@ constexpr std::array<ProfileSpec, 5> kKnownProfiles{{
         AssetFormat::ShaderBinaryProfile::Essl300,
         AssetFormat::ShaderBinaryProfile::Metal,
     };
+#endif
 }
 
 // Deep enough for any real contract chain (author header -> tina_*.sh -> bgfx_shader.sh is three)

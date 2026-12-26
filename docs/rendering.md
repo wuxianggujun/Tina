@@ -1,5 +1,9 @@
 # Rendering
 
+主相机和阴影通道共用帧资源。开启阴影时，屏外 Opaque/Mask 投影物可保留在帧内，点光和聚光按影响球过滤。
+静态批次的 `cameraItemCount` 是主相机可见前缀，深度通道使用完整 `itemCount`。蒙皮项通过 `shadowOnly` 区分。
+可见计数只覆盖主相机，屏外投影物另有统计。2D 在解析纹理前按投影后的 quad 剔除屏外精灵。
+
 ## 0.1.0 策略与执行边界
 
 CSM split/包围球/texel snapping、Spot projection、Point 六面视图与纹理裁剪矩阵已迁至 `src/render/shadow`，
@@ -99,11 +103,9 @@ backbuffer 的 surface 与 swapchain 必须重建。合并会让引擎持有一�
 一个 latch 把「本次提交发生了 rebind」告知 backend，因此不 rebind 的 backend 无需任何改动，且被拒绝的
 提交不会遗留待处理的 rebind。
 
-bgfx 后端的 rebind 是 `setPlatformData(新 nwh)` + 强制 `bgfx::reset()`，**不调用 `bgfx::shutdown()`**。
-`setPlatformData()` 的头文件注释写「必须在 `init` 之前调用」，但其实现只禁止改 display type 与 context
-（`bgfx.cpp:448-458`），native window handle 明确允许更换；`renderer_vk.cpp:7622-7626` 在下一次 reset
-观察到不同的 nwh 时重建 surface。reset 是强制的，因为 resume 时 extent 可能不变——只看几何会漏掉
-same-size resume。
+bgfx API 178 的后端把 `bgfx::SwapChain` 保存在 device 内。rebind 只替换其中的 native window handle，
+要求 display/context 指针保持不变，然后用 `bgfx::reset(resetFlags, &swapChain)` 强制重建，**不调用
+`bgfx::shutdown()`**。reset 是强制的，因为 resume 时 extent 可能不变，只看几何会漏掉 same-size resume。
 
 因此 **program/texture/mesh/shadow atlas 等 device 资源与全部 `AssetLease` 都存活**，没有资源被重新上传。
 `RenderStatistics::nativeSurfaceRebinds` 记录次数；桌面恒为 0（native window 在 device 生命周期内不变），
@@ -306,7 +308,7 @@ retire 齐全），但 `capturePrimaryFrameRgba8()` 失败、`pixelCaptureOk=fal
 
 `EngineConfig::renderMsaaSamples` 同样是 device-lifetime 启动配置：`0`（默认，关闭）或 `2/4/8/16`，
 其余值在 EngineConfig 校验与 bgfx factory 双双 fail closed。它映射为 backbuffer 的
-`BGFX_RESET_MSAA_X*` flag，由 init 与 resize reset 共用。samples 与所有像素证据 gate 保持 `0`
+`BGFX_SWAP_CHAIN_MSAA_X*` swap-chain flag，随 `bgfx::Init::swapChain` 和 resize reset 共用。samples 与所有像素证据 gate 保持 `0`
 以免破坏已冻结的视觉金标；`TinaEditor` 同样使用默认 `0`，不为整个 authoring backbuffer 常驻多采样资源。
 
 垂直同步是**唯一可热改**的设备设置：`IRenderDevice::setVsyncEnabled()` / `vsyncEnabled()` 带默认实现
@@ -377,7 +379,11 @@ order 保留完整 i32，仅在相同空间深度决胜，不与 depth 相加或
 等距 Camera 的 width/height/elevation step/view height 为 authored basis，而非默认常量；forward projection、
 inverse picking 和 World2D v8 持久化使用同一组值，见 [ADR 0059](adr/0059-isometric-2d-extraction.md)。
 
-`RenderSceneBuilder` 在固定容量 storage 中事务式构建 Camera/Sprite/Mesh：
+`RenderSceneBuilder` 事务式构建 Camera、Sprite 和 Mesh。`RenderSceneCapacity` 指定单帧上限。
+Sprite、静态网格、静态批次、蒙皮网格、粒子、透明 draw、骨骼调色板的启动预留依次为 128、32、16、4、32、32、128，
+各自不超过配置上限。构建时按需倍增，单次需求较大时直接增长到所需容量。超过上限返回 `RenderSceneCapacityExceeded`。
+分配失败返回 `RenderSceneStorageAllocationFailed`，当前构建回滚，已经扩容的空间留给后续帧。借用视图的失效规则保持不变。
+`reservedItemBytes` 和 `itemStorageGrowths` 分别记录七组数组的预留字节和该帧扩容次数，灯光与分配器开销另计。
 
 ```text
 beginFrame(surface facts)
@@ -727,7 +733,7 @@ staging 所有权，它没有失败状态可报（`submit()` 之后没有可失�
 是那套被取代的 fence 设计的残留，已于 2026-08-28 删除。
 
 bgfx retirement marker 使用 1×1 source texture 与 `BLIT_DST | READ_BACK` destination texture；在最后一个
-view 提交 blit/readback，仅以 `readTexture()` 的 ready frame 判断完成。active/suspended/capture/drain 都会
+view 提交两个完整的 `TextureRegion` 做 blit/readback，仅以 `bgfx::read()` 的 ready frame 判断完成。active/suspended/capture/drain 都会
 推进同一 timeline；uint32 frame wrap 使用半区间比较。缺少 blit/readback capability 时，带外部 pin 的
 请求在任何 generation/binding/native slot 变化前返回 `GpuRetirementUnsupported`，且不消费 pin；无外部
 pin 的 destroy 则立即使逻辑 handle/binding 失效并把 native handle 交给 `bgfx::destroy` 的 backend-owned
@@ -819,13 +825,17 @@ Null schedule 或单纯 exit 0 当作自定义 GPU 程序生效的证据。
 
 ### Embedded shader profile 与 OpenGL ES
 
+Shader payload 采用 `ShaderWire::SchemaVersion = 5`。OpenGL 目标要求 GLSL 330。所有自定义 Shader 都要用当前版本的
+`tina_assetc` 和配套 `shaderc` 重烹并重新发布 Catalog，旧 schema 直接拒绝。`--shader-profile glsl330` 只生成桌面 GL 变体。
+默认自定义 Shader 生成 glsl330、spv、essl300、mtl 和 Windows 的 dxbc。`TINA_BGFX_D3D11_ONLY` 生成的工具默认只烹 dxbc。
+
 内建 scene、static/skinned shadow 与 fullscreen post-process shader 二进制由
 `cmake/TinaBgfxEmbeddedShaders.cmake` 的 `tina_bgfx_shader_profiles()` 统一决定 profile 集合，
-`src/render/bgfx/*Shader.cpp` 与 `BgfxPostProcess.cpp` 的表按后缀引用对应 header。默认 `glsl`(120) + `spv`(spirv)，
+`src/render/bgfx/BgfxEmbeddedShader.hpp` 统一定义 profile 表。默认 `glsl`(330) + `spv`(spirv)，
 Windows 额外 `dxbc`(s_5_0)。
 
 后缀不是自选的：bgfx 自己的 `bgfxToolUtils.cmake` 在 `_bgfx_get_profile_ext()` 里给出
-`120→glsl`、`100_es`/`300_es`→`essl`、`spirv→spv`、`s_5_0→dxbc`、`metal→mtl`，注释标明
+`330→glsl`、`300_es`→`essl`、`spirv→spv`、`s_5_0→dxbc`、`metal→mtl`，注释标明
 "consistent with embedded_shader.h"。`spv` 固定用 `platform=linux`，与 bgfx
 `bgfxToolUtils.cmake:650` 对 spirv 强制 LINUX 的做法一致，不要"顺手"改成目标平台。
 

@@ -43,6 +43,53 @@ TEST(EncodedPcmStreamerTests, VorbisStreamMatchesFullDecodeFrameCount)
     EXPECT_EQ(events[0].kind, AudioCompletionKind::Stopped);
 }
 
+TEST(EncodedPcmStreamerTests, PrefillHonorsTheLoopRegionAndExternalStop)
+{
+    const auto encoded = Tests::readAudioFixture("tone.wav");
+    auto engine = AudioEngine::Create({.voiceCapacity = 1, .commandCapacity = 8, .completionCapacity = 8});
+    ASSERT_TRUE(engine);
+    auto streamer = EncodedPcmStreamer::Start(*engine, encoded, {
+        .play = {.loopMode = AudioLoopMode::Loop, .loopStartFrame = 8, .loopEndFrame = 12},
+        .bufferCapacityFrames = 32,
+        .decodeChunkFrames = 256,
+    });
+    ASSERT_TRUE(streamer) << streamer.error().message;
+    auto state = engine->pcmStreamState(streamer->voice());
+    ASSERT_TRUE(state);
+    EXPECT_EQ(state->bufferedFrames, 32U);
+    ASSERT_TRUE(engine->pumpCompletions());
+    std::array<float, 64> output{};
+    engine->mixRealtime(output.data(), 32, 2, state->sampleRate);
+    EXPECT_TRUE(std::any_of(output.begin() + 16, output.begin() + 24, [](float x) { return x != 0.0F; }));
+    for (Core::usize i = 24; i < output.size(); ++i) {
+        EXPECT_FLOAT_EQ(output[i], output[i - 8]);
+    }
+    ASSERT_TRUE(engine->enqueueStop(streamer->voice()));
+    ASSERT_TRUE(streamer->pump());
+    EXPECT_TRUE(streamer->finished());
+    ASSERT_TRUE(streamer->cancel());
+    ASSERT_TRUE(engine->pumpCompletions());
+    const auto live = engine->isVoiceLive(streamer->voice());
+    ASSERT_TRUE(live);
+    EXPECT_FALSE(*live);
+}
+
+TEST(EncodedPcmStreamerTests, InvalidLoopDoesNotConsumeTheOnlyVoice)
+{
+    const auto encoded = Tests::readAudioFixture("tone.wav");
+    auto engine = AudioEngine::Create({.voiceCapacity = 1, .commandCapacity = 8, .completionCapacity = 8});
+    ASSERT_TRUE(engine);
+    const auto failed = EncodedPcmStreamer::Start(*engine, encoded, {
+        .play = {.loopMode = AudioLoopMode::Loop, .loopStartFrame = 12, .loopEndFrame = 12},
+    });
+    ASSERT_FALSE(failed);
+    EXPECT_EQ(failed.error().code, AudioErrorCode::InvalidConfiguration);
+    auto streamer = EncodedPcmStreamer::Start(*engine, encoded);
+    ASSERT_TRUE(streamer);
+    ASSERT_TRUE(streamer->cancel());
+    ASSERT_TRUE(engine->pumpCompletions());
+}
+
 TEST(EncodedPcmStreamerTests, LoopKeepsVoiceAlivePastNaturalEnd)
 {
     const auto encoded = Tests::readAudioFixture("tone.wav");

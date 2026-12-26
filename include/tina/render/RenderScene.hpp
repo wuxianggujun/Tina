@@ -483,6 +483,9 @@ struct RenderParticle3DInput final {
 };
 
 struct RenderCamera2D final {
+    // Apply the configured pixel snap to an already resolved projection.
+    [[nodiscard]] static RenderCamera2D fromInput(const RenderCamera2DInput& camera) noexcept;
+
     u64 stableCameraKey = 0;
     float centerX = 0.0F;
     float centerY = 0.0F;
@@ -564,11 +567,14 @@ struct RenderMesh3DItem final {
     RenderLinearColor baseColorFactor{};
     Mesh3DAlphaMode alphaMode = Mesh3DAlphaMode::Opaque;
     bool doubleSided = false;
+    bool shadowOnly = false;
 };
 
 struct RenderMesh3DBatch final {
     u32 firstItem = 0;
     u32 itemCount = 0;
+    // Camera-visible instances form a prefix. Depth passes use the full range.
+    u32 cameraItemCount = 0;
     FrameResourceRef mesh{};
     FrameResourceRef material{};
     FrameResourceRef shader{};
@@ -602,6 +608,7 @@ struct RenderSkinnedMesh3DItem final {
     u32 paletteJointCount = 0;
     Mesh3DAlphaMode alphaMode = Mesh3DAlphaMode::Opaque;
     bool doubleSided = false;
+    bool shadowOnly = false;
 };
 
 struct RenderParticle3DItem final {
@@ -640,6 +647,9 @@ struct RenderTransparent3DDraw final {
 };
 
 struct RenderSceneStatistics final {
+    // Seven retained scene arrays, excluding lighting and allocator overhead.
+    u64 reservedItemBytes = 0;
+    u32 itemStorageGrowths = 0;
     u32 cameraCount = 0;
     u32 camera2DCount = 0;
     u32 perspectiveCameraCount = 0;
@@ -657,6 +667,7 @@ struct RenderSceneStatistics final {
     u32 opaqueMesh3DCount = 0;
     u32 transparentMesh3DCount = 0;
     u32 culledMesh3DCount = 0;
+    u32 shadowOnlyMesh3DCount = 0;
     u32 prunedInvisibleMesh3DCount = 0;
     u32 mesh3DBatchCount = 0;
     u64 mesh3DSortOrderChecksum = 0;
@@ -669,6 +680,7 @@ struct RenderSceneStatistics final {
     u32 opaqueSkinnedMesh3DCount = 0;
     u32 transparentSkinnedMesh3DCount = 0;
     u32 culledSkinnedMesh3DCount = 0;
+    u32 shadowOnlySkinnedMesh3DCount = 0;
     u32 prunedInvisibleSkinnedMesh3DCount = 0;
     // Total mat4 slots consumed in the committed palette pool, including
     // ranges owned by items that were later frustum-culled.
@@ -844,6 +856,9 @@ class RenderSceneWriter final {
     // Current, pixel-snapped camera by value. Projection-aware producers run
     // after camera extraction; a missing camera fails instead of assuming a basis.
     [[nodiscard]] Core::Result<RenderCamera2D> camera2D() const;
+    // A true result accounts for this sprite in the frame statistics. The
+    // caller must then skip binding and submission. Requires a validated quad.
+    [[nodiscard]] bool cullSprite2D(const Sprite2DQuad& quad) noexcept;
     [[nodiscard]] Core::Status addSprite2D(const RenderSprite2DInput& sprite);
     [[nodiscard]] Core::Status setSprite2DLighting(const Sprite2DLightingDesc& lighting);
     [[nodiscard]] Core::Status setPerspectiveCamera(const RenderPerspectiveCameraInput& camera);
@@ -893,7 +908,8 @@ class RenderSceneBuilder final {
         Published,
     };
 
-    RenderSceneBuilder(RenderSceneCapacity capacity, std::pmr::memory_resource& storage,
+    RenderSceneBuilder(RenderSceneCapacity capacity, RenderSceneCapacity reserved,
+                       std::pmr::memory_resource& storage,
                        Detail::RenderSceneLightingStorage* lighting, RenderSprite2DItem* sprites,
                        RenderMesh3DItem* meshes3D, RenderMesh3DBatch* mesh3DBatches,
                        RenderSkinnedMesh3DItem* skinnedMeshes3D, RenderParticle3DItem* particles3D,
@@ -916,12 +932,15 @@ class RenderSceneBuilder final {
     [[nodiscard]] Core::Status validateMesh3D(const RenderMesh3DInput& mesh) const noexcept;
     [[nodiscard]] Core::Status validateSkinnedMesh3D(const RenderSkinnedMesh3DInput& mesh) const noexcept;
     [[nodiscard]] Core::Status validateParticle3D(const RenderParticle3DInput& particle) const noexcept;
-    [[nodiscard]] bool intersectsCamera(const RenderSprite2DItem& sprite,
+    [[nodiscard]] bool intersectsCamera(const Sprite2DQuad& quad,
                                          const RenderCamera2D& camera,
                                          float cameraCosine, float cameraSine) const noexcept;
     [[nodiscard]] bool intersectsPerspectiveCamera(const RenderMesh3DItem& mesh,
                                                    const RenderPerspectiveCamera& camera,
                                                    float& cameraDepth) const noexcept;
+    template <typename T>
+    [[nodiscard]] bool ensureSpace(T*& items, u32& reserved, u32 limit, u32 used,
+                                   u32 additional = 1, usize stride = 1);
     [[nodiscard]] Core::Status finalizeMesh3DBatches();
     [[nodiscard]] Core::Status finalizeTransparent3DDraws();
     void clearCandidate() noexcept;
@@ -930,6 +949,7 @@ class RenderSceneBuilder final {
     [[nodiscard]] RenderSceneView makePublishedView() const noexcept;
 
     RenderSceneCapacity m_capacity{};
+    RenderSceneCapacity m_reserved{};
     std::pmr::memory_resource* m_storage = nullptr;
     // Reused across frames; a writer copies caller spans once into this owner.
     // Held behind a pointer so construction and move never allocate: a container
@@ -952,6 +972,8 @@ class RenderSceneBuilder final {
     u32 m_transparent3DDrawCount = 0;
     u32 m_skinnedMesh3DPaletteJointCount = 0;
     std::optional<RenderCamera2D> m_camera{};
+    float m_cameraCosine = 1.0F;
+    float m_cameraSine = 0.0F;
     std::optional<RenderSprite2DLightingView> m_sprite2DLighting{};
     std::optional<RenderPerspectiveCamera> m_perspectiveCamera{};
     std::optional<RenderMesh3DLightingView> m_mesh3DLighting{};

@@ -19,7 +19,7 @@ Scene2DRuntime 的 voice/Lease 终态迁移见 [内存策略](memory-policy.md)�
 - mixer 内 `AudioLoopMode::Loop` 把 cursor 包进 `[loopStart, loopEnd)`，不在 clip 末尾发 Stopped；engine PCM stream 仍拒绝 loop，EncodedStream 由 `EncodedPcmStreamer` seek 实现循环；
 - one-shot 在显式 Stop 或 natural end 后自动 retire，不占用永久 voice slot；
 - `playPcmStream()`、owner-thread 整块原子 submit、EOF drain、underrun 静音计数与 cancel；
-- Create 时为每个 voice 固定预分配双声道 stream ring（默认 16384 frames），callback/submit 路径不扩容；
+- Create 按独立流槽预分配双声道 PCM ring，callback 与 submit 不扩容。
 - clip 与 stream 的 terminal completion 都在 completion ring 满或 realtime reader 未退出时延迟但不丢失；
 - Disabled/Enabled/Stopped 生命周期、stale handle 与重复 shutdown；
 - PMR-backed Tina-owned storage 和统计。
@@ -167,6 +167,8 @@ recipe / direct import: WAV, FLAC, MP3, Ogg Vorbis/Opus
 
 所有公开 voice/bus/command/stream producer 操作由 owner thread 提交。EncodedStream 的解码在
 `EncodedPcmStreamer` 专用线程上完成，PCM 块经 mutex/condvar 交回 owner `pump()` 再 `submitPcmStreamFrames`。
+解码器复用四块缓冲，按混音环可用空间分段提交。循环先播放前奏，到排他端点后回到起始帧。
+`finished()` 表示已经提交 EOF 或生产者已停止。停止与取消只能选一种，语音回收以 `isVoiceLive()` 为准。
 `Tina::Audio` 不把持续预填放进共享 TaskSystem。miniaudio callback 只是实时 mixer consumer；同一
 AudioEngine 同时只允许一个 non-overlapping `mixRealtime()` consumer。
 
@@ -243,6 +245,17 @@ Linux GCC13 使用 `tools/linux/run-sdk-audio-miniaudio-consumer-gate.sh`。基�
 
 产品接线还需 product-2d 300帧 smoke。测试数量随工作树变化，不在本文固化；完整命令见
 [测试说明](testing.md)。
+
+## 流式内存预算
+
+`AudioEngineConfig::streamSlotCapacity` 默认 4，实际取它和 `voiceCapacity` 的较小值。设成 0 可以关闭流式播放并保留普通 clip。
+默认环形缓冲共 `4 × 16384 × 2 × sizeof(float) = 524288` 字节，旧的 32 声部配置需要 4194304 字节。
+该计算不含解码线程、预取块、设备缓冲、声部元数据和分配器开销。需要更多并发时按音乐、对白、视频的同时播放峰值配置。
+
+`playPcmStream` 和 `EncodedPcmStreamer` 共用槽池。耗尽时返回 `CapacityExceeded`，不会抢占已有流。
+初始块提交或 Play 排队失败立即回滚。已提交的流会等实时读者退出且终止事件成功排队后归还槽。
+`AudioEngine::stats()` 提供实际 `streamSlotCapacity`、占用 `streamingVoices`、峰值 `streamSlotHighWater`、
+预留字节 `streamStorageBytes` 和累计欠载帧 `streamUnderrunFrames`。
 
 ## 尚未完成
 

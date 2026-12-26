@@ -166,9 +166,9 @@ Core::Result<bgfx::FrameBufferHandle> BgfxRenderTextureResources::framebuffer(u3
         std::array<bgfx::Attachment, 2> attachments{};
         // Each native image contains a single mip. Attachment::init defaults to
         // AUTO_GEN_MIPS, which bgfx rejects for depth attachments on every backend.
-        attachments[0].init(texture(colorKey, colorMip), bgfx::Access::Write, 0, 1, 0, BGFX_RESOLVE_NONE);
+        attachments[0].init(texture(colorKey, colorMip), bgfx::Access::Write, 0, 1, 0, BGFX_ATTACHMENT_NONE);
         if (depth)
-            attachments[1].init(texture(depthKey, depthMip), bgfx::Access::Write, 0, 1, 0, BGFX_RESOLVE_NONE);
+            attachments[1].init(texture(depthKey, depthMip), bgfx::Access::Write, 0, 1, 0, BGFX_ATTACHMENT_NONE);
         const u8 count = depth ? 2 : 1;
         const auto handle = bgfx::createFrameBuffer(count, attachments.data(), false);
         if (!bgfx::isValid(handle))

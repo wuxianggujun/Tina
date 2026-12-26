@@ -1,5 +1,7 @@
 ﻿#include "EditorWorkspaceState.hpp"
 
+#include <format>
+
 namespace Tina::EditorApp::WorkspaceInternal {
 namespace {
 
@@ -681,20 +683,8 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
         }
         return text;
     };
-    const double frameSeconds = counters_.lastFrameSeconds;
-    if (frameSeconds > 0.0 && std::isfinite(frameSeconds)) {
-        statusFrameMetricElapsedSeconds_ += frameSeconds;
-        if (!statusFrameMetricValid_ ||
-            statusFrameMetricElapsedSeconds_ >= StatusFrameMetricIntervalSeconds) {
-            statusFrameMetricElapsedSeconds_ = 0.0;
-            statusFrameMetricFps_ = 1.0 / frameSeconds;
-            statusFrameMetricMilliseconds_ = frameSeconds * 1000.0;
-            statusFrameMetricValid_ = true;
-        }
-    }
-    std::string activityText = taskText;
+    std::string activityText;
     if (statusFrameMetricValid_) {
-        activityText += "  |  ";
         activityText += formatWholeMetric(statusFrameMetricFps_);
         activityText += " FPS  |  ";
         activityText += formatMillisecondMetric(statusFrameMetricMilliseconds_);
@@ -718,6 +708,65 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
         catalogText = "Catalog: not configured";
     }
     return tree.setText(statusCatalog_, catalogText);
+}
+
+auto EditorWorkspaceState::refreshPerformancePanelUi(
+    Tina::UIUpdateContext& context, Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+try {
+    if (bottomPanel_ != BottomPanelKind::Performance || !performanceRefreshPending_) {
+        return Tina::Core::success();
+    }
+    const auto ui = context.primaryWindowUIStatistics();
+    if (!ui) { return Tina::Core::failure(ui.error()); }
+    const auto memory = queryEditorProcessMemory();
+    const auto render = device_ ? device_->statistics() : Tina::Render::RenderStatistics{};
+    const auto& scene = render.lastPrimaryScene;
+    const auto backend = render.backend.value_or(Tina::Render::RenderBackendSample{});
+    const auto mib = [](std::optional<u64> bytes) {
+        return bytes ? std::format("{:.2f} MiB", static_cast<double>(*bytes) / 1048576.0) : std::string{"n/a"};
+    };
+    const auto ms = [](std::optional<double> value) {
+        return value ? std::format("{:.2f} ms", *value) : std::string{"n/a"};
+    };
+    std::array<std::string, 14> lines{
+        statusFrameMetricValid_ ? std::format("{:.0f} FPS   {:.2f} ms/frame", statusFrameMetricFps_,
+                                               statusFrameMetricMilliseconds_) : "Waiting for frames",
+        std::format("CPU submit {}   GPU {}", ms(backend.cpuSubmitMilliseconds), ms(backend.gpuMilliseconds)),
+        std::format("Draws {}   2D batches {}   switches {}",
+                    render.backend ? std::to_string(backend.drawCalls) : "n/a",
+                    render.lastSpriteBatches, render.lastSpriteTextureSwitches),
+        std::format("Sprites {} visible   {} culled", scene.visibleSpriteCount, scene.culledSpriteCount),
+        std::format("Meshes {} visible   {} culled", scene.visibleMesh3DCount + scene.visibleSkinnedMesh3DCount,
+                    scene.culledMesh3DCount + scene.culledSkinnedMesh3DCount),
+        std::format("Shadow only {}   Static batches {}", scene.shadowOnlyMesh3DCount +
+                    scene.shadowOnlySkinnedMesh3DCount, scene.mesh3DBatchCount),
+        memory.sampled ? std::format("Working set {}   Private {}", mib(memory.workingSetBytes),
+                                     mib(memory.privateBytes)) : "Process memory n/a",
+        std::format("GPU {}   Reusable {}", mib(backend.gpuBytes), mib(backend.reusableBytes)),
+        std::format("Textures {}   Targets {}", mib(backend.textureBytes), mib(backend.renderTargetBytes)),
+        std::format("Mesh data {}   Transient {}", mib(render.liveMeshBytes), mib(backend.transientBufferBytes)),
+        std::format("Uploads {}   Scene {} (+{})", mib(render.uploadedTextureBytes),
+                    mib(scene.reservedItemBytes), scene.itemStorageGrowths),
+        std::format("UI {} nodes   Text {:.1f} KiB", ui->liveNodeCount, static_cast<double>(ui->textByteUsed) / 1024.0),
+        "Audio inactive", "No asset catalog"};
+    if (audioPreviewEngine_) {
+        if (auto audio = audioPreviewEngine_->stats(); audio) {
+            lines[12] = std::format("Voices {}   Streams {}/{}   PCM {} KiB   Miss {}",
+                audio->liveVoices, audio->streamingVoices, audio->streamSlotCapacity,
+                audio->streamStorageBytes / 1024U, audio->streamUnderrunFrames);
+        }
+    }
+    if (const auto& assets = assetResources_.system) {
+        lines[13] = std::format("Assets {} pending   {} in flight   GPU {} retiring",
+            assets->pendingCount(), assets->inFlightCount(), render.pendingGpuRetirements);
+    }
+    for (Tina::Core::usize index = 0; index < lines.size(); ++index) {
+        if (auto status = tree.setText(performanceReadouts_[index], lines[index]); !status) { return status; }
+    }
+    performanceRefreshPending_ = false;
+    return Tina::Core::success();
+} catch (const std::bad_alloc&) {
+    return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory, "Performance panel allocation failed");
 }
 
 auto EditorWorkspaceState::refreshInspectorGridLayout(
@@ -876,17 +925,16 @@ auto EditorWorkspaceState::refreshWorkspacePanelsUi(
             !status) {
             return status;
         }
+        auto performanceLayout = performancePanelLayout_;
+        performanceLayout.visibility = next == BottomPanelKind::Performance
+            ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
+        if (auto status = tree.setLayoutStyle(performancePanel_, performanceLayout); !status) { return status; }
         if (auto status = tree.setSplitViewFraction(
                 bottomPanelSplitView_,
                 panelVisible ? bottomPanelVisibleFraction_ : 1.0F);
             !status) {
             return status;
         }
-        constexpr std::array BottomPanels{
-            BottomPanelKind::Animation,
-            BottomPanelKind::Output,
-            BottomPanelKind::History,
-        };
         for (u32 index = 0; index < bottomPanelButtons_.size(); ++index) {
             if (auto status = tree.setRadioButtonSelected(
                     bottomPanelButtons_[index], next == BottomPanels[index]);
@@ -904,6 +952,8 @@ auto EditorWorkspaceState::refreshWorkspacePanelsUi(
         animationPanelLayout_ = animationLayout;
         outputPanelLayout_ = outputLayout;
         historyPanelLayout_ = historyLayout;
+        performancePanelLayout_ = performanceLayout;
+        performanceRefreshPending_ = true;
         bottomPanel_ = next;
         pendingBottomPanelOpen_.reset();
         pendingBottomPanelToggle_.reset();

@@ -9,7 +9,7 @@ if(NOT Tina_SHADER_INCLUDE_DIR)
     set(Tina_SHADER_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/src/render/bgfx/shaders")
 endif()
 if(NOT Tina_BGFX_SHADER_INCLUDE_DIR)
-    set(Tina_BGFX_SHADER_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/thirdparty/bgfx.cmake/bgfx/src")
+    set(Tina_BGFX_SHADER_INCLUDE_DIR "${BGFX_DIR}/src")
 endif()
 
 set(POSTPROCESS_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/fs_grade.sc")

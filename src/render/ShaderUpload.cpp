@@ -30,7 +30,7 @@ namespace {
 {
     switch (profile)
     {
-    case GpuShaderBinaryProfile::Glsl120:
+    case GpuShaderBinaryProfile::Glsl330:
     case GpuShaderBinaryProfile::SpirV:
     case GpuShaderBinaryProfile::Dxbc50:
     case GpuShaderBinaryProfile::Essl300:

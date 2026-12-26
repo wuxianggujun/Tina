@@ -213,6 +213,13 @@ auto EditorWorkspaceState::refreshFileDropFeedbackUi(
 }
 
 auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept -> void{
+#if defined(TINA_EDITOR_AUDIO_MINIAUDIO)
+    if (audioPreviewDevice_) {
+        audioPreviewDevice_->stop();
+        audioPreviewDevice_->attachMixer(nullptr);
+        audioPreviewDevice_.reset();
+    }
+#endif
     editorSettings_.leftDockFraction = leftDockVisibleFraction_;
     editorSettings_.inspectorFraction = inspectorVisibleFraction_;
     editorSettings_.bottomPanelFraction = bottomPanelVisibleFraction_;
@@ -270,7 +277,6 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
     previewCamera2D_ = {};
     previewCamera3D_ = {};
     previewTileMap_.reset();
-    previewWorld_.reset();
     animationPreview_.resetAnimator();
     auto previewRelease = releasePreviewAssetBindings();
     if (!previewRelease) {
@@ -327,7 +333,20 @@ auto EditorWorkspaceState::initialPolicy() const noexcept -> Tina::GameStatePoli
 auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tina::Core::Status{
     ++counters_.frameUpdates;
     counters_.lastFrameSeconds =
-        static_cast<double>(context.frameTiming().updateDelta.count());
+        static_cast<double>(context.frameTiming().realDelta.count());
+    // Sample once per update. Several UI paths can refresh the status text in one frame.
+    if (counters_.lastFrameSeconds > 0.0 && std::isfinite(counters_.lastFrameSeconds)) {
+        statusFrameMetricElapsedSeconds_ += counters_.lastFrameSeconds;
+        ++statusFrameMetricFrames_;
+        if (!statusFrameMetricValid_ || statusFrameMetricElapsedSeconds_ >= StatusFrameMetricIntervalSeconds) {
+            statusFrameMetricFps_ = static_cast<double>(statusFrameMetricFrames_) / statusFrameMetricElapsedSeconds_;
+            statusFrameMetricMilliseconds_ = 1000.0 / statusFrameMetricFps_;
+            statusFrameMetricValid_ = true;
+            statusFrameMetricElapsedSeconds_ = 0.0;
+            statusFrameMetricFrames_ = 0;
+            performanceRefreshPending_ = true;
+        }
+    }
     if (options_.profileUi) {
         const double frameSeconds =
             static_cast<double>(context.frameTiming().updateDelta.count());
@@ -978,35 +997,18 @@ auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tin
         (automaticDemoSettled || automaticDemoDeadlineReached)) {
         context.requestExitAfterFrame();
     }
+    if (workspaceMode_ == WorkspaceMode::World2D && viewportNormalized_ && previewWorld_ &&
+        !pendingProjectSwitch_ && !previewAssetBindingsRefreshPending_ &&
+        sourceImportService_.state() != Tina::EditorApp::Detail::EditorSourceImportServiceState::Ready) {
+        if (auto status = prepareWorld2DViewport(); !status) { return status; }
+    }
     if (options_.frameDelayMilliseconds != 0) {
         std::this_thread::sleep_for(std::chrono::milliseconds{options_.frameDelayMilliseconds});
     }
     return Tina::Core::success();
 }
 
-auto EditorWorkspaceState::extractRenderScene(Tina::RenderSceneExtractionContext& context) const -> Tina::Core::Status{
-    ++counters_.renderExtractions;
-    counters_.gpuViewportSprites = 0;
-    counters_.gpuViewportMeshes = 0;
-    if (pendingProjectSwitch_.has_value() ||
-        previewAssetBindingsRefreshPending_ ||
-        sourceImportService_.state() ==
-            Tina::EditorApp::Detail::EditorSourceImportServiceState::Ready) {
-        return Tina::Core::success();
-    }
-    if (!viewportNormalized_.has_value()) {
-        return Tina::Core::success();
-    }
-    if (!previewWorld_.has_value()) {
-        return Tina::Core::failure(Tina::Core::CoreErrorCode::Internal,
-                                   "editor GPU viewport has no canonical preview World");
-    }
-    if (workspaceMode_ == WorkspaceMode::World3D) {
-        if (auto status = context.setPrimaryPostProcess({.enabled = true, .bloom = {.enabled = true}});
-            !status) { return status; }
-        return extractWorld3DViewport(context);
-    }
-
+auto EditorWorkspaceState::prepareWorld2DViewport() -> Tina::Core::Status {
     if (!previewCamera2D_.hasValue()) {
         return Tina::Core::failure(Tina::Core::CoreErrorCode::Internal,
                                    "editor GPU viewport is missing the independent Camera2D");
@@ -1058,6 +1060,46 @@ auto EditorWorkspaceState::extractRenderScene(Tina::RenderSceneExtractionContext
             return status;
         }
     }
+    if (!playWorld2D_ || playWorld2D_->runtime.stats().tileMapCount == 0 ||
+        surfacePixelWidth_ == 0 || surfacePixelHeight_ == 0) {
+        return Tina::Core::success();
+    }
+    if (auto status = previewWorld_->updateWorldTransforms(); !status) { return status; }
+    auto input = Tina::Scene::resolveWorldCamera2DInput(*previewWorld_, previewCamera2D_,
+        {.pixelWidth = surfacePixelWidth_, .pixelHeight = surfacePixelHeight_});
+    if (!input) { return Tina::Core::failure(std::move(input.error())); }
+    auto& owner = *playWorld2D_;
+    auto& assets = owner.emptyAssets ? *owner.emptyAssets : *assetResources_.system;
+    if (auto status = owner.runtime.updateDemand(Tina::Render::RenderCamera2D::fromInput(*input)); !status) {
+        return status;
+    }
+    if (auto pumped = assets.pump(); !pumped) { return Tina::Core::failure(std::move(pumped.error())); }
+    return owner.runtime.commitReady();
+}
+
+auto EditorWorkspaceState::extractRenderScene(Tina::RenderSceneExtractionContext& context) const -> Tina::Core::Status{
+    ++counters_.renderExtractions;
+    counters_.gpuViewportSprites = 0;
+    counters_.gpuViewportMeshes = 0;
+    if (pendingProjectSwitch_.has_value() ||
+        previewAssetBindingsRefreshPending_ ||
+        sourceImportService_.state() ==
+            Tina::EditorApp::Detail::EditorSourceImportServiceState::Ready) {
+        return Tina::Core::success();
+    }
+    if (!viewportNormalized_ || surfacePixelWidth_ == 0 || surfacePixelHeight_ == 0) {
+        return Tina::Core::success();
+    }
+    if (!previewWorld_.has_value()) {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::Internal,
+                                   "editor GPU viewport has no canonical preview World");
+    }
+    if (workspaceMode_ == WorkspaceMode::World3D) {
+        if (auto status = context.setPrimaryPostProcess({.enabled = true, .bloom = {.enabled = true}});
+            !status) { return status; }
+        return extractWorld3DViewport(context);
+    }
+
     if (auto status = Tina::Scene::extractRenderSceneFromWorld(
             *previewWorld_, context.renderSceneWriter(), context.frameResourceSink(),
             Tina::Scene::ExtractRenderSceneParams{
@@ -1088,7 +1130,24 @@ auto EditorWorkspaceState::extractRenderScene(Tina::RenderSceneExtractionContext
         return status;
     }
     u64 emittedTileSprites = 0;
-    if (previewTileMap_.has_value() && !previewTileMapLayerIds_.empty() &&
+    u64 emittedParticles = 0;
+    if (playWorld2D_) {
+        auto& runtime = playWorld2D_->runtime;
+        const auto tilesBefore = runtime.stats().tileSpritesEmitted;
+        const auto particlesBefore = runtime.stats().particleSpritesEmitted;
+        const Tina::Asset::AssetFrameResourceResolver resolver{
+            .userData = const_cast<EditorWorkspaceState*>(this),
+            .resolve = [](void* data, Tina::Asset::AssetHandle asset, Tina::Render::FrameResourceSink& sink) noexcept {
+                const auto& self = *static_cast<EditorWorkspaceState*>(data);
+                return containsHandle(self.boundTilesetAssets_, asset)
+                    ? resolvePreviewTileset(data, asset, sink) : resolvePreviewSprite(data, asset, sink);
+            },
+        };
+        if (auto status = runtime.extract(*previewWorld_, context.renderSceneWriter(),
+                                          context.frameResourceSink(), resolver); !status) return status;
+        emittedTileSprites = runtime.stats().tileSpritesEmitted - tilesBefore;
+        emittedParticles = runtime.stats().particleSpritesEmitted - particlesBefore;
+    } else if (previewTileMap_.has_value() && !previewTileMapLayerIds_.empty() &&
         previewTilesetAsset_) {
         auto resolvedCamera = context.renderSceneWriter().camera2D();
         if (!resolvedCamera) {
@@ -1128,7 +1187,7 @@ auto EditorWorkspaceState::extractRenderScene(Tina::RenderSceneExtractionContext
         }
     }
     counters_.tileMapEmittedSprites = emittedTileSprites;
-    counters_.gpuViewportSprites = previewResolvedSpriteCount_ + emittedTileSprites;
+    counters_.gpuViewportSprites = previewResolvedSpriteCount_ + emittedTileSprites + emittedParticles;
     counters_.gpuViewportDocumentRevision = previewRevision_;
     if (auto status = extractFx2DPreview(context); !status) {
         return status;
@@ -1914,6 +1973,7 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     if (auto status = refreshWorkspacePanelsUi(*tree); !status) {
         return status;
     }
+    if (auto status = refreshPerformancePanelUi(context, *tree); !status) { return status; }
     if (auto status = refreshLayoutDebuggerUi(context, *tree); !status) {
         return status;
     }

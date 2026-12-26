@@ -8,6 +8,11 @@
 
 namespace Tina::Scene {
 
+// Input for rendering or streaming after updateWorldTransforms(). Both paths
+// use the same projection, including elevation in an isometric world.
+[[nodiscard]] Core::Result<Render::RenderCamera2DInput> resolveWorldCamera2DInput(
+    const World& world, EntityId entity, Render::Camera2DSurfaceViewport viewport);
+
 // Shared, allocation-free authoring resolution for rendering and editor picking.
 // The caller validates components; projection is applied separately exactly once.
 [[nodiscard]] Render::Sprite2DTransform resolveSprite2DTransform(

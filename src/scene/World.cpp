@@ -525,6 +525,7 @@ Core::Status World::setLocalTransform(
         return invalidTransformStatus();
     }
     local.rotation = Math::normalized(local.rotation);
+    if (record(entity)->local == local) { return Core::success(); }
     record(entity)->local = local;
     m_impl->worldDirty = true;
     return Core::success();
@@ -832,6 +833,9 @@ Core::Status World::updateWorldTransforms() noexcept
             "Scene World mutation must run on its owner thread");
     }
 
+    // New roots publish immediately. KeepWorld and destruction publish any
+    // pending changes before editing links, so a clean world needs no walk.
+    if (!m_impl->worldDirty) { return Core::success(); }
     for (const EntityId entity : m_impl->liveEntities) {
         if (entity.index() >= m_impl->visitedByIndex.size()
             || entity.index() >= m_impl->worldScratch.size()) {

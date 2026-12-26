@@ -8,7 +8,7 @@ tina_add_sample_core(tina_sample_video_playback_core
         ${CMAKE_CURRENT_SOURCE_DIR}/../../video_demux/core/Mp4Demux.cpp
     INCLUDE
         ${PROJECT_SOURCE_DIR}/samples/video_demux/core
-        ${PROJECT_SOURCE_DIR}/thirdparty/bgfx.cmake/bgfx/3rdparty
+        ${BGFX_DIR}/3rdparty
     LINK
         Tina::GameSDK
         TinaBgfxRuntime::l-smash

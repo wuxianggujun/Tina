@@ -1077,9 +1077,6 @@ instantiateWorld2DSnapshot(World& world, const AssetFormat::World2DSnapshotView&
         return Core::failure(SceneErrorCode::WrongOwnerThread,
                              "World2D restore requires access from the World owner thread");
     }
-    if (auto status = world.reserveAdditionalEntities(snapshot.entities.size()); !status) {
-        return Core::failure(std::move(status.error()));
-    }
 
     std::vector<World2DEntityBinding> bindings;
     const auto rollback = [&]() noexcept {
@@ -1122,7 +1119,7 @@ instantiateWorld2DSnapshot(World& world, const AssetFormat::World2DSnapshotView&
         prefabPayloads.reserve(prepared.size());
         std::vector<PrefabExpansionPlan> expansions;
         expansions.reserve(prepared.size());
-        Core::usize expansionEntityCount = 0;
+        Core::usize totalEntityCount = prepared.size();
         for (Core::usize index = 0; index < prepared.size(); ++index)
         {
             const ResourceBinding2D* binding = prepared[index].resourceBinding
@@ -1159,12 +1156,14 @@ instantiateWorld2DSnapshot(World& world, const AssetFormat::World2DSnapshotView&
                 }
                 plan.children.push_back(std::move(*preparedChild));
             }
-            expansionEntityCount += plan.children.size();
+            if (plan.children.size() > bindings.max_size() - totalEntityCount)
+                return Core::failure(SceneErrorCode::CapacityExceeded, "World2D expansion is too large");
+            totalEntityCount += plan.children.size();
             expansions.push_back(std::move(plan));
         }
-        if (expansionEntityCount != 0U)
+        if (totalEntityCount != 0U)
         {
-            if (auto status = world.reserveAdditionalEntities(expansionEntityCount); !status)
+            if (auto status = world.reserveAdditionalEntities(totalEntityCount); !status)
             {
                 return Core::failure(std::move(status.error()));
             }

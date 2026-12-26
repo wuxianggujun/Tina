@@ -1439,7 +1439,7 @@ TEST(NullRenderDevicePostProcessTest, RequiresLivePostProcessProgramBeforeConsum
 
     constexpr std::array bytes{std::byte{0x01}};
     const std::array binaries{Render::GpuShaderBinary{
-        .profile = Render::GpuShaderBinaryProfile::Glsl120, .bytes = bytes}};
+        .profile = Render::GpuShaderBinaryProfile::Glsl330, .bytes = bytes}};
     auto spriteShader = device->createShader({.shaderKind = Render::GpuShaderKind::Sprite2D, .binaries = binaries});
     ASSERT_TRUE(spriteShader);
     ASSERT_TRUE(device->setShaderBinding(42, *spriteShader));

@@ -1,5 +1,5 @@
 # bgfx stays on its upstream source revision because the vcpkg port trails the renderer version
-# required by Tina. Nested bgfx/bx/bimg repositories are managed by bgfx.cmake itself.
+# required by Tina. Tina pins bgfx/bx/bimg to the revisions used by bgfx.cmake.
 # The vNext bgfx backend cooks its private shader set into build-tree headers.
 if(TINA_BUILD_RENDER_BGFX OR TINA_BUILD_SHADERS)
     # shaderc only ever runs on the build host. When one is supplied from a host build tree
@@ -13,6 +13,7 @@ if(TINA_BUILD_RENDER_BGFX OR TINA_BUILD_SHADERS)
     endif()
     set(BGFX_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(BGFX_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(BGFX_CONFIG_C99_API 0 CACHE STRING "Tina uses the C++ API only" FORCE)
     # Tina installs only the bgfx runtime closure required by RenderBgfx. The
     # upstream install graph also exports shader tools and image codecs.
     set(BGFX_INSTALL OFF CACHE BOOL "" FORCE)
@@ -33,17 +34,21 @@ if(TINA_BUILD_RENDER_BGFX OR TINA_BUILD_SHADERS)
     # cannot revert what this just applied.
     include(TinaBgfxPatches)
     add_subdirectory(bgfx.cmake)
+    if(TINA_BGFX_D3D11_ONLY)
+        # Defining any renderer explicitly disables upstream auto-selection.
+        target_compile_definitions(bgfx PRIVATE BGFX_CONFIG_RENDERER_DIRECT3D11=1)
+    endif()
 
     # l-smash is the MP4 demuxer for tina_assetc. Upstream only creates it together
     # with texturev, whose image/tool closure Tina deliberately does not build.
-    set(TINA_LSMASH_DIR "${PROJECT_SOURCE_DIR}/thirdparty/bgfx.cmake/bgfx/3rdparty/l-smash")
+    set(TINA_LSMASH_DIR "${BGFX_DIR}/3rdparty/l-smash")
     file(GLOB_RECURSE TINA_LSMASH_SOURCES CONFIGURE_DEPENDS
         "${TINA_LSMASH_DIR}/*.c"
         "${TINA_LSMASH_DIR}/*.h"
     )
     add_library(tina_lsmash STATIC ${TINA_LSMASH_SOURCES})
     target_include_directories(tina_lsmash
-        PUBLIC "${PROJECT_SOURCE_DIR}/thirdparty/bgfx.cmake/bgfx/3rdparty"
+        PUBLIC "${BGFX_DIR}/3rdparty"
         PRIVATE "${TINA_LSMASH_DIR}"
     )
     if(MSVC)

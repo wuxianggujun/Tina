@@ -221,6 +221,8 @@ class AssetSystem final {
     // First currently published handle with the given kind.
     [[nodiscard]] std::optional<AssetHandle> findFirstLoadedOfKind(AssetFormat::AssetKind kind) const noexcept;
 
+    // Preflight includes dependencies. Pump an existing request on AssetNotReady.
+    // An AssetFailed generation must be explicitly unloaded before retrying.
     [[nodiscard]] Core::Result<std::pmr::vector<AssetHandle>>
     load(std::span<const Core::AssetId> requestedAssetIds);
     [[nodiscard]] Core::Result<AssetHandle> loadOne(Core::AssetId assetId);

@@ -19,7 +19,7 @@
 | 依赖 | 用途 | 接入方式 | 可见范围 |
 | --- | --- | --- | --- |
 | GLFW | Windows/Linux Window、键鼠、标准 Gamepad | vcpkg feature `platform-glfw` | `tina_platform_glfw` PRIVATE |
-| bgfx/bx/bimg/shaderc | 唯一真实 Render backend 与离线 shader | `thirdparty/bgfx.cmake` submodule | `tina_render_bgfx`/shader tool PRIVATE |
+| bgfx/bx/bimg/shaderc | 唯一真实 Render backend 与离线 shader | 四个并列 Git submodule，版本与 bgfx.cmake FetchContent SHA 一致 | `tina_render_bgfx`/shader tool PRIVATE |
 | FreeType | 字体/轮廓读取与支持的彩色 glyph raster；含 PNG 支持 | vcpkg feature `ui-freetype` | `tina_ui_freetype` PRIVATE |
 | HarfBuzz | GSUB/GPOS 与 script shaping | 同一 `ui-freetype` feature，关闭不需要的默认依赖 | `tina_ui_freetype` PRIVATE；MIT |
 | FriBidi | UAX #9 embedding levels / visual run order | 同一 `ui-freetype` feature，`FindFriBidi.cmake` | `tina_ui_freetype` PRIVATE；LGPL-2.1-or-later，Windows 动态 DLL 随工具/产品部署 |
@@ -48,7 +48,8 @@
 `JsonDocument.hpp`/`JsonWriter.hpp` 使用 Tina-owned API，SDK consumer 不需要提供 `nlohmann/json.hpp`，也不能通过
 Tina target 获得第三方 include path。
 
-bgfx.cmake、bx、bimg 的源码 revision 由 submodule commit 锁定。cgltf/stb_image/xxHash/MikkTSpace 不是
+bgfx.cmake、bgfx、bx、bimg 的源码 revision 由并列 submodule commit 锁定，bgfx.cmake 中的 FetchContent
+在 Tina 配置时被这三个本地 gitlink 覆盖。cgltf/stb_image/xxHash/MikkTSpace 不是
 submodule，版本、来源和许可证分别由 `thirdparty/cgltf/NOTICE.json`、`LICENSE`、`thirdparty/stb/NOTICE.txt`、
 `thirdparty/xxhash/NOTICE.json`、`LICENSE` 与 `thirdparty/mikktspace/NOTICE.json` 记录。
 

@@ -39,11 +39,8 @@ struct ShaderCompileRequest final {
     // shaderc -i entries, in order. At least one is required: the contract header this shader must
     // include lives in one of them, as does bgfx_shader.sh.
     std::vector<std::string> includeDirs{};
-    // Which renderer binaries to produce, from --shader-profiles. Empty means the host default set
-    // (glsl120 + spv, plus dxbc on a Windows host), matching tina_bgfx_shader_profiles() with mobile
-    // shaders off. Naming essl300 here is what a mobile cook needs: the engine's own shaders gain
-    // that profile under TINA_RENDER_BGFX_MOBILE_SHADERS, and a custom shader without it cannot bind
-    // on the GLES renderer the engine then supports.
+    // Repeated --shader-profile options. Default to all host-cookable profiles
+    // (glsl330, spv, essl300, mtl and Windows dxbc), or dxbc alone in a D3D11-only build.
     //
     // Must be sorted by ascending ShaderBinaryProfile and free of duplicates: that is the one
     // canonical payload encoding, so the content hash of a given binary set is stable across cooks.

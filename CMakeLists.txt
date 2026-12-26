@@ -58,6 +58,7 @@ option(TINA_BUILD_EDITOR "Build the Tina editor (authoring library and TinaEdito
     "${PROJECT_IS_TOP_LEVEL}")
 option(TINA_BUILD_PLATFORM_GLFW "Build the private vNext GLFW platform backend" OFF)
 option(TINA_BUILD_RENDER_BGFX "Build the private vNext bgfx render backend" OFF)
+option(TINA_BGFX_D3D11_ONLY "Windows distribution with Direct3D 11 and DXBC shaders only" OFF)
 # Cooks the OpenGL ES variant of every embedded program. Required for Android/iOS, where
 # bgfx reports RendererType::OpenGLES and the desktop-only tables would miss. Available
 # on desktop so the branch is actually compiled by a toolchain someone runs.
@@ -298,6 +299,18 @@ if(TINA_TRACE_BACKEND STREQUAL "tracy")
 endif()
 
 if(TINA_BUILD_RENDER_BGFX OR TINA_BUILD_SHADERS)
+    if(TINA_BGFX_D3D11_ONLY AND (NOT WIN32 OR TINA_RENDER_BGFX_MOBILE_SHADERS))
+        message(FATAL_ERROR "TINA_BGFX_D3D11_ONLY requires Windows and desktop-only shaders")
+    endif()
+    # Pin the sources in Tina's gitlinks so the SDK, shaderc and Android
+    # patch all use the same tree, including during an offline configure.
+    foreach(dep IN ITEMS bgfx bx bimg)
+        string(TOUPPER "${dep}" dep_upper)
+        set("${dep_upper}_DIR" "${PROJECT_SOURCE_DIR}/thirdparty/${dep}")
+        if(NOT EXISTS "${PROJECT_SOURCE_DIR}/thirdparty/${dep}/include/${dep}/${dep}.h")
+            message(FATAL_ERROR "Missing ${dep}. Run git submodule update --init --recursive")
+        endif()
+    endforeach()
     add_subdirectory(thirdparty)
 endif()
 

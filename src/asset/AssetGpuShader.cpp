@@ -33,8 +33,8 @@ toGpuShaderProfile(AssetFormat::ShaderBinaryProfile profile) noexcept
 {
     switch (profile)
     {
-    case AssetFormat::ShaderBinaryProfile::Glsl120:
-        return Render::GpuShaderBinaryProfile::Glsl120;
+    case AssetFormat::ShaderBinaryProfile::Glsl330:
+        return Render::GpuShaderBinaryProfile::Glsl330;
     case AssetFormat::ShaderBinaryProfile::SpirV:
         return Render::GpuShaderBinaryProfile::SpirV;
     case AssetFormat::ShaderBinaryProfile::Dxbc50:

@@ -28,7 +28,7 @@ add_custom_command(
         --shaderc "${SHADERC_COMMAND}"
         --shader-varying-def "${LIT_VARYING_DEF}"
         --shader-include "${PROJECT_SOURCE_DIR}/src/render/bgfx/shaders"
-        --shader-include "${PROJECT_SOURCE_DIR}/thirdparty/bgfx.cmake/bgfx/src"
+        --shader-include "${BGFX_DIR}/src"
     DEPENDS
         "${TINA_SHADER_LIGHTING_ASSETC}"
         ${SHADERC_DEPENDS}

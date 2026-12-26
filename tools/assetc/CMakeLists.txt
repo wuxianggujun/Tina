@@ -3,6 +3,9 @@ add_executable(tina_assetc
     ShaderCompile.cpp
 )
 target_compile_features(tina_assetc PRIVATE cxx_std_23)
+if(TINA_BGFX_D3D11_ONLY)
+    target_compile_definitions(tina_assetc PRIVATE TINA_BGFX_D3D11_ONLY=1)
+endif()
 # Reaches src/core/io/PathUtil.hpp; see the note in src/asset/CMakeLists.txt.
 target_include_directories(tina_assetc PRIVATE ${PROJECT_SOURCE_DIR}/src)
 # No TinaBgfxRuntime::l-smash here. The cooker has no MP4 path -- no source in tools/assetc or

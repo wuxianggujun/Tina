@@ -1161,12 +1161,28 @@ AssetSystem::load(std::span<const Core::AssetId> requestedAssetIds)
         }
     }
 
+    // Preflight the entire dependency closure before publishing any new rows.
+    // The queued handle belongs to its requester until explicit unload.
+    for (const auto& row : *plan)
+    {
+        if (const auto existing = find(row.assetId))
+        {
+            const auto state = m_store.state(*existing);
+            if (state == AssetLogicalState::Queued || state == AssetLogicalState::Loading)
+            {
+                return Core::failure(AssetErrorCode::AssetNotReady, "asset request in flight; pump before loading");
+            }
+            if (state == AssetLogicalState::Failed)
+            {
+                return Core::failure(AssetErrorCode::AssetFailed, "unload the failed asset before retrying");
+            }
+        }
+    }
     std::pmr::vector<AssetHandle> publishedThisCall{m_memoryResource};
     auto rollback = [&]() noexcept {
         for (const auto handle : publishedThisCall)
         {
-            (void)m_store.unload(handle);
-            forgetHandle(handle);
+            (void)unload(handle);
         }
         publishedThisCall.clear();
     };
@@ -2412,6 +2428,12 @@ Core::Status AssetSystem::insertIndex(Core::AssetId assetId, AssetHandle handle)
         const auto existing = findIndex(assetId);
         if (existing)
         {
+            const auto previous = m_index[*existing].handle;
+            if (previous == handle) { return Core::success(); }
+            if (m_store.assetId(previous))
+            {
+                return Core::failure(AssetErrorCode::InvalidHandle, "asset id already has a live generation");
+            }
             m_index[*existing].handle = handle;
             return Core::success();
         }

@@ -12,13 +12,12 @@
 
 namespace Tina::AssetFormat {
 
-// Shader cooked payload schema v4. Carries one compiled binary per renderer profile for a
+// Shader cooked payload schema v5. Carries one compiled binary per renderer profile for a
 // single pipeline stage; the payload is opaque to this module, which only validates the table.
-// v3 adds the fullscreen PostProcess program contract. Mesh3D retains its material
-// entry point and emissive stage 14. All earlier payloads must be recooked.
+// v5 requires desktop GLSL 330 and the current shader compiler. Recook every stage.
 //
 // Layout (16B little-endian header + blob table + blob bytes):
-//   u16 schemaVersion (=3)
+//   u16 schemaVersion (=5)
 //   u16 shaderKind    (ShaderKind)
 //   u16 stage         (ShaderStage)
 //   u16 blobCount     ([1, MaxBlobCount])
@@ -36,7 +35,7 @@ namespace Tina::AssetFormat {
 // cooks. Blobs carry no alignment padding: a consumer hands the span to the render device,
 // which copies it before the backend reads words out of it.
 namespace ShaderWire {
-inline constexpr Core::u16 SchemaVersion = 4;
+inline constexpr Core::u16 SchemaVersion = 5;
 inline constexpr Core::u32 HeaderBytes = 16;
 inline constexpr Core::u32 BlobEntryBytes = 12;
 inline constexpr Core::u16 MaxBlobCount = 8;
@@ -66,7 +65,7 @@ enum class ShaderStage : Core::u16 {
 // so the choice belongs to the backend, not to this module.
 enum class ShaderBinaryProfile : Core::u16 {
     Invalid = 0,
-    Glsl120 = 1,
+    Glsl330 = 1,
     SpirV = 2,
     Dxbc50 = 3,
     Essl300 = 4,
@@ -77,7 +76,7 @@ enum class ShaderBinaryProfile : Core::u16 {
     Metal = 5,
 };
 
-// Recipe-facing spelling: "glsl120", "spv", "dxbc", "essl300", "mtl". Empty for Invalid.
+// Recipe-facing spelling: "glsl330", "spv", "dxbc", "essl300", "mtl". Empty for Invalid.
 [[nodiscard]] std::string_view shaderBinaryProfileName(ShaderBinaryProfile profile) noexcept;
 
 [[nodiscard]] std::optional<ShaderBinaryProfile>

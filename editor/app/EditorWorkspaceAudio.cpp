@@ -100,25 +100,37 @@ auto EditorWorkspaceState::stopAudioPreview(Tina::Audio::AudioEngine* audio)
 {
     pendingAudioPreviewPlay_ = false;
     pendingAudioPreviewStop_ = false;
-    if (audioPreviewStreamer_.has_value()) {
-        (void)audioPreviewStreamer_->cancel();
-        audioPreviewStreamer_.reset();
-    }
-    if (audio == nullptr || !audioPreviewVoice_.hasValue()) {
-        audioPreviewVoice_ = {};
-        audioPreviewAssetId_ = {};
-        audioPreviewPlaying_ = false;
-        return Tina::Core::success();
-    }
-    const auto live = audio->isVoiceLive(audioPreviewVoice_);
-    if (live && *live) {
-        if (auto status = audio->enqueueStop(audioPreviewVoice_); !status) {
-            if (status.error().code != Tina::Audio::AudioErrorCode::StaleVoice &&
-                status.error().code != Tina::Audio::AudioErrorCode::InvalidVoice) {
-                return status;
+    if (audioPreviewVoice_.hasValue()) {
+        if (!audio) {
+            return Tina::Core::failure(Tina::Audio::AudioErrorCode::EngineClosed,
+                                       "Audio preview lost its mixer");
+        }
+        auto live = audio->isVoiceLive(audioPreviewVoice_);
+        if (!live) return Tina::Core::failure(std::move(live.error()));
+        if (*live) {
+            if (!audioPreviewStopQueued_) {
+                auto stopped = audioPreviewStreamer_ ? audioPreviewStreamer_->cancel()
+                                                      : audio->enqueueStop(audioPreviewVoice_);
+                if (!stopped) {
+                    // Free command space before the next owner tick or shutdown retry.
+                    (void)audio->pumpCompletions();
+                    return stopped;
+                }
+                audioPreviewStopQueued_ = true;
+            }
+            auto pumped = audio->pumpCompletions();
+            if (!pumped) return Tina::Core::failure(std::move(pumped.error()));
+            live = audio->isVoiceLive(audioPreviewVoice_);
+            if (!live) return Tina::Core::failure(std::move(live.error()));
+            if (*live) {
+                return Tina::Core::failure(Tina::Asset::AssetErrorCode::CatalogReloadBusy,
+                                           "Waiting for audio preview retirement");
             }
         }
     }
+    audioPreviewStreamer_.reset();
+    audioPreviewLease_ = {};
+    audioPreviewStopQueued_ = false;
     audioPreviewVoice_ = {};
     audioPreviewAssetId_ = {};
     audioPreviewPlaying_ = false;
@@ -129,17 +141,15 @@ auto EditorWorkspaceState::startAudioPreview(
     Tina::Audio::AudioEngine& audio, AudioPreviewTarget target)
     -> Tina::Core::Status
 {
-    if (auto status = stopAudioPreview(&audio); !status) {
-        return status;
-    }
     const Tina::Asset::AssetHandle handle =
         loadedAsset(target.assetId, Tina::AssetFormat::AssetKind::AudioClip);
     if (!handle || !assetResources_.system.has_value()) {
         authoringFeedback_ = "Audio preview cancelled: the AudioClip is not loaded";
         return Tina::Core::success();
     }
-    const Tina::Asset::CookedAssetFile* file =
-        assetResources_.system->tryGet(handle);
+    auto lease = assetResources_.system->acquire(handle);
+    if (!lease) return Tina::Core::failure(std::move(lease.error()));
+    const Tina::Asset::CookedAssetFile* file = lease->get();
     if (file == nullptr) {
         authoringFeedback_ = "Audio preview cancelled: cooked AudioClip is unavailable";
         return Tina::Core::success();
@@ -176,6 +186,7 @@ auto EditorWorkspaceState::startAudioPreview(
         }
         audioPreviewVoice_ = *voice;
     }
+    audioPreviewLease_ = std::move(*lease);
     audioPreviewAssetId_ = target.assetId;
     audioPreviewPlaying_ = true;
     authoringFeedback_ = target.loop ? "Audio preview looping"
@@ -186,16 +197,18 @@ auto EditorWorkspaceState::startAudioPreview(
 auto EditorWorkspaceState::tickAudioPreview(Tina::Audio::AudioEngine* audio)
     -> Tina::Core::Status
 {
-    audioPreviewEngine_ = audio;
-    if (audio == nullptr) {
-        pendingAudioPreviewPlay_ = false;
-        pendingAudioPreviewStop_ = false;
-        audioPreviewStreamer_.reset();
-        audioPreviewVoice_ = {};
-        audioPreviewAssetId_ = {};
-        audioPreviewPlaying_ = false;
-        return Tina::Core::success();
+    if (audio != audioPreviewEngine_ && audioPreviewEngine_) {
+#if defined(TINA_EDITOR_AUDIO_MINIAUDIO)
+        if (audioPreviewDevice_) {
+            audioPreviewDevice_->stop();
+            audioPreviewDevice_->attachMixer(nullptr);
+            audioPreviewDevice_.reset();
+        }
+#endif
+        if (auto status = stopAudioPreview(audioPreviewEngine_); !status) return status;
     }
+    audioPreviewEngine_ = audio;
+    if (!audio) return stopAudioPreview(nullptr);
 #if defined(TINA_EDITOR_AUDIO_MINIAUDIO)
     if (!audioPreviewDevice_.has_value() && !audioPreviewDeviceFailed_) {
         auto device = Tina::Audio::MiniaudioDevice::Create({
@@ -220,41 +233,35 @@ auto EditorWorkspaceState::tickAudioPreview(Tina::Audio::AudioEngine* audio)
         }
     }
 #endif
-    if (pendingAudioPreviewStop_) {
+    if (pendingAudioPreviewStop_ || pendingAudioPreviewPlay_ ||
+        (playSessionActive() && audioPreviewVoice_.hasValue())) {
+        const bool play = pendingAudioPreviewPlay_ && !pendingAudioPreviewStop_ && !playSessionActive();
         if (auto status = stopAudioPreview(audio); !status) {
-            return status;
+            pendingAudioPreviewPlay_ = play;
+            pendingAudioPreviewStop_ = !play;
+            authoringFeedback_ = status.error().message;
+            return Tina::Core::success();
         }
-        authoringFeedback_ = "Audio preview stopped";
-    }
-    if (pendingAudioPreviewPlay_) {
-        pendingAudioPreviewPlay_ = false;
-        const auto target = resolveAudioPreviewTarget();
-        if (!target.has_value()) {
-            authoringFeedback_ =
-                "Audio preview cancelled: select an AudioClip or AudioPlayer2D";
-        } else if (auto status = startAudioPreview(*audio, *target); !status) {
-            return status;
-        }
-    }
-    if (audioPreviewStreamer_.has_value() && !audioPreviewStreamer_->finished()) {
-        if (auto status = audioPreviewStreamer_->pump(); !status) {
-            return status;
+        if (!play) {
+            authoringFeedback_ = "Audio preview stopped";
+        } else if (auto target = resolveAudioPreviewTarget()) {
+            if (auto status = startAudioPreview(*audio, *target); !status) {
+                authoringFeedback_ = status.error().message;
+            }
+        } else {
+            authoringFeedback_ = "Select an AudioClip or AudioPlayer2D to preview";
         }
     }
-    if (!audioPreviewVoice_.hasValue()) {
-        audioPreviewPlaying_ = false;
-        return Tina::Core::success();
-    }
+    if (!audioPreviewVoice_.hasValue()) return Tina::Core::success();
     const auto live = audio->isVoiceLive(audioPreviewVoice_);
-    if (!live || !*live) {
-        audioPreviewStreamer_.reset();
-        audioPreviewVoice_ = {};
-        audioPreviewAssetId_ = {};
-        audioPreviewPlaying_ = false;
-        return Tina::Core::success();
+    if (!live) return Tina::Core::failure(live.error());
+    if (!*live) return stopAudioPreview(audio);
+    if (audioPreviewStreamer_ && !audioPreviewStreamer_->finished()) {
+        if (auto status = audioPreviewStreamer_->pump(); !status) {
+            authoringFeedback_ = status.error().message;
+            pendingAudioPreviewStop_ = true;
+        }
     }
-    const auto playing = audio->isVoicePlaying(audioPreviewVoice_);
-    audioPreviewPlaying_ = playing && *playing;
     return Tina::Core::success();
 }
 

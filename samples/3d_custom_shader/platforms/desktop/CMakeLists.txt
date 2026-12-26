@@ -33,7 +33,7 @@ if(NOT Tina_SHADER_INCLUDE_DIR)
     set(Tina_SHADER_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/src/render/bgfx/shaders")
 endif()
 if(NOT Tina_BGFX_SHADER_INCLUDE_DIR)
-    set(Tina_BGFX_SHADER_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/thirdparty/bgfx.cmake/bgfx/src")
+    set(Tina_BGFX_SHADER_INCLUDE_DIR "${BGFX_DIR}/src")
 endif()
 set(TINTED_SHADER_CONTRACT
     "${Tina_SHADER_INCLUDE_DIR}/tina_mesh3d.sh"

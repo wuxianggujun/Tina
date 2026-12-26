@@ -2045,6 +2045,7 @@ class EngineHostImplementation final {
             auto enterUIPhaseGuard = Core::makeScopeExit([this, epoch = *enterUIPhase]() noexcept {
                 m_primaryWindowUICapability.abortPhase(epoch, Runtime::Detail::PrimaryWindowUIPhase::GameStateEnter);
             });
+            const auto previousCapture = m_pointerCaptureMode;
             GameStateEnterContext enterContext{m_config, *m_modules.renderDevice, m_platformEventDispatcher,
                                                m_primaryWindowUICapability, *enterUIPhase,
                                                m_modules.platform.get(), &m_pointerCaptureMode,
@@ -2053,6 +2054,17 @@ class EngineHostImplementation final {
                                                     [&] { return candidate->onEnter(enterContext); });
             Core::Status enterUIPhaseStatus = m_primaryWindowUICapability.finishPhase(
                 *enterUIPhase, Runtime::Detail::PrimaryWindowUIPhase::GameStateEnter);
+            if ((!enterResult || !enterUIPhaseStatus) && m_pointerCaptureMode != previousCapture)
+            {
+                // A rejected candidate gets no onExit. Restore its platform side effect here.
+                if (auto restored = m_modules.platform->setPointerCaptureMode(previousCapture); !restored)
+                {
+                    auto error = std::move(restored.error());
+                    error.addContext("IGameState::onEnter", "pointer capture rollback");
+                    return Core::failure(std::move(error));
+                }
+                m_pointerCaptureMode = previousCapture;
+            }
             if (!enterUIPhaseStatus)
             {
                 // Capability failure is a runtime fault; discard candidate without onExit.

@@ -5,6 +5,14 @@
 
 ## 状态与证据
 
+| 工作 | 状态 | 已实现与下一项证据 |
+| --- | --- | --- |
+| bgfx API 178 与 Shader v5 | InProgress | 同步锁定四个依赖，统一 GLSL 330，提供 Windows D3D11 裁剪。待分别核对跨平台自定义 Shader、截图和真机表现 |
+| 运行时存储与编辑器性能面板 | InProgress | PCM 独立槽、RenderScene 数组按需扩容、帧与显存统计、World2D 更新阶段提交地图。待验证回收、失败重试及固定负载下的驻留和卡顿 |
+| 规模与发行 | Planned | 按相同场景对比多后端与单后端发行包、帧时间、GPU 资源和启动内存。用数据确定产品预设，继续处理场景分区、方向光投影剔除和资源上传预算 |
+
+以上记录描述当前源码范围，历史版本运行证据不能用于本次升级。
+
 `AUDIO-RESIDENCY-001`：Done（2026-09-16）。AudioClip v2 MemoryPcm / EncodedStream；EncodedStream cook 为 Ogg Opus；
 专用解码线程 + catalog mmap；Editor Import Stream Audio / `--import-audio-stream`；SDK 0.5.0。
 见 [ADR 0069](adr/0069-audio-clip-residency.md)、[ADR 0070](adr/0070-encoded-stream-opus-thread.md)。

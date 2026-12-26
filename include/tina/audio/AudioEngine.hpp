@@ -145,6 +145,10 @@ class AudioEngine final {
 
   private:
     struct Impl;
+    friend class EncodedPcmStreamer;
+    [[nodiscard]] Core::Status validatePcmStream(AudioPcmStreamDesc desc) const noexcept;
+    [[nodiscard]] Core::Result<AudioVoiceId> startPcmStream(
+        AudioPcmStreamDesc desc, AudioBusId bus, AudioPcmStreamChunkView initial) noexcept;
 
     explicit AudioEngine(Impl* impl) noexcept;
 

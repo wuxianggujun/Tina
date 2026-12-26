@@ -1579,6 +1579,39 @@ TEST(AudioEngineTest, PcmStreamEofRemainsIdempotentWhileStoppedCompletionIsDefer
     EXPECT_EQ(event[0].kind, AudioCompletionKind::Stopped);
 }
 
+TEST(AudioEngineTest, StreamingBudgetIsIndependentOfVoiceIndexAndTerminalBackpressure)
+{
+    auto engine = AudioEngine::Create({.voiceCapacity = 4, .completionCapacity = 1,
+                                       .streamSlotCapacity = 1, .streamBufferFrameCapacity = 4});
+    ASSERT_TRUE(engine);
+    ASSERT_TRUE(engine->createVoice());
+    const AudioPcmStreamDesc desc{.channels = 1, .sampleRate = 48000, .bufferCapacityFrames = 4};
+    auto first = engine->playPcmStream(desc);
+    ASSERT_TRUE(first);
+    EXPECT_EQ(engine->stats()->streamStorageBytes, 4U * AudioPcmStreamMaxChannels * sizeof(float));
+    ASSERT_TRUE(engine->pumpCompletions(std::span<AudioCompletionEvent>{}, 0));
+    ASSERT_TRUE(engine->cancelPcmStream(*first));
+    ASSERT_TRUE(engine->pumpCompletions(std::span<AudioCompletionEvent>{}, 0));
+    expectFailureCode(engine->playPcmStream(desc), AudioErrorCode::CapacityExceeded);
+    EXPECT_EQ(engine->stats()->liveVoices, 2U);
+    ASSERT_TRUE(engine->pumpCompletions(8));
+    ASSERT_TRUE(engine->pumpCompletions(8));
+    EXPECT_EQ(engine->stats()->streamingVoices, 0U);
+    EXPECT_EQ(engine->stats()->streamSlotHighWater, 1U);
+    ASSERT_TRUE(engine->playPcmStream(desc));
+    EXPECT_EQ(engine->stats()->streamBufferedFrames, 0U);
+}
+
+TEST(AudioEngineTest, ClipOnlyEngineReservesNoPcmStorage)
+{
+    auto engine = AudioEngine::Create({.streamSlotCapacity = 0});
+    ASSERT_TRUE(engine);
+    EXPECT_EQ(engine->stats()->streamStorageBytes, 0U);
+    expectFailureCode(engine->playPcmStream({.channels = 1, .sampleRate = 48000, .bufferCapacityFrames = 4}),
+                      AudioErrorCode::CapacityExceeded);
+    ASSERT_TRUE(engine->createVoice());
+}
+
 TEST(AudioEngineTest, DeferredStreamTerminalDoesNotClearReusedMixSlot)
 {
     auto engine = AudioEngine::Create(AudioEngineConfig{

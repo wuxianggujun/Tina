@@ -120,6 +120,21 @@ struct RenderDeviceCreateParams final {
     bool vsync = true;
 };
 
+// Most recent backend sample. GPU timings can lag CPU submission. An absent
+// reading means unavailable, including on a device without hardware counters.
+struct RenderBackendSample final {
+    std::optional<double> cpuSubmitMilliseconds{};
+    std::optional<double> gpuMilliseconds{};
+    std::optional<u32> gpuFrame{};
+    std::optional<u64> gpuBytes{};
+    std::optional<u64> textureBytes{};
+    std::optional<u64> renderTargetBytes{};
+    std::optional<u64> bufferBytes{};
+    std::optional<u64> reusableBytes{};
+    std::optional<u64> transientBufferBytes{};
+    u32 drawCalls = 0;
+};
+
 struct RenderStatistics final {
     u64 submitted = 0;
     u64 presented = 0;
@@ -160,6 +175,16 @@ struct RenderStatistics final {
     // Lower than the particle count whenever adjacent particles shared a texture and
     // blend mode, so a caller can tell "nothing drew" from "everything merged".
     u64 particle3DDrawsSubmitted = 0;
+    RenderSceneStatistics lastPrimaryScene{};
+    // All scene passes of the latest accepted frame. A switch changes the
+    // actual base texture between consecutive batches in the same pass.
+    u64 lastSpriteBatches = 0;
+    u64 lastSpriteTextureSwitches = 0;
+    u64 uploadedTextureBytes = 0;
+    // Packed vertex, skin and index bytes on live GPU meshes. Excludes retired
+    // handles, driver overhead and transient geometry.
+    u64 liveMeshBytes = 0;
+    std::optional<RenderBackendSample> backend{};
 };
 
 // Backend-owned GPU texture handle. Owner rejects cross-device use, generation
@@ -562,7 +587,7 @@ enum class GpuShaderKind : u8 {
 // one matching its live renderer type, because only the backend knows what that is.
 enum class GpuShaderBinaryProfile : u8 {
     Invalid = 0,
-    Glsl120 = 1,
+    Glsl330 = 1,
     SpirV = 2,
     Dxbc50 = 3,
     Essl300 = 4,

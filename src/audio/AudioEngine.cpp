@@ -238,6 +238,8 @@ Core::Status validateAudioEngineConfig(const AudioEngineConfig& config) noexcept
     {
         return fail(AudioErrorCode::InvalidConfiguration, "AudioEngine ring capacity is unreasonably large");
     }
+    const auto slots = (std::min)(config.streamSlotCapacity, config.voiceCapacity);
+    if (slots == 0) { return Core::success(); }
     if (config.streamBufferFrameCapacity < AudioPcmStreamMinBufferFrames)
     {
         return fail(AudioErrorCode::InvalidConfiguration,
@@ -245,7 +247,7 @@ Core::Status validateAudioEngineConfig(const AudioEngineConfig& config) noexcept
     }
     constexpr Core::usize StreamChannels = AudioPcmStreamMaxChannels;
     if (config.streamBufferFrameCapacity >
-        (std::numeric_limits<Core::usize>::max)() / StreamChannels / config.voiceCapacity / sizeof(float))
+        (std::numeric_limits<Core::usize>::max)() / StreamChannels / slots / sizeof(float))
     {
         return fail(AudioErrorCode::InvalidConfiguration, "AudioEngine stream buffer storage size overflowed");
     }
@@ -299,7 +301,6 @@ struct AudioEngine::Impl final {
 
     struct StreamSlot final {
         float* frames = nullptr;
-        Core::usize reservedCapacityFrames = 0;
         Core::usize capacityFrames = 0;
         Core::u32 channels = 0;
         Core::u32 sampleRate = 0;
@@ -320,7 +321,8 @@ struct AudioEngine::Impl final {
         AudioVoiceId id{};
         bool playing = false;
         bool hasClip = false;
-        bool hasStream = false;
+        Core::u32 streamIndex = InvalidMixSlot;
+        [[nodiscard]] bool hasStream() const noexcept { return streamIndex != InvalidMixSlot; }
         bool streamPlayQueued = false;
         bool streamStarted = false;
         bool streamStopQueued = false;
@@ -342,7 +344,7 @@ struct AudioEngine::Impl final {
     // free-the-payload signal -- while the mix block was still interpolating from
     // those frames.
     //
-    // Indexed by voice index, exactly like streamSlots, so parking can never fail to
+    // Indexed by voice index independently of the stream pool, so parking can never fail to
     // find a space and no path has to fall back to publishing early. That holds only
     // because a voice cannot be erased while its entry is parked: destroyVoice and
     // retirement both refuse or clear first, so the index is never recycled under a
@@ -441,13 +443,12 @@ struct AudioEngine::Impl final {
             slot.callbackReaders.store(0, std::memory_order_relaxed);
             slot.voice = {};
         }
-        const Core::usize samplesPerVoice =
+        const Core::usize samplesPerStream =
             config.streamBufferFrameCapacity * static_cast<Core::usize>(AudioPcmStreamMaxChannels);
-        for (Core::usize index = 0; index < config.voiceCapacity; ++index)
+        for (Core::usize index = 0; index < config.streamSlotCapacity; ++index)
         {
             StreamSlot& slot = streamSlots[index];
-            slot.frames = streamStorage.storage + index * samplesPerVoice;
-            slot.reservedCapacityFrames = config.streamBufferFrameCapacity;
+            slot.frames = streamStorage.storage + index * samplesPerStream;
         }
     }
 
@@ -623,7 +624,7 @@ struct AudioEngine::Impl final {
                     (record->sourceKind == VoiceSourceKind::Clip &&
                      (!record->hasClip || record->clip.empty())) ||
                     (record->sourceKind == VoiceSourceKind::Stream &&
-                     (!record->hasStream || !streamSlotFor(*record).configured)))
+                     (!record->hasStream() || !streamSlotFor(*record).configured)))
                 {
                     record->playing = false;
                     deactivateMixSlot(*record);
@@ -652,7 +653,7 @@ struct AudioEngine::Impl final {
                 break;
             case AudioCommandKind::Stop:
                 record->playing = false;
-                if (record->hasStream)
+                if (record->hasStream())
                 {
                     record->streamStopQueued = false;
                     const Core::u32 mixSlot = deactivateMixSlot(*record);
@@ -834,16 +835,22 @@ struct AudioEngine::Impl final {
 
     [[nodiscard]] StreamSlot& streamSlotFor(VoiceRecord& record) noexcept
     {
-        return streamSlots[record.id.index()];
+        return streamSlots[record.streamIndex];
     }
 
     [[nodiscard]] const StreamSlot& streamSlotFor(const VoiceRecord& record) const noexcept
     {
-        return streamSlots[record.id.index()];
+        return streamSlots[record.streamIndex];
     }
 
-    void configureStreamSlot(VoiceRecord& record, const AudioPcmStreamDesc& desc) noexcept
+    [[nodiscard]] bool configureStreamSlot(VoiceRecord& record, const AudioPcmStreamDesc& desc) noexcept
     {
+        // A stopped slot stays configured until the callback has released it and
+        // flushPendingStreamTerminals has room to publish the completion.
+        Core::u32 index = 0;
+        while (index < config.streamSlotCapacity && streamSlots[index].configured) { ++index; }
+        if (index == config.streamSlotCapacity) { return false; }
+        record.streamIndex = index;
         StreamSlot& slot = streamSlotFor(record);
         slot.capacityFrames = desc.bufferCapacityFrames;
         slot.channels = desc.channels;
@@ -859,18 +866,19 @@ struct AudioEngine::Impl final {
         slot.quiescingMixSlot = InvalidMixSlot;
         slot.quiescingPublicationGeneration = 0;
         slot.configured = true;
-        record.hasStream = true;
         record.streamPlayQueued = false;
         record.streamStarted = false;
         record.streamStopQueued = false;
         record.streamCancelQueued = false;
         record.sourceKind = VoiceSourceKind::Stream;
         ++streamingVoices;
+        streamSlotHighWater = (std::max)(streamSlotHighWater, streamingVoices);
+        return true;
     }
 
     void releaseStream(VoiceRecord& record) noexcept
     {
-        if (!record.hasStream)
+        if (!record.hasStream())
         {
             return;
         }
@@ -887,7 +895,7 @@ struct AudioEngine::Impl final {
         slot.terminalCommandSequence = 0;
         slot.quiescingMixSlot = InvalidMixSlot;
         slot.quiescingPublicationGeneration = 0;
-        record.hasStream = false;
+        record.streamIndex = InvalidMixSlot;
         record.streamPlayQueued = false;
         record.streamStarted = false;
         record.streamStopQueued = false;
@@ -1057,7 +1065,7 @@ struct AudioEngine::Impl final {
 
     void flushPendingStreamTerminals() noexcept
     {
-        for (Core::usize index = 0; index < config.voiceCapacity; ++index)
+        for (Core::usize index = 0; index < config.streamSlotCapacity; ++index)
         {
             StreamSlot& stream = streamSlots[index];
             if (!stream.configured || !stream.terminalCompletionPending)
@@ -1148,7 +1156,7 @@ struct AudioEngine::Impl final {
             if (streaming)
             {
                 StreamSlot& stream = streamSlotFor(record);
-                slot.streamIndex.store(record.id.index(), std::memory_order_relaxed);
+                slot.streamIndex.store(record.streamIndex, std::memory_order_relaxed);
                 slot.frames.store(nullptr, std::memory_order_relaxed);
                 slot.frameCount.store(0, std::memory_order_relaxed);
                 slot.channels.store(stream.channels, std::memory_order_relaxed);
@@ -1338,7 +1346,7 @@ struct AudioEngine::Impl final {
                                         AudioVoiceMaxGain);
             record->playing = false;
             record->mixSlot = InvalidMixSlot;
-            if (record->hasStream)
+            if (record->hasStream())
             {
                 queueStreamTerminal(*record, AudioCompletionKind::Stopped, 0, index);
             }
@@ -1423,7 +1431,7 @@ struct AudioEngine::Impl final {
             if (streaming)
             {
                 const Core::u32 streamIndex = slot.streamIndex.load(std::memory_order_relaxed);
-                if (streamIndex >= config.voiceCapacity || !streamSlots[streamIndex].configured)
+                if (streamIndex >= config.streamSlotCapacity || !streamSlots[streamIndex].configured)
                 {
                     finishMixSlotFromCallback(slot, publicationGeneration);
                     continue;
@@ -1762,6 +1770,10 @@ struct AudioEngine::Impl final {
             return fail(AudioErrorCode::InvalidConfiguration,
                         "AudioPcmStreamDesc sampleRate out of range");
         }
+        if (config.streamSlotCapacity == 0)
+        {
+            return fail(AudioErrorCode::CapacityExceeded, "AudioEngine streaming is disabled");
+        }
         if (desc.bufferCapacityFrames < AudioPcmStreamMinBufferFrames ||
             desc.bufferCapacityFrames > config.streamBufferFrameCapacity)
         {
@@ -1780,7 +1792,7 @@ struct AudioEngine::Impl final {
     [[nodiscard]] Core::usize countBufferedStreamFrames() const noexcept
     {
         Core::usize total = 0;
-        for (Core::usize index = 0; index < config.voiceCapacity; ++index)
+        for (Core::usize index = 0; index < config.streamSlotCapacity; ++index)
         {
             const StreamSlot& slot = streamSlots[index];
             if (!slot.configured)
@@ -1820,6 +1832,7 @@ struct AudioEngine::Impl final {
     Core::usize completedCancelled = 0;
     Core::usize boundClipVoices = 0;
     Core::usize streamingVoices = 0;
+    Core::usize streamSlotHighWater = 0;
     std::atomic<Core::u64> mixFramesRendered{0};
     std::atomic<Core::u64> streamUnderrunFrames{0};
 };
@@ -1863,6 +1876,7 @@ template <typename T>
     std::pmr::memory_resource& resource) noexcept
 {
     FixedStorage<T> storage{};
+    if (count == 0) { return storage; }
     try
     {
         void* raw = resource.allocate(sizeof(T) * count, alignof(T));
@@ -1896,6 +1910,8 @@ template <typename T>
 
 Core::Result<AudioEngine> AudioEngine::Create(AudioEngineConfig config, std::pmr::memory_resource& resource)
 {
+    config.streamSlotCapacity = (std::min)(config.streamSlotCapacity, config.voiceCapacity);
+    if (config.streamSlotCapacity == 0) { config.streamBufferFrameCapacity = 0; }
     if (Core::Status status = validateAudioEngineConfig(config); !status)
     {
         return Core::failure(status.error());
@@ -1929,7 +1945,7 @@ Core::Result<AudioEngine> AudioEngine::Create(AudioEngineConfig config, std::pmr
     }
 
     const Core::usize streamSampleCapacity =
-        config.voiceCapacity * config.streamBufferFrameCapacity *
+        config.streamSlotCapacity * config.streamBufferFrameCapacity *
         static_cast<Core::usize>(AudioPcmStreamMaxChannels);
     auto streamStorage = allocateStorage<float>(streamSampleCapacity, resource);
     if (!streamStorage)
@@ -2056,6 +2072,9 @@ Core::Result<AudioEngineStats> AudioEngine::stats() const noexcept
         .completedCancelled = m_impl->completedCancelled,
         .boundClipVoices = m_impl->boundClipVoices,
         .streamingVoices = m_impl->streamingVoices,
+        .streamSlotCapacity = m_impl->config.streamSlotCapacity,
+        .streamSlotHighWater = m_impl->streamSlotHighWater,
+        .streamStorageBytes = m_impl->streamStorage.count * sizeof(float),
         .streamBufferedFrames = m_impl->countBufferedStreamFrames(),
         .activeMixVoices = m_impl->countActiveMixSlots(),
         .mixFramesRendered = m_impl->mixFramesRendered.load(std::memory_order_relaxed),
@@ -2093,7 +2112,7 @@ Core::Result<AudioVoiceId> AudioEngine::createVoice(AudioBusId bus) noexcept
         record->id = *voice;
         record->playing = false;
         record->hasClip = false;
-        record->hasStream = false;
+        record->streamIndex = Impl::InvalidMixSlot;
         record->streamPlayQueued = false;
         record->streamStarted = false;
         record->streamStopQueued = false;
@@ -2127,7 +2146,7 @@ Core::Status AudioEngine::destroyVoice(AudioVoiceId voice) noexcept
 
     if (auto* record = m_impl->voices.tryGet(voice); record != nullptr)
     {
-        if (record->hasStream)
+        if (record->hasStream())
         {
             return fail(AudioErrorCode::InvalidConfiguration,
                         "Streaming voices must finish by EOF, cancelPcmStream, or enqueueStop");
@@ -2261,7 +2280,7 @@ Core::Status AudioEngine::bindVoiceClip(AudioVoiceId voice, AudioPcmClipView cli
         return fail(AudioErrorCode::InvalidConfiguration,
                     "Cannot rebind clip until the pending Stop completion is pumped");
     }
-    if (record->hasStream)
+    if (record->hasStream())
     {
         return fail(AudioErrorCode::InvalidConfiguration,
                     "Cannot bind a PCM clip to a streaming voice");
@@ -2679,7 +2698,7 @@ Core::Status AudioEngine::enqueuePlay(AudioVoiceId voice, AudioPlayDesc desc) no
     {
         return fail(AudioErrorCode::StaleVoice, "AudioVoiceId is not live");
     }
-    if (record->hasStream)
+    if (record->hasStream())
     {
         if (desc.loopMode != AudioLoopMode::Once)
         {
@@ -2704,7 +2723,7 @@ Core::Status AudioEngine::enqueuePlay(AudioVoiceId voice, AudioPlayDesc desc) no
     }
     record->playDesc = desc;
     Core::Status status = m_impl->enqueueCommand(AudioCommandKind::Play, voice);
-    if (status && record->hasStream)
+    if (status && record->hasStream())
     {
         record->streamPlayQueued = true;
     }
@@ -2730,7 +2749,7 @@ Core::Status AudioEngine::enqueueStop(AudioVoiceId voice) noexcept
     {
         return fail(AudioErrorCode::StaleVoice, "AudioVoiceId is not live");
     }
-    if (record->hasStream)
+    if (record->hasStream())
     {
         auto& stream = m_impl->streamSlotFor(*record);
         if (record->streamStopQueued)
@@ -2744,7 +2763,7 @@ Core::Status AudioEngine::enqueueStop(AudioVoiceId voice) noexcept
         }
     }
     Core::Status status = m_impl->enqueueCommand(AudioCommandKind::Stop, voice);
-    if (status && record->hasStream)
+    if (status && record->hasStream())
     {
         record->streamStopQueued = true;
     }
@@ -2796,15 +2815,28 @@ Core::Result<AudioVoiceId> AudioEngine::playOneShotPcm(AudioPcmClipView clip, Au
 
 Core::Result<AudioVoiceId> AudioEngine::playPcmStream(AudioPcmStreamDesc desc, AudioBusId bus) noexcept
 {
+    return startPcmStream(desc, bus, {});
+}
+
+Core::Status AudioEngine::validatePcmStream(AudioPcmStreamDesc desc) const noexcept
+{
     if (m_impl == nullptr)
     {
         return Core::failure(AudioErrorCode::EngineClosed, "AudioEngine is closed");
     }
-    if (Core::Status status = m_impl->requireOpenOwner(); !status)
+    if (auto status = m_impl->requireOpenOwner(); !status) { return status; }
+    if (auto status = m_impl->validateStreamDesc(desc); !status) { return status; }
+    if (m_impl->streamingVoices >= m_impl->config.streamSlotCapacity)
     {
-        return Core::failure(status.error());
+        return fail(AudioErrorCode::CapacityExceeded, "AudioEngine PCM stream pool exhausted");
     }
-    if (Core::Status status = m_impl->validateStreamDesc(desc); !status)
+    return Core::success();
+}
+
+Core::Result<AudioVoiceId> AudioEngine::startPcmStream(
+    AudioPcmStreamDesc desc, AudioBusId bus, AudioPcmStreamChunkView initial) noexcept
+{
+    if (auto status = validatePcmStream(desc); !status)
     {
         return Core::failure(status.error());
     }
@@ -2821,9 +2853,16 @@ Core::Result<AudioVoiceId> AudioEngine::playPcmStream(AudioPcmStreamDesc desc, A
                              "AudioEngine failed to publish the streaming voice");
     }
 
-    m_impl->configureStreamSlot(*record, desc);
+    if (!m_impl->configureStreamSlot(*record, desc))
+    {
+        (void)m_impl->voices.erase(*voice);
+        return Core::failure(AudioErrorCode::CapacityExceeded, "AudioEngine PCM stream pool exhausted");
+    }
     record->autoRetire = true;
-    if (Core::Status status = enqueuePlay(*voice); !status)
+    // Until Play is queued the owner can roll back without a spare Cancel slot.
+    auto status = initial.empty() ? Core::success() : submitPcmStreamFrames(*voice, initial);
+    if (status) { status = enqueuePlay(*voice); }
+    if (!status)
     {
         m_impl->releaseStream(*record);
         (void)m_impl->voices.erase(*voice);
@@ -2853,7 +2892,7 @@ Core::Status AudioEngine::submitPcmStreamFrames(
     {
         return fail(AudioErrorCode::StaleVoice, "AudioVoiceId is not live");
     }
-    if (!record->hasStream || record->sourceKind != VoiceSourceKind::Stream)
+    if (!record->hasStream() || record->sourceKind != VoiceSourceKind::Stream)
     {
         return fail(AudioErrorCode::InvalidConfiguration,
                     "AudioVoiceId is not a PCM streaming voice");
@@ -2944,7 +2983,7 @@ Core::Status AudioEngine::signalPcmStreamEof(AudioVoiceId voice) noexcept
     {
         return fail(AudioErrorCode::StaleVoice, "AudioVoiceId is not live");
     }
-    if (!record->hasStream || record->sourceKind != VoiceSourceKind::Stream)
+    if (!record->hasStream() || record->sourceKind != VoiceSourceKind::Stream)
     {
         return fail(AudioErrorCode::InvalidConfiguration,
                     "AudioVoiceId is not a PCM streaming voice");
@@ -2984,7 +3023,7 @@ Core::Status AudioEngine::cancelPcmStream(AudioVoiceId voice) noexcept
     {
         return fail(AudioErrorCode::StaleVoice, "AudioVoiceId is not live");
     }
-    if (!record->hasStream || record->sourceKind != VoiceSourceKind::Stream)
+    if (!record->hasStream() || record->sourceKind != VoiceSourceKind::Stream)
     {
         return fail(AudioErrorCode::InvalidConfiguration,
                     "AudioVoiceId is not a PCM streaming voice");
@@ -3034,7 +3073,7 @@ Core::Result<AudioPcmStreamState> AudioEngine::pcmStreamState(AudioVoiceId voice
     {
         return Core::failure(AudioErrorCode::StaleVoice, "AudioVoiceId is not live");
     }
-    if (!record->hasStream || record->sourceKind != VoiceSourceKind::Stream)
+    if (!record->hasStream() || record->sourceKind != VoiceSourceKind::Stream)
     {
         return Core::failure(AudioErrorCode::InvalidConfiguration,
                              "AudioVoiceId is not a PCM streaming voice");
@@ -3055,6 +3094,7 @@ Core::Result<AudioPcmStreamState> AudioEngine::pcmStreamState(AudioVoiceId voice
         .sampleRate = stream.sampleRate,
         .playing = record->playing,
         .eofSignaled = stream.eofSignaled.load(std::memory_order_acquire),
+        .stopPending = record->streamStopQueued,
         .cancelPending = record->streamCancelQueued ||
                          (stream.terminalCompletionPending &&
                           stream.terminalCompletion == AudioCompletionKind::Cancelled),

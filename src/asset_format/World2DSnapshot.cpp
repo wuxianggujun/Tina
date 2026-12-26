@@ -521,23 +521,23 @@ void writeAssetId(std::vector<std::byte>& bytes, usize offset, Core::AssetId ass
         {
             return status;
         }
-        if (entity.parentStableEntityId != 0U &&
-            std::none_of(entities.begin(), entities.begin() + static_cast<Tina::Core::isize>(index),
-                         [&entity](const World2DEntityDesc& candidate) {
-                             return candidate.stableEntityId == entity.parentStableEntityId;
-                         }))
+        const auto prior = entities.first(index);
+        const auto parent = std::find_if(prior.begin(), prior.end(), [&entity](const auto& candidate) {
+            return candidate.stableEntityId == entity.parentStableEntityId;
+        });
+        if (entity.parentStableEntityId != 0U && parent == prior.end())
         {
             return Core::failure(AssetFormatErrorCode::InvalidLayout,
                                  "World2D parent stable ID must refer to a prior entity");
         }
+        if (parent != prior.end() && parent->nodeKind == World2DNodeKind::PrefabInstance2D)
+        {
+            return Core::failure(AssetFormatErrorCode::InvalidLayout,
+                                 "World2D prefab instances cannot own authored children");
+        }
         if (entity.nodeKind == World2DNodeKind::CollisionShape2D)
         {
-            const auto parent = std::find_if(
-                entities.begin(), entities.begin() + static_cast<Tina::Core::isize>(index),
-                [&entity](const World2DEntityDesc& candidate) {
-                    return candidate.stableEntityId == entity.parentStableEntityId;
-                });
-            if (parent == entities.begin() + static_cast<Tina::Core::isize>(index) ||
+            if (parent == prior.end() ||
                 !isPhysicsBodyNodeKind(parent->nodeKind))
             {
                 return Core::failure(

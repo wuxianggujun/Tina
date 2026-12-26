@@ -2,12 +2,16 @@
 
 #include <tina/render/RenderErrors.hpp>
 
-#include <bgfx/embedded_shader.h>
+#include "BgfxEmbeddedShader.hpp"
+
+#if !defined(TINA_BGFX_D3D11_ONLY)
 
 #include "fs_tina_ui_image_quad_glsl.bin.h"
 #include "fs_tina_ui_image_quad_spv.bin.h"
 #include "vs_tina_ui_image_quad_glsl.bin.h"
 #include "vs_tina_ui_image_quad_spv.bin.h"
+
+#endif
 
 #if BX_PLATFORM_WINDOWS
 #include "fs_tina_ui_image_quad_dxbc.bin.h"
@@ -25,50 +29,9 @@ namespace Tina::Render::Bgfx::ShaderDetail {
 namespace {
 
 constexpr bgfx::EmbeddedShader EmbeddedShaders[] = {
-    {
-        "vs_tina_ui_image_quad",
-        {
-#if BX_PLATFORM_WINDOWS
-            {bgfx::RendererType::Direct3D11, vs_tina_ui_image_quad_dxbc,
-             sizeof(vs_tina_ui_image_quad_dxbc)},
-#endif
-            {bgfx::RendererType::OpenGL, vs_tina_ui_image_quad_glsl,
-             sizeof(vs_tina_ui_image_quad_glsl)},
-#if defined(TINA_RENDER_BGFX_MOBILE_SHADERS)
-            {bgfx::RendererType::OpenGLES, vs_tina_ui_image_quad_essl,
-             sizeof(vs_tina_ui_image_quad_essl)},
-            // The only renderer bgfx selects on modern iOS: Apple deprecated OpenGL ES, so
-            // without this entry an iOS device finds no shader and every program fails to
-            // create -- with the GLES entry above present and useless.
-            {bgfx::RendererType::Metal, vs_tina_ui_image_quad_mtl,
-             sizeof(vs_tina_ui_image_quad_mtl)},
-#endif
-            {bgfx::RendererType::Vulkan, vs_tina_ui_image_quad_spv,
-             sizeof(vs_tina_ui_image_quad_spv)},
-            {bgfx::RendererType::Count, nullptr, 0},
-        },
-    },
-    {
-        "fs_tina_ui_image_quad",
-        {
-#if BX_PLATFORM_WINDOWS
-            {bgfx::RendererType::Direct3D11, fs_tina_ui_image_quad_dxbc,
-             sizeof(fs_tina_ui_image_quad_dxbc)},
-#endif
-            {bgfx::RendererType::OpenGL, fs_tina_ui_image_quad_glsl,
-             sizeof(fs_tina_ui_image_quad_glsl)},
-#if defined(TINA_RENDER_BGFX_MOBILE_SHADERS)
-            {bgfx::RendererType::OpenGLES, fs_tina_ui_image_quad_essl,
-             sizeof(fs_tina_ui_image_quad_essl)},
-            {bgfx::RendererType::Metal, fs_tina_ui_image_quad_mtl,
-             sizeof(fs_tina_ui_image_quad_mtl)},
-#endif
-            {bgfx::RendererType::Vulkan, fs_tina_ui_image_quad_spv,
-             sizeof(fs_tina_ui_image_quad_spv)},
-            {bgfx::RendererType::Count, nullptr, 0},
-        },
-    },
-    {nullptr, {{bgfx::RendererType::Count, nullptr, 0}}},
+    TINA_EMBEDDED_SHADER(vs_tina_ui_image_quad),
+    TINA_EMBEDDED_SHADER(fs_tina_ui_image_quad),
+    BGFX_EMBEDDED_SHADER_END()
 };
 
 [[nodiscard]] Core::Error unsupportedShaderError()

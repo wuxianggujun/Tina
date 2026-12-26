@@ -21,8 +21,8 @@ selectRetirementDisposition(bool markerSupported, bool hasCompletionPin) noexcep
                             : RetirementDisposition::DestroyImmediately;
 }
 
-// CPU-side accounting for one readTexture completion marker at a time.
-// The ready frame is supplied by bgfx::readTexture(); ordinary bgfx frame
+// CPU-side accounting for one texture readback completion marker at a time.
+// The ready frame is supplied by bgfx::read(); ordinary bgfx frame
 // numbers are only compared against that proven completion point.
 class BgfxRetirementTimeline final {
   public:
@@ -78,7 +78,7 @@ class BgfxRetirementTimeline final {
     [[nodiscard]] Core::u32 readyFrame() const noexcept { return readyFrame_; }
 
     // Valid when producer/consumer frame distance is below half the uint32
-    // range, which is guaranteed for bgfx readTexture's short ready horizon.
+    // range, which is guaranteed for a short readback horizon.
     [[nodiscard]] static constexpr bool frameReached(Core::u32 currentFrame,
                                                      Core::u32 targetFrame) noexcept
     {

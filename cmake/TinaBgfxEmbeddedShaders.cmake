@@ -7,7 +7,7 @@ include_guard(GLOBAL)
 #
 # The suffixes are not ours to choose. bgfx's own bgfxToolUtils.cmake maps profiles to
 # exactly these names in _bgfx_get_profile_ext(), commented "extensions consistent with
-# embedded_shader.h": 120 -> glsl, 100_es/300_es -> essl, spirv -> spv, s_5_0 -> dxbc,
+# embedded_shader.h": 330 -> glsl, 300_es -> essl, spirv -> spv, s_5_0 -> dxbc,
 # metal -> mtl. Keep them aligned.
 #
 # `spv` is cooked with platform=linux on purpose, matching what bgfx does at
@@ -34,8 +34,12 @@ include_guard(GLOBAL)
 # the deleted cmake/ShaderUtils.cmake came to claim Metal/GLES support it never had
 # (ADR 0032 section 5).
 function(tina_bgfx_shader_profiles OUT_VAR)
+    if(TINA_BGFX_D3D11_ONLY)
+        set("${OUT_VAR}" "dxbc|windows|s_5_0" PARENT_SCOPE)
+        return()
+    endif()
     set(PROFILES
-        "glsl|linux|120"
+        "glsl|linux|330"
         "spv|linux|spirv"
     )
     if(WIN32)
@@ -54,8 +58,7 @@ function(tina_bgfx_shader_profiles OUT_VAR)
         # `metal` compiler is involved -- the MSL is compiled by the Metal runtime on the
         # device. Verified 2026-09-03: all 11 embedded shaders cook here.
         #
-        # `metal` with no version suffix is shaderc's own default alias for 1210
-        # (shaderc.cpp:138), matching what bgfxToolUtils.cmake passes.
+        # Use the pinned shaderc's default Metal profile, shared with tina_assetc.
         list(APPEND PROFILES "mtl|ios|metal")
     endif()
     set("${OUT_VAR}" "${PROFILES}" PARENT_SCOPE)
@@ -117,7 +120,7 @@ function(tina_add_bgfx_embedded_shader TARGET SHADER_NAME VERTEX_SHADER FRAGMENT
         "tina_add_bgfx_embedded_shader" SHADERC_COMMAND SHADERC_DEPENDS)
 
     set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/shaders/${SHADER_NAME}")
-    set(SHADER_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/thirdparty/bgfx.cmake/bgfx/src")
+    set(SHADER_INCLUDE_DIR "${BGFX_DIR}/src")
 
     tina_bgfx_shader_profiles(SHADER_PROFILES)
 
@@ -190,7 +193,7 @@ function(tina_add_bgfx_embedded_vertex_shader TARGET SHADER_NAME VERTEX_SHADER V
         "tina_add_bgfx_embedded_vertex_shader" SHADERC_COMMAND SHADERC_DEPENDS)
 
     set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/shaders/${SHADER_NAME}")
-    set(SHADER_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/thirdparty/bgfx.cmake/bgfx/src")
+    set(SHADER_INCLUDE_DIR "${BGFX_DIR}/src")
 
     tina_bgfx_shader_profiles(SHADER_PROFILES)
 

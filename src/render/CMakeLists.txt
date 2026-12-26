@@ -115,6 +115,9 @@ if(TINA_BUILD_RENDER_BGFX)
     add_library(Tina::RenderBgfx ALIAS tina_render_bgfx)
 
     target_compile_features(tina_render_bgfx PUBLIC cxx_std_23)
+    if(TINA_BGFX_D3D11_ONLY)
+        target_compile_definitions(tina_render_bgfx PRIVATE TINA_BGFX_D3D11_ONLY=1)
+    endif()
     target_include_directories(tina_render_bgfx PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${PROJECT_SOURCE_DIR}/src/integration

@@ -64,7 +64,7 @@ void writeU32(std::vector<std::byte>& bytes, usize offset, u32 value) noexcept
 {
     switch (profile)
     {
-    case ShaderBinaryProfile::Glsl120:
+    case ShaderBinaryProfile::Glsl330:
     case ShaderBinaryProfile::SpirV:
     case ShaderBinaryProfile::Dxbc50:
     case ShaderBinaryProfile::Essl300:
@@ -142,8 +142,8 @@ std::string_view shaderBinaryProfileName(ShaderBinaryProfile profile) noexcept
 {
     switch (profile)
     {
-    case ShaderBinaryProfile::Glsl120:
-        return "glsl120";
+    case ShaderBinaryProfile::Glsl330:
+        return "glsl330";
     case ShaderBinaryProfile::SpirV:
         return "spv";
     case ShaderBinaryProfile::Dxbc50:
@@ -162,9 +162,9 @@ std::string_view shaderBinaryProfileName(ShaderBinaryProfile profile) noexcept
 
 std::optional<ShaderBinaryProfile> parseShaderBinaryProfileName(std::string_view name) noexcept
 {
-    if (name == "glsl120")
+    if (name == "glsl330")
     {
-        return ShaderBinaryProfile::Glsl120;
+        return ShaderBinaryProfile::Glsl330;
     }
     if (name == "spv")
     {

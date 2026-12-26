@@ -63,7 +63,7 @@ TEST(ShaderPayloadTests, RoundTripsBlobTableAndCookedIdentity)
     const std::vector<std::byte> glsl = binary(0x10U, 24U);
     const std::vector<std::byte> spirv = binary(0x40U, 40U);
     const std::array<ShaderBlobDesc, 2> blobs{
-        ShaderBlobDesc{.profile = ShaderBinaryProfile::Glsl120, .bytes = glsl},
+        ShaderBlobDesc{.profile = ShaderBinaryProfile::Glsl330, .bytes = glsl},
         ShaderBlobDesc{.profile = ShaderBinaryProfile::SpirV, .bytes = spirv},
     };
     const ShaderPayloadDesc desc{
@@ -83,7 +83,7 @@ TEST(ShaderPayloadTests, RoundTripsBlobTableAndCookedIdentity)
     EXPECT_EQ(view->shaderKind, ShaderKind::Sprite2D);
     EXPECT_EQ(view->stage, ShaderStage::Fragment);
     ASSERT_EQ(view->blobCount, 2U);
-    EXPECT_EQ(view->blobs()[0].profile, ShaderBinaryProfile::Glsl120);
+    EXPECT_EQ(view->blobs()[0].profile, ShaderBinaryProfile::Glsl330);
     EXPECT_EQ(view->blobs()[1].profile, ShaderBinaryProfile::SpirV);
     EXPECT_TRUE(std::ranges::equal(view->blobs()[0].bytes, glsl));
     EXPECT_TRUE(std::ranges::equal(view->blobs()[1].bytes, spirv));
@@ -126,7 +126,7 @@ TEST(ShaderPayloadTests, RejectsUnsupportedKindStageAndProfile)
 {
     const std::vector<std::byte> blob = binary(0x01U, 8U);
     std::array<ShaderBlobDesc, 1> blobs{
-        ShaderBlobDesc{.profile = ShaderBinaryProfile::Glsl120, .bytes = blob},
+        ShaderBlobDesc{.profile = ShaderBinaryProfile::Glsl330, .bytes = blob},
     };
     ShaderPayloadDesc desc{
         .shaderKind = ShaderKind::Sprite2D,
@@ -163,7 +163,7 @@ TEST(ShaderPayloadTests, PostProcessRoundTripsAndRejectsAllPreviousSchemas)
     auto parsed = parseShaderPayload(*payload);
     ASSERT_TRUE(parsed) << parsed.error().message;
     EXPECT_EQ(parsed->shaderKind, ShaderKind::PostProcess);
-    EXPECT_EQ(parsed->schemaVersion, 4U);
+    EXPECT_EQ(parsed->schemaVersion, 5U);
     for (Core::u16 version = 1; version < ShaderWire::SchemaVersion; ++version) {
         SCOPED_TRACE(version);
         auto old = *payload;
@@ -200,7 +200,7 @@ TEST(ShaderPayloadTests, RejectsEmptyDuplicateAndUnsortedBlobTables)
 
     const std::array<ShaderBlobDesc, 2> unsorted{
         ShaderBlobDesc{.profile = ShaderBinaryProfile::SpirV, .bytes = blob},
-        ShaderBlobDesc{.profile = ShaderBinaryProfile::Glsl120, .bytes = blob},
+        ShaderBlobDesc{.profile = ShaderBinaryProfile::Glsl330, .bytes = blob},
     };
     auto outOfOrder = writeShaderPayloadBytes(ShaderPayloadDesc{
         .shaderKind = ShaderKind::Sprite2D,
@@ -211,7 +211,7 @@ TEST(ShaderPayloadTests, RejectsEmptyDuplicateAndUnsortedBlobTables)
     EXPECT_EQ(outOfOrder.error().code, AssetFormatErrorCode::InvalidLayout);
 
     const std::array<ShaderBlobDesc, 1> emptyBinary{
-        ShaderBlobDesc{.profile = ShaderBinaryProfile::Glsl120, .bytes = {}},
+        ShaderBlobDesc{.profile = ShaderBinaryProfile::Glsl330, .bytes = {}},
     };
     auto zeroBytes = writeShaderPayloadBytes(ShaderPayloadDesc{
         .shaderKind = ShaderKind::Sprite2D,
@@ -271,7 +271,7 @@ TEST(ShaderPayloadTests, RejectsBlobOffsetsThatAreNotTightlyPacked)
     const std::vector<std::byte> first = binary(0x04U, 16U);
     const std::vector<std::byte> second = binary(0x50U, 16U);
     const std::array<ShaderBlobDesc, 2> blobs{
-        ShaderBlobDesc{.profile = ShaderBinaryProfile::Glsl120, .bytes = first},
+        ShaderBlobDesc{.profile = ShaderBinaryProfile::Glsl330, .bytes = first},
         ShaderBlobDesc{.profile = ShaderBinaryProfile::SpirV, .bytes = second},
     };
     auto payload = writeShaderPayloadBytes(ShaderPayloadDesc{
@@ -301,7 +301,7 @@ TEST(ShaderPayloadTests, RejectsBlobOffsetsThatAreNotTightlyPacked)
 TEST(ShaderPayloadTests, ProfileNamesRoundTripThroughTheRecipeSpelling)
 {
     constexpr std::array<ShaderBinaryProfile, 5> profiles{
-        ShaderBinaryProfile::Glsl120,
+        ShaderBinaryProfile::Glsl330,
         ShaderBinaryProfile::SpirV,
         ShaderBinaryProfile::Dxbc50,
         ShaderBinaryProfile::Essl300,
@@ -318,7 +318,8 @@ TEST(ShaderPayloadTests, ProfileNamesRoundTripThroughTheRecipeSpelling)
     EXPECT_TRUE(shaderBinaryProfileName(ShaderBinaryProfile::Invalid).empty());
     EXPECT_FALSE(parseShaderBinaryProfileName("").has_value());
     EXPECT_FALSE(parseShaderBinaryProfileName("glsl").has_value());
-    EXPECT_FALSE(parseShaderBinaryProfileName("GLSL120").has_value());
+    EXPECT_FALSE(parseShaderBinaryProfileName("glsl120").has_value());
+    EXPECT_FALSE(parseShaderBinaryProfileName("GLSL330").has_value());
 }
 
 } // namespace

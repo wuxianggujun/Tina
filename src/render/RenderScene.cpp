@@ -210,6 +210,17 @@ Core::Result<RenderSceneBuilder> RenderSceneBuilder::Create(RenderSceneCapacity 
         return Core::failure(std::move(status.error()));
     }
 
+    // Configured capacities bound the submitted frame. Reserve only a small
+    // working set at startup. No array is shared outside the builder until commit.
+    const RenderSceneCapacity reserved{
+        .spriteCapacity = (std::min)(capacity.spriteCapacity, 128U),
+        .mesh3DItemCapacity = (std::min)(capacity.mesh3DItemCapacity, 32U),
+        .mesh3DBatchCapacity = (std::min)(capacity.mesh3DBatchCapacity, 16U),
+        .skinnedMesh3DItemCapacity = (std::min)(capacity.skinnedMesh3DItemCapacity, 4U),
+        .particle3DItemCapacity = (std::min)(capacity.particle3DItemCapacity, 32U),
+        .transparent3DDrawCapacity = (std::min)(capacity.transparent3DDrawCapacity, 32U),
+        .skinnedMesh3DPaletteJointCapacity = (std::min)(capacity.skinnedMesh3DPaletteJointCapacity, 128U),
+    };
     usize spriteBytes = 0;
     usize mesh3DBytes = 0;
     usize mesh3DBatchBytes = 0;
@@ -218,18 +229,18 @@ Core::Result<RenderSceneBuilder> RenderSceneBuilder::Create(RenderSceneCapacity 
     usize transparent3DDrawBytes = 0;
     usize skinnedPaletteFloatCount = 0;
     usize skinnedPaletteBytes = 0;
-    if (!checkedStorageBytes<RenderSprite2DItem>(capacity.spriteCapacity, spriteBytes) ||
-        !checkedStorageBytes<RenderMesh3DItem>(capacity.mesh3DItemCapacity, mesh3DBytes) ||
-        !checkedStorageBytes<RenderMesh3DBatch>(capacity.mesh3DBatchCapacity, mesh3DBatchBytes) ||
-        !checkedStorageBytes<RenderSkinnedMesh3DItem>(capacity.skinnedMesh3DItemCapacity, skinnedMesh3DBytes) ||
-        !checkedStorageBytes<RenderParticle3DItem>(capacity.particle3DItemCapacity, particle3DBytes) ||
-        !checkedStorageBytes<RenderTransparent3DDraw>(capacity.transparent3DDrawCapacity,
+    if (!checkedStorageBytes<RenderSprite2DItem>(reserved.spriteCapacity, spriteBytes) ||
+        !checkedStorageBytes<RenderMesh3DItem>(reserved.mesh3DItemCapacity, mesh3DBytes) ||
+        !checkedStorageBytes<RenderMesh3DBatch>(reserved.mesh3DBatchCapacity, mesh3DBatchBytes) ||
+        !checkedStorageBytes<RenderSkinnedMesh3DItem>(reserved.skinnedMesh3DItemCapacity, skinnedMesh3DBytes) ||
+        !checkedStorageBytes<RenderParticle3DItem>(reserved.particle3DItemCapacity, particle3DBytes) ||
+        !checkedStorageBytes<RenderTransparent3DDraw>(reserved.transparent3DDrawCapacity,
                                                      transparent3DDrawBytes))
     {
         return Core::failure(RenderErrorCode::InvalidRenderSceneCapacity,
                              "RenderScene capacity exceeds addressable storage");
     }
-    skinnedPaletteFloatCount = static_cast<usize>(capacity.skinnedMesh3DPaletteJointCapacity) *
+    skinnedPaletteFloatCount = static_cast<usize>(reserved.skinnedMesh3DPaletteJointCapacity) *
                                SkinnedMesh3DPaletteFloatsPerJoint;
     if (skinnedPaletteFloatCount > (std::numeric_limits<usize>::max)() / sizeof(float))
     {
@@ -303,13 +314,14 @@ Core::Result<RenderSceneBuilder> RenderSceneBuilder::Create(RenderSceneCapacity 
             storage.deallocate(sprites, spriteBytes, alignof(RenderSprite2DItem));
         }
         return Core::failure(RenderErrorCode::RenderSceneStorageAllocationFailed,
-                             "RenderScene fixed storage allocation failed");
+                             "RenderScene initial storage allocation failed");
     }
-    return RenderSceneBuilder{capacity, storage, lighting, sprites, meshes3D, mesh3DBatches,
+    return RenderSceneBuilder{capacity, reserved, storage, lighting, sprites, meshes3D, mesh3DBatches,
                               skinnedMeshes3D, particles3D, transparent3DDraws, skinnedMesh3DPalette};
 }
 
-RenderSceneBuilder::RenderSceneBuilder(RenderSceneCapacity capacity, std::pmr::memory_resource& storage,
+RenderSceneBuilder::RenderSceneBuilder(RenderSceneCapacity capacity, RenderSceneCapacity reserved,
+                                       std::pmr::memory_resource& storage,
                                        Detail::RenderSceneLightingStorage* lighting,
                                        RenderSprite2DItem* sprites, RenderMesh3DItem* meshes3D,
                                        RenderMesh3DBatch* mesh3DBatches,
@@ -317,7 +329,7 @@ RenderSceneBuilder::RenderSceneBuilder(RenderSceneCapacity capacity, std::pmr::m
                                        RenderParticle3DItem* particles3D,
                                        RenderTransparent3DDraw* transparent3DDraws,
                                        float* skinnedMesh3DPalette) noexcept
-    : m_capacity(capacity), m_storage(&storage),
+    : m_capacity(capacity), m_reserved(reserved), m_storage(&storage),
       m_lighting(lighting), m_sprites(sprites), m_meshes3D(meshes3D),
       m_mesh3DBatches(mesh3DBatches), m_skinnedMeshes3D(skinnedMeshes3D),
       m_particles3D(particles3D), m_transparent3DDraws(transparent3DDraws),
@@ -326,7 +338,8 @@ RenderSceneBuilder::RenderSceneBuilder(RenderSceneCapacity capacity, std::pmr::m
 }
 
 RenderSceneBuilder::RenderSceneBuilder(RenderSceneBuilder&& other) noexcept
-    : m_capacity(other.m_capacity), m_storage(std::exchange(other.m_storage, nullptr)),
+    : m_capacity(other.m_capacity), m_reserved(other.m_reserved),
+      m_storage(std::exchange(other.m_storage, nullptr)),
       m_lighting(std::exchange(other.m_lighting, nullptr)),
       m_sprites(std::exchange(other.m_sprites, nullptr)), m_meshes3D(std::exchange(other.m_meshes3D, nullptr)),
       m_mesh3DBatches(std::exchange(other.m_mesh3DBatches, nullptr)),
@@ -343,6 +356,7 @@ RenderSceneBuilder::RenderSceneBuilder(RenderSceneBuilder&& other) noexcept
       m_transparent3DDrawCount(std::exchange(other.m_transparent3DDrawCount, 0)),
       m_skinnedMesh3DPaletteJointCount(std::exchange(other.m_skinnedMesh3DPaletteJointCount, 0)),
       m_camera(std::move(other.m_camera)),
+      m_cameraCosine(other.m_cameraCosine), m_cameraSine(other.m_cameraSine),
       m_sprite2DLighting(std::move(other.m_sprite2DLighting)),
       m_perspectiveCamera(std::move(other.m_perspectiveCamera)),
       m_mesh3DLighting(std::move(other.m_mesh3DLighting)), m_clearColor(other.m_clearColor),
@@ -424,6 +438,24 @@ Core::Result<RenderCamera2D> RenderSceneWriter::camera2D() const
                              "Extract Camera2D before projection-aware sprites, tiles or effects");
     }
     return *m_builder->m_camera;
+}
+
+bool RenderSceneWriter::cullSprite2D(const Sprite2DQuad& quad) noexcept
+{
+    if (!m_builder || m_builder->m_state != RenderSceneBuilder::State::Building ||
+        m_builder->m_stickyBuildError || !m_builder->m_camera) { return false; }
+    const auto& camera = *m_builder->m_camera;
+    auto projected = quad;
+    if (camera.pixelSnap == RenderPixelSnapPolicy::CameraAndSprites)
+    {
+        projected.centerX = snapCoordinate(quad.centerX, camera.actualPixelsPerMeter);
+        projected.centerY = snapCoordinate(quad.centerY, camera.actualPixelsPerMeter);
+    }
+    if (m_builder->intersectsCamera(projected, camera, m_builder->m_cameraCosine, m_builder->m_cameraSine))
+        return false;
+    ++m_builder->m_candidateStatistics.submittedSpriteCount;
+    ++m_builder->m_candidateStatistics.culledSpriteCount;
+    return true;
 }
 
 Core::Status RenderSceneWriter::addSprite2D(const RenderSprite2DInput& sprite)
@@ -617,6 +649,52 @@ Core::Status RenderSceneBuilder::failBuild(Core::ErrorCode code, const char* mes
                                      m_stickyBuildError->origin});
 }
 
+template <typename T>
+bool RenderSceneBuilder::ensureSpace(T*& items, u32& reserved, u32 limit, u32 used,
+                                     u32 additional, usize stride)
+{
+    static_assert(std::is_nothrow_move_constructible_v<T>);
+    if (additional <= reserved - used) { return true; }
+    // The caller has checked the logical limit, including the palette stride.
+    const u32 next = (std::min)(limit, (std::max)(used + additional, reserved * 2U));
+    if (next > (std::numeric_limits<usize>::max)() / sizeof(T) / stride) { return false; }
+    T* replacement = nullptr;
+    try {
+        replacement = static_cast<T*>(m_storage->allocate(sizeof(T) * stride * next, alignof(T)));
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    std::uninitialized_move_n(items, stride * used, replacement);
+    std::destroy_n(items, stride * used);
+    m_storage->deallocate(items, sizeof(T) * stride * reserved, alignof(T));
+    items = replacement;
+    reserved = next;
+    ++m_candidateStatistics.itemStorageGrowths;
+    return true;
+}
+
+RenderCamera2D RenderCamera2D::fromInput(const RenderCamera2DInput& camera) noexcept
+{
+    RenderCamera2D resolved{
+        .stableCameraKey = camera.stableCameraKey,
+        .centerX = camera.centerX,
+        .centerY = camera.centerY,
+        .rotationRadians = camera.rotationRadians,
+        .worldWidth = camera.worldWidth,
+        .worldHeight = camera.worldHeight,
+        .actualPixelsPerMeter = camera.actualPixelsPerMeter,
+        .normalizedViewport = camera.normalizedViewport,
+        .pixelSnap = camera.pixelSnap,
+        .isometricProjection = camera.isometricProjection,
+    };
+    if (camera.pixelSnap != RenderPixelSnapPolicy::Disabled)
+    {
+        resolved.centerX = snapCoordinate(resolved.centerX, resolved.actualPixelsPerMeter);
+        resolved.centerY = snapCoordinate(resolved.centerY, resolved.actualPixelsPerMeter);
+    }
+    return resolved;
+}
+
 Core::Status RenderSceneBuilder::setCamera2D(const RenderCamera2DInput& camera)
 {
     if (m_state != State::Building)
@@ -639,23 +717,9 @@ Core::Status RenderSceneBuilder::setCamera2D(const RenderCamera2DInput& camera)
         return failBuild(status.error().code, status.error().message.c_str());
     }
 
-    m_camera = RenderCamera2D{
-        .stableCameraKey = camera.stableCameraKey,
-        .centerX = camera.centerX,
-        .centerY = camera.centerY,
-        .rotationRadians = camera.rotationRadians,
-        .worldWidth = camera.worldWidth,
-        .worldHeight = camera.worldHeight,
-        .actualPixelsPerMeter = camera.actualPixelsPerMeter,
-        .normalizedViewport = camera.normalizedViewport,
-        .pixelSnap = camera.pixelSnap,
-        .isometricProjection = camera.isometricProjection,
-    };
-    if (camera.pixelSnap != RenderPixelSnapPolicy::Disabled)
-    {
-        m_camera->centerX = snapCoordinate(m_camera->centerX, m_camera->actualPixelsPerMeter);
-        m_camera->centerY = snapCoordinate(m_camera->centerY, m_camera->actualPixelsPerMeter);
-    }
+    m_camera = RenderCamera2D::fromInput(camera);
+    m_cameraCosine = std::cos(camera.rotationRadians);
+    m_cameraSine = std::sin(camera.rotationRadians);
     ++m_candidateStatistics.cameraCount;
     m_candidateStatistics.camera2DCount = 1;
     return Core::success();
@@ -695,6 +759,10 @@ Core::Status RenderSceneBuilder::addSprite2D(const RenderSprite2DInput& sprite)
                          "RenderScene sprite capacity was exceeded");
     }
 
+    if (!ensureSpace(m_sprites, m_reserved.spriteCapacity, m_capacity.spriteCapacity, m_spriteCount))
+    {
+        return failBuild(RenderErrorCode::RenderSceneStorageAllocationFailed, "Sprite storage growth failed");
+    }
     std::construct_at(&m_sprites[m_spriteCount], RenderSprite2DItem{
         .texture = sprite.texture,
         .normalTexture = sprite.normalTexture,
@@ -826,6 +894,10 @@ Core::Status RenderSceneBuilder::addMesh3D(const RenderMesh3DInput& mesh)
                          "RenderScene Mesh3D world transform or bounds overflowed");
     }
 
+    if (!ensureSpace(m_meshes3D, m_reserved.mesh3DItemCapacity, m_capacity.mesh3DItemCapacity, m_mesh3DCount))
+    {
+        return failBuild(RenderErrorCode::RenderSceneStorageAllocationFailed, "Mesh storage growth failed");
+    }
     std::construct_at(&m_meshes3D[m_mesh3DCount], RenderMesh3DItem{
         .mesh = mesh.mesh,
         .material = mesh.material,
@@ -949,6 +1021,14 @@ Core::Status RenderSceneBuilder::addSkinnedMesh3D(const RenderSkinnedMesh3DInput
                          "RenderScene SkinnedMesh3D world transform or bounds overflowed");
     }
 
+    if (!ensureSpace(m_skinnedMeshes3D, m_reserved.skinnedMesh3DItemCapacity,
+                     m_capacity.skinnedMesh3DItemCapacity, m_skinnedMesh3DCount) ||
+        !ensureSpace(m_skinnedMesh3DPalette, m_reserved.skinnedMesh3DPaletteJointCapacity,
+                     m_capacity.skinnedMesh3DPaletteJointCapacity, m_skinnedMesh3DPaletteJointCount,
+                     paletteJointCount, SkinnedMesh3DPaletteFloatsPerJoint))
+    {
+        return failBuild(RenderErrorCode::RenderSceneStorageAllocationFailed, "Skin storage growth failed");
+    }
     const u32 paletteJointOffset = m_skinnedMesh3DPaletteJointCount;
     std::ranges::copy(mesh.paletteColumnMajorJointMatrices,
                       m_skinnedMesh3DPalette +
@@ -1044,6 +1124,11 @@ Core::Status RenderSceneBuilder::addParticle3D(const RenderParticle3DInput& part
                          "RenderScene Particle3D billboard bounds overflowed");
     }
 
+    if (!ensureSpace(m_particles3D, m_reserved.particle3DItemCapacity,
+                     m_capacity.particle3DItemCapacity, m_particle3DCount))
+    {
+        return failBuild(RenderErrorCode::RenderSceneStorageAllocationFailed, "Particle storage growth failed");
+    }
     std::construct_at(&m_particles3D[m_particle3DCount], RenderParticle3DItem{
         .texture = particle.texture,
         .stableParticleKey = particle.stableParticleKey,
@@ -1189,11 +1274,10 @@ Core::Status RenderSceneBuilder::setSprite2DLighting(const Sprite2DLightingDesc&
     return Core::success();
 }
 
-bool RenderSceneBuilder::intersectsCamera(const RenderSprite2DItem& sprite,
+bool RenderSceneBuilder::intersectsCamera(const Sprite2DQuad& quad,
                                           const RenderCamera2D& camera,
                                           float cameraCosine, float cameraSine) const noexcept
 {
-    const Sprite2DQuad& quad = sprite.quad;
     const double relativeX = static_cast<double>(quad.centerX) - camera.centerX;
     const double relativeY = static_cast<double>(quad.centerY) - camera.centerY;
     const double localX = relativeX * cameraCosine + relativeY * cameraSine;
@@ -1284,10 +1368,18 @@ Core::Status RenderSceneBuilder::finalizeMesh3DBatches()
                              "RenderScene Mesh3D batch capacity was exceeded");
         }
 
+        if (!ensureSpace(m_mesh3DBatches, m_reserved.mesh3DBatchCapacity,
+                         m_capacity.mesh3DBatchCapacity, m_mesh3DBatchCount))
+        {
+            return failBuild(RenderErrorCode::RenderSceneStorageAllocationFailed, "Batch storage growth failed");
+        }
         const RenderMesh3DItem& item = m_meshes3D[firstItem];
+        u32 cameraEnd = nextItem;
+        while (cameraEnd > firstItem && m_meshes3D[cameraEnd - 1].shadowOnly) { --cameraEnd; }
         std::construct_at(&m_mesh3DBatches[m_mesh3DBatchCount], RenderMesh3DBatch{
             .firstItem = firstItem,
             .itemCount = nextItem - firstItem,
+            .cameraItemCount = cameraEnd - firstItem,
             .mesh = item.mesh,
             .material = item.material,
             .shader = item.shader,
@@ -1324,6 +1416,11 @@ Core::Status RenderSceneBuilder::finalizeTransparent3DDraws()
                          "Transparent3D draws require an active PerspectiveCamera");
     }
 
+    if (!ensureSpace(m_transparent3DDraws, m_reserved.transparent3DDrawCapacity,
+                     m_capacity.transparent3DDrawCapacity, 0, static_cast<u32>(transparentCount)))
+    {
+        return failBuild(RenderErrorCode::RenderSceneStorageAllocationFailed, "Transparent storage growth failed");
+    }
     const RenderPerspectiveCamera& camera = *m_perspectiveCamera;
     const auto distanceSquared = [&camera](float x, float y, float z) noexcept {
         const double deltaX = static_cast<double>(x) - camera.positionX;
@@ -1440,13 +1537,11 @@ Core::Result<RenderSceneView> RenderSceneBuilder::commit()
 
     if (m_camera.has_value())
     {
-        const float cameraCosine = std::cos(m_camera->rotationRadians);
-        const float cameraSine = std::sin(m_camera->rotationRadians);
         usize writeIndex = 0;
         for (usize readIndex = 0; readIndex < m_spriteCount; ++readIndex)
         {
             const RenderSprite2DItem& candidate = m_sprites[readIndex];
-            if (!intersectsCamera(candidate, *m_camera, cameraCosine, cameraSine))
+            if (!intersectsCamera(candidate.quad, *m_camera, m_cameraCosine, m_cameraSine))
             {
                 ++m_candidateStatistics.culledSpriteCount;
                 continue;
@@ -1466,6 +1561,8 @@ Core::Result<RenderSceneView> RenderSceneBuilder::commit()
 
     std::sort(m_sprites, m_sprites + m_spriteCount, sprite2DOrderedBefore);
 
+    const bool shadows = m_mesh3DLighting && (m_mesh3DLighting->cascadedDirectionalShadow() ||
+        m_mesh3DLighting->pointLightShadow() || m_mesh3DLighting->spotLightShadow());
     if (m_perspectiveCamera.has_value())
     {
         usize writeIndex = 0;
@@ -1476,7 +1573,10 @@ Core::Result<RenderSceneView> RenderSceneBuilder::commit()
             if (!intersectsPerspectiveCamera(candidate, *m_perspectiveCamera, cameraDepth))
             {
                 ++m_candidateStatistics.culledMesh3DCount;
-                continue;
+                if (!shadows || candidate.alphaMode == Mesh3DAlphaMode::Blend) { continue; }
+                candidate.shadowOnly = true;
+                ++m_candidateStatistics.shadowOnlyMesh3DCount;
+                cameraDepth = 0.0F;
             }
             candidate.cameraDepth = cameraDepth;
             candidate.depthBucket = depthBucket(cameraDepth, *m_perspectiveCamera);
@@ -1568,6 +1668,7 @@ Core::Result<RenderSceneView> RenderSceneBuilder::commit()
         {
             return left.shaderUniforms < right.shaderUniforms;
         }
+        if (left.shadowOnly != right.shadowOnly) { return !left.shadowOnly; }
         if (left.depthBucket != right.depthBucket)
         {
             return left.depthBucket < right.depthBucket;
@@ -1585,7 +1686,7 @@ Core::Result<RenderSceneView> RenderSceneBuilder::commit()
                      [](const RenderMesh3DItem& item) noexcept {
                          return item.alphaMode == Mesh3DAlphaMode::Blend;
                      })));
-    m_candidateStatistics.opaqueMesh3DCount = m_opaqueMesh3DCount;
+    m_candidateStatistics.opaqueMesh3DCount = m_opaqueMesh3DCount - m_candidateStatistics.shadowOnlyMesh3DCount;
     m_candidateStatistics.transparentMesh3DCount = m_mesh3DCount - m_opaqueMesh3DCount;
 
     if (auto batchStatus = finalizeMesh3DBatches(); !batchStatus)
@@ -1609,7 +1710,10 @@ Core::Result<RenderSceneView> RenderSceneBuilder::commit()
                     candidate.worldBoundsRadius, *m_perspectiveCamera, cameraDepth))
             {
                 ++m_candidateStatistics.culledSkinnedMesh3DCount;
-                continue;
+                if (!shadows || candidate.alphaMode == Mesh3DAlphaMode::Blend) { continue; }
+                candidate.shadowOnly = true;
+                ++m_candidateStatistics.shadowOnlySkinnedMesh3DCount;
+                cameraDepth = 0.0F;
             }
             candidate.cameraDepth = cameraDepth;
             candidate.depthBucket = depthBucket(cameraDepth, *m_perspectiveCamera);
@@ -1674,7 +1778,7 @@ Core::Result<RenderSceneView> RenderSceneBuilder::commit()
                      [](const RenderSkinnedMesh3DItem& item) noexcept {
                          return item.alphaMode == Mesh3DAlphaMode::Blend;
                      })));
-    m_candidateStatistics.opaqueSkinnedMesh3DCount = m_opaqueSkinnedMesh3DCount;
+    m_candidateStatistics.opaqueSkinnedMesh3DCount = m_opaqueSkinnedMesh3DCount - m_candidateStatistics.shadowOnlySkinnedMesh3DCount;
     m_candidateStatistics.transparentSkinnedMesh3DCount =
         m_skinnedMesh3DCount - m_opaqueSkinnedMesh3DCount;
 
@@ -1697,7 +1801,7 @@ Core::Result<RenderSceneView> RenderSceneBuilder::commit()
     }
     m_candidateStatistics.sortOrderChecksum = spriteChecksum;
 
-    m_candidateStatistics.visibleMesh3DCount = m_mesh3DCount;
+    m_candidateStatistics.visibleMesh3DCount = m_mesh3DCount - m_candidateStatistics.shadowOnlyMesh3DCount;
     u64 meshChecksum = FnvOffset;
     for (const RenderMesh3DItem& mesh : std::span<const RenderMesh3DItem>{m_meshes3D, m_mesh3DCount})
     {
@@ -1713,7 +1817,7 @@ Core::Result<RenderSceneView> RenderSceneBuilder::commit()
 
     m_candidateStatistics.visibleParticle3DCount = m_particle3DCount;
 
-    m_candidateStatistics.visibleSkinnedMesh3DCount = m_skinnedMesh3DCount;
+    m_candidateStatistics.visibleSkinnedMesh3DCount = m_skinnedMesh3DCount - m_candidateStatistics.shadowOnlySkinnedMesh3DCount;
     m_candidateStatistics.skinnedMesh3DPaletteJointCount = m_skinnedMesh3DPaletteJointCount;
     u64 skinnedChecksum = FnvOffset;
     for (const RenderSkinnedMesh3DItem& mesh :
@@ -1730,6 +1834,14 @@ Core::Result<RenderSceneView> RenderSceneBuilder::commit()
     }
     m_candidateStatistics.skinnedMesh3DSortOrderChecksum = skinnedChecksum;
 
+    m_candidateStatistics.reservedItemBytes =
+        sizeof(RenderSprite2DItem) * m_reserved.spriteCapacity +
+        sizeof(RenderMesh3DItem) * m_reserved.mesh3DItemCapacity +
+        sizeof(RenderMesh3DBatch) * m_reserved.mesh3DBatchCapacity +
+        sizeof(RenderSkinnedMesh3DItem) * m_reserved.skinnedMesh3DItemCapacity +
+        sizeof(RenderParticle3DItem) * m_reserved.particle3DItemCapacity +
+        sizeof(RenderTransparent3DDraw) * m_reserved.transparent3DDrawCapacity +
+        sizeof(float) * SkinnedMesh3DPaletteFloatsPerJoint * m_reserved.skinnedMesh3DPaletteJointCapacity;
     m_publishedStatistics = m_candidateStatistics;
     m_state = State::Published;
     ++m_statistics.committedBuildCount;
@@ -1818,28 +1930,28 @@ void RenderSceneBuilder::releaseStorage() noexcept
     }
     m_storage->deallocate(m_transparent3DDraws,
                           sizeof(RenderTransparent3DDraw) *
-                              static_cast<usize>(m_capacity.transparent3DDrawCapacity),
+                              static_cast<usize>(m_reserved.transparent3DDrawCapacity),
                           alignof(RenderTransparent3DDraw));
     m_storage->deallocate(m_skinnedMesh3DPalette,
-                          sizeof(float) * static_cast<usize>(m_capacity.skinnedMesh3DPaletteJointCapacity) *
+                          sizeof(float) * static_cast<usize>(m_reserved.skinnedMesh3DPaletteJointCapacity) *
                               SkinnedMesh3DPaletteFloatsPerJoint,
                           alignof(float));
     m_storage->deallocate(m_particles3D,
                           sizeof(RenderParticle3DItem) *
-                              static_cast<usize>(m_capacity.particle3DItemCapacity),
+                              static_cast<usize>(m_reserved.particle3DItemCapacity),
                           alignof(RenderParticle3DItem));
     m_storage->deallocate(m_skinnedMeshes3D,
                           sizeof(RenderSkinnedMesh3DItem) *
-                              static_cast<usize>(m_capacity.skinnedMesh3DItemCapacity),
+                              static_cast<usize>(m_reserved.skinnedMesh3DItemCapacity),
                           alignof(RenderSkinnedMesh3DItem));
     m_storage->deallocate(m_mesh3DBatches,
-                          sizeof(RenderMesh3DBatch) * static_cast<usize>(m_capacity.mesh3DBatchCapacity),
+                          sizeof(RenderMesh3DBatch) * static_cast<usize>(m_reserved.mesh3DBatchCapacity),
                           alignof(RenderMesh3DBatch));
     m_storage->deallocate(m_meshes3D,
-                          sizeof(RenderMesh3DItem) * static_cast<usize>(m_capacity.mesh3DItemCapacity),
+                          sizeof(RenderMesh3DItem) * static_cast<usize>(m_reserved.mesh3DItemCapacity),
                           alignof(RenderMesh3DItem));
     m_storage->deallocate(m_sprites,
-                          sizeof(RenderSprite2DItem) * static_cast<usize>(m_capacity.spriteCapacity),
+                          sizeof(RenderSprite2DItem) * static_cast<usize>(m_reserved.spriteCapacity),
                           alignof(RenderSprite2DItem));
     m_storage = nullptr;
     m_sprites = nullptr;

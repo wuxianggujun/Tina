@@ -58,6 +58,7 @@
 #include <tina/desktop/DesktopEngine.hpp>
 #include <tina/platform/Clipboard.hpp>
 #include <tina/platform/ShellReveal.hpp>
+#include <tina/gameplay2d/Scene2DRuntime.hpp>
 #include <tina/gameplay3d/Scene3DRuntime.hpp>
 #include <tina/editor/EditorNodePropertyOperations.hpp>
 #include <tina/editor/EditorDocumentTabs.hpp>
@@ -380,7 +381,12 @@ enum class BottomPanelKind : u8 {
     Animation,
     Output,
     History,
+    Performance,
 };
+
+inline constexpr std::array BottomPanels{
+    BottomPanelKind::Animation, BottomPanelKind::Output, BottomPanelKind::History,
+    BottomPanelKind::Performance};
 enum class WorkspacePanelKind : u8 {
     LeftDock,
     Inspector,
@@ -573,6 +579,7 @@ struct EditorSettings final {
             : panel == "output"
                 ? BottomPanelKind::Output
                 : panel == "history" ? BottomPanelKind::History
+                : panel == "performance" ? BottomPanelKind::Performance
                                      : BottomPanelKind::None;
         settings.layoutDebuggerVisible = value("layoutDebugger") == "1";
         settings.autosaveEnabled = value("autosave") != "0";
@@ -616,7 +623,8 @@ struct EditorSettings final {
                                   ? "output"
                                   : settings.bottomPanel == BottomPanelKind::History
                                         ? "history"
-                                        : "none") +
+                                        : settings.bottomPanel == BottomPanelKind::Performance
+                                              ? "performance" : "none") +
             "\n";
         for (u32 index = 0; index < settings.recentProjectCount && index < RecentProjectCapacity; ++index) {
             text += "recent" + std::to_string(index) + "=" + settings.recentProjects[index] + "\n";
@@ -4233,6 +4241,10 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Status buildLayoutDebuggerUi(
         UiBuildContext& ui, UI::UINodeId parent, UI::UINodeId& layoutPanel);
     [[nodiscard]] Tina::Core::Status buildStatusBarUi(UiBuildContext& ui, UI::UINodeId parent);
+    [[nodiscard]] Tina::Core::Status prepareWorld2DViewport();
+    [[nodiscard]] Tina::Core::Status buildPerformancePanelUi(UiBuildContext& ui);
+    [[nodiscard]] Tina::Core::Status refreshPerformancePanelUi(
+        Tina::UIUpdateContext& context, Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status buildDirtyCloseModalUi(UiBuildContext& ui, UI::UINodeId parent);
     [[nodiscard]] Tina::Core::Status buildAutosaveRestoreModalUi(
         UiBuildContext& ui, UI::UINodeId parent);
@@ -4542,9 +4554,9 @@ class EditorWorkspaceState final : public Tina::IGameState {
     // reasonably assumes dragging the node already resizes the shape.
     [[nodiscard]] Tina::Core::Status updateViewportCollisionShapeVisuals(
         Tina::PrimaryWindowUITreeUpdater& tree);
-    // Play drives every AnimatedSprite2D in the isolated preview world from the
-    // session's fixed-step clock. Before this, Play only advanced a tick counter,
-    // so pressing it changed nothing on screen.
+    // Physics, effects and animation share the isolated Play clock.
+    [[nodiscard]] Tina::Core::Status releasePlayWorld2D() noexcept;
+    [[nodiscard]] Tina::Core::Status buildPlayWorld2D(const Tina::Scene::World& world);
     [[nodiscard]] Tina::Core::Status rebuildPlayAnimators();
     [[nodiscard]] Tina::Core::Status advancePlayAnimators(u32 steps);
     [[nodiscard]] Tina::Core::Status releasePlayWorld3D() noexcept;
@@ -5111,6 +5123,14 @@ class EditorWorkspaceState final : public Tina::IGameState {
     Tina::Editor::SpriteAnimationAuthoringDocument spriteAnimationDocument_;
     Tina::Editor::Fx2DAuthoringDocument fx2DDocument_;
     std::optional<Tina::Editor::EditorPlaySession> playSession_{};
+    struct World2DPlayOwner final {
+        std::optional<Tina::Asset::AssetSystem> emptyAssets;
+#if defined(TINA_HAS_PHYSICS2D)
+        std::optional<Tina::Physics2D::PhysicsWorld2D> physics;
+#endif
+        Tina::Gameplay2D::Scene2DRuntime runtime;
+    };
+    std::unique_ptr<World2DPlayOwner> playWorld2D_;
     struct World3DPlayOwner final {
 #if defined(TINA_HAS_PHYSICS3D)
         std::optional<Tina::Physics3D::PhysicsWorld3D> physics;
@@ -5395,7 +5415,12 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId outputCollapseButton_{};
     UI::UINodeId historyCollapseButton_{};
     UI::UINodeId layoutDebugCollapseButton_{};
-    std::array<UI::UINodeId, 3> bottomPanelButtons_{};
+    std::array<UI::UINodeId, BottomPanels.size()> bottomPanelButtons_{};
+    UI::UINodeId performancePanel_{};
+    UI::UINodeId performanceCollapseButton_{};
+    UI::UILayoutStyle performancePanelLayout_{};
+    std::array<UI::UINodeId, 14> performanceReadouts_{};
+    bool performanceRefreshPending_ = true;
     UI::UINodeId layoutDebugStatusButton_{};
     UI::UINodeId layoutDebugShowAllButton_{};
     UI::UINodeId layoutDebugPickButton_{};
@@ -5440,7 +5465,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     // The frame-rate readout is quantized and rate limited. A full-precision
     // per-frame string differs every frame, and setText would then dirty layout
     // and paint on every idle frame just to publish it.
-    double statusFrameMetricElapsedSeconds_ = StatusFrameMetricIntervalSeconds;
+    double statusFrameMetricElapsedSeconds_ = 0.0;
+    u64 statusFrameMetricFrames_ = 0;
     double statusFrameMetricFps_ = 0.0;
     double statusFrameMetricMilliseconds_ = 0.0;
     bool statusFrameMetricValid_ = false;
@@ -5463,6 +5489,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId audioPreviewStatus_{};
     Tina::Audio::AudioEngine* audioPreviewEngine_ = nullptr;
     Tina::Audio::AudioVoiceId audioPreviewVoice_{};
+    Tina::Asset::AssetLease audioPreviewLease_{};
+    bool audioPreviewStopQueued_ = false;
     std::optional<Tina::Audio::EncodedPcmStreamer> audioPreviewStreamer_{};
     Tina::Core::AssetId audioPreviewAssetId_{};
     bool audioPreviewPlaying_ = false;
