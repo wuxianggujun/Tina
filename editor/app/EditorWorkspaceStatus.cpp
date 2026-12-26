@@ -292,20 +292,6 @@ auto EditorWorkspaceState::resolveOutputCell(
     return true;
 }
 
-auto EditorWorkspaceState::selectedOutputEntry() const noexcept
-    -> const EditorOutputHistoryEntry*
-{
-    if (!outputSelectedSequence_.has_value()) {
-        return nullptr;
-    }
-    for (Tina::Core::usize index = 0U; index < outputHistoryCount_; ++index) {
-        if (outputHistory_[index].sequence == *outputSelectedSequence_) {
-            return &outputHistory_[index];
-        }
-    }
-    return nullptr;
-}
-
 auto EditorWorkspaceState::outputTargetAvailable(
     const EditorOutputHistoryEntry& entry) const noexcept -> bool
 {
@@ -320,11 +306,12 @@ auto EditorWorkspaceState::outputTargetAvailable(
     return false;
 }
 
-void EditorWorkspaceState::handleOutputPointerDown(
+void EditorWorkspaceState::handleOutputPointer(
     UI::UIRoutedPointerEvent& event) noexcept
 {
     const UI::UIPointerInputEvent& input = event.input();
-    if (input.button != Tina::Platform::PointerButton::Primary ||
+    if (input.kind == UI::UIRoutedPointerEventKind::PointerCancel ||
+        input.button != Tina::Platform::PointerButton::Primary ||
         outputGridRect_.width <= 0.0F || outputGridRect_.height <= 0.0F ||
         outputGridStyle_.rowHeight <= 0.0F ||
         input.position.x < outputGridRect_.x ||
@@ -332,33 +319,33 @@ void EditorWorkspaceState::handleOutputPointerDown(
         input.position.y < outputGridRect_.y +
                                outputGridStyle_.columnHeaderHeight ||
         input.position.y >= outputGridRect_.bottom()) {
+        outputClick_.reset();
         return;
     }
     const float contentY =
         input.position.y - outputGridRect_.y -
         outputGridStyle_.columnHeaderHeight + outputGridMetrics_.scrollOffset.y;
     if (!std::isfinite(contentY) || contentY < 0.0F) {
+        outputClick_.reset();
         return;
     }
     const u64 logicalRow = static_cast<u64>(
         std::floor(contentY / outputGridStyle_.rowHeight));
     if (logicalRow >= outputVisibleHistoryCount_) {
+        outputClick_.reset();
         return;
     }
     const u32 historyIndex = outputVisibleHistoryIndices_[logicalRow];
     if (historyIndex >= outputHistoryCount_) {
+        outputClick_.reset();
         return;
     }
     const EditorOutputHistoryEntry& entry = outputHistory_[historyIndex];
-    const u64 frame = counters_.frameUpdates;
-    if (entry.sequence == lastOutputPointerDownSequence_ &&
-        frame >= lastOutputPointerDownFrame_ &&
-        frame - lastOutputPointerDownFrame_ <= 24U &&
-        outputTargetAvailable(entry)) {
+    if (input.kind == UI::UIRoutedPointerEventKind::ButtonDown) {
+        outputClick_.press(input, entry.sequence);
+    } else if (outputClick_.release(input, entry.sequence) && outputTargetAvailable(entry)) {
         pendingOutputLocateSequence_ = entry.sequence;
     }
-    lastOutputPointerDownSequence_ = entry.sequence;
-    lastOutputPointerDownFrame_ = frame;
 }
 
 auto EditorWorkspaceState::processPendingOutputLocate(
@@ -487,25 +474,63 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
             "Editor Output history allocation failed");
     }
 
+    outputGridRefreshPending_ = outputGridRefreshPending_ || historyChanged;
+    if (outputGridRefreshPending_) {
+        if (auto status = refreshOutputGrid(tree); !status) {
+            return status;
+        }
+        outputGridRefreshPending_ = false;
+    }
+
+    // Selection and geometry can change without a new message or filter.
+    auto selection = tree.dataGridSelection(outputGrid_);
+    if (!selection) {
+        return Tina::Core::failure(std::move(selection.error()));
+    }
+    const EditorOutputHistoryEntry* selectedEntry = nullptr;
+    if (selection->hasValue() && selection->logicalRow < outputVisibleHistoryCount_) {
+        selectedEntry = &outputHistory_[outputVisibleHistoryIndices_[selection->logicalRow]];
+        outputSelectedSequence_ = selectedEntry->sequence;
+    } else {
+        outputSelectedSequence_.reset();
+    }
+    auto outputGridRect = tree.committedLayoutRect(outputGrid_);
+    if (!outputGridRect) {
+        return Tina::Core::failure(std::move(outputGridRect.error()));
+    }
+    outputGridRect_ = *outputGridRect;
+    auto outputGridMetrics = tree.dataGridMetrics(outputGrid_);
+    if (!outputGridMetrics) {
+        return Tina::Core::failure(std::move(outputGridMetrics.error()));
+    }
+    outputGridMetrics_ = *outputGridMetrics;
+    if (auto status = refreshOutputDetails(tree, selectedEntry); !status) {
+        return status;
+    }
+    return refreshStatusBar(tree);
+}
+
+auto EditorWorkspaceState::refreshOutputGrid(
+    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+{
     outputVisibleHistoryCount_ = 0U;
+    std::array<u32, 4> counts{};
+    u64 selectedRow = 0U;
     for (Tina::Core::usize reverse = outputHistoryCount_; reverse != 0U;
          --reverse) {
         const u32 historyIndex = static_cast<u32>(reverse - 1U);
-        if (outputFilterMatches(outputFilter_,
-                                outputHistory_[historyIndex].filter)) {
+        const auto& entry = outputHistory_[historyIndex];
+        ++counts[0];
+        const auto filterIndex = static_cast<Tina::Core::usize>(entry.filter);
+        if (filterIndex != 0U && filterIndex < counts.size()) {
+            ++counts[filterIndex];
+        }
+        if (outputFilterMatches(outputFilter_, entry.filter)) {
+            if (outputSelectedSequence_ == entry.sequence) {
+                selectedRow = outputVisibleHistoryCount_;
+            }
             outputVisibleHistoryIndices_[outputVisibleHistoryCount_++] =
                 historyIndex;
-        }
-    }
-    outputGridRefreshPending_ = outputGridRefreshPending_ || historyChanged;
-
-    std::array<u32, 4> counts{};
-    for (Tina::Core::usize index = 0U; index < outputHistoryCount_; ++index) {
-        ++counts[0];
-        const auto filterIndex = static_cast<Tina::Core::usize>(
-            outputHistory_[index].filter);
-        if (filterIndex < counts.size()) {
-            ++counts[filterIndex];
         }
     }
     const std::array<std::string_view, 4> labels{"All", "Info", "Warn", "Error"};
@@ -523,65 +548,15 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
             return status;
         }
     }
-    if (outputGridRefreshPending_) {
-        if (auto status = tree.setDataGridDataSource(
-                outputGrid_, outputGridDataSource());
-            !status) {
+    // Rebinding already invalidates layout and clears selection and scroll.
+    if (auto status = tree.setDataGridDataSource(outputGrid_, outputGridDataSource()); !status) {
+        return status;
+    }
+    if (outputVisibleHistoryCount_ != 0U) {
+        if (auto status = tree.setDataGridSelectedCell(outputGrid_, selectedRow, 0U); !status) {
             return status;
         }
-        if (auto status = tree.invalidateDataGridItems(outputGrid_); !status) {
-            return status;
-        }
-        if (outputVisibleHistoryCount_ == 0U) {
-            if (auto status = tree.clearDataGridSelection(outputGrid_); !status) {
-                return status;
-            }
-            outputSelectedSequence_.reset();
-        } else {
-            u64 selectedRow = 0U;
-            if (outputSelectedSequence_.has_value()) {
-                for (Tina::Core::usize row = 0U;
-                     row < outputVisibleHistoryCount_; ++row) {
-                    const auto& entry = outputHistory_[
-                        outputVisibleHistoryIndices_[row]];
-                    if (entry.sequence == *outputSelectedSequence_) {
-                        selectedRow = row;
-                        break;
-                    }
-                }
-            }
-            if (auto status = tree.setDataGridSelectedCell(
-                    outputGrid_, selectedRow, 0U);
-                !status) {
-                return status;
-            }
-            outputSelectedSequence_ = outputHistory_[
-                outputVisibleHistoryIndices_[selectedRow]].sequence;
-        }
-        outputGridRefreshPending_ = false;
-    } else {
-        auto selection = tree.dataGridSelection(outputGrid_);
-        if (!selection) {
-            return Tina::Core::failure(std::move(selection.error()));
-        }
-        if (selection->hasValue() &&
-            selection->logicalRow < outputVisibleHistoryCount_) {
-            outputSelectedSequence_ = outputHistory_[
-                outputVisibleHistoryIndices_[selection->logicalRow]].sequence;
-        } else {
-            outputSelectedSequence_.reset();
-        }
     }
-    auto outputGridRect = tree.committedLayoutRect(outputGrid_);
-    if (!outputGridRect) {
-        return Tina::Core::failure(std::move(outputGridRect.error()));
-    }
-    outputGridRect_ = *outputGridRect;
-    auto outputGridMetrics = tree.dataGridMetrics(outputGrid_);
-    if (!outputGridMetrics) {
-        return Tina::Core::failure(std::move(outputGridMetrics.error()));
-    }
-    outputGridMetrics_ = *outputGridMetrics;
     std::string outputSummary = outputHistoryCount_ == 0U
                                     ? "Output is clear"
                                     : std::to_string(outputHistoryCount_) +
@@ -591,10 +566,13 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
         !status) {
         return status;
     }
-    if (auto status = tree.setEnabled(outputClearButton_, outputHistoryCount_ != 0U); !status) {
-        return status;
-    }
-    const EditorOutputHistoryEntry* selectedEntry = selectedOutputEntry();
+    return tree.setEnabled(outputClearButton_, outputHistoryCount_ != 0U);
+}
+
+auto EditorWorkspaceState::refreshOutputDetails(
+    Tina::PrimaryWindowUITreeUpdater& tree,
+    const EditorOutputHistoryEntry* selectedEntry) -> Tina::Core::Status
+{
     if (auto status = tree.setEnabled(outputDetailsToggleButton_,
                                       selectedEntry != nullptr);
         !status) {
@@ -619,7 +597,8 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
     if (auto status = tree.setLayoutStyle(outputDetails_, detailsLayout); !status) {
         return status;
     }
-    if (selectedEntry != nullptr) {
+    if (selectedEntry != nullptr && outputDetailsExpanded_ &&
+        outputDetailsSequence_ != selectedEntry->sequence) {
         std::string details{outputSeverityLabel(selectedEntry->filter)};
         details += " | ";
         details += selectedEntry->context;
@@ -642,8 +621,14 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
         if (auto status = tree.setText(outputDetails_, details); !status) {
             return status;
         }
+        outputDetailsSequence_ = selectedEntry->sequence;
     }
+    return Tina::Core::success();
+}
 
+auto EditorWorkspaceState::refreshStatusBar(
+    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+{
     using ImportState = Tina::EditorApp::Detail::EditorSourceImportServiceState;
     using ImportPhase = Tina::EditorApp::Detail::EditorSourceImportPhase;
     std::string taskText = "Tasks: idle";

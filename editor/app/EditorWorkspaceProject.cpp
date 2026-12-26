@@ -62,7 +62,7 @@ auto EditorWorkspaceState::refreshProjectAssetCollection(
     Tina::PrimaryWindowUITreeUpdater& tree, std::string_view feedback)
     -> Tina::Core::Status
 {
-    lastProjectAssetPointerDownAssetId_ = {};
+    projectAssetClick_.reset();
     pendingProjectAssetOpen_.reset();
     observedProjectAssetSelectionIndex_.reset();
     if (auto status = tree.setVirtualGridViewDataSource(
@@ -1014,7 +1014,7 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     }
 
     projectAssets_ = std::move(*candidateBrowser);
-    lastProjectAssetPointerDownAssetId_ = {};
+    projectAssetClick_.reset();
     pendingProjectAssetOpen_.reset();
     projectAssetContextAssetId_ = {};
     projectAssetDragAssetId_ = {};
@@ -1483,7 +1483,7 @@ auto EditorWorkspaceState::refreshProjectCatalog() -> Tina::Core::Status{
 
     projectAssets_ = std::move(*refreshedBrowser);
     pruneAssetImportHistoryToCatalog();
-    lastProjectAssetPointerDownAssetId_ = {};
+    projectAssetClick_.reset();
     pendingProjectAssetOpen_.reset();
     projectAssetDragAssetId_ = {};
     projectAssetDragActive_ = false;
@@ -1533,7 +1533,7 @@ auto EditorWorkspaceState::applyProjectAssetViewMode(
     projectAssetViewMode_ = mode;
     // A committed presentation change invalidates any in-flight pointer
     // gesture; the next click must establish a fresh stable AssetId candidate.
-    lastProjectAssetPointerDownAssetId_ = {};
+    projectAssetClick_.reset();
     pendingProjectAssetOpen_.reset();
     projectAssetListStyle_.minimumItemWidth =
         mode == ProjectAssetViewMode::Grid ? ProjectAssetMinimumItemWidth : 320.0F;

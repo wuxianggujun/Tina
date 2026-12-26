@@ -68,6 +68,10 @@ ListView、TreeView、VirtualGridView 和 DataGrid。
 - Output 已使用三列 DataGrid 发布 `Level | Context | Message` 稳定行、计数、Clear、选中详情和 Locate；只有历史项捕获到真实 AssetId、DocumentKey 或 scene stable ID 时才允许定位，双击和 Locate 按钮复用同一请求，不从日志文本猜测 ID。
 - Hierarchy 已支持 Node 拖放、inline rename、context menu 和 stable ID 选择；这与外部文件拖入是两条不同的输入链路。
 
+Hierarchy 重命名、Project Assets 打开和 Output 定位共用 Editor 私有的双击识别逻辑。按两次主键按下的单调时间差判断，Windows 读取系统双击间隔，其他平台取 400 ms。两次点击须来自同一指针、命中同一稳定键且按下位置相差小于 5 个逻辑像素。第二次松开后才提交操作。层级树和资源列表进入拖动或收到取消事件时丢弃双击候选。
+
+Output 只在初始化、消息追加、清空或切换过滤器时重建行索引、计数与摘要。滚动和选择仍读取当前 DataGrid 状态，详情展开时按消息序号更新正文。手动验收可在不同帧率下用相同节奏双击三个面板，再将第二次点击改成拖动，检查重命名和打开操作不会误触。切换筛选、追加消息和清空后检查计数、当前行、详情和 Locate 是否一致。
+
 ### 2.1 实施状态快照（2026-08-24）
 
 已落地并进入统一验证范围：

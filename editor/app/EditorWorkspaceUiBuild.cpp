@@ -6151,27 +6151,37 @@ auto EditorWorkspaceState::registerUiCallbacks(
                 UI::UIButtonActionCallback{
                     [this, filter = outputFilters[index]](
                         const UI::UIButtonActionEvent&) noexcept {
-                        outputFilter_ = filter;
-                        outputGridRefreshPending_ = true;
+                        if (outputFilter_ != filter) {
+                            outputClick_.reset();
+                            outputFilter_ = filter;
+                            outputGridRefreshPending_ = true;
+                        }
                     }});
             !status) {
             return status;
         }
     }
-    auto outputPointerListener = ui.tree.addRoutedPointerListener(
-        {
-            .node = outputGrid_,
-            .kind = UI::UIRoutedPointerEventKind::ButtonDown,
-            .phases = UI::UIEventPhaseMask::Capture,
-        },
-        UI::UIRoutedPointerCallback{
-            [this](UI::UIRoutedPointerEvent& event) noexcept {
-                handleOutputPointerDown(event);
-            }});
-    if (!outputPointerListener) {
-        return Tina::Core::failure(std::move(outputPointerListener.error()));
+    constexpr std::array outputPointerKinds{
+        UI::UIRoutedPointerEventKind::ButtonDown,
+        UI::UIRoutedPointerEventKind::ButtonUp,
+        UI::UIRoutedPointerEventKind::PointerCancel,
+    };
+    for (u32 index = 0; index < outputPointerKinds.size(); ++index) {
+        auto listener = ui.tree.addRoutedPointerListener(
+            {
+                .node = outputGrid_,
+                .kind = outputPointerKinds[index],
+                .phases = UI::UIEventPhaseMask::Capture,
+            },
+            UI::UIRoutedPointerCallback{
+                [this](UI::UIRoutedPointerEvent& event) noexcept {
+                    handleOutputPointer(event);
+                }});
+        if (!listener) {
+            return Tina::Core::failure(std::move(listener.error()));
+        }
+        outputPointerListeners_[index] = std::move(*listener);
     }
-    outputPointerListener_ = std::move(*outputPointerListener);
     if (auto status = ui.tree.setButtonAction(
             outputDetailsToggleButton_,
             UI::UIButtonActionCallback{
@@ -6197,6 +6207,8 @@ auto EditorWorkspaceState::registerUiCallbacks(
             UI::UIButtonActionCallback{[this](const UI::UIButtonActionEvent&) noexcept {
                 authoringFeedback_.clear();
                 outputHistoryCount_ = 0U;
+                outputClick_.reset();
+                outputDetailsSequence_.reset();
                 outputVisibleHistoryCount_ = 0U;
                 outputSelectedSequence_.reset();
                 pendingOutputLocateSequence_.reset();
@@ -6638,6 +6650,13 @@ auto EditorWorkspaceState::registerUiCallbacks(
             return status;
         }
     }
+    // Initial presses on rows arrive via Capture. Once the container owns
+    // pointer capture it becomes the target, including for synthetic cancel.
+    constexpr auto collectionPhases = [](UI::UIRoutedPointerEventKind kind) {
+        return kind == UI::UIRoutedPointerEventKind::ButtonDown
+                   ? UI::UIEventPhaseMask::Capture
+                   : UI::UIEventPhaseMask::Capture | UI::UIEventPhaseMask::Target;
+    };
     constexpr std::array hierarchyPointerKinds{
         UI::UIRoutedPointerEventKind::ButtonDown,
         UI::UIRoutedPointerEventKind::Move,
@@ -6649,10 +6668,7 @@ auto EditorWorkspaceState::registerUiCallbacks(
             {
                 .node = hierarchyTree_,
                 .kind = hierarchyPointerKinds[index],
-                // Capture keeps hierarchy interaction ahead of TreeView's
-                // item button default action and preserves pointer capture for
-                // a drag that leaves the original row.
-                .phases = UI::UIEventPhaseMask::Capture,
+                .phases = collectionPhases(hierarchyPointerKinds[index]),
             },
             UI::UIRoutedPointerCallback{
                 [this, index](UI::UIRoutedPointerEvent& event) noexcept {
@@ -6683,7 +6699,7 @@ auto EditorWorkspaceState::registerUiCallbacks(
             {
                 .node = projectAssetList_,
                 .kind = projectAssetPointerKinds[index],
-                .phases = UI::UIEventPhaseMask::Capture,
+                .phases = collectionPhases(projectAssetPointerKinds[index]),
             },
             UI::UIRoutedPointerCallback{
                 [this, index](UI::UIRoutedPointerEvent& event) noexcept {

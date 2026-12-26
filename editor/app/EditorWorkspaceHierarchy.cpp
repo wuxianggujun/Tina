@@ -5,6 +5,16 @@
 #include <numeric>
 
 namespace Tina::EditorApp::WorkspaceInternal {
+
+std::chrono::milliseconds editorDoubleClickInterval() noexcept
+{
+#if defined(_WIN32)
+    return std::chrono::milliseconds{::GetDoubleClickTime()};
+#else
+    return std::chrono::milliseconds{400};
+#endif
+}
+
 namespace {
 
 [[nodiscard]] bool pointInRect(const UI::UILogicalRect& rect,
@@ -801,10 +811,12 @@ void EditorWorkspaceState::handleHierarchyPointerDown(
     UI::UIRoutedPointerEvent& event) noexcept
 {
     const auto& input = event.input();
-    hierarchyPreselectionStableId_ =
-        hierarchyStableIdAtPosition(input.position).value_or(0U);
+    const auto stableId = hierarchyStableIdAtPosition(input.position);
+    hierarchyPreselectionStableId_ = stableId.value_or(0U);
+    if (input.button != Tina::Platform::PointerButton::Primary || !hierarchyPreselectionStableId_) {
+        hierarchyClick_.reset();
+    }
     if (input.button == Tina::Platform::PointerButton::Secondary) {
-        const auto stableId = hierarchyStableIdAtPosition(input.position);
         hierarchyContextStableId_ = stableId.value_or(0U);
         if (stableId.has_value() && *stableId != 0U) {
             pendingSelectionStableId_ = *stableId;
@@ -821,18 +833,11 @@ void EditorWorkspaceState::handleHierarchyPointerDown(
         return;
     }
     hierarchyContextStableId_ = 0U;
-    const auto stableId = hierarchyStableIdAtPosition(input.position);
-    if (!stableId.has_value() || *stableId == 0U) {
+    if (!stableId.has_value() || *stableId == 0U ||
+        (hierarchyDragStableId_ != 0U && input.pointer != hierarchyDragPointer_)) {
         return;
     }
-    const u64 frame = counters_.frameUpdates;
-    if (*stableId == lastHierarchyPointerDownStableId_ &&
-        frame >= lastHierarchyPointerDownFrame_ &&
-        frame - lastHierarchyPointerDownFrame_ <= 24U) {
-        pendingHierarchyRenameStableId_ = *stableId;
-    }
-    lastHierarchyPointerDownStableId_ = *stableId;
-    lastHierarchyPointerDownFrame_ = frame;
+    hierarchyClick_.press(input, *stableId);
     hierarchyDragPointer_ = input.pointer;
     hierarchyDragStableId_ = *stableId;
     hierarchyDragStartPosition_ = input.position;
@@ -851,13 +856,9 @@ void EditorWorkspaceState::handleHierarchyPointerMove(
     }
     const auto& position = event.input().position;
     hierarchyDragCurrentPosition_ = position;
-    const float dx = position.x - hierarchyDragStartPosition_.x;
-    const float dy = position.y - hierarchyDragStartPosition_.y;
-    if (!hierarchyDragActive_ && (dx * dx + dy * dy) >= 25.0F) {
+    if (!hierarchyDragActive_ && reachedDragThreshold(hierarchyDragStartPosition_, position)) {
         hierarchyDragActive_ = true;
-        // A drag is never the second click of a rename gesture.
-        lastHierarchyPointerDownStableId_ = 0U;
-        pendingHierarchyRenameStableId_.reset();
+        hierarchyClick_.reset();
         if (hierarchyRenameVisible_) {
             pendingHierarchyRenameCancel_ = true;
         }
@@ -874,7 +875,7 @@ void EditorWorkspaceState::handleHierarchyPointerUp(
 {
     hierarchyPreselectionStableId_ =
         hierarchyStableIdAtPosition(event.input().position).value_or(0U);
-    if (event.input().pointer != hierarchyDragPointer_ ||
+    if (!hierarchyDragStableId_ || event.input().pointer != hierarchyDragPointer_ ||
         event.input().button != Tina::Platform::PointerButton::Primary) {
         return;
     }
@@ -887,6 +888,8 @@ void EditorWorkspaceState::handleHierarchyPointerUp(
         }
         event.consumeInputTransition();
         event.preventDefaultAction();
+    } else if (hierarchyClick_.release(event.input(), hierarchyPreselectionStableId_)) {
+        pendingHierarchyRenameStableId_ = hierarchyDragStableId_;
     }
     event.releasePointerCapture();
     hierarchyDragStableId_ = 0;
@@ -913,36 +916,25 @@ void EditorWorkspaceState::handleHierarchyPointerCancel(
     hierarchyDropIndicatorStableId_ = 0U;
     hierarchyDropIndicatorIntent_ = HierarchyDropIntent::Reparent;
     hierarchyPublishedDrop_.reset();
-    lastHierarchyPointerDownStableId_ = 0U;
-    pendingHierarchyRenameStableId_.reset();
+    hierarchyClick_.reset();
 }
 
 void EditorWorkspaceState::handleProjectAssetPointerDown(
     UI::UIRoutedPointerEvent& event) noexcept
 {
     const auto& input = event.input();
+    if (input.button != Tina::Platform::PointerButton::Primary) {
+        projectAssetClick_.reset();
+    }
     if (input.button != Tina::Platform::PointerButton::Primary &&
         input.button != Tina::Platform::PointerButton::Secondary) {
         return;
     }
-    if (!projectAssets_.visibleItemCount()) {
-        if (input.button == Tina::Platform::PointerButton::Secondary) {
-            event.preventDefaultAction();
-            event.consumeInputTransition();
-        }
-        return;
-    }
     const auto index = projectAssetVisibleIndexAtPosition(input.position);
-    if (!index.has_value()) {
-        if (input.button == Tina::Platform::PointerButton::Secondary) {
-            event.preventDefaultAction();
-            event.consumeInputTransition();
-        }
-        return;
-    }
-    const auto* asset = projectAssets_.visibleItem(
-        static_cast<Tina::Core::usize>(*index));
+    const auto* asset = index ? projectAssets_.visibleItem(
+        static_cast<Tina::Core::usize>(*index)) : nullptr;
     if (asset == nullptr) {
+        projectAssetClick_.reset();
         if (input.button == Tina::Platform::PointerButton::Secondary) {
             event.preventDefaultAction();
             event.consumeInputTransition();
@@ -956,24 +948,16 @@ void EditorWorkspaceState::handleProjectAssetPointerDown(
         // opening a disabled menu.
         return;
     }
-    const u64 frame = counters_.frameUpdates;
-    if (asset->assetId == lastProjectAssetPointerDownAssetId_ &&
-        frame >= lastProjectAssetPointerDownFrame_ &&
-        frame - lastProjectAssetPointerDownFrame_ <= 24U) {
-        pendingProjectAssetOpen_ = asset->assetId;
-        if (!queueEditorCommand(EditorCommand::OpenSelectedProjectAsset)) {
-            pendingProjectAssetOpen_.reset();
-        }
+    if (projectAssetDragAssetId_ && input.pointer != projectAssetDragPointer_) {
+        return;
     }
-    lastProjectAssetPointerDownAssetId_ = asset->assetId;
-    lastProjectAssetPointerDownFrame_ = frame;
+    projectAssetClick_.press(input, asset->assetId);
     projectAssetDragPointer_ = input.pointer;
     projectAssetDragAssetId_ = asset->assetId;
     projectAssetDragStartPosition_ = input.position;
     projectAssetDragActive_ = false;
-    // Keep the current node Inspector available while the pointer may become
-    // a drag. A click releases this reservation on ButtonUp, so ordinary asset
-    // selection still opens the Asset Inspector.
+    // Keep a selected node's resource slot available for drag and assignment.
+    // A completed double click explicitly opens the asset on release.
     projectAssetPointerDownPreservedNodeInspector_ =
         sceneDocumentActive() &&
         stableEntityIdForHierarchyItem(selectionKey_) != 0U;
@@ -989,17 +973,12 @@ void EditorWorkspaceState::handleProjectAssetPointerMove(
         !projectAssetDragAssetId_) {
         return;
     }
-    const float dx = event.input().position.x - projectAssetDragStartPosition_.x;
-    const float dy = event.input().position.y - projectAssetDragStartPosition_.y;
-    if (!projectAssetDragActive_ && (dx * dx + dy * dy) >= 25.0F) {
+    if (!projectAssetDragActive_ &&
+        reachedDragThreshold(projectAssetDragStartPosition_, event.input().position)) {
         projectAssetDragActive_ = true;
         preserveNodeInspectorOnProjectAssetSelection_ = true;
         assetInspectorActive_ = false;
-        pendingProjectAssetOpen_.reset();
-        if (pendingEditorCommand_ == EditorCommand::OpenSelectedProjectAsset) {
-            pendingEditorCommand_.reset();
-        }
-        lastProjectAssetPointerDownAssetId_ = {};
+        projectAssetClick_.reset();
     }
     const auto* draggedAsset =
         projectAssets_.inspectorSnapshot(projectAssetDragAssetId_);
@@ -1049,7 +1028,7 @@ void EditorWorkspaceState::handleProjectAssetPointerMove(
 void EditorWorkspaceState::handleProjectAssetPointerUp(
     UI::UIRoutedPointerEvent& event) noexcept
 {
-    if (event.input().pointer != projectAssetDragPointer_ ||
+    if (!projectAssetDragAssetId_ || event.input().pointer != projectAssetDragPointer_ ||
         event.input().button != Tina::Platform::PointerButton::Primary) {
         return;
     }
@@ -1092,6 +1071,16 @@ void EditorWorkspaceState::handleProjectAssetPointerUp(
         }
         event.consumeInputTransition();
         event.preventDefaultAction();
+    } else {
+        const auto index = projectAssetVisibleIndexAtPosition(event.input().position);
+        const auto* asset = index ? projectAssets_.visibleItem(
+            static_cast<Tina::Core::usize>(*index)) : nullptr;
+        if (asset == nullptr) {
+            projectAssetClick_.reset();
+        } else if (projectAssetClick_.release(event.input(), asset->assetId) &&
+                   queueEditorCommand(EditorCommand::OpenSelectedProjectAsset)) {
+            pendingProjectAssetOpen_ = asset->assetId;
+        }
     }
     event.releasePointerCapture();
     projectAssetDragAssetId_ = {};
@@ -1129,8 +1118,7 @@ void EditorWorkspaceState::handleProjectAssetPointerCancel(
     hierarchyPreselectionStableId_ = 0U;
     preserveNodeInspectorOnProjectAssetSelection_ = false;
     projectAssetPointerDownPreservedNodeInspector_ = false;
-    lastProjectAssetPointerDownAssetId_ = {};
-    pendingProjectAssetOpen_.reset();
+    projectAssetClick_.reset();
 }
 
 } // namespace Tina::EditorApp::WorkspaceInternal

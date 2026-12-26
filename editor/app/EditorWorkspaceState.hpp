@@ -8,6 +8,7 @@
 #include "EditorAnimationPreview.hpp"
 #include "core/io/PathUtil.hpp"
 #include "EditorCompositeImageResolver.hpp"
+#include "EditorDoubleClick.hpp"
 #include "EditorFileDialog.hpp"
 #include "EditorIconResources.hpp"
 #include "EditorSettingsText.hpp"
@@ -5075,11 +5076,15 @@ class EditorWorkspaceState final : public Tina::IGameState {
         UI::UIRoutedPointerEvent& event) noexcept;
     void handleLayoutDebugWindowPointerCancel(
         UI::UIRoutedPointerEvent& event) noexcept;
-    [[nodiscard]] const EditorOutputHistoryEntry*
-    selectedOutputEntry() const noexcept;
+    [[nodiscard]] Tina::Core::Status refreshOutputGrid(
+        Tina::PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Tina::Core::Status refreshOutputDetails(
+        Tina::PrimaryWindowUITreeUpdater& tree, const EditorOutputHistoryEntry* selectedEntry);
+    [[nodiscard]] Tina::Core::Status refreshStatusBar(
+        Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] bool outputTargetAvailable(
         const EditorOutputHistoryEntry& entry) const noexcept;
-    void handleOutputPointerDown(UI::UIRoutedPointerEvent& event) noexcept;
+    void handleOutputPointer(UI::UIRoutedPointerEvent& event) noexcept;
     [[nodiscard]] Tina::Core::Status processPendingOutputLocate(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] UI::UIDataGridDataSource sourceImportGridDataSource() const noexcept;
@@ -5411,7 +5416,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UILogicalRect outputGridRect_{};
     UI::UIDataGridMetrics outputGridMetrics_{};
     UI::UIDataGridStyle outputGridStyle_{};
-    UI::UIRoutedPointerListenerToken outputPointerListener_{};
+    std::array<UI::UIRoutedPointerListenerToken, 3> outputPointerListeners_{};
     UI::UILayoutStyle bottomPanelSplitterLayout_{};
     UI::UILayoutStyle bottomPanelHostLayout_{};
     UI::UILayoutStyle animationPanelLayout_{};
@@ -5834,8 +5839,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UIVirtualGridViewMetrics projectAssetListMetrics_{};
     UI::UILayoutStyle projectAssetListLayout_{};
     UI::UIVirtualGridViewStyle projectAssetListStyle_{};
-    u64 lastHierarchyPointerDownFrame_ = 0;
-    u32 lastHierarchyPointerDownStableId_ = 0;
+    EditorDoubleClick<u32> hierarchyClick_{};
     Tina::Platform::PointerId hierarchyDragPointer_ = Tina::Platform::PrimaryPointerId;
     u32 hierarchyDragStableId_ = 0;
     bool hierarchyDragActive_ = false;
@@ -5876,8 +5880,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
         hierarchyPointerListeners_{};
     Tina::Platform::PointerId projectAssetDragPointer_ =
         Tina::Platform::PrimaryPointerId;
-    u64 lastProjectAssetPointerDownFrame_ = 0;
-    Tina::Core::AssetId lastProjectAssetPointerDownAssetId_{};
+    EditorDoubleClick<Tina::Core::AssetId> projectAssetClick_{};
     Tina::Core::AssetId projectAssetDragAssetId_{};
     Tina::Core::AssetId projectAssetContextAssetId_{};
     bool projectAssetDragActive_ = false;
@@ -6050,8 +6053,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     u64 outputNextSequence_ = 1U;
     std::optional<u64> outputSelectedSequence_{};
     std::optional<u64> pendingOutputLocateSequence_{};
-    u64 lastOutputPointerDownSequence_ = 0U;
-    u64 lastOutputPointerDownFrame_ = 0U;
+    EditorDoubleClick<u64> outputClick_{};
+    std::optional<u64> outputDetailsSequence_{};
     std::string outputHistoryObservedFeedback_{};
     bool outputGridRefreshPending_ = true;
     bool outputDetailsExpanded_ = false;

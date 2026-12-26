@@ -3,6 +3,7 @@ add_library(tina_editor_app STATIC
     EditorAnimationPreview.cpp
     EditorAnimationPreview.hpp
     EditorApplication.cpp
+    EditorDoubleClick.hpp
     EditorWorkspaceState.hpp
     EditorSettingsText.hpp
     EditorWorkspaceAnimation.cpp
