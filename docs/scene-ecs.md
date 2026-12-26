@@ -60,6 +60,7 @@ reserve/create **尝试**后失效（包括辅助表已经扩容但后续 OOM）
 在这些操作和任意 World mutation 后都应重取。`WorldView::Iterator` 满足 `std::forward_iterator`，`WorldView` 满足
 `std::ranges::forward_range`（由 `SceneWorldTests` 的 `static_assert` 固定），故可直接用于 ranges 算法；
 它是多趟 range，同一 view 遍历两次给出相同序列。
+可选组件的存在性按每 64 个 live entity 存一组位图。多组件查询先取位图交集，再按原有的 dense 顺序遍历命中实体。
 
 `viewWhere<T...>(EntityMetadataFilter)` 与同义 `queryWhere<T...>` 在组件条件之上再按 metadata **值**筛选。
 `EntityMetadataFilter` 的 `tag`/`layer`/`group` 各自是 `optional`：**未设置的字段不参与筛选**，已设置的
@@ -88,7 +89,7 @@ name；tag/layer/group 不进入 snapshot。
 
 循环、stale parent、非法 finite/scale 输入会返回结构化错误，不做静默修复。`setParent()` 与
 `setLocalTransform()` 只修改 owner state；`updateWorldTransforms()` 是显式 publication barrier，按稳定
-顺序非递归传播。Extraction 会先调用该 barrier，确保读取同一批已发布 transform。
+依赖顺序非递归处理变更的实体及受影响的后代，整批计算成功后才发布。Extraction 会先调用该 barrier，确保读取同一批已发布 transform。
 
 ## 当前组件
 

@@ -17,6 +17,8 @@
 #include <new>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace Tina::Scene {
@@ -29,8 +31,11 @@ struct CaptureEntity final {
     Core::usize depth = 0;
 };
 
+constexpr Core::u32 NoParent = EntityId::InvalidIndex;
+
 struct PreparedEntity final {
     const AssetFormat::World2DEntityDesc* source = nullptr;
+    Core::u32 parentIndex = NoParent;
     LocalTransform local{};
     std::optional<SpriteRenderer2D> sprite{};
     std::optional<Camera2D> camera{};
@@ -117,30 +122,25 @@ struct PreparedEntity final {
     }
 }
 
-[[nodiscard]] const CaptureEntity* findCaptureEntity(std::span<const CaptureEntity> entities, EntityId entity) noexcept
+// Resolve locally scoped stable IDs before mutating the World. A prefab may
+// reuse IDs from its host or another instance, so each batch has its own index.
+[[nodiscard]] Core::Status resolveParents(std::span<PreparedEntity> prepared)
 {
-    const auto found = std::find_if(entities.begin(), entities.end(),
-                                    [entity](const CaptureEntity& candidate) { return candidate.entity == entity; });
-    return found == entities.end() ? nullptr : &*found;
-}
-
-[[nodiscard]] const CaptureEntity* findCaptureStableEntity(std::span<const CaptureEntity> entities,
-                                                           Core::u32 stableEntityId) noexcept
-{
-    const auto found = std::find_if(entities.begin(), entities.end(), [stableEntityId](const CaptureEntity& candidate) {
-        return candidate.stableEntityId == stableEntityId;
-    });
-    return found == entities.end() ? nullptr : &*found;
-}
-
-[[nodiscard]] EntityId findInstantiatedEntity(std::span<const World2DEntityBinding> bindings,
-                                              Core::u32 stableEntityId) noexcept
-{
-    const auto found =
-        std::find_if(bindings.begin(), bindings.end(), [stableEntityId](const World2DEntityBinding& candidate) {
-            return candidate.stableEntityId == stableEntityId;
-        });
-    return found == bindings.end() ? EntityId{} : found->entity;
+    std::unordered_map<Core::u32, Core::u32> prior;
+    prior.reserve(prepared.size());
+    for (Core::u32 i = 0; i < prepared.size(); ++i)
+    {
+        auto& entry = prepared[i];
+        if (entry.source->parentStableEntityId != 0U)
+        {
+            const auto parent = prior.find(entry.source->parentStableEntityId);
+            if (parent == prior.end())
+                return Core::failure(SceneErrorCode::CorruptHierarchy, "World2D restore requires parent-first order");
+            entry.parentIndex = parent->second;
+        }
+        prior.emplace(entry.source->stableEntityId, i);
+    }
+    return Core::success();
 }
 
 [[nodiscard]] Core::Result<SpriteRenderer2D> prepareSprite(const AssetFormat::World2DSpriteDesc& source,
@@ -151,19 +151,84 @@ struct PreparedEntity final {
 [[nodiscard]] Core::Result<SpriteAnimationBinding2D> prepareSpriteAnimation(
     const AssetFormat::World2DSpriteAnimationDesc& source, const World2DSnapshotAssetResolver& assets);
 
-[[nodiscard]] bool isPrefabExpansionChild(const World& world, EntityId entity) noexcept
+[[nodiscard]] Core::Result<std::vector<CaptureEntity>> captureHierarchy(
+    const World& world, std::span<const EntityId> live, const World2DSnapshotCaptureConfig& config)
 {
-    EntityId current = world.parent(entity);
-    while (current)
+    struct Node final {
+        Core::u32 parent = NoParent;
+        Core::u32 depth = 0;
+        Core::u32 stableId = 0;
+        bool expanded = false;
+        bool prefab = false;
+        bool resolved = false;
+    };
+    std::vector<Node> nodes(live.size());
+    std::unordered_map<Core::u32, Core::u32> byIndex;
+    byIndex.reserve(live.size());
+    for (Core::u32 i = 0; i < live.size(); ++i) byIndex.emplace(live[i].index(), i);
+    for (Core::u32 i = 0; i < live.size(); ++i)
     {
-        const ResourceBinding2D* binding = world.resourceBinding2D(current);
-        if (binding != nullptr && binding->kind == ResourceBindingKind2D::PrefabInstance)
+        const auto* binding = world.resourceBinding2D(live[i]);
+        nodes[i].prefab = binding && binding->kind == ResourceBindingKind2D::PrefabInstance;
+        if (const auto parent = world.parent(live[i]))
         {
-            return true;
+            const auto found = byIndex.find(parent.index());
+            if (found == byIndex.end() || live[found->second] != parent)
+                return Core::failure(SceneErrorCode::CorruptHierarchy, "World2D capture parent is not a live entity");
+            nodes[i].parent = found->second;
         }
-        current = world.parent(current);
     }
-    return false;
+
+    // Dense storage may list descendants before their parent. Unwind each path
+    // once and cache both depth and prefab ancestry, without recursion.
+    constexpr Core::usize limit = AssetFormat::World2DSnapshotWire::MaximumEntities;
+    std::vector<Core::u32> path;
+    std::unordered_set<Core::u32> ids;
+    ids.reserve((std::min)(live.size(), limit));
+    for (Core::u32 i = 0; i < live.size(); ++i)
+    {
+        for (Core::u32 cursor = i; cursor != NoParent && !nodes[cursor].resolved; cursor = nodes[cursor].parent)
+        {
+            if (path.size() == live.size())
+                return Core::failure(SceneErrorCode::CorruptHierarchy, "World2D capture hierarchy is cyclic");
+            path.push_back(cursor);
+        }
+        while (!path.empty())
+        {
+            auto& node = nodes[path.back()];
+            path.pop_back();
+            if (node.parent != NoParent)
+            {
+                const auto& parent = nodes[node.parent];
+                node.depth = parent.depth + 1U;
+                node.expanded = parent.expanded || parent.prefab;
+            }
+            node.resolved = true;
+        }
+        if (nodes[i].expanded) continue;
+        const auto id = config.stableEntityId(live[i]);
+        if (id == 0U || !ids.insert(id).second)
+            return Core::failure(SceneErrorCode::ConstructionFailed,
+                                 "World2D capture stable entity IDs must be unique and non-zero");
+        if (ids.size() > limit)
+            return Core::failure(SceneErrorCode::CapacityExceeded, "World2D capture exceeds the snapshot entity limit");
+        nodes[i].stableId = id;
+    }
+
+    std::vector<CaptureEntity> ordered;
+    ordered.reserve(ids.size());
+    for (Core::usize i = 0; i < nodes.size(); ++i)
+    {
+        const auto& node = nodes[i];
+        if (node.expanded) continue;
+        ordered.push_back(CaptureEntity{.entity = live[i], .stableEntityId = node.stableId,
+            .parentStableEntityId = node.parent == NoParent ? 0U : nodes[node.parent].stableId,
+            .depth = node.depth});
+    }
+    std::sort(ordered.begin(), ordered.end(), [](const CaptureEntity& left, const CaptureEntity& right) {
+        return left.depth != right.depth ? left.depth < right.depth : left.stableEntityId < right.stableEntityId;
+    });
+    return ordered;
 }
 
 [[nodiscard]] Core::Result<PreparedEntity> prepareEntity(
@@ -767,66 +832,12 @@ Core::Result<std::vector<std::byte>> captureWorld2DSnapshotBytes(const World& wo
 
     try
     {
-        std::vector<CaptureEntity> ordered;
-        ordered.reserve(live.size());
-        for (const EntityId entity : live)
-        {
-            if (isPrefabExpansionChild(world, entity))
-            {
-                continue;
-            }
-            const Core::u32 stableEntityId = config.stableEntityId(entity);
-            if (stableEntityId == 0U ||
-                std::any_of(ordered.begin(), ordered.end(), [stableEntityId](const CaptureEntity& candidate) {
-                    return candidate.stableEntityId == stableEntityId;
-                }))
-            {
-                return Core::failure(SceneErrorCode::ConstructionFailed,
-                                     "World2D capture stable entity IDs must be unique and non-zero");
-            }
-            ordered.push_back(CaptureEntity{.entity = entity, .stableEntityId = stableEntityId});
-        }
-        if (ordered.size() > AssetFormat::World2DSnapshotWire::MaximumEntities)
-        {
-            return Core::failure(SceneErrorCode::CapacityExceeded, "World2D capture exceeds the schema-v1 entity limit");
-        }
-
-        for (CaptureEntity& entity : ordered)
-        {
-            const EntityId parent = world.parent(entity.entity);
-            if (!parent)
-            {
-                continue;
-            }
-            const CaptureEntity* parentCapture = findCaptureEntity(ordered, parent);
-            if (parentCapture == nullptr)
-            {
-                return Core::failure(SceneErrorCode::CorruptHierarchy, "World2D capture parent is not a live entity");
-            }
-            entity.parentStableEntityId = parentCapture->stableEntityId;
-        }
-
-        for (CaptureEntity& entity : ordered)
-        {
-            Core::u32 parentStableEntityId = entity.parentStableEntityId;
-            while (parentStableEntityId != 0U)
-            {
-                const CaptureEntity* parent = findCaptureStableEntity(ordered, parentStableEntityId);
-                if (parent == nullptr || ++entity.depth > ordered.size())
-                {
-                    return Core::failure(SceneErrorCode::CorruptHierarchy,
-                                         "World2D capture hierarchy is corrupt or cyclic");
-                }
-                parentStableEntityId = parent->parentStableEntityId;
-            }
-        }
-        std::sort(ordered.begin(), ordered.end(), [](const CaptureEntity& left, const CaptureEntity& right) {
-            return left.depth != right.depth ? left.depth < right.depth : left.stableEntityId < right.stableEntityId;
-        });
+        auto ordered = captureHierarchy(world, live, config);
+        if (!ordered) return Core::failure(std::move(ordered.error()));
 
         std::vector<AssetFormat::World2DEntityDesc> entities;
-        entities.reserve(ordered.size());
-        for (const CaptureEntity& captured : ordered)
+        entities.reserve(ordered->size());
+        for (const CaptureEntity& captured : *ordered)
         {
             if (world.perspectiveCamera3D(captured.entity) != nullptr ||
                 world.meshRenderer3D(captured.entity) != nullptr ||
@@ -1111,6 +1122,7 @@ instantiateWorld2DSnapshot(World& world, const AssetFormat::World2DSnapshotView&
             prepared.push_back(std::move(*entity));
         }
 
+        if (auto status = resolveParents(prepared); !status) return Core::failure(std::move(status.error()));
         struct PrefabExpansionPlan final {
             Core::usize instancePreparedIndex = 0;
             std::vector<PreparedEntity> children{};
@@ -1156,6 +1168,7 @@ instantiateWorld2DSnapshot(World& world, const AssetFormat::World2DSnapshotView&
                 }
                 plan.children.push_back(std::move(*preparedChild));
             }
+            if (auto status = resolveParents(plan.children); !status) return Core::failure(std::move(status.error()));
             if (plan.children.size() > bindings.max_size() - totalEntityCount)
                 return Core::failure(SceneErrorCode::CapacityExceeded, "World2D expansion is too large");
             totalEntityCount += plan.children.size();
@@ -1182,15 +1195,9 @@ instantiateWorld2DSnapshot(World& world, const AssetFormat::World2DSnapshotView&
                 .stableEntityId = preparedEntity.source->stableEntityId,
                 .entity = *entity,
             });
-            if (preparedEntity.source->parentStableEntityId != 0U)
+            if (preparedEntity.parentIndex != NoParent)
             {
-                const EntityId parent = findInstantiatedEntity(bindings, preparedEntity.source->parentStableEntityId);
-                if (!parent)
-                {
-                    rollback();
-                    return Core::failure(SceneErrorCode::CorruptHierarchy,
-                                         "World2D restore parent was not instantiated first");
-                }
+                const EntityId parent = bindings[preparedEntity.parentIndex].entity;
                 if (Core::Status status = world.setParent(*entity, parent, ReparentMode::KeepLocal); !status)
                 {
                     rollback();
@@ -1206,7 +1213,7 @@ instantiateWorld2DSnapshot(World& world, const AssetFormat::World2DSnapshotView&
         for (const PrefabExpansionPlan& plan : expansions)
         {
             const EntityId instanceEntity = bindings[plan.instancePreparedIndex].entity;
-            std::vector<World2DEntityBinding> expansionBindings;
+            std::vector<EntityId> expansionBindings;
             expansionBindings.reserve(plan.children.size());
             for (const PreparedEntity& child : plan.children)
             {
@@ -1216,18 +1223,8 @@ instantiateWorld2DSnapshot(World& world, const AssetFormat::World2DSnapshotView&
                     rollback();
                     return Core::failure(std::move(entity.error()));
                 }
-                EntityId parent = instanceEntity;
-                if (child.source->parentStableEntityId != 0U)
-                {
-                    parent = findInstantiatedEntity(expansionBindings, child.source->parentStableEntityId);
-                    if (!parent)
-                    {
-                        (void)world.destroySubtree(*entity);
-                        rollback();
-                        return Core::failure(SceneErrorCode::CorruptHierarchy,
-                                             "Prefab2D expansion parent was not instantiated first");
-                    }
-                }
+                const EntityId parent = child.parentIndex == NoParent
+                    ? instanceEntity : expansionBindings[child.parentIndex];
                 if (Core::Status status = world.setParent(*entity, parent, ReparentMode::KeepLocal); !status)
                 {
                     (void)world.destroySubtree(*entity);
@@ -1239,10 +1236,7 @@ instantiateWorld2DSnapshot(World& world, const AssetFormat::World2DSnapshotView&
                     rollback();
                     return Core::failure(std::move(status.error()));
                 }
-                expansionBindings.push_back(World2DEntityBinding{
-                    .stableEntityId = child.source->stableEntityId,
-                    .entity = *entity,
-                });
+                expansionBindings.push_back(*entity);
             }
         }
         if (Core::Status status = world.updateWorldTransforms(); !status)

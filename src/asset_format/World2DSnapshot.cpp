@@ -5,6 +5,7 @@
 #include <tina/core/text/Utf8.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <limits>
@@ -514,6 +515,23 @@ void writeAssetId(std::vector<std::byte>& bytes, usize offset, Core::AssetId ass
         return Core::failure(AssetFormatErrorCode::InvalidLayout,
                              "World2D gameplay schema/version must match blob presence");
     }
+    if (entities.empty()) return Core::success();
+
+    // Only prior entities are visible. Store index + 1 so zero is the empty
+    // sentinel, with at most half the table occupied even at the wire limit.
+    constexpr auto limit = World2DSnapshotWire::MaximumEntities;
+    static_assert(limit <= std::numeric_limits<u16>::max());
+    std::array<u16, std::bit_ceil(2U * limit)> slots;
+    const auto capacity = std::bit_ceil(2U * static_cast<u32>(entities.size()));
+    std::fill_n(slots.begin(), capacity, u16{0});
+    const auto findSlot = [&](u32 id) noexcept -> u16& {
+        // Use high bits of the product so sparse IDs with identical low bits
+        // do not all start in the same bucket. Verify the full ID on collisions.
+        u32 slot = (id * 0x9e3779b9U) >> std::countl_zero(capacity - 1U);
+        while (slots[slot] != 0U && entities[slots[slot] - 1U].stableEntityId != id)
+            slot = (slot + 1U) & (capacity - 1U);
+        return slots[slot];
+    };
     for (usize index = 0; index < entities.size(); ++index)
     {
         const World2DEntityDesc& entity = entities[index];
@@ -521,37 +539,32 @@ void writeAssetId(std::vector<std::byte>& bytes, usize offset, Core::AssetId ass
         {
             return status;
         }
-        const auto prior = entities.first(index);
-        const auto parent = std::find_if(prior.begin(), prior.end(), [&entity](const auto& candidate) {
-            return candidate.stableEntityId == entity.parentStableEntityId;
-        });
-        if (entity.parentStableEntityId != 0U && parent == prior.end())
+        const u16 parent = entity.parentStableEntityId == 0U ? u16{0} : findSlot(entity.parentStableEntityId);
+        if (entity.parentStableEntityId != 0U && parent == 0U)
         {
             return Core::failure(AssetFormatErrorCode::InvalidLayout,
                                  "World2D parent stable ID must refer to a prior entity");
         }
-        if (parent != prior.end() && parent->nodeKind == World2DNodeKind::PrefabInstance2D)
+        if (parent != 0U && entities[parent - 1U].nodeKind == World2DNodeKind::PrefabInstance2D)
         {
             return Core::failure(AssetFormatErrorCode::InvalidLayout,
                                  "World2D prefab instances cannot own authored children");
         }
         if (entity.nodeKind == World2DNodeKind::CollisionShape2D)
         {
-            if (parent == prior.end() ||
-                !isPhysicsBodyNodeKind(parent->nodeKind))
+            if (parent == 0U || !isPhysicsBodyNodeKind(entities[parent - 1U].nodeKind))
             {
                 return Core::failure(
                     AssetFormatErrorCode::InvalidLayout,
                     "World2D CollisionShape2D requires a physics body parent");
             }
         }
-        if (std::any_of(entities.begin(), entities.begin() + static_cast<Tina::Core::isize>(index),
-                        [&entity](const World2DEntityDesc& candidate) {
-                            return candidate.stableEntityId == entity.stableEntityId;
-                        }))
+        auto& slot = findSlot(entity.stableEntityId);
+        if (slot != 0U)
         {
             return Core::failure(AssetFormatErrorCode::InvalidIdentity, "World2D entity stable IDs must be unique");
         }
+        slot = static_cast<u16>(index + 1U);
     }
     return Core::success();
 }
