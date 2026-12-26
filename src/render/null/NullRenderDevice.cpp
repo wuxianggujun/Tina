@@ -3,6 +3,7 @@
 #include <tina/render/null/NullRenderDeviceFactory.hpp>
 
 #include "../RenderSurfaceStateTracker.hpp"
+#include "../RenderResourceStorage.hpp"
 #include "../RenderPostProcessValidation.hpp"
 
 #include <array>
@@ -420,20 +421,15 @@ class NullRenderDevice final : public IRenderDevice {
         {
             return Core::failure(std::move(status.error()));
         }
-        const u32 index = static_cast<u32>(textures_.size());
-        textures_.push_back(TextureSlot{
-            .generation = 1,
-            .width = desc.baseWidth(),
-            .height = desc.baseHeight(),
-            .live = true,
-        });
+        auto index = textures_.acquire();
+        if (!index) return Core::failure(std::move(index.error()));
+        auto& slot = textures_[*index];
+        slot.width = desc.baseWidth();
+        slot.height = desc.baseHeight();
+        slot.live = true;
+        slot.payloadBytes = Tina::Render::Detail::recordTextureUpload(statistics_, desc);
         ++statistics_.liveResources;
-        // Counts every accepted level, not every accepted texture, so a translation
-        // that quietly dropped the mip tail is visible from the published statistics
-        // instead of only from pixels no headless test can see.
-        statistics_.uploadedTextureLevels += desc.levels.size();
-        for (const auto& level : desc.levels) { statistics_.uploadedTextureBytes += level.bytes.size(); }
-        return GpuTextureId{resourceOwnerId(), index, 1};
+        return GpuTextureId{resourceOwnerId(), *index, slot.generation};
     }
 
     [[nodiscard]] Core::Status validateTexture2D(GpuTextureId texture) const noexcept override
@@ -462,8 +458,8 @@ class NullRenderDevice final : public IRenderDevice {
         {
             return Core::failure(RenderErrorCode::TextureNotFound, "Texture2D handle is invalid or already destroyed");
         }
-        textures_[texture.index].live = false;
-        ++textures_[texture.index].generation;
+        statistics_.liveTextureBytes -= textures_[texture.index].payloadBytes;
+        textures_.release(texture.index);
         if (statistics_.liveResources > 0)
         {
             --statistics_.liveResources;
@@ -513,27 +509,12 @@ class NullRenderDevice final : public IRenderDevice {
         {
             return Core::failure(std::move(status.error()));
         }
-        if (environmentMaps_.size() >= (std::numeric_limits<u32>::max)())
-        {
-            return Core::failure(Core::CoreErrorCode::CapacityExceeded,
-                                 "EnvironmentMap logical slot index space is exhausted");
-        }
-
-        const u32 index = static_cast<u32>(environmentMaps_.size());
-        try
-        {
-            environmentMaps_.push_back(EnvironmentMapSlot{.generation = 1, .live = true});
-        }
-        catch (const std::bad_alloc&)
-        {
-            return Core::failure(Core::CoreErrorCode::OutOfMemory);
-        }
-        catch (const std::length_error&)
-        {
-            return Core::failure(Core::CoreErrorCode::CapacityExceeded);
-        }
+        auto index = environmentMaps_.acquire();
+        if (!index) return Core::failure(std::move(index.error()));
+        auto& slot = environmentMaps_[*index];
+        slot.live = true;
         ++statistics_.liveResources;
-        return GpuEnvironmentMapId{resourceOwnerId(), index, 1};
+        return GpuEnvironmentMapId{resourceOwnerId(), *index, slot.generation};
     }
 
     [[nodiscard]] Core::Status
@@ -565,9 +546,7 @@ class NullRenderDevice final : public IRenderDevice {
                                  "EnvironmentMap handle is invalid or already destroyed");
         }
 
-        EnvironmentMapSlot& slot = environmentMaps_[environmentMap.index];
-        slot.live = false;
-        ++slot.generation;
+        environmentMaps_.release(environmentMap.index);
         if (mesh3DImageBasedLighting_.has_value() &&
             mesh3DImageBasedLighting_->environmentMap == environmentMap)
         {
@@ -619,31 +598,14 @@ class NullRenderDevice final : public IRenderDevice {
         {
             return Core::failure(std::move(status.error()));
         }
-        if (shaders_.size() >= (std::numeric_limits<u32>::max)())
-        {
-            return Core::failure(Core::CoreErrorCode::CapacityExceeded,
-                                 "Shader logical slot index space is exhausted");
-        }
-        const u32 index = static_cast<u32>(shaders_.size());
-        try
-        {
-            shaders_.push_back(ShaderSlot{
-                .generation = 1,
-                .shaderKind = desc.shaderKind,
-                .binaryCount = static_cast<u8>(desc.binaries.size()),
-                .live = true,
-            });
-        }
-        catch (const std::bad_alloc&)
-        {
-            return Core::failure(Core::CoreErrorCode::OutOfMemory);
-        }
-        catch (const std::length_error&)
-        {
-            return Core::failure(Core::CoreErrorCode::CapacityExceeded);
-        }
+        auto index = shaders_.acquire();
+        if (!index) return Core::failure(std::move(index.error()));
+        auto& slot = shaders_[*index];
+        slot.shaderKind = desc.shaderKind;
+        slot.binaryCount = static_cast<u8>(desc.binaries.size());
+        slot.live = true;
         ++statistics_.liveResources;
-        return GpuShaderId{resourceOwnerId(), index, 1};
+        return GpuShaderId{resourceOwnerId(), *index, slot.generation};
     }
 
     [[nodiscard]] Core::Status validateShader(GpuShaderId shader) const noexcept override
@@ -677,11 +639,7 @@ class NullRenderDevice final : public IRenderDevice {
             binding = binding->second == shader ? shaderBindings_.erase(binding)
                                                 : std::next(binding);
         }
-        ShaderSlot& slot = shaders_[shader.index];
-        slot.live = false;
-        slot.shaderKind = GpuShaderKind::Invalid;
-        slot.binaryCount = 0;
-        ++slot.generation;
+        shaders_.release(shader.index);
         if (statistics_.liveResources > 0)
         {
             --statistics_.liveResources;
@@ -811,27 +769,18 @@ class NullRenderDevice final : public IRenderDevice {
             return Core::failure(std::move(status.error()));
         }
         constexpr Tina::Core::usize MaximumRenderTextures = 64;
-        for (Tina::Core::usize index = 0; index < renderTextures_.size(); ++index)
-        {
-            if (!renderTextures_[index].live)
-            {
-                renderTextures_[index].live = true;
-                renderTextures_[index].desc = desc;
-                ++statistics_.liveRenderTextures;
-                return GpuRenderTextureId{resourceOwnerId(), static_cast<u32>(index),
-                                          renderTextures_[index].generation};
-            }
-        }
-        if (renderTextures_.size() >= MaximumRenderTextures)
+        if (!renderTextures_.hasFreeSlot() && renderTextures_.size() >= MaximumRenderTextures)
         {
             return Core::failure(RenderErrorCode::RenderTextureBindingKeyExhausted,
                                  "The null render device render texture capacity is exhausted");
         }
-        renderTextures_.push_back(RenderTextureSlot{.desc = desc, .live = true});
+        auto index = renderTextures_.acquire();
+        if (!index) return Core::failure(std::move(index.error()));
+        auto& slot = renderTextures_[*index];
+        slot.desc = desc;
+        slot.live = true;
         ++statistics_.liveRenderTextures;
-        return GpuRenderTextureId{resourceOwnerId(),
-                                  static_cast<u32>(renderTextures_.size() - 1U),
-                                  renderTextures_.back().generation};
+        return GpuRenderTextureId{resourceOwnerId(), *index, slot.generation};
     }
 
     [[nodiscard]] Core::Status destroyRenderTexture(GpuRenderTextureId target) noexcept override
@@ -853,10 +802,7 @@ class NullRenderDevice final : public IRenderDevice {
             binding = binding->second == target ? renderTextureBindings_.erase(binding)
                                                 : std::next(binding);
         }
-        RenderTextureSlot& slot = renderTextures_[target.index];
-        slot.live = false;
-        slot.desc = RenderTextureDesc{};
-        ++slot.generation;
+        renderTextures_.release(target.index);
         if (statistics_.liveRenderTextures > 0)
         {
             --statistics_.liveRenderTextures;
@@ -968,6 +914,10 @@ class NullRenderDevice final : public IRenderDevice {
             return meshId;
         }
         MeshSlot& slot = meshes_[meshId->index];
+        const auto skinBytes = desc.vertexCount * Tina::Render::Detail::PackedSkinVertexBytes;
+        slot.payloadBytes += skinBytes;
+        statistics_.liveMeshBytes += skinBytes;
+        Tina::Render::Detail::recordPayloadPeak(statistics_);
         slot.skinned = true;
         slot.jointCount = desc.jointCount;
         return meshId;
@@ -986,8 +936,8 @@ class NullRenderDevice final : public IRenderDevice {
             return Core::failure(RenderErrorCode::MeshNotFound,
                                  "GPU mesh handle is invalid or already destroyed");
         }
-        meshes_[mesh.index].live = false;
-        ++meshes_[mesh.index].generation;
+        statistics_.liveMeshBytes -= meshes_[mesh.index].payloadBytes;
+        meshes_.release(mesh.index);
         if (statistics_.liveResources > 0)
         {
             --statistics_.liveResources;
@@ -1323,17 +1273,23 @@ class NullRenderDevice final : public IRenderDevice {
         meshes_.clear();
         statistics_.liveResources = 0;
         statistics_.liveRenderTextures = 0;
+        statistics_.liveMeshBytes = 0;
+        statistics_.liveTextureBytes = 0;
     }
 
   private:
     struct TextureSlot final {
+        u64 payloadBytes = 0;
         u32 generation = 1;
+        u32 nextSlot = Tina::Render::Detail::NoResourceSlot;
         u16 width = 0;
         u16 height = 0;
         bool live = false;
     };
     struct MeshSlot final {
+        u64 payloadBytes = 0;
         u32 generation = 1;
+        u32 nextSlot = Tina::Render::Detail::NoResourceSlot;
         u32 vertexCount = 0;
         u32 indexCount = 0;
         u16 jointCount = 0;
@@ -1342,10 +1298,12 @@ class NullRenderDevice final : public IRenderDevice {
     };
     struct EnvironmentMapSlot final {
         u32 generation = 1;
+        u32 nextSlot = Tina::Render::Detail::NoResourceSlot;
         bool live = false;
     };
     struct RenderTextureSlot final {
         u32 generation = 1;
+        u32 nextSlot = Tina::Render::Detail::NoResourceSlot;
         RenderTextureDesc desc{};
         bool live = false;
     };
@@ -1354,6 +1312,7 @@ class NullRenderDevice final : public IRenderDevice {
     // the identity, the kind, and how many profiles the cook actually delivered.
     struct ShaderSlot final {
         u32 generation = 1;
+        u32 nextSlot = Tina::Render::Detail::NoResourceSlot;
         GpuShaderKind shaderKind = GpuShaderKind::Invalid;
         u8 binaryCount = 0;
         bool live = false;
@@ -1370,10 +1329,9 @@ class NullRenderDevice final : public IRenderDevice {
         const Tina::Core::usize vertexStrideBytes = FloatsPerVertex * sizeof(float);
         if (desc.vertexCount == 0 || desc.indexCount == 0 ||
             (desc.indexCount % 3U) != 0U ||
-            desc.vertexCount > (std::numeric_limits<Tina::Core::usize>::max)() / FloatsPerVertex ||
+            desc.vertexCount > MaxUploadBytes / vertexStrideBytes ||
             desc.vertices.size() != static_cast<Tina::Core::usize>(desc.vertexCount) * FloatsPerVertex ||
             desc.indices.size() != desc.indexCount ||
-            desc.vertexCount > MaxUploadBytes / vertexStrideBytes ||
             desc.indexCount > MaxUploadBytes / sizeof(u32))
         {
             return Core::failure(RenderErrorCode::InvalidMeshUpload, "invalid StaticMesh upload descriptor");
@@ -1412,29 +1370,17 @@ class NullRenderDevice final : public IRenderDevice {
             }
         }
 
-        if (meshes_.size() >= (std::numeric_limits<u32>::max)())
-        {
-            return Core::failure(Core::CoreErrorCode::CapacityExceeded,
-                                 "StaticMesh logical slot index space is exhausted");
-        }
-        const u32 slotIndex = static_cast<u32>(meshes_.size());
-        try
-        {
-            meshes_.push_back(MeshSlot{.generation = 1,
-                                       .vertexCount = desc.vertexCount,
-                                       .indexCount = desc.indexCount,
-                                       .live = true});
-        }
-        catch (const std::bad_alloc&)
-        {
-            return Core::failure(Core::CoreErrorCode::OutOfMemory);
-        }
-        catch (const std::length_error&)
-        {
-            return Core::failure(Core::CoreErrorCode::CapacityExceeded);
-        }
+        auto index = meshes_.acquire();
+        if (!index) return Core::failure(std::move(index.error()));
+        auto& slot = meshes_[*index];
+        slot.vertexCount = desc.vertexCount;
+        slot.indexCount = desc.indexCount;
+        slot.live = true;
+        slot.payloadBytes = static_cast<u64>(desc.vertices.size_bytes()) + desc.indices.size_bytes();
+        statistics_.liveMeshBytes += slot.payloadBytes;
+        Tina::Render::Detail::recordPayloadPeak(statistics_);
         ++statistics_.liveResources;
-        return GpuMeshId{resourceOwnerId(), slotIndex, 1};
+        return GpuMeshId{resourceOwnerId(), *index, slot.generation};
     }
 
     [[nodiscard]] Core::Status validateWorldScene(const RenderFrame& frame) const noexcept
@@ -1730,12 +1676,12 @@ class NullRenderDevice final : public IRenderDevice {
 
     Detail::RenderSurfaceStateTracker surfaceStateTracker_;
     RenderStatistics statistics_{};
-    std::vector<TextureSlot> textures_{};
+    Tina::Render::Detail::ImmediateResourceSlots<TextureSlot> textures_{};
     std::unordered_map<u32, GpuTextureId> textureBindings_{};
-    std::vector<EnvironmentMapSlot> environmentMaps_{};
-    std::vector<RenderTextureSlot> renderTextures_{};
+    Tina::Render::Detail::ImmediateResourceSlots<EnvironmentMapSlot> environmentMaps_{};
+    Tina::Render::Detail::ImmediateResourceSlots<RenderTextureSlot> renderTextures_{};
     std::unordered_map<u32, GpuRenderTextureId> renderTextureBindings_{};
-    std::vector<ShaderSlot> shaders_{};
+    Tina::Render::Detail::ImmediateResourceSlots<ShaderSlot> shaders_{};
     std::unordered_map<u32, GpuShaderId> shaderBindings_{};
     // Both halves of one key, mirroring the bgfx backend: a material's numbers and textures travel
     // together, and each is cleared by its own empty table.
@@ -1748,7 +1694,7 @@ class NullRenderDevice final : public IRenderDevice {
     // assert the operators actually changed the color.
     LinearRgba lastPostProcessProbe_{};
     std::optional<Mesh3DImageBasedLightingDesc> mesh3DImageBasedLighting_{};
-    std::vector<MeshSlot> meshes_{};
+    Tina::Render::Detail::ImmediateResourceSlots<MeshSlot> meshes_{};
     std::unordered_map<u32, GpuMeshId> meshBindings_{};
     std::unordered_map<u32, Mesh3DMaterialBindingDesc> materialBindings_{};
     std::vector<Mesh3DDirectionalLight> directionalLights_{

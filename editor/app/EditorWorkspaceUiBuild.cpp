@@ -4223,7 +4223,7 @@ auto EditorWorkspaceState::buildPerformancePanelUi(UiBuildContext& ui) -> Tina::
         line.flexContainer.direction = UI::UIFlexDirection::Row;
         line.flexContainer.gap.column = ui.productTheme.spacing.space3;
         if (auto status = storeNode(ui.createPanel(content, line), pair); !status) { return status; }
-        for (Tina::Core::usize index = row; index < row + 2; ++index) {
+        for (Tina::Core::usize index = row; index < row + 2 && index < performanceReadouts_.size(); ++index) {
             auto cell = fixedSize(0.0F, 20.0F);
             cell.flexItem.grow = 1.0F;
             cell.flexItem.basis = UI::UILayoutLength::Px(0.0F);

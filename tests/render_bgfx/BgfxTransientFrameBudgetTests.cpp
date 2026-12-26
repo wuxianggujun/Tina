@@ -9,6 +9,37 @@
 namespace Tina::Render::Bgfx {
 namespace {
 
+TEST(BgfxTransientFrameBudgetTest, ComputesSharedSceneLimitsBeforeNativeAvailability)
+{
+    constexpr std::array requests{BgfxTransientVertexRequest{2, 16}, BgfxTransientVertexRequest{1, 12}};
+    constexpr std::array<u32, 2> counts{6, 3};
+    const auto vertices = checkedTransientVertexBudget(requests);
+    const auto indices = checkedTransientIndexBudget(counts);
+    ASSERT_TRUE(vertices);
+    ASSERT_TRUE(indices);
+    EXPECT_FALSE(transientBudgetOverrun(*vertices, *indices, 70, 36));
+    auto over = transientBudgetOverrun(*vertices, *indices, 69, 36);
+    ASSERT_TRUE(over);
+    EXPECT_TRUE(over->vertex);
+    EXPECT_EQ(over->requiredBytes, 70U);
+    EXPECT_EQ(over->availableBytes, 69U);
+    over = transientBudgetOverrun(*vertices, *indices, 70, 35);
+    ASSERT_TRUE(over);
+    EXPECT_FALSE(over->vertex);
+    EXPECT_EQ(over->requiredBytes, 36U);
+    EXPECT_EQ(over->availableBytes, 35U);
+}
+
+TEST(BgfxTransientFrameBudgetTest, WidensIndexCountsBeforeByteConversion)
+{
+    constexpr auto limit = (std::numeric_limits<u32>::max)();
+    const auto over = transientBudgetOverrun(0U, limit, 16U, limit);
+    ASSERT_TRUE(over);
+    EXPECT_FALSE(over->vertex);
+    EXPECT_EQ(over->requiredBytes, 4ULL * limit);
+    EXPECT_EQ(over->availableBytes, limit);
+}
+
 TEST(BgfxTransientFrameBudgetTest, EmptyAndZeroCountRequestsReturnZeroBudget)
 {
     auto empty = checkedTransientVertexBudget(std::span<const BgfxTransientVertexRequest>{});

@@ -5429,7 +5429,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId performancePanel_{};
     UI::UINodeId performanceCollapseButton_{};
     UI::UILayoutStyle performancePanelLayout_{};
-    std::array<UI::UINodeId, 14> performanceReadouts_{};
+    static constexpr Tina::Core::usize PerformanceReadoutCount = 22;
+    std::array<UI::UINodeId, PerformanceReadoutCount> performanceReadouts_{};
     bool performanceRefreshPending_ = true;
     UI::UINodeId layoutDebugStatusButton_{};
     UI::UINodeId layoutDebugShowAllButton_{};

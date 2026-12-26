@@ -68,6 +68,38 @@ TEST(NullRenderDeviceTextureTest, MaskCutoffAndEmissiveTextureValidateOwnershipA
     EXPECT_EQ((*device)->statistics().liveResources, 0U);
 }
 
+TEST(NullRenderDeviceTextureTest, DistinguishesMipTrafficFromLiveAndPeakPayloads)
+{
+    auto device = Render::createNullRenderDevice({});
+    ASSERT_TRUE(device);
+    auto& gpu = **device;
+    const std::array<std::byte, 16> base{};
+    const std::array<std::byte, 4> pixel{};
+    const std::array levels{Render::Texture2DUploadLevel{.width = 2, .height = 2, .bytes = base},
+                            Render::Texture2DUploadLevel{.width = 1, .height = 1, .bytes = pixel}};
+    auto old = gpu.createTexture2D(Render::Texture2DUploadDesc{.levels = levels});
+    ASSERT_TRUE(old);
+    EXPECT_EQ(gpu.statistics().trackedPayloadBytes(), 20U);
+    ASSERT_TRUE(gpu.destroyTexture2D(*old));
+    EXPECT_EQ(gpu.statistics().trackedPayloadBytes(), 0U);
+    auto current = uploadRgba8(gpu, pixel);
+    ASSERT_TRUE(current);
+    EXPECT_EQ(old->index, current->index);
+    EXPECT_NE(old->generation, current->generation);
+    EXPECT_FALSE(gpu.validateTexture2D(*old));
+    EXPECT_FALSE(gpu.destroyTexture2D(*old));
+    EXPECT_TRUE(gpu.validateTexture2D(*current));
+    EXPECT_EQ(gpu.statistics().liveTextureBytes, 4U);
+    EXPECT_EQ(gpu.statistics().retiringTextureBytes, 0U);
+    gpu.shutdown();
+    const auto stats = gpu.statistics();
+    EXPECT_EQ(stats.trackedPayloadBytes(), 0U);
+    EXPECT_EQ(stats.peakTrackedPayloadBytes, 20U);
+    EXPECT_EQ(stats.uploadedTextureBytes, 24U);
+    EXPECT_EQ(stats.uploadedTextureLevels, 3U);
+    EXPECT_FALSE(stats.peakGpuBytes);
+}
+
 TEST(NullRenderDeviceTextureTest, CreateBindDestroyLifecycle)
 {
     auto device = Render::createNullRenderDevice(Render::RenderDeviceCreateParams{});

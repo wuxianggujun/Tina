@@ -733,38 +733,52 @@ try {
     const auto ms = [](std::optional<double> value) {
         return value ? std::format("{:.2f} ms", *value) : std::string{"n/a"};
     };
-    std::array<std::string, 14> lines{
+    std::string audioLine = "Audio inactive";
+    if (audioPreviewEngine_) {
+        if (auto audio = audioPreviewEngine_->stats(); audio) {
+            audioLine = std::format("Voices {}   Streams {}/{}   PCM {} KiB   Miss {}",
+                audio->liveVoices, audio->streamingVoices, audio->streamSlotCapacity,
+                audio->streamStorageBytes / 1024U, audio->streamUnderrunFrames);
+        }
+    }
+    std::string assetLine = "No asset catalog";
+    std::string cookedLine = "Cooked n/a   Peak n/a";
+    if (const auto& assets = assetResources_.system) {
+        assetLine = std::format("Assets {} pending   {} in flight", assets->pendingCount(), assets->inFlightCount());
+        const auto& store = assets->store();
+        cookedLine = std::format("Cooked {}   Peak {}", mib(store.residentCookedFileBytes()),
+                                 mib(store.peakResidentCookedFileBytes()));
+    }
+    const std::array lines{
         statusFrameMetricValid_ ? std::format("{:.0f} FPS   {:.2f} ms/frame", statusFrameMetricFps_,
                                                statusFrameMetricMilliseconds_) : "Waiting for frames",
         std::format("CPU submit {}   GPU {}", ms(backend.cpuSubmitMilliseconds), ms(backend.gpuMilliseconds)),
-        std::format("Draws {}   2D batches {}   switches {}",
-                    render.backend ? std::to_string(backend.drawCalls) : "n/a",
-                    render.lastSpriteBatches, render.lastSpriteTextureSwitches),
+        render.backend ? std::format("Draw {}   Compute {}", backend.drawCalls, backend.computeCalls)
+                       : std::string{"Draw n/a   Compute n/a"},
+        render.backend && backend.drawAndComputeLimit
+            ? std::format("Requested peak {}   Limit {}", backend.peakRequestedDrawAndComputeCalls,
+                          backend.drawAndComputeLimit) : std::string{"Requested peak n/a   Limit n/a"},
+        std::format("2D batches {}   Switches {}", render.lastSpriteBatches, render.lastSpriteTextureSwitches),
         std::format("Sprites {} visible   {} culled", scene.visibleSpriteCount, scene.culledSpriteCount),
         std::format("Meshes {} visible   {} culled", scene.visibleMesh3DCount + scene.visibleSkinnedMesh3DCount,
                     scene.culledMesh3DCount + scene.culledSkinnedMesh3DCount),
         std::format("Shadow only {}   Static batches {}", scene.shadowOnlyMesh3DCount +
                     scene.shadowOnlySkinnedMesh3DCount, scene.mesh3DBatchCount),
         memory.sampled ? std::format("Working set {}   Private {}", mib(memory.workingSetBytes),
-                                     mib(memory.privateBytes)) : "Process memory n/a",
-        std::format("GPU {}   Reusable {}", mib(backend.gpuBytes), mib(backend.reusableBytes)),
+                                     mib(memory.privateBytes)) : std::string{"Process memory n/a"},
+        std::format("GPU {}   Budget {}", mib(backend.gpuBytes), mib(backend.gpuBudgetBytes)),
+        std::format("GPU peak {}   Reusable {}", mib(render.peakGpuBytes), mib(backend.reusableBytes)),
         std::format("Textures {}   Targets {}", mib(backend.textureBytes), mib(backend.renderTargetBytes)),
-        std::format("Mesh data {}   Transient {}", mib(render.liveMeshBytes), mib(backend.transientBufferBytes)),
+        std::format("Buffers {}   Transient {}", mib(backend.bufferBytes), mib(backend.transientBufferBytes)),
+        std::format("Live textures {}   Meshes {}", mib(render.liveTextureBytes), mib(render.liveMeshBytes)),
+        std::format("Retiring textures {}   Meshes {}", mib(render.retiringTextureBytes), mib(render.retiringMeshBytes)),
+        std::format("Payload {}   Peak {}", mib(render.trackedPayloadBytes()), mib(render.peakTrackedPayloadBytes)),
+        std::format("GPU {} retiring   {} completed", render.pendingGpuRetirements, render.completedGpuRetirements),
         std::format("Uploads {}   Scene {} (+{})", mib(render.uploadedTextureBytes),
                     mib(scene.reservedItemBytes), scene.itemStorageGrowths),
         std::format("UI {} nodes   Text {:.1f} KiB", ui->liveNodeCount, static_cast<double>(ui->textByteUsed) / 1024.0),
-        "Audio inactive", "No asset catalog"};
-    if (audioPreviewEngine_) {
-        if (auto audio = audioPreviewEngine_->stats(); audio) {
-            lines[12] = std::format("Voices {}   Streams {}/{}   PCM {} KiB   Miss {}",
-                audio->liveVoices, audio->streamingVoices, audio->streamSlotCapacity,
-                audio->streamStorageBytes / 1024U, audio->streamUnderrunFrames);
-        }
-    }
-    if (const auto& assets = assetResources_.system) {
-        lines[13] = std::format("Assets {} pending   {} in flight   GPU {} retiring",
-            assets->pendingCount(), assets->inFlightCount(), render.pendingGpuRetirements);
-    }
+        std::move(audioLine), std::move(assetLine), std::move(cookedLine)};
+    static_assert(lines.size() == PerformanceReadoutCount);
     for (Tina::Core::usize index = 0; index < lines.size(); ++index) {
         if (auto status = tree.setText(performanceReadouts_[index], lines[index]); !status) { return status; }
     }

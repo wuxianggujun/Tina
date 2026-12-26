@@ -104,12 +104,13 @@ struct RenderDeviceCreateParams final {
     // Requested graphics API. Automatic resolves through preferredRendererApi(); an
     // explicit value the backend cannot create fails device creation.
     RendererApi rendererApi = RendererApi::Automatic;
-    // Maximum draw/compute submissions retained per frame. Capacities use
-    // bgfx's 1024-entry blocks, except for the exact 65535 native maximum.
+    // Startup reservation for draw/compute submissions. The active renderer
+    // can grow up to its own limit. Use 1024-entry blocks or exactly 65535.
     u32 drawCallCapacity = DefaultDrawCallCapacity;
-    // Startup-only byte budgets, shared by Mesh3D instances, Sprite2D and UI.
+    // Startup-only byte budgets for instances, sprites, particles and UI across scene passes.
     // Not a vertex/object count. Backends may retain multiple CPU/GPU frame copies.
-    // No per-frame growth; a device may reject a budget it cannot allocate.
+    // The hardware backend checks aggregate demand before allocating geometry.
+    // The driver may keep additional storage outside these geometry budgets.
     u32 transientVertexBufferBytes = DefaultTransientVertexBufferBytes;
     u32 transientIndexBufferBytes = DefaultTransientIndexBufferBytes;
     // Backbuffer multisampling: 0 disables MSAA; 2/4/8/16 request that sample
@@ -126,13 +127,19 @@ struct RenderBackendSample final {
     std::optional<double> cpuSubmitMilliseconds{};
     std::optional<double> gpuMilliseconds{};
     std::optional<u32> gpuFrame{};
+    // Backend reporting scope varies by graphics API. Texture and target
+    // categories can be estimates and must not be added to the total.
     std::optional<u64> gpuBytes{};
+    std::optional<u64> gpuBudgetBytes{};
     std::optional<u64> textureBytes{};
     std::optional<u64> renderTargetBytes{};
     std::optional<u64> bufferBytes{};
     std::optional<u64> reusableBytes{};
     std::optional<u64> transientBufferBytes{};
     u32 drawCalls = 0;
+    u32 computeCalls = 0;
+    u32 peakRequestedDrawAndComputeCalls = 0;
+    u32 drawAndComputeLimit = 0;
 };
 
 struct RenderStatistics final {
@@ -180,11 +187,25 @@ struct RenderStatistics final {
     // actual base texture between consecutive batches in the same pass.
     u64 lastSpriteBatches = 0;
     u64 lastSpriteTextureSwitches = 0;
+    // Cumulative upload traffic. liveTextureBytes includes all accepted mips
+    // of uploaded textures. Decode targets and internal attachments are excluded.
     u64 uploadedTextureBytes = 0;
+    u64 liveTextureBytes = 0;
     // Packed vertex, skin and index bytes on live GPU meshes. Excludes retired
     // handles, driver overhead and transient geometry.
     u64 liveMeshBytes = 0;
+    // Logically invalidated payloads still waiting for GPU completion.
+    u64 retiringTextureBytes = 0;
+    u64 retiringMeshBytes = 0;
+    u64 peakTrackedPayloadBytes = 0;
+    // The device-lifetime high water mark of available GPU usage samples.
+    std::optional<u64> peakGpuBytes{};
     std::optional<RenderBackendSample> backend{};
+
+    [[nodiscard]] constexpr u64 trackedPayloadBytes() const noexcept
+    {
+        return liveTextureBytes + liveMeshBytes + retiringTextureBytes + retiringMeshBytes;
+    }
 };
 
 // Backend-owned GPU texture handle. Owner rejects cross-device use, generation

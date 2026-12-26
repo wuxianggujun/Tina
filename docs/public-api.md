@@ -563,8 +563,14 @@ Scene、Particle2D、Trail2D、Tile 和 Render 使用同一类型，不再提供
 
 `EngineConfig::renderTransientVertexBufferBytes` / `renderTransientIndexBufferBytes` 通过
 `RenderDeviceCreateParams::transientVertexBufferBytes` / `transientIndexBufferBytes` 设置启动时的共享瞬态
-几何预算，默认 6/2 MiB，要求正的 16-byte 倍数；bgfx 另校验 native allocation 算术范围。该设置不热改、不在帧内扩容，
+几何预算，默认分别为 6 MiB、2 MiB，要求正的 16 字节倍数。设备创建后固定，限制主场景和离屏几何合计请求量。
+bgfx 使用对应数值作为最小预留量，内部存储可按需增长。这两项配置
 不替代 `renderSceneCapacities` 或 `renderFrameResourceCapacity`。具体数量层次与配置示例见 [Render 容量说明](rendering.md#方块数量与容量预算)。
+
+`RenderStatistics::trackedPayloadBytes()` 合计存活和等待回收的上传纹理 mip、网格顶点、蒙皮与索引字节。
+它不含内部附件、解码目标、环境贴图及驱动开销。`peakTrackedPayloadBytes` 记录设备生命周期峰值。
+`backend` 中的 GPU 用量、预算与分类计数由后端报告。缺失时留空，可复用空间已经包含在总量内。
+`peakGpuBytes` 只采纳有效样本。关停清零当前载荷，保留峰值和累计上传量。
 
 `IRenderDevice` 核心方法是 `submitFrame`、`present`、`statistics`、`shutdown`。可选资源 API包括：
 

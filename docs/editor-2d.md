@@ -9,6 +9,13 @@
 工作集和 Private 来自 Windows 进程统计。显存分类可能为估算值，网格、瞬态缓冲和可复用空间与这些分类可能重叠，禁止相加推算总量。
 Uploads 是累计 Texture2D 上传量，Scene 是七类提交数组的预留量，括号内为当帧扩容次数。音频 Miss 为累计欠载帧数。缺失的设备读数显示 `n/a`。
 
+面板把 GPU 后端读数和引擎资源计数分开显示。
+
+- `GPU`、`Budget`、`GPU peak` 分别是后端最近的用量、可用预算和设备生命周期内已采到的最高用量。`Reusable` 已计入后端总量。
+- `Live` 和 `Retiring` 分别跟踪仍有效、已失效且等待 GPU 完成的纹理与网格载荷。`Payload` 合计两者。回收计数在没有 Catalog 时也可见。
+- `Cooked` 取 AssetStore 的常驻文件字节数和峰值，包含仍被引用的旧版本。它与进程内存、GPU 用量分别统计。
+- `Requested peak` 包括 draw 和 compute 的请求，超过 `Limit` 时应检查提交是否被后端丢弃。
+
 ## 产品场景
 
 Editor 快捷键与 Play 输入使用独立 Action：`S` 显式绑定 `Save` / `PlayerBackward`，`D` 显式绑定

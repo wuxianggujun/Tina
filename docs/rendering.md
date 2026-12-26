@@ -214,9 +214,9 @@ Mesh3D Blend 输出 straight RGB/A，不能共用错误的 alpha 数学约定。
 EngineHost 在创建任何 module factory 前 fail closed，Null/bgfx 直接 factory 也独立校验。bgfx 的 D16
 资源创建、shadow view rect 与3×3 PCF texel size 使用同一份实际 extent；不支持热改或旧固定尺寸分支。
 
-`EngineConfig::renderDrawCallCapacity` 是每帧 backend submission 的启动定容，合法值为 `[1024,65535]` 内1024的整数倍或
-精确的 native 上限65535，默认65535以保持通用 Runtime 上限。bgfx 将它传给 `Init::limits.numDrawCalls`，并因 Tina
-只允许 RenderDevice owner thread 提交而把 `maxEncoders` 固定为1；工具可依据其冻结的 scene/UI 容量显式降低。
+`EngineConfig::renderDrawCallCapacity` 设置每帧 draw 和 compute 初始预留数量，可选 1024 至 64512 间 1024 的整数倍，或默认值 65535。
+当前 bgfx 把它传给 `Init::limits.numDrawCalls`。启用动态帧存储时可以按需增长，关闭时该预留构成上限。
+`drawAndComputeLimit` 报告设备实际上限，`peakRequestedDrawAndComputeCalls` 记录后端请求峰值。Tina 只使用一个提交线程，`maxEncoders` 为 1。
 `TinaEditor` 使用50176：48K 对应 Layout Debugger 可占满的 UI DisplayList（overlay 边框会被面板排除区
 最多切成两段），额外1K留给有界 scene pass；
 这仍避免空会话承担 bgfx 的65K双帧 render-item arrays 与默认多 encoder uniform buffers。
@@ -230,13 +230,16 @@ EngineHost 在创建任何 module factory 前 fail closed，Null/bgfx 直接 fac
 | 单个 Cooked mesh | StaticMesh v3 / SkinnedMesh v4 已是 U32 三角索引；单资源上限 1,048,576 vertices / 4,194,304 indices | 这是单资源校验预算，不是整个世界上限；大世界分 chunk，复用网格、剔除不可见面 |
 | CPU scene snapshot | `mesh3DItemCapacity` 默认 16,384、最大 1,048,576；batch 默认 4,096、最大 262,144 | 创建 Host 前配置 `EngineConfig::renderSceneCapacities`；透明 draw/palette 等预算按使用面一起规划 |
 | packet 资源表 | 默认 320，最大 1,048,576 个资源描述符 | `renderFrameResourceCapacity`；重复网格/材质复用描述符，不应给每个方块造独立资源 |
-| bgfx 瞬态顶点池 | 默认 6 MiB；3D 静态实例、Sprite2D 和 UI 共享 | `renderTransientVertexBufferBytes`，启动时分配，不在帧中扩容 |
-| bgfx 瞬态索引池 | 默认 2 MiB；Sprite2D/UI 使用 U32 索引，static mesh 索引是持久 GPU buffer | `renderTransientIndexBufferBytes`，不要把它当成 voxel mesh 的顶点上限 |
+| 瞬态顶点预算 | 默认 6 MiB，3D 实例、Sprite2D、Particle3D 和 UI 共享 | `renderTransientVertexBufferBytes` 限制每帧场景几何请求 |
+| 瞬态索引预算 | 默认 2 MiB，Sprite2D、Particle3D 和 UI 共用 U32 索引 | `renderTransientIndexBufferBytes` 不包括持久网格索引 |
 | backend draw submissions | 默认及 native 最大 65,535，shadow/UI pass 也消耗 submission | 用批处理/instancing/剔除减少 draw，而不是把 native 数值随意改大；同一个 draw 可以包含多个实例 |
 | voxel sample 世界尺寸 | `VoxelWorld.hpp` 固定 8×4×8 个 16³ chunk，即 128×64×128 blocks；按可见面生成 chunk mesh | 这是 sample 的静态世界设计。更大连续世界需要 chunk streaming，不是只改 DrawCall 常量 |
 
 瞬态预算经 `EngineConfig` → 两种 EngineHost factory 分支 → `RenderDeviceCreateParams` → bgfx
-`Init::limits.maxTransientVbSize/maxTransientIbSize` 传递。Null 校验公共参数，但不模拟真实 GPU 预算。
+`Init::limits.minTransientVbSize/minTransientIbSize` 传递。bgfx 将它们当作最小预留量，可按需增长。Tina 在向后端申请之前，
+先对主场景和全部离屏场景合计做上限检查。每个非空顶点请求包含至多 `stride - 1` 字节的对齐余量，索引总数先扩为 64 位再乘 4。
+刚好达到预算可通过引擎检查，仍需满足后端可用量。超出预算时返回 `TransientBufferCapacityExceeded` 并附需求和可用字节。
+Null 校验公共参数，不模拟 GPU 容量。
 预算是正的 16-byte 倍数，bgfx 还会拒绝加上自身 allocation header 后溢出 U32 的值；默认保持 6/2 MiB，
 避免给小项目无条件增加内存。后端可能维护多份 CPU/GPU frame buffer，总内存不等于这两个数字简单相加。
 

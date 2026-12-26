@@ -51,8 +51,8 @@ struct EngineConfig final {
     // An explicit API the backend cannot create fails engine creation rather than
     // silently falling back, so a game that requires Vulkan learns it did not get it.
     Render::RendererApi rendererApi = Render::RendererApi::Automatic;
-    // Per-frame backend submission storage. Tools with bounded workloads can
-    // lower this without changing RenderScene or UI capacities.
+    // Initial per-frame submission reservation. The backend reports its limit
+    // independently of RenderScene and UI capacities.
     Core::u32 renderDrawCallCapacity =
         Render::RenderDeviceCreateParams::DefaultDrawCallCapacity;
     // Startup-only shared geometry/instance upload budgets, in bytes. Tune these
