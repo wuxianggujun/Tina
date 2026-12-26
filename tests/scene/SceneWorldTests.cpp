@@ -839,6 +839,36 @@ TEST(SceneWorldTest, FilteredQueryStillExposesMetadataToEach)
     EXPECT_EQ(visits, 1U);
 }
 
+TEST(SceneWorldTest, SubtreeRemovalMovesComponentBitsAcrossBlocksAndReleasesVisitMarks)
+{
+    World world = makeWorld(129);
+    std::vector<EntityId> entities;
+    for (usize i = 0; i < 129; ++i) {
+        entities.push_back(world.createEntity().value());
+    }
+    ASSERT_TRUE(world.setCamera2D(entities[63], Camera2D{}));
+    ASSERT_TRUE(world.setCamera2D(entities[64], Camera2D{}));
+    ASSERT_TRUE(world.setCamera2D(entities[128], Camera2D{}));
+    ASSERT_TRUE(world.setSpriteRenderer2D(entities[128], SpriteRenderer2D{}));
+    ASSERT_TRUE(world.destroySubtree(entities[0]));
+    const std::vector<EntityId> expected{entities[128], entities[63], entities[64]};
+    EXPECT_TRUE(std::ranges::equal(world.view<Camera2D>(), expected));
+    EXPECT_EQ(std::ranges::distance(world.view<LocalTransform>()), 128);
+
+    const EntityId replacement = world.createEntity().value();
+    EXPECT_EQ(replacement.index(), entities[0].index());
+    EXPECT_NE(replacement, entities[0]);
+    EXPECT_TRUE(std::ranges::equal(world.view<Camera2D>(), expected));
+    const auto intersection = world.view<Camera2D, SpriteRenderer2D>();
+    EXPECT_EQ(std::ranges::distance(intersection), 1);
+    EXPECT_TRUE(intersection.contains(entities[128]));
+    ASSERT_TRUE(world.setParent(entities[128], replacement, ReparentMode::KeepLocal));
+    ASSERT_TRUE(world.destroySubtree(replacement));
+    ASSERT_TRUE(world.updateWorldTransforms());
+    EXPECT_TRUE(world.view<SpriteRenderer2D>().empty());
+    EXPECT_EQ(world.entityCount(), 127U);
+}
+
 TEST(SceneWorldTest, DestroysWideSubtreeWithLinearLiveBookkeeping)
 {
     constexpr usize childCount = 20'000;
