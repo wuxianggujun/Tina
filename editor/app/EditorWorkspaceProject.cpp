@@ -65,11 +65,8 @@ auto EditorWorkspaceState::refreshProjectAssetCollection(
     projectAssetClick_.reset();
     pendingProjectAssetOpen_.reset();
     observedProjectAssetSelectionIndex_.reset();
-    if (auto status = tree.setVirtualGridViewDataSource(
-            projectAssetList_, projectAssetDataSource()); !status) {
-        return status;
-    }
-    if (auto status = tree.invalidateVirtualGridViewItems(projectAssetList_); !status) {
+    projectAssetItemsDirty_ = true;
+    if (auto status = tree.clearVirtualGridViewSelection(projectAssetList_); !status) {
         return status;
     }
     if (projectAssets_.visibleItemCount() != 0U) {
@@ -86,18 +83,12 @@ auto EditorWorkspaceState::refreshProjectAssetCollection(
         preserveNodeInspectorOnProjectAssetSelection_ = !assetInspectorActive_;
     } else {
         projectAssetSelectionSyncPending_ = false;
+        projectAssetRevealTarget_ = {};
         assetInspectorActive_ = false;
-        if (auto status = tree.clearVirtualGridViewSelection(projectAssetList_);
-            !status) {
-            return status;
-        }
     }
     synchronizeViewportSelectionFromHierarchy();
     if (!feedback.empty()) {
         authoringFeedback_.assign(feedback);
-    }
-    if (auto status = refreshProjectAssetUi(tree); !status) {
-        return status;
     }
     return refreshAuthoringUi(tree);
 }
@@ -395,11 +386,17 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         !status) {
         return status;
     }
-    if (auto status = tree.setEnabled(projectAssetTypeDropdown_, true); !status) {
+    const bool editing = authoringEnabled();
+    if (auto status = tree.setEnabled(projectAssetTypeDropdown_, editing); !status) {
         return status;
     }
+    for (const auto button : projectAssetViewButtons_) {
+        if (auto status = tree.setEnabled(button, editing); !status) {
+            return status;
+        }
+    }
     if (auto status = tree.setEnabled(openProjectAssetButton_,
-                                      projectAssets_.selectedItem() != nullptr);
+                                      editing && projectAssets_.selectedItem() != nullptr);
         !status) {
         return status;
     }
@@ -407,7 +404,7 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         sourceImportService_.state() ==
         Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle;
     const bool sourceImportAvailable =
-        !pendingProjectSwitch_.has_value() && !catalogRefreshPending_ &&
+        editing && !pendingProjectSwitch_.has_value() && !catalogRefreshPending_ &&
         !sourceImportCatalogCommitted_ && !projectBrowserUiRefreshPending_ &&
         !previewAssetBindingsRefreshPending_ &&
         pendingSourceImportPathsUtf8_.empty() &&
@@ -427,7 +424,7 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         return status;
     }
     if (auto status = tree.setEnabled(refreshProjectCatalogButton_,
-                                      assetResources_.projectCatalogConfigured &&
+                                      editing && assetResources_.projectCatalogConfigured &&
                                           !catalogRefreshPending_ &&
                                           !pendingProjectSwitch_.has_value() &&
                                           sourceImportIdle);
@@ -435,7 +432,7 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         return status;
     }
     const bool projectLifecycleAvailable =
-        authoringEnabled() && !pendingProjectSwitch_.has_value() &&
+        editing && !pendingProjectSwitch_.has_value() &&
         sourceImportIdle;
     if (auto status = tree.setEnabled(fileCreateProjectMenuItem_,
                                       projectLifecycleAvailable);
@@ -460,6 +457,9 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
     if (auto status = tree.setEnabled(importSourceButton_,
                                       sourceImportAvailable);
         !status) {
+        return status;
+    }
+    if (auto status = tree.setEnabled(fileImportSourceMenuItem_, sourceImportAvailable); !status) {
         return status;
     }
     if (auto status = tree.setEnabled(projectAssetStartCenterImportButton_,
@@ -1014,6 +1014,7 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     }
 
     projectAssets_ = std::move(*candidateBrowser);
+    projectAssetRevealTarget_ = {};
     projectAssetClick_.reset();
     pendingProjectAssetOpen_.reset();
     projectAssetContextAssetId_ = {};
@@ -1025,6 +1026,7 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     projectAssetDragOverViewport_ = false;
     pendingProjectAssetDrop_.reset();
     commitProjectSwitchDocumentTabs(std::move(*candidateTabs));
+    publishedHistory_.reset();
     activeProjectWorkspace_ = std::move(workspace);
     // Equal IDs in different projects have unrelated expansion state.
     hierarchyOwner_.reset();
@@ -1039,7 +1041,7 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     sourceImportUnitOutputs_ = std::move(resolvedCatalog->sourceImportUnitOutputs);
     assetMetadata_ = std::move(resolvedCatalog->assetMetadata);
     sourceImportExpanded_ = false;
-    sourceImportVisibilityRefreshPending_ = false;
+    projectAssetUiDirty_ = true;
     clearAssetImportHistory();
     sourceImportRetryUnits_.clear();
     sourceImportRetryPathsUtf8_.clear();

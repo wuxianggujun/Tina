@@ -345,6 +345,14 @@ Output DataGrid 使用 bounded history 的稳定 sequence 作为 row key，过�
 双击只消费捕获时的 AssetId、DocumentKey 或 scene stable ID。Status Bar 已分区发布 selection、document dirty、Import task、Catalog、FPS
 和 frame time。等级图标当前使用 DataGrid 的 ASCII textual marker，保持 strict UTF-8/ASCII 和现有公共 cell descriptor，不为 Editor 扩大公共 UI ABI。
 
+### History、资源列表与底栏的刷新规则
+
+- History 按文档键、修订号、记录数和撤销位置判断是否需要检查标签。缓存按存储顺序排列，列表倒序读取。撤销、重做也会推进修订号，因此会核对标签，只有变化的行才重写字符串。同一文档的无关选择变化保留滚动位置，切换文档时定位到当前修订。
+- Project Assets、Tile Palette 和资源选择器在创建时绑定数据源。一次 UI 更新内的搜索、导入进度、Catalog 和选择变化合并到布局提交前，Project Assets 最多刷新一次面板、一次网格内容。资源选择器切换选中项只更新摘要和确认按钮。Output 定位资源时同时清空搜索框和模型筛选，待网格布局就绪后滚动到目标。
+- 底栏以父容器内容宽度（逻辑像素）决定显示项。小于 1480 时收起选中项徽标，小于 1260 时再收起 Catalog，随后依次收起任务（1040）、帧率（780）和预览（660）。保留文档状态和面板按钮。帧率和帧耗时按显示精度变化时才重新格式化。Snackbar 底部额外留出状态栏高度和滑动距离。
+
+手动验收时，滚动 History 后切换场景节点，再撤销一次并创建不同名称的编辑，检查原重做分支已消失。用搜索隐藏某个资源，再从 Output 定位该资源，检查下一帧仍可见。播放后停止，检查 Grid/List 能再次切换。缩放窗口并触发带 Undo 的提示，检查状态栏按钮可点击、提示进出时无遮挡。
+
 ## 8. 公共 UI 与 Editor 私有组件边界
 
 | 能力 | 首选落点 | 进入公共契约的条件 |

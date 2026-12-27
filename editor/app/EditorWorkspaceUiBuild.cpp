@@ -1078,6 +1078,7 @@ auto EditorWorkspaceState::buildLeftDockUi(
         return status;
     }
     observedProjectAssetSelectionIndex_.reset();
+    projectAssetUiDirty_ = true;
     projectAssetSelectionSyncPending_ =
         projectAssets_.visibleItemCount() != 0U;
 
@@ -3935,6 +3936,8 @@ auto EditorWorkspaceState::buildHistoryPanelUi(
         return Tina::Core::failure(std::move(historyList.error()));
     }
     historyList_ = *historyList;
+    publishedHistory_.reset();
+    observedHistorySelectionIndex_.reset();
     if (auto status = ui.tree.setListViewStyle(
             historyList_,
             UI::UIListViewStyle{
@@ -3952,7 +3955,10 @@ auto EditorWorkspaceState::buildHistoryPanelUi(
         !status) {
         return status;
     }
-    return ui.tree.setListViewDataSource(historyList_, historyListDataSource());
+    if (auto status = ui.tree.setListViewDataSource(historyList_, historyListDataSource()); !status) {
+        return status;
+    }
+    return refreshUndoHistoryUi(ui.tree);
 }
 
 auto EditorWorkspaceState::buildLayoutDebuggerUi(
@@ -4238,6 +4244,14 @@ auto EditorWorkspaceState::buildPerformancePanelUi(UiBuildContext& ui) -> Tina::
 
 auto EditorWorkspaceState::buildStatusBarUi(UiBuildContext& ui, UI::UINodeId parent) -> Tina::Core::Status
 {
+    publishedTaskText_ = {};
+    publishedCatalogText_ = {};
+    publishedFrameMetrics_.reset();
+    const auto collapseBelow = [](float width) {
+        return UI::UIResponsiveLayoutRuleList::Of({
+            {.maxParentWidth = width, .overrides = {.visibility = UI::UIVisibility::Collapsed}},
+        });
+    };
     UI::UINodeId statusBar{};
     UI::UILayoutStyle statusBarStyle = fillWidth(ui.productTheme.controls.statusBarHeight);
     statusBarStyle.flexItem.shrink = 0.0F;
@@ -4246,6 +4260,12 @@ auto EditorWorkspaceState::buildStatusBarUi(UiBuildContext& ui, UI::UINodeId par
     statusBarStyle.flexContainer.gap.column = ui.productTheme.spacing.space5;
     statusBarStyle.padding = UI::UIEdgeSpacing::HorizontalVertical(
         ui.productTheme.spacing.space5, ui.productTheme.spacing.space0);
+    statusBarStyle.responsiveRules = UI::UIResponsiveLayoutRuleList::Of({
+        {.maxParentWidth = 1120.0F,
+         .overrides = {.gap = UI::UILayoutGap::All(ui.productTheme.spacing.space2),
+                       .padding = UI::UIEdgeSpacing::HorizontalVertical(
+                           ui.productTheme.spacing.space2, 0.0F)}},
+    });
     if (auto status = storeNode(ui.createSurface(parent, statusBarStyle, UI::UISurfaceVariant::Filled),
                                 statusBar);
         !status) {
@@ -4253,7 +4273,7 @@ auto EditorWorkspaceState::buildStatusBarUi(UiBuildContext& ui, UI::UINodeId par
     }
     UI::UILayoutStyle statusDocumentStyle = fixedSize(0.0F, 20.0F);
     statusDocumentStyle.size.width = UI::UILayoutLength::Auto();
-    statusDocumentStyle.flexItem.grow = 0.8F;
+    statusDocumentStyle.flexItem.grow = 1.6F;
     statusDocumentStyle.flexItem.shrink = 1.0F;
     statusDocumentStyle.flexItem.basis = UI::UILayoutLength::Px(0.0F);
     if (auto status = storeNode(ui.createLabel(statusBar, {}, statusDocumentStyle, ui.compactText),
@@ -4266,7 +4286,8 @@ auto EditorWorkspaceState::buildStatusBarUi(UiBuildContext& ui, UI::UINodeId par
         return status;
     }
     UI::UILayoutStyle statusPreviewStyle = statusDocumentStyle;
-    statusPreviewStyle.flexItem.grow = 1.2F;
+    statusPreviewStyle.flexItem.grow = 1.0F;
+    statusPreviewStyle.responsiveRules = collapseBelow(660.0F);
     if (auto status = storeNode(ui.createLabel(statusBar, {}, statusPreviewStyle, ui.secondaryText),
                                 statusPreview_);
         !status) {
@@ -4274,6 +4295,7 @@ auto EditorWorkspaceState::buildStatusBarUi(UiBuildContext& ui, UI::UINodeId par
     }
     UI::UILayoutStyle statusTaskStyle = statusDocumentStyle;
     statusTaskStyle.flexItem.grow = 0.9F;
+    statusTaskStyle.responsiveRules = collapseBelow(1040.0F);
     if (auto status = storeNode(ui.createLabel(statusBar, {}, statusTaskStyle, ui.secondaryText),
                                 statusTask_);
         !status) {
@@ -4285,6 +4307,7 @@ auto EditorWorkspaceState::buildStatusBarUi(UiBuildContext& ui, UI::UINodeId par
     }
     UI::UILayoutStyle statusCatalogStyle = statusDocumentStyle;
     statusCatalogStyle.flexItem.grow = 0.8F;
+    statusCatalogStyle.responsiveRules = collapseBelow(1260.0F);
     if (auto status = storeNode(ui.createLabel(statusBar, {}, statusCatalogStyle, ui.secondaryText),
                                 statusCatalog_);
         !status) {
@@ -4301,6 +4324,7 @@ auto EditorWorkspaceState::buildStatusBarUi(UiBuildContext& ui, UI::UINodeId par
     UI::UILayoutStyle statusActivityStyle = statusDocumentStyle;
     statusActivityStyle.flexItem.grow = 1.0F;
     statusActivityStyle.flexItem.shrink = 1.0F;
+    statusActivityStyle.responsiveRules = collapseBelow(780.0F);
     if (auto status = storeNode(ui.createLabel(statusBar, {}, statusActivityStyle,
                                                ui.secondaryText),
                                 statusActivity_);
@@ -4345,11 +4369,12 @@ auto EditorWorkspaceState::buildStatusBarUi(UiBuildContext& ui, UI::UINodeId par
         !status) {
         return status;
     }
+    auto selectionStyle = fixedSize(190.0F, 20.0F);
+    selectionStyle.responsiveRules = collapseBelow(1480.0F);
     if (auto status = storeNode(ui.tree.createElement(
                                     statusBar,
                                     UI::makeBadgeElement(
-                                        {}, {.tone = UI::UIBadgeTone::Accent},
-                                        fixedSize(190.0F, 20.0F))),
+                                        {}, {.tone = UI::UIBadgeTone::Accent}, selectionStyle)),
                                 statusSelection_);
         !status) {
         return status;
@@ -5488,6 +5513,8 @@ auto EditorWorkspaceState::buildSnackbarUi(
     config.surfaceLayout.size.width = UI::UILayoutLength::Px(520.0F);
     config.surfaceLayout.minMax.maxWidth = UI::UILayoutLength::Percent(100.0F);
     config.viewportMargin = ui.productTheme.spacing.space6;
+    config.surfaceLayout.margin = UI::UIEdgeSpacing::All(config.viewportMargin);
+    config.surfaceLayout.margin.bottom += ui.productTheme.controls.statusBarHeight + SnackbarSlideDistance;
 
     auto host = UI::UISnackbarHost::Create(config);
     if (!host) {
@@ -5536,7 +5563,7 @@ auto EditorWorkspaceState::buildSnackbarUi(
         .duration = Tina::Core::Duration{0.0},
     };
     return ui.tree.beginVisualOffsetTransition(
-        snackbarParts_.surface, 0.0F, 8.0F, offsetSnap);
+        snackbarParts_.surface, 0.0F, SnackbarSlideDistance, offsetSnap);
 }
 
 auto EditorWorkspaceState::registerUiCallbacks(
@@ -6544,7 +6571,7 @@ auto EditorWorkspaceState::registerUiCallbacks(
             sourceImportExpandButton_,
             UI::UIButtonActionCallback{[this](const UI::UIButtonActionEvent&) noexcept {
                 sourceImportExpanded_ = true;
-                sourceImportVisibilityRefreshPending_ = true;
+                projectAssetUiDirty_ = true;
             }});
         !status) {
         return status;
@@ -6553,7 +6580,7 @@ auto EditorWorkspaceState::registerUiCallbacks(
             sourceImportCollapseButton_,
             UI::UIButtonActionCallback{[this](const UI::UIButtonActionEvent&) noexcept {
                 sourceImportExpanded_ = false;
-                sourceImportVisibilityRefreshPending_ = true;
+                projectAssetUiDirty_ = true;
             }});
         !status) {
         return status;

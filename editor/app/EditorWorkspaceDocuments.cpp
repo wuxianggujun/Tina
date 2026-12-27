@@ -2,6 +2,8 @@
 #include <tina/asset/AssetTypedViews.hpp>
 #include <tina/asset_format/Prefab2DPayload.hpp>
 
+#include <format>
+
 namespace Tina::EditorApp::WorkspaceInternal {
 
 auto EditorWorkspaceState::refreshDocumentTabsUi(
@@ -1550,6 +1552,93 @@ auto EditorWorkspaceState::processHistoryListSelection(
     return Tina::Core::success();
 }
 
+auto EditorWorkspaceState::refreshUndoHistoryUi(
+    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+try {
+    const auto* tab = documentTabs_.activeTab();
+    const Tina::Core::usize count = activeHistoryEntryCount();
+    const Tina::Core::usize cursor = static_cast<Tina::Core::usize>(activeUndoDepth());
+    const HistoryPresentation next{
+        .document = tab ? std::optional{tab->key} : std::nullopt,
+        .revision = activeDocumentRevision(),
+        .count = count,
+        .cursor = cursor,
+        .canJump = authoringEnabled() && count != 0U,
+    };
+    const auto previous = publishedHistory_;
+    const bool documentChanged = !previous || previous->document != next.document;
+    const bool positionChanged = !previous || previous->count != count || previous->cursor != cursor;
+    const bool enabledChanged = !previous || previous->canJump != next.canJump;
+    const bool checkRows = documentChanged || positionChanged || previous->revision != next.revision;
+    if (!checkRows && !enabledChanged) {
+        return Tina::Core::success();
+    }
+
+    // A failed update must retry even if part of the row cache was already written.
+    publishedHistory_.reset();
+    if (checkRows) {
+        // Undo/redo also advance revision. A branch or capacity eviction can
+        // keep the same count, so compare the actual labels before invalidating.
+        bool rowsChanged = documentChanged || historyRows_.size() != count;
+        historyRows_.resize(count);
+        for (Tina::Core::usize index = 0; index < count; ++index) {
+            std::string_view label = activeHistoryLabelAt(index);
+            if (label.empty()) {
+                label = index == 0U ? "Baseline" : "Edit";
+            }
+            auto& row = historyRows_[index];
+            if (std::string_view{row.text}.substr(row.labelOffset) != label) {
+                if (row.labelOffset == 0U) {
+                    row.text = std::format("{}  ", index + 1U);
+                    row.labelOffset = row.text.size();
+                }
+                row.text.replace(row.labelOffset, std::string::npos, label);
+                rowsChanged = true;
+            }
+        }
+        if (rowsChanged) {
+            if (auto status = tree.invalidateListViewItems(historyList_); !status) {
+                return status;
+            }
+        }
+    }
+    if (positionChanged) {
+        const auto summary = count == 0U ? std::string{"No document history"}
+            : std::format("{} revision{} · current {}", count, count == 1U ? "" : "s", cursor + 1U);
+        if (auto status = tree.setText(historySummary_, summary); !status) {
+            return status;
+        }
+    }
+    if (enabledChanged) {
+        if (auto status = tree.setEnabled(historyList_, next.canJump); !status) {
+            return status;
+        }
+    }
+    if (count == 0U) {
+        if (auto status = tree.clearListViewSelection(historyList_); !status) {
+            return status;
+        }
+        observedHistorySelectionIndex_.reset();
+    } else {
+        const u64 display = count - 1U - cursor;
+        if (auto status = tree.setListViewSelectedIndex(historyList_, display); !status) {
+            return status;
+        }
+        if (documentChanged) {
+            if (auto status = tree.scrollListViewToIndex(
+                    historyList_, display, UI::UIListViewScrollAlignment::Start); !status) {
+                return status;
+            }
+        }
+        observedHistorySelectionIndex_ = display;
+    }
+    publishedHistory_ = next;
+    return Tina::Core::success();
+} catch (const std::bad_alloc&) {
+    return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
+                               "Editor history list allocation failed");
+}
+
 auto EditorWorkspaceState::historyListDataSource() const noexcept -> UI::UIListViewDataSource
 {
     return UI::UIListViewDataSource{
@@ -1562,7 +1651,7 @@ auto EditorWorkspaceState::historyListDataSource() const noexcept -> UI::UIListV
 auto EditorWorkspaceState::historyListItemCount(const void* state) noexcept -> u64
 {
     const auto* self = static_cast<const EditorWorkspaceState*>(state);
-    return self != nullptr ? self->historyRowLabels_.size() : 0U;
+    return self != nullptr ? self->historyRows_.size() : 0U;
 }
 
 auto EditorWorkspaceState::resolveHistoryListItem(
@@ -1570,12 +1659,14 @@ auto EditorWorkspaceState::resolveHistoryListItem(
     UI::UIListViewItemDescriptor& output) noexcept -> bool
 {
     const auto* self = static_cast<const EditorWorkspaceState*>(state);
-    if (self == nullptr || logicalIndex >= self->historyRowLabels_.size()) {
+    if (self == nullptr || logicalIndex >= self->historyRows_.size()) {
         return false;
     }
+    const auto storage = self->historyRows_.size() - 1U -
+                         static_cast<Tina::Core::usize>(logicalIndex);
     output = UI::UIListViewItemDescriptor{
-        .key = logicalIndex + 1U,
-        .label = self->historyRowLabels_[static_cast<Tina::Core::usize>(logicalIndex)],
+        .key = storage + 1U,
+        .label = self->historyRows_[storage].text,
         .enabled = true,
     };
     return true;

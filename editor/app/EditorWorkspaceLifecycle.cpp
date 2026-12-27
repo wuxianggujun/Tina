@@ -1213,9 +1213,7 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
         return Tina::Core::failure(std::move(tree.error()));
     }
     // The palette projection depends on the resolved tileset payload and on the
-    // editing context that gates each row. Both invalidate paths below dirty
-    // Style unconditionally, which re-resolves all TilePaletteMaterializedCapacity
-    // rows, so rebuild only when one of those inputs actually changed.
+    // editing context that gates each row. Invalidate only on a changed input.
     const Tina::Core::ContentHash tilesetHash = [&]() noexcept {
         if (!previewTilesetAsset_ || !assetResources_.system.has_value()) {
             return Tina::Core::ContentHash{};
@@ -1251,8 +1249,8 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
                 }
             }
         }
-        if (auto status = tree->setVirtualGridViewDataSource(
-                tilePaletteGrid_, tilePaletteDataSource()); !status) {
+        observedTilePaletteSelection_.reset();
+        if (auto status = tree->clearVirtualGridViewSelection(tilePaletteGrid_); !status) {
             return status;
         }
         if (auto status = tree->invalidateVirtualGridViewItems(tilePaletteGrid_); !status) {
@@ -1562,19 +1560,7 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
             return status;
         }
     }
-    if (sourceImportVisibilityRefreshPending_) {
-        sourceImportVisibilityRefreshPending_ = false;
-        if (auto status = refreshProjectAssetUi(*tree); !status) {
-            return status;
-        }
-    }
     if (sourceImportUiRefreshPending_) {
-        sourceImportUiRefreshPending_ = false;
-        if (auto status = tree->setDataGridDataSource(
-                sourceImportGrid_, sourceImportGridDataSource());
-            !status) {
-            return status;
-        }
         if (auto status = tree->invalidateDataGridItems(sourceImportGrid_); !status) {
             return status;
         }
@@ -1594,26 +1580,16 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
             }
             observedSourceImportSelectionIndex_ = selectedIndex;
         }
-        // SourceImport phase changes are published by the worker without a
-        // Catalog snapshot change. Refresh the Project Assets activity row as
-        // part of the same bounded UI transaction so Preparing/Copying/
-        // Cooking/Ready and queued file-drop feedback never lags a frame.
-        if (auto status = refreshProjectAssetUi(*tree); !status) {
-            return status;
-        }
-        if (auto status = tree->invalidateVirtualGridViewItems(projectAssetList_);
-            !status) {
-            return status;
-        }
+        // Worker progress also changes status badges without a Catalog change.
+        sourceImportUiRefreshPending_ = false;
+        projectAssetUiDirty_ = true;
+        projectAssetItemsDirty_ = true;
     }
     if (projectBrowserUiRefreshPending_) {
         projectBrowserUiRefreshPending_ = false;
-        if (auto status = tree->setVirtualGridViewDataSource(
-                projectAssetList_, projectAssetDataSource());
-            !status) {
-            return status;
-        }
-        if (auto status = tree->invalidateVirtualGridViewItems(projectAssetList_); !status) {
+        projectAssetItemsDirty_ = true;
+        projectAssetClick_.reset();
+        if (auto status = tree->clearVirtualGridViewSelection(projectAssetList_); !status) {
             return status;
         }
         const auto selectedIndex = projectAssets_.selectedVisibleIndex();
@@ -1621,9 +1597,7 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
             projectAssetSelectionSyncPending_ = true;
         } else {
             projectAssetSelectionSyncPending_ = false;
-            if (auto status = tree->clearVirtualGridViewSelection(projectAssetList_); !status) {
-                return status;
-            }
+            projectAssetRevealTarget_ = {};
             observedProjectAssetSelectionIndex_.reset();
             assetInspectorActive_ = false;
         }
@@ -1735,15 +1709,11 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
         }
         observedSourceImportSelectionIndex_ =
             sourceImportSelection->logicalRow;
-        if (auto status = refreshProjectAssetUi(*tree); !status) {
-            return status;
-        }
+        projectAssetUiDirty_ = true;
     } else if (!sourceImportSelection->hasValue() &&
                observedSourceImportSelectionIndex_.has_value()) {
         observedSourceImportSelectionIndex_.reset();
-        if (auto status = refreshProjectAssetUi(*tree); !status) {
-            return status;
-        }
+        projectAssetUiDirty_ = true;
     }
     if (pendingDocumentTabActivation_.has_value()) {
         const u32 index = *pendingDocumentTabActivation_;
@@ -1963,6 +1933,20 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
         return status;
     }
     counters_.hierarchyLogicalItems = metrics->logicalItemCount;
+    // Search, commands, import progress and selection can all change in one
+    // update. Publish the final state once, before this frame's layout commit.
+    if (projectAssetItemsDirty_) {
+        if (auto status = tree->invalidateVirtualGridViewItems(projectAssetList_); !status) {
+            return status;
+        }
+        projectAssetItemsDirty_ = false;
+    }
+    if (projectAssetUiDirty_) {
+        if (auto status = refreshProjectAssetUi(*tree); !status) {
+            return status;
+        }
+        projectAssetUiDirty_ = false;
+    }
     if (auto status = refreshOutputAndStatusUi(*tree); !status) {
         return status;
     }
@@ -2214,6 +2198,7 @@ auto EditorWorkspaceState::synchronizePendingProjectAssetSelection(
     const auto selectedIndex = projectAssets_.selectedVisibleIndex();
     if (!selectedIndex.has_value()) {
         projectAssetSelectionSyncPending_ = false;
+        projectAssetRevealTarget_ = {};
         observedProjectAssetSelectionIndex_.reset();
         return tree.clearVirtualGridViewSelection(projectAssetList_);
     }
@@ -2237,6 +2222,12 @@ auto EditorWorkspaceState::synchronizePendingProjectAssetSelection(
         !status) {
         return status;
     }
+    if (projectAssetRevealTarget_ && projectAssets_.selectedAssetId() == projectAssetRevealTarget_) {
+        if (auto status = tree.scrollVirtualGridViewToIndex(projectAssetList_, *selectedIndex); !status) {
+            return status;
+        }
+    }
+    projectAssetRevealTarget_ = {};
     observedProjectAssetSelectionIndex_ = static_cast<u64>(*selectedIndex);
     projectAssetSelectionSyncPending_ = false;
     return Tina::Core::success();
@@ -2650,7 +2641,7 @@ auto EditorWorkspaceState::updateSnackbarUi(
             return status;
         }
         if (auto status = tree.beginVisualOffsetTransition(
-                snackbarParts_.surface, 0.0F, 8.0F,
+                snackbarParts_.surface, 0.0F, SnackbarSlideDistance,
                 UI::UITransitionSpec{
                     .property = UI::UIAnimatableProperty::VisualOffset,
                     .duration = snackbarHost_->config().exitDuration,

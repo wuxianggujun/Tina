@@ -226,6 +226,7 @@ inline constexpr u32 TilePaletteMaterializedCapacity = 64;
 // is byte-identical across most frames, short enough to stay legible as a live
 // reading.
 inline constexpr double StatusFrameMetricIntervalSeconds = 0.25;
+inline constexpr float SnackbarSlideDistance = 8.0F;
 inline constexpr float TilePaletteMinimumItemWidth = 72.0F;
 inline constexpr float TilePaletteItemHeight = 64.0F;
 inline constexpr u32 MainMenuCount = 4;
@@ -4803,6 +4804,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status refreshSpriteAssetPickerUi(
         Tina::PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Tina::Core::Status refreshSpriteAssetPickerStatus(
+        Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status updateSpriteAssetPickerSearch(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status synchronizeSpriteAssetPickerSelection(
@@ -5486,6 +5489,9 @@ class EditorWorkspaceState final : public Tina::IGameState {
     double statusFrameMetricFps_ = 0.0;
     double statusFrameMetricMilliseconds_ = 0.0;
     bool statusFrameMetricValid_ = false;
+    std::optional<std::pair<double, double>> publishedFrameMetrics_{};
+    std::string_view publishedTaskText_{};
+    std::string_view publishedCatalogText_{};
     UI::UIDialogParts sceneAddDialog_{};
     UI::UINodeId sceneAddParentLabel_{};
     // Sprite tint and flip live outside the numeric field table: colour needs the
@@ -5556,6 +5562,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     // data source hands to the UI.
     std::vector<Tina::Core::usize> spriteAssetPickerRows_{};
     std::optional<u64> spriteAssetPickerObservedSelection_{};
+    std::optional<u64> spriteAssetPickerPendingSelection_{};
     Tina::Core::AssetId spriteAssetPickerSelectedAssetId_{};
     u32 spriteAssetPickerTargetStableId_ = 0;
     bool spriteAssetPickerWorld3D_ = false;
@@ -5994,9 +6001,11 @@ class EditorWorkspaceState final : public Tina::IGameState {
     bool previewAssetBindingsFailureFeedbackPending_ = false;
     bool catalogRefreshPending_ = false;
     bool projectBrowserUiRefreshPending_ = false;
+    bool projectAssetItemsDirty_ = false;
+    bool projectAssetUiDirty_ = true;
     bool projectAssetSelectionSyncPending_ = false;
+    Tina::Core::AssetId projectAssetRevealTarget_{};
     bool sourceImportUiRefreshPending_ = false;
-    bool sourceImportVisibilityRefreshPending_ = false;
     bool sourceImportExpanded_ = false;
     bool sourceImportLastFailed_ = false;
     // Retains the bounded worker error for the persistent Project Assets
@@ -6165,7 +6174,20 @@ class EditorWorkspaceState final : public Tina::IGameState {
     bool leftDockVisible_ = true;
     bool inspectorVisible_ = true;
     BottomPanelKind bottomPanel_ = BottomPanelKind::None;
-    std::vector<std::string> historyRowLabels_{};
+    struct HistoryPresentation final {
+        std::optional<Tina::Editor::EditorDocumentKey> document{};
+        u64 revision = 0;
+        Tina::Core::usize count = 0;
+        Tina::Core::usize cursor = 0;
+        bool canJump = false;
+    };
+    std::optional<HistoryPresentation> publishedHistory_{};
+    // Oldest first, so appending one edit never renumbers the cached rows.
+    struct HistoryRow final {
+        std::string text{};
+        Tina::Core::usize labelOffset = 0;
+    };
+    std::vector<HistoryRow> historyRows_{};
     std::optional<u64> observedHistorySelectionIndex_{};
     std::optional<Tina::Core::usize> pendingHistoryJumpIndex_{};
 };

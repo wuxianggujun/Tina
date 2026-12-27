@@ -377,14 +377,18 @@ auto EditorWorkspaceState::processPendingOutputLocate(
         if (auto status = projectAssets_.setSearchQuery({}); !status) {
             return status;
         }
+        // updateProjectAssetSearch reads the edit on the next frame. Keep it
+        // aligned with the model so it cannot immediately hide the target.
+        if (auto status = tree.setText(projectAssetSearchInput_, {}); !status) {
+            return status;
+        }
         if (auto status = projectAssets_.selectAsset(target->targetAssetId);
             !status) {
             return status;
         }
-        projectBrowserUiRefreshPending_ = true;
+        projectAssetRevealTarget_ = target->targetAssetId;
         assetInspectorActive_ = true;
-        authoringFeedback_ = "Output target located in Project Assets";
-        return Tina::Core::success();
+        return refreshProjectAssetCollection(tree, "Output target located in Project Assets");
     }
 
     const auto tabIndex = documentTabs_.find(target->targetDocumentKey);
@@ -631,8 +635,9 @@ auto EditorWorkspaceState::refreshStatusBar(
 {
     using ImportState = Tina::EditorApp::Detail::EditorSourceImportServiceState;
     using ImportPhase = Tina::EditorApp::Detail::EditorSourceImportPhase;
-    std::string taskText = "Tasks: idle";
-    if (sourceImportService_.state() == ImportState::Running) {
+    const auto importState = sourceImportService_.state();
+    std::string_view taskText = "Tasks: idle";
+    if (importState == ImportState::Running) {
         switch (sourceImportService_.phase()) {
         case ImportPhase::Preparing:
             taskText = "Import: preparing";
@@ -649,7 +654,7 @@ auto EditorWorkspaceState::refreshStatusBar(
             taskText = "Import: running";
             break;
         }
-    } else if (sourceImportService_.state() == ImportState::Ready) {
+    } else if (importState == ImportState::Ready) {
         taskText = "Import: ready to commit";
     } else if (sourceImportLastFailed_) {
         taskText = "Import: failed";
@@ -657,35 +662,25 @@ auto EditorWorkspaceState::refreshStatusBar(
                !pendingSourceImportPathsUtf8_.empty()) {
         taskText = "Import: queued";
     }
-    if (auto status = tree.setText(statusTask_, taskText); !status) {
-        return status;
-    }
-    // Whole FPS and one decimal of milliseconds. Full precision would change the
-    // string on every frame and dirty the tree just to republish it.
-    const auto formatWholeMetric = [](double value) {
-        return std::to_string(static_cast<u64>(value + 0.5));
-    };
-    const auto formatMillisecondMetric = [](double value) {
-        std::string text = std::to_string(value);
-        const auto dot = text.find('.');
-        if (dot != std::string::npos && dot + 2U < text.size()) {
-            text.resize(dot + 2U);
-        }
-        return text;
-    };
-    std::string activityText;
-    if (statusFrameMetricValid_) {
-        activityText += formatWholeMetric(statusFrameMetricFps_);
-        activityText += " FPS  |  ";
-        activityText += formatMillisecondMetric(statusFrameMetricMilliseconds_);
-        activityText += " ms";
-    }
-    if (statusActivity_.hasValue()) {
-        if (auto status = tree.setText(statusActivity_, activityText); !status) {
+    if (taskText != publishedTaskText_) {
+        if (auto status = tree.setText(statusTask_, taskText); !status) {
             return status;
         }
+        publishedTaskText_ = taskText;
     }
-    std::string catalogText;
+    // Compare at display precision. The Performance panel keeps the raw sample.
+    if (statusFrameMetricValid_ && statusActivity_.hasValue()) {
+        const std::pair metrics{std::round(statusFrameMetricFps_),
+                                std::floor(statusFrameMetricMilliseconds_ * 10.0) / 10.0};
+        if (publishedFrameMetrics_ != metrics) {
+            const auto text = std::format("{:.0f} FPS  |  {:.1f} ms", metrics.first, metrics.second);
+            if (auto status = tree.setText(statusActivity_, text); !status) {
+                return status;
+            }
+            publishedFrameMetrics_ = metrics;
+        }
+    }
+    std::string_view catalogText;
     if (catalogRefreshPending_) {
         catalogText = "Catalog: updating";
     } else if (sourceImportCatalogCommitted_) {
@@ -697,7 +692,13 @@ auto EditorWorkspaceState::refreshStatusBar(
     } else {
         catalogText = "Catalog: not configured";
     }
-    return tree.setText(statusCatalog_, catalogText);
+    if (catalogText != publishedCatalogText_) {
+        if (auto status = tree.setText(statusCatalog_, catalogText); !status) {
+            return status;
+        }
+        publishedCatalogText_ = catalogText;
+    }
+    return Tina::Core::success();
 }
 
 auto EditorWorkspaceState::refreshPerformancePanelUi(
@@ -1118,7 +1119,6 @@ auto EditorWorkspaceState::refreshMainMenuUi(
         return tree.setEnabled(target, *enabled);
     };
     const std::array mirroredItems{
-        std::pair{importSourceButton_, fileImportSourceMenuItem_},
         std::pair{saveButton_, fileSaveMenuItem_},
         std::pair{saveAsButton_, fileSaveAsMenuItem_},
         std::pair{closeDocumentButton_, fileCloseDocumentMenuItem_},
@@ -1135,65 +1135,6 @@ auto EditorWorkspaceState::refreshMainMenuUi(
         }
     }
     return tree.setEnabled(helpAboutMenuItem_, true);
-}
-
-auto EditorWorkspaceState::refreshUndoHistoryUi(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
-{
-    const Tina::Core::usize count = activeHistoryEntryCount();
-    const Tina::Core::usize cursor = static_cast<Tina::Core::usize>(activeUndoDepth());
-    historyRowLabels_.clear();
-    try {
-        historyRowLabels_.reserve(count);
-        for (Tina::Core::usize display = 0; display < count; ++display) {
-            const Tina::Core::usize storage = count - 1U - display;
-            std::string_view label = activeHistoryLabelAt(storage);
-            if (label.empty()) {
-                label = storage == 0U ? "Baseline" : "Edit";
-            }
-            std::string row = std::to_string(storage + 1U);
-            row += "  ";
-            row += label;
-            historyRowLabels_.push_back(std::move(row));
-        }
-    } catch (const std::bad_alloc&) {
-        return Tina::Core::failure(
-            Tina::Core::CoreErrorCode::OutOfMemory,
-            "Editor history list allocation failed");
-    }
-    std::string summary;
-    if (count == 0U) {
-        summary = "No document history";
-    } else {
-        summary = std::to_string(count);
-        summary += count == 1U ? " revision · current " : " revisions · current ";
-        summary += std::to_string(cursor + 1U);
-    }
-    if (auto status = tree.setText(historySummary_, summary); !status) {
-        return status;
-    }
-    if (auto status = tree.setListViewDataSource(historyList_, historyListDataSource());
-        !status) {
-        return status;
-    }
-    if (auto status = tree.invalidateListViewItems(historyList_); !status) {
-        return status;
-    }
-    const bool canJump = authoringEnabled() && count > 0U;
-    if (auto status = tree.setEnabled(historyList_, canJump); !status) {
-        return status;
-    }
-    if (count == 0U) {
-        observedHistorySelectionIndex_.reset();
-        return tree.clearListViewSelection(historyList_);
-    }
-    const u64 selectedDisplay = static_cast<u64>(count - 1U - cursor);
-    if (auto status = tree.setListViewSelectedIndex(historyList_, selectedDisplay);
-        !status) {
-        return status;
-    }
-    observedHistorySelectionIndex_ = selectedDisplay;
-    return Tina::Core::success();
 }
 
 auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status{
@@ -1218,9 +1159,7 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     if (auto status = refreshWorkspaceChrome(tree); !status) {
         return status;
     }
-    if (auto status = refreshProjectAssetUi(tree); !status) {
-        return status;
-    }
+    projectAssetUiDirty_ = true;
     if (auto status = refreshDocumentTabsUi(tree); !status) {
         return status;
     }
@@ -1277,13 +1216,13 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
         }
     }
     std::string statusDocument = std::move(documentKindLabel);
+    statusDocument += pathConfigured ? (dirty ? "  |  Modified" : "  |  Saved") : "  |  Unsaved";
     statusDocument += "  |  ";
     statusDocument += std::to_string(activeDocumentItemCount());
     statusDocument += ' ';
     statusDocument += documentItemLabel;
     statusDocument += "  |  Revision ";
     statusDocument += std::to_string(activeDocumentRevision());
-    statusDocument += pathConfigured ? (dirty ? "  |  Modified" : "  |  Saved") : "  |  Unsaved";
     if (auto status = tree.setText(statusDocument_, statusDocument); !status) {
         return status;
     }
@@ -1738,16 +1677,6 @@ auto EditorWorkspaceState::refreshPlaySessionUi(
     if (auto status = tree.setEnabled(projectAssetList_, editing); !status) {
         return status;
     }
-    const bool sourceImportSelectionEnabled =
-        editing && activeProjectWorkspace_.has_value() &&
-        !pendingProjectSwitch_.has_value() && !catalogRefreshPending_ &&
-        sourceImportService_.state() ==
-            Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle;
-    if (auto status = tree.setEnabled(sourceImportGrid_,
-                                      sourceImportSelectionEnabled);
-        !status) {
-        return status;
-    }
     if (editing) {
         return Tina::Core::success();
     }
@@ -1769,19 +1698,9 @@ auto EditorWorkspaceState::refreshPlaySessionUi(
         animationDurationDecreaseButton_, animationDurationIncreaseButton_,
         animationEventPreviousButton_, animationEventNextButton_,
         animationEventAddButton_, animationEventApplyButton_,
-        animationEventRemoveButton_, openProjectAssetButton_,
-        refreshProjectCatalogButton_,
-        importSourceButton_, removeSourceImportButton_, closeDocumentButton_,
+        animationEventRemoveButton_, closeDocumentButton_,
     };
     for (const UI::UINodeId button : lockedButtons) {
-        if (auto status = tree.setEnabled(button, false); !status) {
-            return status;
-        }
-    }
-    if (auto status = tree.setEnabled(projectAssetTypeDropdown_, false); !status) {
-        return status;
-    }
-    for (const UI::UINodeId button : projectAssetViewButtons_) {
         if (auto status = tree.setEnabled(button, false); !status) {
             return status;
         }

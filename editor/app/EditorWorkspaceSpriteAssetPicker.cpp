@@ -53,6 +53,8 @@ namespace {
 void EditorWorkspaceState::rebuildSpriteAssetPickerRows() noexcept
 try {
     spriteAssetPickerRows_.clear();
+    spriteAssetPickerPendingSelection_.reset();
+    spriteAssetPickerObservedSelection_.reset();
     const auto assets = projectAssets_.items();
     for (Tina::Core::usize index = 0; index < assets.size(); ++index) {
         const auto& asset = assets[index];
@@ -66,24 +68,21 @@ try {
                 spriteAssetPickerFilterUtf8_)) {
             continue;
         }
+        if (spriteAssetPickerSelectedAssetId_ && asset.assetId == spriteAssetPickerSelectedAssetId_) {
+            spriteAssetPickerPendingSelection_ = spriteAssetPickerRows_.size();
+        }
         spriteAssetPickerRows_.push_back(index);
     }
     // A selection hidden by the filter is no longer confirmable, so drop it
     // instead of letting Assign publish an invisible row.
-    if (spriteAssetPickerSelectedAssetId_) {
-        const bool visible = std::any_of(
-            spriteAssetPickerRows_.begin(), spriteAssetPickerRows_.end(),
-            [&](Tina::Core::usize index) {
-                return assets[index].assetId == spriteAssetPickerSelectedAssetId_;
-            });
-        if (!visible) {
-            spriteAssetPickerSelectedAssetId_ = {};
-        }
+    if (!spriteAssetPickerPendingSelection_) {
+        spriteAssetPickerSelectedAssetId_ = {};
     }
 } catch (const std::bad_alloc&) {
     // Fail closed to an empty list: the picker then reports "no assets" instead
     // of indexing a partially rebuilt row table.
     spriteAssetPickerRows_.clear();
+    spriteAssetPickerPendingSelection_.reset();
     spriteAssetPickerSelectedAssetId_ = {};
 }
 
@@ -165,7 +164,6 @@ auto EditorWorkspaceState::showSpriteAssetPicker(
         spriteAssetPickerTargetStableId_ = 0U;
         spriteAssetPickerFilterUtf8_.clear();
         rebuildSpriteAssetPickerRows();
-        spriteAssetPickerObservedSelection_.reset();
         if (auto status = tree.setText(spriteAssetPickerSearchInput_, {}); !status) {
             return status;
         }
@@ -243,7 +241,6 @@ auto EditorWorkspaceState::showSpriteAssetPicker(
     spriteAssetPickerTargetStableId_ = stableId;
     spriteAssetPickerFilterUtf8_.clear();
     rebuildSpriteAssetPickerRows();
-    spriteAssetPickerObservedSelection_.reset();
     if (auto status = tree.setText(spriteAssetPickerSearchInput_, {}); !status) {
         return status;
     }
@@ -285,6 +282,7 @@ auto EditorWorkspaceState::hideSpriteAssetPicker(
     spriteAssetPickerSelectedAssetId_ = {};
     spriteAssetPickerKind_ = Tina::AssetFormat::AssetKind::Invalid;
     spriteAssetPickerObservedSelection_.reset();
+    spriteAssetPickerPendingSelection_.reset();
     spriteAssetPickerRows_.clear();
     spriteAssetPickerFilterUtf8_.clear();
     return refreshAuthoringUi(tree);
@@ -293,51 +291,20 @@ auto EditorWorkspaceState::hideSpriteAssetPicker(
 auto EditorWorkspaceState::refreshSpriteAssetPickerUi(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
-    if (auto status = tree.setVirtualGridViewDataSource(
-            spriteAssetPickerList_, spriteAssetPickerDataSource());
-        !status) {
+    // A new filter can put another AssetId at the old logical index.
+    if (auto status = tree.clearVirtualGridViewSelection(spriteAssetPickerList_); !status) {
         return status;
     }
     if (auto status = tree.invalidateVirtualGridViewItems(spriteAssetPickerList_);
         !status) {
         return status;
     }
-    const auto assets = projectAssets_.items();
-    std::optional<Tina::Core::usize> selectedRow{};
-    if (spriteAssetPickerSelectedAssetId_) {
-        for (Tina::Core::usize row = 0; row < spriteAssetPickerRows_.size();
-             ++row) {
-            if (assets[spriteAssetPickerRows_[row]].assetId ==
-                spriteAssetPickerSelectedAssetId_) {
-                selectedRow = row;
-                break;
-            }
-        }
-    }
-    if (selectedRow.has_value()) {
-        auto metrics = tree.virtualGridViewMetrics(spriteAssetPickerList_);
-        if (!metrics) {
-            return Tina::Core::failure(std::move(metrics.error()));
-        }
-        // Only publish an index the collection has actually committed, or the
-        // selection request would be rejected against a stale item shape.
-        if (metrics->logicalColumnCount != 0U &&
-            metrics->logicalItemCount ==
-                static_cast<u64>(spriteAssetPickerRows_.size())) {
-            if (auto status = tree.setVirtualGridViewSelectedIndex(
-                    spriteAssetPickerList_, static_cast<u64>(*selectedRow));
-                !status) {
-                return status;
-            }
-            spriteAssetPickerObservedSelection_ = static_cast<u64>(*selectedRow);
-        }
-    } else if (auto status =
-                   tree.clearVirtualGridViewSelection(spriteAssetPickerList_);
-               !status) {
-        return status;
-    } else {
-        spriteAssetPickerObservedSelection_.reset();
-    }
+    return refreshSpriteAssetPickerStatus(tree);
+}
+
+auto EditorWorkspaceState::refreshSpriteAssetPickerStatus(
+    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+{
     try {
         if (spriteAssetPickerRows_.empty()) {
             spriteAssetPickerStatusUtf8_.assign(
@@ -393,7 +360,6 @@ auto EditorWorkspaceState::updateSpriteAssetPickerSearch(
             "Sprite picker search allocation failed");
     }
     rebuildSpriteAssetPickerRows();
-    spriteAssetPickerObservedSelection_.reset();
     return refreshSpriteAssetPickerUi(tree);
 }
 
@@ -407,10 +373,33 @@ auto EditorWorkspaceState::synchronizeSpriteAssetPickerSelection(
     if (!selection) {
         return Tina::Core::failure(std::move(selection.error()));
     }
+    if (!selection->hasValue() && spriteAssetPickerPendingSelection_) {
+        // Wait for the filtered grid shape. An intervening user selection wins.
+        auto metrics = tree.virtualGridViewMetrics(spriteAssetPickerList_);
+        if (!metrics) {
+            return Tina::Core::failure(std::move(metrics.error()));
+        }
+        if (metrics->logicalColumnCount == 0U ||
+            metrics->logicalItemCount != spriteAssetPickerRows_.size()) {
+            return Tina::Core::success();
+        }
+        if (auto status = tree.setVirtualGridViewSelectedIndex(
+                spriteAssetPickerList_, *spriteAssetPickerPendingSelection_); !status) {
+            return status;
+        }
+        if (auto status = tree.scrollVirtualGridViewToIndex(
+                spriteAssetPickerList_, *spriteAssetPickerPendingSelection_); !status) {
+            return status;
+        }
+        spriteAssetPickerObservedSelection_ = spriteAssetPickerPendingSelection_;
+        spriteAssetPickerPendingSelection_.reset();
+        return Tina::Core::success();
+    }
     if (!selection->hasValue() ||
         spriteAssetPickerObservedSelection_ == selection->logicalIndex) {
         return Tina::Core::success();
     }
+    spriteAssetPickerPendingSelection_.reset();
     spriteAssetPickerObservedSelection_ = selection->logicalIndex;
     const auto row = static_cast<Tina::Core::usize>(selection->logicalIndex);
     if (row >= spriteAssetPickerRows_.size()) {
@@ -422,7 +411,7 @@ auto EditorWorkspaceState::synchronizeSpriteAssetPickerSelection(
         return Tina::Core::success();
     }
     spriteAssetPickerSelectedAssetId_ = assets[assetIndex].assetId;
-    return refreshSpriteAssetPickerUi(tree);
+    return refreshSpriteAssetPickerStatus(tree);
 }
 
 auto EditorWorkspaceState::confirmSpriteAssetPicker(
