@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cstddef>
 #include <filesystem>
+#include <map>
 #include <new>
 #include <utility>
 
@@ -31,23 +32,27 @@ using Core::Detail::pathIsSameOrDescendant;
 using Core::Detail::pathsReferToSameLocation;
 using Core::Detail::pathToUtf8;
 
-// Normalizes both sides before comparing, which pathsReferToSameLocation deliberately does not do.
-// lexically_normal can throw on allocation failure and this is a noexcept predicate, so a failure
-// answers "not the same location" rather than propagating.
-[[nodiscard]] bool sourcePathsReferToSameLocation(std::string_view left,
-                                                  std::string_view right) noexcept
+// Preserve input ordering and stable media overrides in the vector. Only the
+// lookup index is sorted, and it never borrows from reallocating strings.
+using UnitIndex = std::map<std::filesystem::path, Core::usize, EditorSourcePathLess>;
+
+[[nodiscard]] Core::Result<std::filesystem::path> resolveSourceRoot(std::string_view text)
 {
-    try {
-        const auto leftPath = pathFromUtf8Bytes(left).lexically_normal();
-        const auto rightPath = pathFromUtf8Bytes(right).lexically_normal();
-        return pathsReferToSameLocation(leftPath, rightPath);
-    } catch (...) {
-        return false;
+    if (text.empty() || !Core::isStrictUtf8WithoutNul(text)) {
+        return Core::failure(Core::CoreErrorCode::InvalidArgument, "Invalid project Source root");
     }
+    const auto source = pathFromUtf8Bytes(text);
+    if (!source.is_absolute()) return Core::failure(Core::CoreErrorCode::InvalidArgument,
+                                                    "Project Source root must be absolute");
+    std::error_code error;
+    auto physical = std::filesystem::canonical(source, error);
+    if (error) return Core::failure(Core::Error{Core::CoreErrorCode::Io, "Cannot resolve project Source root"}
+                                    .setNativeCode(error.value()));
+    return physical;
 }
 
 [[nodiscard]] Core::Result<EditorSourceImportUnit>
-validateUnit(std::string_view sourceRootUtf8, const EditorSourceImportUnit& unit)
+validateUnit(const std::filesystem::path& physicalSourceRoot, const EditorSourceImportUnit& unit)
 {
     if (unit.sourcePathUtf8.empty() ||
         unit.sourcePathUtf8.size() > AssetFormat::SourceImportWire::MaxPathBytes ||
@@ -71,7 +76,6 @@ validateUnit(std::string_view sourceRootUtf8, const EditorSourceImportUnit& unit
     }
 
     try {
-        const auto sourceRoot = pathFromUtf8Bytes(sourceRootUtf8);
         const auto candidate = pathFromUtf8Bytes(unit.sourcePathUtf8);
         if (!candidate.is_absolute()) {
             return Core::failure(Core::CoreErrorCode::InvalidArgument,
@@ -107,14 +111,6 @@ validateUnit(std::string_view sourceRootUtf8, const EditorSourceImportUnit& unit
 #endif
 
         std::error_code canonicalError;
-        const auto physicalSourceRoot =
-            std::filesystem::weakly_canonical(sourceRoot, canonicalError);
-        if (canonicalError) {
-            Core::Error error{Core::CoreErrorCode::Io,
-                              "Editor could not resolve the project Source directory"};
-            error.setNativeCode(canonicalError.value());
-            return Core::failure(std::move(error));
-        }
         const auto physicalCandidate =
             std::filesystem::weakly_canonical(candidate, canonicalError);
         if (canonicalError) {
@@ -182,6 +178,24 @@ unitFromSelectedPath(std::string_view selectedPathUtf8,
     }
 }
 
+Core::Result<std::vector<EditorSourceImportUnit>> indexIntendedUnits(
+    const std::filesystem::path& sourceRoot, std::span<const EditorSourceImportUnit> units,
+    UnitIndex& index)
+{
+    std::vector<EditorSourceImportUnit> validatedUnits;
+    validatedUnits.reserve(units.size());
+    for (const auto& unit : units) {
+        auto validated = validateUnit(sourceRoot, unit);
+        if (!validated) return Core::failure(std::move(validated.error()));
+        if (!index.emplace(pathFromUtf8Bytes(validated->sourcePathUtf8), validatedUnits.size()).second) {
+            return Core::failure(Core::CoreErrorCode::InvalidArgument,
+                "Editor source import intended set contains the same physical file twice");
+        }
+        validatedUnits.push_back(std::move(*validated));
+    }
+    return validatedUnits;
+}
+
 } // namespace
 
 Core::Result<EditorSourceImportUnitKind>
@@ -239,28 +253,11 @@ validateEditorSourceImportIntendedSet(
     }
 
     try {
-        std::vector<EditorSourceImportUnit> validatedUnits;
-        validatedUnits.reserve(intendedUnits.size());
-        for (const auto& unit : intendedUnits) {
-            auto validated = validateUnit(sourceRootUtf8, unit);
-            if (!validated) {
-                return Core::failure(std::move(validated.error()));
-            }
-            const bool duplicate = std::any_of(
-                validatedUnits.begin(), validatedUnits.end(),
-                [&](const auto& existing) {
-                    return existing.kind == validated->kind &&
-                           sourcePathsReferToSameLocation(existing.sourcePathUtf8,
-                                                          validated->sourcePathUtf8);
-                });
-            if (duplicate) {
-                return Core::failure(
-                    Core::CoreErrorCode::InvalidArgument,
-                    "Editor source import intended set contains the same physical file twice");
-            }
-            validatedUnits.push_back(std::move(*validated));
-        }
-        return validatedUnits;
+        if (intendedUnits.empty()) return std::vector<EditorSourceImportUnit>{};
+        auto root = resolveSourceRoot(sourceRootUtf8);
+        if (!root) return Core::failure(std::move(root.error()));
+        UnitIndex paths;
+        return indexIntendedUnits(*root, intendedUnits, paths);
     } catch (const std::bad_alloc&) {
         return Core::failure(Core::CoreErrorCode::OutOfMemory,
                              "Editor could not validate the source import intended set");
@@ -273,7 +270,7 @@ mergeEditorSourceImportSelection(
     std::span<const EditorSourceImportUnit> currentIntendedUnits,
     std::span<const std::string> selectedPathsUtf8,
     Core::u32 maxUnits,
-    AssetFormat::AudioClipStorage selectedAudioStorage)
+    std::span<const AssetFormat::AudioClipStorage> selectedAudioStorage)
 {
     if (maxUnits == 0U || maxUnits > EditorSourceImportUnitCapacity) {
         return Core::failure(Core::CoreErrorCode::InvalidArgument,
@@ -283,39 +280,49 @@ mergeEditorSourceImportSelection(
         return Core::failure(Core::CoreErrorCode::InvalidArgument,
                              "Editor source import selection must not be empty");
     }
-    if (selectedPathsUtf8.size() > maxUnits) {
+    if (!selectedAudioStorage.empty() && selectedAudioStorage.size() != selectedPathsUtf8.size()) {
+        return Core::failure(Core::CoreErrorCode::InvalidArgument,
+                             "Audio storage choices must match the selected file count");
+    }
+    if (selectedPathsUtf8.size() > maxUnits || currentIntendedUnits.size() > maxUnits) {
         return Core::failure(Core::CoreErrorCode::CapacityExceeded,
                              "Editor source import selection capacity exceeded");
     }
 
-    auto intendedUnits = validateEditorSourceImportIntendedSet(
-        sourceRootUtf8, currentIntendedUnits, maxUnits);
-    if (!intendedUnits) {
-        return Core::failure(std::move(intendedUnits.error()));
-    }
-
     try {
+        auto root = resolveSourceRoot(sourceRootUtf8);
+        if (!root) return Core::failure(std::move(root.error()));
+        UnitIndex paths;
+        auto intendedUnits = indexIntendedUnits(*root, currentIntendedUnits, paths);
+        if (!intendedUnits) return Core::failure(std::move(intendedUnits.error()));
+        intendedUnits->reserve((std::min)(static_cast<Core::usize>(maxUnits),
+                                          intendedUnits->size() + selectedPathsUtf8.size()));
         Core::u32 addedUnitCount = 0;
-        for (const auto& selectedPathUtf8 : selectedPathsUtf8) {
-            auto candidate = unitFromSelectedPath(selectedPathUtf8, selectedAudioStorage);
+        for (std::size_t index = 0; index < selectedPathsUtf8.size(); ++index) {
+            const auto storage = selectedAudioStorage.empty()
+                                     ? AssetFormat::AudioClipStorage::MemoryPcm
+                                     : selectedAudioStorage[index];
+            auto candidate = unitFromSelectedPath(selectedPathsUtf8[index], storage);
             if (!candidate) {
                 return Core::failure(std::move(candidate.error()));
             }
-            auto validated = validateUnit(sourceRootUtf8, *candidate);
+            if (storage != AssetFormat::AudioClipStorage::MemoryPcm &&
+                (storage != AssetFormat::AudioClipStorage::EncodedStream ||
+                 candidate->kind != EditorSourceImportUnitKind::Audio)) {
+                return Core::failure(Core::CoreErrorCode::InvalidArgument,
+                                     "Stream audio import requires an audio file");
+            }
+            auto validated = validateUnit(*root, *candidate);
             if (!validated) {
                 return Core::failure(std::move(validated.error()));
             }
-            const auto existing = std::find_if(
-                intendedUnits->begin(), intendedUnits->end(),
-                [&](const auto& candidate) {
-                    return candidate.kind == validated->kind &&
-                           sourcePathsReferToSameLocation(candidate.sourcePathUtf8,
-                                                          validated->sourcePathUtf8);
-                });
-            if (existing != intendedUnits->end()) {
-                if (existing->kind == EditorSourceImportUnitKind::Audio &&
-                    existing->audioStorage != validated->audioStorage) {
-                    existing->audioStorage = validated->audioStorage;
+            const auto [entry, inserted] = paths.try_emplace(
+                pathFromUtf8Bytes(validated->sourcePathUtf8), intendedUnits->size());
+            if (!inserted) {
+                auto& existing = (*intendedUnits)[entry->second];
+                if (existing.kind == EditorSourceImportUnitKind::Audio &&
+                    existing.audioStorage != validated->audioStorage) {
+                    existing.audioStorage = validated->audioStorage;
                     ++addedUnitCount;
                 }
                 continue;

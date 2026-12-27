@@ -36,8 +36,7 @@ mergeEditorSourceImportSelection(
     std::span<const EditorSourceImportUnit> currentIntendedUnits,
     std::span<const std::string> selectedPathsUtf8,
     Core::u32 maxUnits = EditorSourceImportUnitCapacity,
-    AssetFormat::AudioClipStorage selectedAudioStorage =
-        AssetFormat::AudioClipStorage::MemoryPcm);
+    std::span<const AssetFormat::AudioClipStorage> selectedAudioStorage = {});
 
 // Builds a new intended set without the selected logical unit. No source path is opened or
 // revalidated, so an intended unit whose physical file disappeared remains removable.

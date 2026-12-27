@@ -1254,7 +1254,7 @@ auto EditorWorkspaceState::buildLeftDockUi(
         "Import failed. Previous Catalog preserved.", fillWidth(22.0F));
     failureDescriptor.textStyle = importFailureTextStyle;
     failureDescriptor.semantics.description =
-        "The source import failed and the previous Catalog remains active";
+        "Source import or Catalog save failed. Open Output for details";
     failureDescriptor.semantics.liveSetting = UI::UISemanticsLiveSetting::Assertive;
     failureDescriptor.pointerHitPolicy = UI::UIPointerHitPolicy::Ignore;
     if (auto status = storeNode(
@@ -4218,6 +4218,14 @@ auto EditorWorkspaceState::buildPerformancePanelUi(UiBuildContext& ui) -> Tina::
     list.flexContainer.direction = UI::UIFlexDirection::Column;
     list.flexContainer.gap.row = ui.productTheme.spacing.space2;
     if (auto status = storeNode(ui.createPanel(scroll, list), content); !status) { return status; }
+    auto graphLayout = fixedSize(PerformanceGraphWidth, PerformanceGraphHeight);
+    graphLayout.flexItem.shrink = 0.0F;
+    auto graph = UI::makePanelElement(graphLayout);
+    graph.semantics.mode = UI::UISemanticsMode::Exclude;
+    if (auto status = storeNode(ui.tree.createElement(content, graph), performanceGraph_); !status) { return status; }
+    performancePublishedText_.fill({});
+    performanceRefreshPending_ = true;
+    static_assert(PerformanceReadoutCount % 2 == 0);
     for (Tina::Core::usize row = 0; row < performanceReadouts_.size(); row += 2) {
         UI::UINodeId pair{};
         auto line = fillWidth(20.0F);
@@ -6898,36 +6906,7 @@ auto EditorWorkspaceState::onEnter(Tina::GameStateEnterContext& context) -> Tina
             if (fileDrop == nullptr || fileDrop->paths.empty()) {
                 return;
             }
-            constexpr Tina::Core::usize MaximumQueuedFileDrops = 32U;
-            if (pendingFileDrops_.size() >= MaximumQueuedFileDrops ||
-                fileDrop->paths.size() >
-                    Tina::EditorApp::Detail::EditorSourceImportUnitCapacity) {
-                fileDropQueueOverflowed_ = true;
-                setFileDropFeedback(
-                    FileDropFeedbackState::Rejected,
-                    "The drop batch exceeds the Editor queue capacity");
-                return;
-            }
-            try {
-                PendingFileDrop request{
-                    .window = fileDrop->window,
-                    .logicalX = fileDrop->logicalX,
-                    .logicalY = fileDrop->logicalY,
-                };
-                request.pathsUtf8.reserve(fileDrop->paths.size());
-                for (const std::string_view path : fileDrop->paths) {
-                    request.pathsUtf8.emplace_back(path);
-                }
-                pendingFileDrops_.push_back(std::move(request));
-                setFileDropFeedback(
-                    FileDropFeedbackState::Accepted,
-                    "Files accepted and queued for target validation");
-            } catch (const std::bad_alloc&) {
-                fileDropQueueOverflowed_ = true;
-                setFileDropFeedback(
-                    FileDropFeedbackState::Rejected,
-                    "The Editor could not retain the dropped file paths");
-            }
+            enqueueFileDrop(*fileDrop);
         });
     if (!fileDropSubscription) {
         return Tina::Core::failure(std::move(fileDropSubscription.error()));

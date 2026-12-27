@@ -74,6 +74,7 @@ if(TINA_BUILD_RENDER_BGFX)
         bgfx/BgfxClearColor.hpp
         bgfx/BgfxCustomShader.cpp
         bgfx/BgfxCustomShader.hpp
+        bgfx/BgfxEmbeddedShader.hpp
         bgfx/BgfxEnvironmentMapResources.cpp
         bgfx/BgfxEnvironmentMapResources.hpp
         bgfx/BgfxOpaque3DGeometry.cpp
@@ -136,6 +137,8 @@ if(TINA_BUILD_RENDER_BGFX)
         EXPORT_NAME RenderBgfx
     )
     include(TinaBgfxEmbeddedShaders)
+    tina_bgfx_shader_profiles(embedded_profiles)
+    set_property(TARGET tina_render_bgfx PROPERTY TINA_EMBEDDED_SHADER_PROFILES "${embedded_profiles}")
     tina_add_bgfx_embedded_shader(
         tina_render_bgfx
         tina_postprocess

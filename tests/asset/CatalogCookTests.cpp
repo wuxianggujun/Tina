@@ -1227,7 +1227,14 @@ TEST(CatalogCookSourceTests, CapturesRecipeSharedGenericPayloadAndWavWithoutDupl
     std::filesystem::create_directories(root / "audio", errorCode);
     ASSERT_FALSE(errorCode);
 
-    const std::array payloadBytes{std::byte{'S'}, std::byte{'H'}, std::byte{'A'}, std::byte{'R'}, std::byte{'E'}};
+    const std::array binary{std::byte{'F'}, std::byte{'S'}, std::byte{'H'}, std::byte{1}};
+    const std::array blobs{AssetFormat::ShaderBlobDesc{
+        .profile = AssetFormat::ShaderBinaryProfile::SpirV, .bytes = binary}};
+    auto shader = AssetFormat::writeShaderPayloadBytes(AssetFormat::ShaderPayloadDesc{
+        .shaderKind = AssetFormat::ShaderKind::Sprite2D, .stage = AssetFormat::ShaderStage::Fragment,
+        .blobs = blobs});
+    ASSERT_TRUE(shader) << shader.error().message;
+    const auto& payloadBytes = *shader;
     const auto wavBytes = makeMonoPcm16Wav();
     const auto payloadPath = root / "payloads" / "shared.bin";
     const auto wavPath = root / "audio" / "click.wav";
@@ -1236,15 +1243,15 @@ TEST(CatalogCookSourceTests, CapturesRecipeSharedGenericPayloadAndWavWithoutDupl
     ASSERT_TRUE(Core::writeFile(toUtf8(wavPath), wavBytes).has_value());
 
     const auto shaderId = *Core::AssetId::fromBytes(idBytes(20U));
-    const auto fontId = *Core::AssetId::fromBytes(idBytes(21U));
+    const auto secondShaderId = *Core::AssetId::fromBytes(idBytes(21U));
     const auto audioId = *Core::AssetId::fromBytes(idBytes(22U));
     const auto shaderText = shaderId.canonicalText();
-    const auto fontText = fontId.canonicalText();
+    const auto secondShaderText = secondShaderId.canonicalText();
     const auto audioText = audioId.canonicalText();
     std::string recipe = "platform WindowsX64\nasset Shader ";
     recipe.append(shaderText.data(), shaderText.size());
-    recipe += " payloads/shared.bin\nasset Font ";
-    recipe.append(fontText.data(), fontText.size());
+    recipe += " payloads/shared.bin\nasset Shader ";
+    recipe.append(secondShaderText.data(), secondShaderText.size());
     recipe += " payloads/shared.bin\naudioclip ";
     recipe.append(audioText.data(), audioText.size());
     recipe += " file audio/click.wav\n";
@@ -1287,7 +1294,7 @@ TEST(CatalogCookSourceTests, CapturesRecipeSharedGenericPayloadAndWavWithoutDupl
 
     const auto& unit = result->sourceImports.units.front();
     EXPECT_EQ(unit.importerKind, SourceImporterKind::CatalogRecipe);
-    EXPECT_EQ(unit.importerVersion, 4U);
+    EXPECT_EQ(unit.importerVersion, 5U);
     const auto expectedUnitId = deriveSourceImportUnitId(SourceImporterKind::CatalogRecipe, "pack.recipe");
     const auto expectedSettingsHash =
         digestSourceImportSettings(catalogRecipeSettingsBytes(AssetFormat::TargetPlatform::WindowsX64));
@@ -1431,10 +1438,7 @@ TEST(CatalogCookTests, GenericEnvironmentMapRecipeUsesCurrentPayloadVersion)
     std::filesystem::remove_all(dir, ec);
 }
 
-// Shader has no inline recipe verb: assetc compiles the payload with shaderc and the generic line
-// carries the opaque bytes. The version it stamps is what this pins -- the kind used to fall to the
-// switch default and cook as version 1, which reads as correct only while SchemaVersion is 1 and
-// silently produces unloadable assets the moment it is bumped.
+// Generic shader recipes must validate both the payload and the outer asset version.
 TEST(CatalogCookTests, GenericShaderRecipeUsesCurrentPayloadVersion)
 {
     std::pmr::unsynchronized_pool_resource memory;
@@ -1469,6 +1473,16 @@ TEST(CatalogCookTests, GenericShaderRecipeUsesCurrentPayloadVersion)
     EXPECT_EQ(request->assets[0].assetKind, AssetFormat::AssetKind::Shader);
     EXPECT_EQ(request->assets[0].assetTypeVersion, AssetFormat::ShaderWire::SchemaVersion);
 
+    auto incompatible = *request;
+    --incompatible.assets[0].assetTypeVersion;
+    EXPECT_FALSE(cookCatalogPackage(incompatible));
+    incompatible.assets[0].assetTypeVersion = AssetFormat::ShaderWire::SchemaVersion;
+    auto& obsolete = incompatible.assets[0].payload;
+    obsolete[0] = static_cast<std::byte>(AssetFormat::ShaderWire::SchemaVersion - 1U);
+    EXPECT_FALSE(cookCatalogPackage(incompatible));
+    ASSERT_TRUE(Core::writeFile(toUtf8(dir / "sprite_fs.shaderpayload"), obsolete));
+    EXPECT_FALSE(parseCatalogCookRecipe(recipe, toUtf8(dir)));
+
     const auto outRoot = dir / "out";
     ASSERT_TRUE(cookAndPublishCatalogPackage(toUtf8(outRoot), *request).has_value());
     auto catalog = openCatalogPackage(
@@ -1489,6 +1503,7 @@ TEST(CatalogCookTests, GenericShaderRecipeUsesCurrentPayloadVersion)
                 CatalogPackageValidationConfig{
                     .file = CookedAssetFileLoadConfig{.memoryResource = &memory},
                     .verifyContent = true,
+                    .verifyTypedPayload = true,
                 },
         });
     ASSERT_TRUE(catalog.has_value()) << catalog.error().message;

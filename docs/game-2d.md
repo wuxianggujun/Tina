@@ -389,7 +389,7 @@ out\build\windows-msvc-vnext-bgfx-product-2d\bin\Debug\tina_sample_2d.exe `
 - 三个动画 clip 来自 Catalog，共解析5帧；Idle/Walk/HitWall 均进入，HitWall Once clip 完成；Walk/HitWall
   notify 分别被产品消费为非零 `animEventFootsteps`/`animEventHits`，且 `animEventOverflow=0`、
   `animEventUnknownTags=0`；
-- `Fx2D` v2 来自 Catalog 并经 Scene factory 创建固定容量 Particle/Trail；粒子容量12、seed `1414090305`、
+- `Fx2D` v3 来自 Catalog 并经 Scene factory 创建固定容量 Particle/Trail；粒子容量12、seed `1414090305`、
   初始发射10，300帧时 expired/active/extracted=`0/10/10`；Trail 容量8、创建/active/extracted segment=3、break=1；
   `fxInitialFingerprint` 是32字符小写 hex；其内部 schema 2 用 Store 解析出的稳定 Sprite `AssetId`，不把
   瞬时 generation handle bits 或 render key 写入指纹，并覆盖确定性的初始粒子/Trail 状态；
@@ -446,7 +446,7 @@ EngineHost 仍是唯一组合根。
   当前没有 navmesh、内部 worker 或 crowd avoidance；Physics2D→Navigation2D 仅通过显式 `PhysicsNavigationSync2D` 注册桥同步，Navigation 不反向生成 collider；
 - Cooked SpriteAsset 的完整 atlas/PPU metadata resolve 仍可扩展，当前产品使用 Texture2D + 显式 UV/key；
 - GPU chunk mesh cache、复杂透明材质与多 camera/letterbox policy 尚未产品化；
-- 当前 2D-FX 是 Cooked `Fx2D` v2 驱动的 CPU fixed-capacity Sprite2D extraction，并提供公共 authoring document；
+- 当前 2D-FX 是 Cooked `Fx2D` v3 驱动的 CPU fixed-capacity Sprite2D extraction，并提供公共 authoring document；
   当前没有可见 effect graph/专用 EditorApp 面板、GPU particle simulation 或 mesh-ribbon trail；
 - Physics2D 当前 shape 为 Box/Circle/Capsule/ConvexPolygon/Chain，joint 为 Distance/Revolute/Prismatic；
   Chain 是 static-only、non-sensor 的 one-sided open/loop 边界，更多高级约束未产品化；

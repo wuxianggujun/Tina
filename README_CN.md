@@ -119,12 +119,12 @@ out\build\windows-msvc-vnext-bgfx-product-2d\bin\Debug\tina_sample_2d.exe --fram
   split-sum IBL、directional CSM、spot/point shadow、逐帧有界 light snapshot 与 deterministic pass
   scheduler 已落地（见 [测试](docs/testing.md) RENDER-001，全部 Done）；
 - GPU 资源寿命有两件容易混为一谈的事：Texture/Mesh/EnvironmentMap/RenderTexture 已有独立 retirement，
-  而**通用** GPU submission fence 不在当前契约内。内建后处理已接通 GPU，PostProcess Shader v3 将自定义
+  而**通用** GPU submission fence 不在当前契约内。内建后处理已接通 GPU，Shader v5 的 PostProcess kind 将自定义
   fragment 接入同一资源链；运行证据与跨 GPU 视觉 golden 单独记录，不以源码完成替代；
 - UI：24 控件 showcase、虚拟化 ListView/TreeView、Runtime facade，以及 2D Scene Explorer 和 3D
   Asset/Scene collections 已接入产品门禁；具体测试数量以本轮直接运行的 GoogleTest 输出为准；
 - Task：直接工厂与 Desktop 的 `cpuWorkerCount=0` 都选择交互默认，IO-only 使用 `disableCpuWorkers=true`；
-  自动值尚未与 32-worker 上限对齐，高核心数验收见 [Backlog](docs/backlog.md) 的 `TASK-AUTO-WORKERS-001`；
+  工厂已移除固定 worker 数量上限。高核心数和线程创建失败回滚的验收见 [Backlog](docs/backlog.md) 的 `TASK-AUTO-WORKERS-001`；
 - Linux tip 已有 GCC/Clang（含 sanitizer）证据；Wayland、跨 GPU/DPI 视觉 golden、Narrator/AT-SPI
   和完整 benchmark protocol 仍是后续工作。
 

@@ -6,6 +6,7 @@
 #include "core/io/PathUtil.hpp"
 
 #include <tina/asset/AssetErrors.hpp>
+#include <tina/core/base/ScopeExit.hpp>
 #include <tina/core/text/Utf8.hpp>
 
 #include <algorithm>
@@ -13,8 +14,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <new>
 #include <optional>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -37,16 +40,18 @@ constexpr Tina::Core::usize FileComparisonBufferSize = 64U * 1024U;
 struct PlannedCopy final {
     std::filesystem::path source{};
     std::filesystem::path destination{};
-    std::string destinationUtf8{};
+    EditorSourceFileStamp sourceStamp{};
 };
 
 struct ContentVerification final {
     std::filesystem::path source{};
     std::filesystem::path destination{};
+    EditorSourceFileStamp sourceStamp{};
+    bool alreadyTracked = false;
 };
 
 struct ExternalSourceMapping final {
-    std::filesystem::path source{};
+    EditorSourceFileStamp stamp{};
     std::filesystem::path destination{};
 };
 
@@ -135,6 +140,7 @@ using Core::Detail::pathToUtf8;
 [[nodiscard]] Core::Result<bool> filesHaveSameContent(
     const std::filesystem::path& left,
     const std::filesystem::path& right,
+    std::vector<char>& comparisonStorage,
     const std::stop_token stopToken)
 {
     if (const auto status = checkStopped(stopToken); !status) {
@@ -166,14 +172,7 @@ using Core::Detail::pathToUtf8;
             "Editor could not open an import destination file for comparison", right, {}));
     }
 
-    std::vector<char> comparisonStorage;
-    try {
-        comparisonStorage.resize(FileComparisonBufferSize * 2U);
-    } catch (const std::bad_alloc&) {
-        return Core::failure(
-            Core::CoreErrorCode::OutOfMemory,
-            "Editor could not allocate the import file comparison buffer");
-    }
+    comparisonStorage.resize(FileComparisonBufferSize * 2U);
     std::span<char> leftBuffer{
         comparisonStorage.data(), FileComparisonBufferSize};
     std::span<char> rightBuffer{
@@ -201,26 +200,65 @@ using Core::Detail::pathToUtf8;
                         rightBuffer.begin())) {
             return false;
         }
-        if (leftRead == 0) {
-            return true;
-        }
+        if (leftRead == 0) return leftStream.eof() && rightStream.eof();
     }
 }
 
-[[nodiscard]] Core::Result<bool> pathsReferToSamePhysicalFile(
-    const std::filesystem::path& left,
-    const std::filesystem::path& right)
+// A partial copy never occupies the intended media name. The workspace owns
+// the scratch file's parent and can reclaim the file after process termination.
+[[nodiscard]] Core::Result<EditorSourceFileStamp> publishCopy(
+    const PlannedCopy& copy, const std::filesystem::path& scratch,
+    std::vector<char>& buffer, std::stop_token stop)
 {
-    if (pathsReferToSameLocation(left, right)) {
-        return true;
+    auto before = sourceFileStamp(copy.source);
+    if (!before) return Core::failure(std::move(before.error()));
+    if (*before != copy.sourceStamp) {
+        return Core::failure(ioError("Source changed after import preflight", copy.source, {}));
     }
-    std::error_code equivalentError;
-    const bool equivalent = std::filesystem::equivalent(left, right, equivalentError);
-    if (equivalentError) {
-        return Core::failure(ioError("Editor could not compare selected import files",
-                                     right, equivalentError));
+    std::ifstream input{copy.source, std::ios::binary};
+    if (!input) return Core::failure(ioError("Cannot open import source", copy.source, {}));
+    buffer.resize(FileComparisonBufferSize * 2U);
+    std::ofstream output{scratch, std::ios::binary | std::ios::noreplace};
+    if (!output) return Core::failure(ioError("Cannot reserve a private import copy", scratch, {}));
+    auto cleanup = Core::makeScopeExit([&]() noexcept {
+        if (output.is_open()) output.close();
+        std::error_code ignored;
+        std::filesystem::remove(scratch, ignored);
+    });
+    for (;;) {
+        if (auto status = checkStopped(stop); !status) return Core::failure(std::move(status.error()));
+        input.read(buffer.data(), static_cast<std::streamsize>(FileComparisonBufferSize));
+        if (input.bad() || (input.fail() && !input.eof())) {
+            return Core::failure(ioError("Cannot read import source", copy.source, {}));
+        }
+        if (input.gcount() != 0 && !output.write(buffer.data(), input.gcount())) {
+            return Core::failure(ioError("Cannot write import copy", scratch, {}));
+        }
+        if (input.eof()) break;
     }
-    return equivalent;
+    output.close();
+    if (!output) return Core::failure(ioError("Cannot finish import copy", scratch, {}));
+    auto same = filesHaveSameContent(copy.source, scratch, buffer, stop);
+    if (!same) return Core::failure(std::move(same.error()));
+    auto after = sourceFileStamp(copy.source);
+    if (!after) return Core::failure(std::move(after.error()));
+    auto stamp = sourceFileStamp(scratch);
+    if (!stamp) return Core::failure(std::move(stamp.error()));
+    if (!*same || *before != *after || stamp->size != before->size) {
+        return Core::failure(ioError("Source changed during import copy", copy.source, {}));
+    }
+    if (auto status = checkStopped(stop); !status) return Core::failure(std::move(status.error()));
+    if (auto status = validatePhysicalDirectory(copy.destination.parent_path().parent_path(),
+                                                "Import root changed during copy"); !status)
+        return Core::failure(std::move(status.error()));
+    if (auto status = validatePhysicalDirectory(copy.destination.parent_path(),
+                                                "Import directory changed during copy"); !status)
+        return Core::failure(std::move(status.error()));
+    if (auto status = moveSourceFile(scratch, copy.destination); !status) {
+        return Core::failure(std::move(status.error()));
+    }
+    cleanup.release();
+    return *stamp;
 }
 
 [[nodiscard]] Core::Result<std::optional<std::filesystem::file_status>>
@@ -302,7 +340,7 @@ EditorSourceImportIngress::~EditorSourceImportIngress() noexcept
 EditorSourceImportIngress::EditorSourceImportIngress(
     EditorSourceImportIngress&& other) noexcept
     : projectPathsUtf8_(std::move(other.projectPathsUtf8_)),
-      createdFilePathsUtf8_(std::move(other.createdFilePathsUtf8_)),
+      projectCopies_(std::move(other.projectCopies_)),
       createdDirectoryPathsUtf8_(std::move(other.createdDirectoryPathsUtf8_)),
       copiedFileCount_(other.copiedFileCount_),
       reusedFileCount_(other.reusedFileCount_),
@@ -328,10 +366,41 @@ Core::u32 EditorSourceImportIngress::reusedFileCount() const noexcept
     return reusedFileCount_;
 }
 
+Core::Status EditorSourceImportIngress::ProjectCopy::validate() const
+{
+    auto actual = sourceFileStamp(path);
+    if (!actual) return Core::failure(std::move(actual.error()));
+    if (*actual != stamp) return Core::failure(ioError("Project copy changed during import", path, {}));
+    return Core::success();
+}
+
+Core::Status EditorSourceImportIngress::validateCopies(std::stop_token stop) const
+{
+    for (const auto& file : projectCopies_) {
+        if (auto status = checkStopped(stop); !status) return status;
+        if (auto status = file.validate(); !status) return status;
+    }
+    return Core::success();
+}
+
+Core::Result<bool> EditorSourceImportIngress::recheckCopies(Core::usize& cursor) const
+try {
+    constexpr Core::usize FilesPerFrame = 64;
+    const auto end = (std::min)(projectCopies_.size(), cursor + FilesPerFrame);
+    for (; cursor < end; ++cursor) {
+        if (auto status = projectCopies_[cursor].validate(); !status) return Core::failure(std::move(status.error()));
+    }
+    return cursor == projectCopies_.size();
+} catch (const std::bad_alloc&) {
+    return Core::failure(Core::CoreErrorCode::OutOfMemory, "Import copy validation allocation failed");
+} catch (const std::system_error& e) {
+    return Core::failure(Core::Error{Core::CoreErrorCode::Io, "Cannot inspect project copies"}.setNativeCode(e.code().value()));
+}
+
 void EditorSourceImportIngress::commit() noexcept
 {
     committed_ = true;
-    createdFilePathsUtf8_.clear();
+    projectCopies_.clear();
     createdDirectoryPathsUtf8_.clear();
 }
 
@@ -340,11 +409,14 @@ void EditorSourceImportIngress::rollback() noexcept
     if (committed_) {
         return;
     }
-    for (auto file = createdFilePathsUtf8_.rbegin();
-         file != createdFilePathsUtf8_.rend(); ++file) {
+    for (auto file = projectCopies_.rbegin(); file != projectCopies_.rend(); ++file) {
+        if (!file->created) continue;
         try {
+            const auto directory = file->path.parent_path();
+            if (!validatePhysicalDirectory(directory.parent_path(), "Cannot verify import root") ||
+                !validatePhysicalDirectory(directory, "Cannot verify import directory") || !file->validate()) continue;
             std::error_code cleanupError;
-            (void)std::filesystem::remove(Core::Detail::pathFromUtf8Bytes(*file), cleanupError);
+            (void)std::filesystem::remove(file->path, cleanupError);
         } catch (...) {
         }
     }
@@ -352,8 +424,10 @@ void EditorSourceImportIngress::rollback() noexcept
          directory != createdDirectoryPathsUtf8_.rend(); ++directory) {
         try {
             std::error_code cleanupError;
-            (void)std::filesystem::remove(Core::Detail::pathFromUtf8Bytes(*directory),
-                                          cleanupError);
+            const auto path = Core::Detail::pathFromUtf8Bytes(*directory);
+            if (validatePhysicalDirectory(path, "Cannot verify import directory")) {
+                (void)std::filesystem::remove(path, cleanupError);
+            }
         } catch (...) {
         }
     }
@@ -413,15 +487,16 @@ prepareEditorSourceImportIngress(
 
         EditorSourceImportIngress ingress;
         ingress.projectPathsUtf8_.reserve(selectedPathsUtf8.size());
-        ingress.createdFilePathsUtf8_.reserve(selectedPathsUtf8.size());
+        ingress.projectCopies_.reserve(selectedPathsUtf8.size());
         ingress.createdDirectoryPathsUtf8_.reserve(3U);
 
+        std::vector<char> buffer;
         std::vector<PlannedCopy> copies;
+        std::map<std::filesystem::path, Core::usize, EditorSourcePathLess> plannedDestinations;
         std::vector<ContentVerification> verifications;
-        std::vector<ExternalSourceMapping> externalMappings;
+        std::map<std::pair<Core::u64, Core::u64>, ExternalSourceMapping> externalMappings;
         copies.reserve(selectedPathsUtf8.size());
         verifications.reserve(selectedPathsUtf8.size());
-        externalMappings.reserve(selectedPathsUtf8.size());
 
         bool requiresImageDirectory = false;
         bool requiresAudioDirectory = false;
@@ -472,50 +547,53 @@ prepareEditorSourceImportIngress(
                 return Core::failure(std::move(error));
             }
 
-            std::optional<std::filesystem::path> duplicateDestination;
-            for (const auto& mapping : externalMappings) {
-                auto sameFile = pathsReferToSamePhysicalFile(selected, mapping.source);
-                if (!sameFile) {
-                    return Core::failure(std::move(sameFile.error()));
+            // Compare physical identities once per selection, even for hard links.
+            auto selectedStamp = sourceFileStamp(selected);
+            if (!selectedStamp) return Core::failure(std::move(selectedStamp.error()));
+            const auto identity = std::pair{selectedStamp->volume, selectedStamp->file};
+            if (const auto duplicate = externalMappings.find(identity); duplicate != externalMappings.end()) {
+                if (duplicate->second.stamp != *selectedStamp) {
+                    return Core::failure(ioError("Import selection changed during preflight", selected, {}));
                 }
-                if (*sameFile) {
-                    duplicateDestination = mapping.destination;
-                    break;
-                }
-            }
-            if (duplicateDestination.has_value()) {
-                ingress.projectPathsUtf8_.push_back(pathToUtf8(*duplicateDestination));
+                ingress.projectPathsUtf8_.push_back(pathToUtf8(duplicate->second.destination));
                 continue;
             }
 
             const auto& destinationRoot =
                 *kind == EditorSourceImportUnitKind::Texture ? imageRoot : audioRoot;
-            requiresImageDirectory = requiresImageDirectory ||
-                                     *kind == EditorSourceImportUnitKind::Texture;
-            requiresAudioDirectory = requiresAudioDirectory ||
-                                     *kind == EditorSourceImportUnitKind::Audio;
+            // Validate each parent before looking up or comparing any existing
+            // candidate below it, including batches that reuse every file.
+            if (!requiresImageDirectory && !requiresAudioDirectory) {
+                if (auto status = validateOptionalDestinationDirectory(importedRoot); !status)
+                    return Core::failure(std::move(status.error()));
+            }
+            auto& required = *kind == EditorSourceImportUnitKind::Texture
+                ? requiresImageDirectory : requiresAudioDirectory;
+            if (!required) {
+                if (auto status = validateOptionalDestinationDirectory(destinationRoot); !status)
+                    return Core::failure(std::move(status.error()));
+                required = true;
+            }
 
             std::optional<std::filesystem::path> destination;
             bool destinationNeedsCopy = false;
             for (Core::u32 suffix = 1U; suffix <= MaximumCollisionSuffix; ++suffix) {
+                if (auto status = checkStopped(stopToken); !status) return Core::failure(std::move(status.error()));
                 auto candidate = collisionCandidate(destinationRoot, selected, suffix);
                 if (!candidate) {
                     return Core::failure(std::move(candidate.error()));
                 }
 
-                const auto planned = std::find_if(
-                    copies.begin(), copies.end(), [&](const PlannedCopy& copy) {
-                        return pathsReferToSameLocation(copy.destination, *candidate);
-                    });
-                if (planned != copies.end()) {
+                if (const auto found = plannedDestinations.find(*candidate); found != plannedDestinations.end()) {
+                    const auto& planned = copies[found->second];
                     auto sameContent = filesHaveSameContent(
-                        selected, planned->source, stopToken);
+                        selected, planned.source, buffer, stopToken);
                     if (!sameContent) {
                         return Core::failure(std::move(sameContent.error()));
                     }
                     if (*sameContent) {
-                        destination = planned->destination;
-                        verifications.push_back({selected, planned->destination});
+                        destination = planned.destination;
+                        verifications.push_back({selected, planned.destination, *selectedStamp, true});
                         ++ingress.reusedFileCount_;
                         break;
                     }
@@ -540,13 +618,13 @@ prepareEditorSourceImportIngress(
                     return Core::failure(std::move(status.error()));
                 }
                 auto sameContent = filesHaveSameContent(
-                    selected, *candidate, stopToken);
+                    selected, *candidate, buffer, stopToken);
                 if (!sameContent) {
                     return Core::failure(std::move(sameContent.error()));
                 }
                 if (*sameContent) {
                     destination = *candidate;
-                    verifications.push_back({selected, *candidate});
+                    verifications.push_back({selected, *candidate, *selectedStamp, false});
                     ++ingress.reusedFileCount_;
                     break;
                 }
@@ -557,28 +635,15 @@ prepareEditorSourceImportIngress(
                     "Editor could not allocate a bounded non-conflicting import file name");
             }
             if (destinationNeedsCopy) {
-                std::string destinationUtf8 = pathToUtf8(*destination);
-                copies.push_back({selected, *destination, std::move(destinationUtf8)});
+                plannedDestinations.emplace(*destination, copies.size());
+                copies.push_back({selected, *destination, *selectedStamp});
             }
-            externalMappings.push_back({selected, *destination});
+            externalMappings.emplace(identity, ExternalSourceMapping{*selectedStamp, *destination});
             ingress.projectPathsUtf8_.push_back(pathToUtf8(*destination));
         }
 
-        if (requiresImageDirectory || requiresAudioDirectory) {
-            if (auto status = validateOptionalDestinationDirectory(importedRoot); !status) {
-                return Core::failure(std::move(status.error()));
-            }
-        }
-        if (requiresImageDirectory) {
-            if (auto status = validateOptionalDestinationDirectory(imageRoot); !status) {
-                return Core::failure(std::move(status.error()));
-            }
-        }
-        if (requiresAudioDirectory) {
-            if (auto status = validateOptionalDestinationDirectory(audioRoot); !status) {
-                return Core::failure(std::move(status.error()));
-            }
-        }
+        plannedDestinations.clear();
+        externalMappings.clear();
 
         std::string importedRootUtf8;
         std::string imageRootUtf8;
@@ -623,6 +688,9 @@ prepareEditorSourceImportIngress(
             }
         }
 
+        const auto scratchRoot = progress.stageCatalogRootUtf8.empty() ? importedRoot :
+            Core::Detail::pathFromUtf8Bytes(progress.stageCatalogRootUtf8).parent_path();
+        const auto scratch = scratchRoot / "ingress.part";
         for (auto& copy : copies) {
             if (const auto status = checkStopped(stopToken); !status) {
                 return Core::failure(std::move(status.error()));
@@ -640,51 +708,40 @@ prepareEditorSourceImportIngress(
                 Core::Error error{
                     Core::CoreErrorCode::AlreadyExists,
                     "Editor import destination changed while the selection was being prepared"};
-                error.addContext("destinationPath", copy.destinationUtf8);
+                error.addContext("destinationPath", pathToUtf8(copy.destination));
                 return Core::failure(std::move(error));
             }
 
-            std::error_code copyError;
-            const bool copied = std::filesystem::copy_file(
-                copy.source, copy.destination, std::filesystem::copy_options::none, copyError);
-            if (copyError || !copied) {
-                return Core::failure(ioError("Editor could not copy an external import file",
-                                             copy.destination, copyError));
-            }
-            ingress.createdFilePathsUtf8_.push_back(std::move(copy.destinationUtf8));
+            auto stamp = publishCopy(copy, scratch, buffer, stopToken);
+            if (!stamp) return Core::failure(std::move(stamp.error()));
+            // Storage was reserved before copying. From publication until this
+            // registration, the only ownership transfer is a noexcept path move.
+            ingress.projectCopies_.push_back({std::move(copy.destination), *stamp, true});
             ++ingress.copiedFileCount_;
-
-            auto copiedContentMatches = filesHaveSameContent(
-                copy.source, copy.destination, stopToken);
-            if (!copiedContentMatches) {
-                return Core::failure(std::move(copiedContentMatches.error()));
-            }
-            if (!*copiedContentMatches) {
-                return Core::failure(
-                    Core::CoreErrorCode::Io,
-                    "Editor external import copy did not preserve the complete source file");
-            }
         }
 
-        for (const auto& verification : verifications) {
+        for (auto& verification : verifications) {
             if (const auto status = checkStopped(stopToken); !status) {
                 return Core::failure(std::move(status.error()));
             }
-            if (auto status = validateRegularPhysicalFile(
-                    verification.destination,
-                    "Editor import destination changed while the selection was being prepared");
-                !status) {
-                return Core::failure(std::move(status.error()));
-            }
+            auto before = sourceFileStamp(verification.destination);
+            if (!before) return Core::failure(std::move(before.error()));
             auto sameContent = filesHaveSameContent(
-                verification.source, verification.destination, stopToken);
+                verification.source, verification.destination, buffer, stopToken);
             if (!sameContent) {
                 return Core::failure(std::move(sameContent.error()));
             }
-            if (!*sameContent) {
+            auto source = sourceFileStamp(verification.source);
+            if (!source) return Core::failure(std::move(source.error()));
+            auto after = sourceFileStamp(verification.destination);
+            if (!after) return Core::failure(std::move(after.error()));
+            if (!*sameContent || *source != verification.sourceStamp || *after != *before) {
                 return Core::failure(
                     Core::CoreErrorCode::Io,
                     "Editor import source changed while a reusable project copy was selected");
+            }
+            if (!verification.alreadyTracked) {
+                ingress.projectCopies_.push_back({std::move(verification.destination), *after, false});
             }
         }
 

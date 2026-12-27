@@ -10,7 +10,7 @@
 namespace Tina::Render::Detail {
 namespace {
 
-[[nodiscard]] Core::Status invalidSurfaceState(std::string_view message)
+[[nodiscard]] auto invalidSurfaceState(std::string_view message)
 {
     return Core::failure(RenderErrorCode::InvalidSurfaceState, message);
 }
@@ -54,7 +54,7 @@ namespace {
 } // namespace
 
 RenderSurfaceStateTracker::RenderSurfaceStateTracker(const std::optional<RenderSurfaceState>& initialState) noexcept
-    : compositionPresent_(initialState.has_value()), committedState_(initialState)
+    : committedState_(initialState)
 {
 }
 
@@ -71,19 +71,19 @@ RenderSurfaceStateTracker::create(const std::optional<RenderSurfaceState>& initi
     return RenderSurfaceStateTracker{initialState};
 }
 
-Core::Status RenderSurfaceStateTracker::validateAndCommit(const std::optional<RenderSurfaceState>& state)
+Core::Result<bool> RenderSurfaceStateTracker::validate(const std::optional<RenderSurfaceState>& state) const
 {
-    if (state.has_value() != compositionPresent_)
+    if (state.has_value() != committedState_.has_value())
     {
         return invalidSurfaceState("Render surface composition presence changed after device creation");
     }
     if (!state.has_value())
     {
-        return Core::success();
+        return false;
     }
     if (auto status = validateStructure(*state); !status)
     {
-        return status;
+        return Core::failure(std::move(status.error()));
     }
 
     const RenderSurfaceState& previous = *committedState_;
@@ -123,11 +123,7 @@ Core::Status RenderSurfaceStateTracker::validateAndCommit(const std::optional<Re
         return invalidSurfaceState("Render surface revision must advance exactly once for each committed state change");
     }
 
-    committedState_ = *state;
-    // Latched rather than returned so a backend that does not rebind needs no code
-    // change, and so a rejected commit above cannot leave a rebind pending.
-    nativeBindingChanged_ = nativeBindingChanged;
-    return Core::success();
+    return nativeBindingChanged;
 }
 
 } // namespace Tina::Render::Detail

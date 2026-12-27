@@ -417,12 +417,39 @@ struct PreparedUIDisplayList final {
     u32 indexCount = 0;
 };
 
+struct BgfxTransientIndexedGeometry final {
+    bgfx::TransientVertexBuffer vertices{};
+    bgfx::TransientIndexBuffer indices{};
+};
+
+struct BgfxSceneTransientGeometry final {
+    bgfx::InstanceDataBuffer instances{};
+    BgfxTransientIndexedGeometry sprites{};
+    BgfxTransientIndexedGeometry particles{};
+    BgfxTransientIndexedGeometry ui{};
+
+    void clearUnusedData() const noexcept
+    {
+        const auto clear = [](const auto& buffer) noexcept {
+            if (buffer.data && buffer.size != 0)
+                std::memset(buffer.data, 0, buffer.size);
+        };
+        clear(instances);
+        for (const auto* indexed : {&sprites, &particles, &ui})
+        {
+            clear(indexed->vertices);
+            clear(indexed->indices);
+        }
+    }
+};
+
 struct PreparedOffscreenScene final {
     RenderSurfaceState surface{};
     PreparedOpaque3D opaque{};
     PreparedSprite2D sprite{};
     PreparedParticle3D particle{};
     PreparedUIDisplayList ui{};
+    BgfxSceneTransientGeometry geometry{};
     RenderPassSchedule schedule{};
     BgfxSceneViews views{};
     bgfx::FrameBufferHandle framebuffer = BGFX_INVALID_HANDLE;
@@ -739,12 +766,17 @@ toBgfxPlatformData(const Integration::Detail::NativeWindowBinding& binding)
 }
 
 [[nodiscard]] Core::Result<DecodedNativeWindowBinding>
-decodeNativeWindowBinding(const Integration::NativeWindowSurfaceLease& lease)
+decodeNativeWindowBinding(const Integration::NativeWindowSurfaceLease& lease, u64 expectedBindingRevision)
 {
     auto binding = Integration::Detail::NativeWindowSurfaceLeaseAccess::decode(lease);
     if (!binding)
     {
         return Core::failure(std::move(binding.error()));
+    }
+    if (binding->bindingRevision != expectedBindingRevision)
+    {
+        return Core::failure(RenderErrorCode::InvalidNativeWindowBinding,
+                             "The native window lease revision does not match the render surface revision");
     }
 
     return toBgfxPlatformData(*binding);
@@ -1114,83 +1146,12 @@ preflightParticle3D(RenderSceneView scene, FrameResourceTableView resources)
     return PreparedParticle3D{.requirements = *requirements};
 }
 
-[[nodiscard]] Core::Status preflightTransientVertexPool(PreparedOpaque3D opaque3D, PreparedSprite2D sprite2D,
-                                                        PreparedParticle3D particle3D,
-                                                        PreparedUIDisplayList ui, const bgfx::VertexLayout& byteLayout)
-{
-    constexpr u16 InstanceStride = static_cast<u16>(sizeof(BgfxOpaque3DInstanceData));
-    const std::array requests{
-        BgfxTransientVertexRequest{
-            .count = opaque3D.requirements.instanceCount,
-            .stride = InstanceStride,
-        },
-        BgfxTransientVertexRequest{
-            .count = sprite2D.requirements.vertexCount,
-            .stride = static_cast<u16>(sizeof(BgfxSprite2DVertex)),
-        },
-        BgfxTransientVertexRequest{
-            .count = particle3D.requirements.vertexCount,
-            .stride = static_cast<u16>(sizeof(BgfxParticle3DVertex)),
-        },
-        BgfxTransientVertexRequest{
-            .count = ui.vertexCount,
-            .stride = static_cast<u16>(sizeof(BgfxUIDisplayVertex)),
-        },
-    };
-    auto budget = checkedTransientVertexBudget(requests);
-    if (!budget)
-    {
-        if (budget.error().code == Core::CoreErrorCode::CapacityExceeded)
-        {
-            return Core::failure(transientBufferCapacityError(
-                "Opaque3D, Sprite2D, Particle3D and UI geometry exceed the bgfx transient vertex count limits"));
-        }
-        return Core::failure(std::move(budget.error()));
-    }
-    const u32 availableBytes = *budget == 0 ? 0U : bgfx::getAvailTransientVertexBuffer(*budget, byteLayout);
-    if (availableBytes != *budget)
-    {
-        return Core::failure(transientBufferCapacityError(
-            "The shared bgfx transient vertex pool cannot hold this frame's Opaque3D, Sprite2D, Particle3D and UI data",
-            *budget, availableBytes));
-    }
-    return Core::success();
-}
-
-[[nodiscard]] Core::Status preflightTransientIndexPool(PreparedSprite2D sprite2D,
-                                                       PreparedParticle3D particle3D,
-                                                       PreparedUIDisplayList ui)
-{
-    const std::array indexCounts{
-        sprite2D.requirements.indexCount,
-        particle3D.requirements.indexCount,
-        ui.indexCount,
-    };
-    auto budget = checkedTransientIndexBudget(indexCounts);
-    if (!budget)
-    {
-        if (budget.error().code == Core::CoreErrorCode::CapacityExceeded)
-        {
-            return Core::failure(transientBufferCapacityError(
-                "Sprite2D, Particle3D and UI geometry exceed the bgfx transient index count limits"));
-        }
-        return Core::failure(std::move(budget.error()));
-    }
-    const u32 availableIndices = *budget == 0 ? 0U : bgfx::getAvailTransientIndexBuffer(*budget, true);
-    if (availableIndices != *budget)
-    {
-        return Core::failure(transientBufferCapacityError(
-            "The shared bgfx transient index pool cannot hold this frame's Sprite2D, Particle3D and UI data",
-            static_cast<u64>(*budget) * sizeof(u32), static_cast<u64>(availableIndices) * sizeof(u32)));
-    }
-    return Core::success();
-}
-
-[[nodiscard]] Core::Status preflightAllTransientPools(
+[[nodiscard]] Core::Status checkTransientGeometryBudget(
     PreparedOpaque3D primaryOpaque, PreparedSprite2D primarySprite,
     PreparedParticle3D primaryParticle, PreparedUIDisplayList primaryUi,
     std::span<const PreparedOffscreenScene> offscreen,
-    const bgfx::VertexLayout& byteLayout)
+    u32 vertexLimit, u32 indexLimit,
+    u64 frameIndex, std::optional<RenderGeometryBudget>& statistics)
 {
     constexpr usize RequestsPerScene = 4;
     constexpr usize IndexRequestsPerScene = 3;
@@ -1226,32 +1187,22 @@ preflightParticle3D(RenderSceneView scene, FrameResourceTableView resources)
     for (const PreparedOffscreenScene& scene : offscreen)
         append(scene.opaque, scene.sprite, scene.particle, scene.ui);
 
-    auto vertexBudget = checkedTransientVertexBudget(
-        std::span{vertexRequests.data(), vertexCount});
-    if (!vertexBudget)
+    auto measured = measureTransientGeometry(std::span{vertexRequests.data(), vertexCount},
+                                             std::span{indexRequests.data(), indexCount});
+    if (!measured) { return Core::failure(std::move(measured.error())); }
+    if (!statistics)
+        statistics.emplace(RenderGeometryBudget{.vertexLimitBytes = vertexLimit, .indexLimitBytes = indexLimit});
+    if (!recordTransientGeometryCheck(*statistics, frameIndex, *measured))
+    {
+        if (measured->vertex > vertexLimit)
+            return Core::failure(transientBufferCapacityError(
+                "Primary/offscreen geometry exceeds the configured Tina transient vertex budget",
+                measured->vertex, vertexLimit));
         return Core::failure(transientBufferCapacityError(
-            "All primary/offscreen scene geometry exceeds the bgfx transient vertex limits"));
-    const u32 availableVertexBytes = *vertexBudget == 0
-                                         ? 0U
-                                         : bgfx::getAvailTransientVertexBuffer(*vertexBudget, byteLayout);
-    if (availableVertexBytes != *vertexBudget)
-        return Core::failure(transientBufferCapacityError(
-            "The shared bgfx transient vertex pool cannot hold all primary/offscreen scenes",
-            *vertexBudget, availableVertexBytes));
+            "Primary/offscreen geometry exceeds the configured Tina transient index budget",
+            measured->index, indexLimit));
+    }
 
-    auto indexBudget = checkedTransientIndexBudget(
-        std::span{indexRequests.data(), indexCount});
-    if (!indexBudget)
-        return Core::failure(transientBufferCapacityError(
-            "All primary/offscreen scene geometry exceeds the bgfx transient index limits"));
-    const u32 availableIndices = *indexBudget == 0
-                                     ? 0U
-                                     : bgfx::getAvailTransientIndexBuffer(*indexBudget, true);
-    if (availableIndices != *indexBudget)
-        return Core::failure(transientBufferCapacityError(
-            "The shared bgfx transient index pool cannot hold all primary/offscreen scenes",
-            static_cast<u64>(*indexBudget) * sizeof(u32),
-            static_cast<u64>(availableIndices) * sizeof(u32)));
     return Core::success();
 }
 
@@ -1297,12 +1248,12 @@ preflightParticle3D(RenderSceneView scene, FrameResourceTableView resources)
 class BgfxRenderDevice final : public IRenderDevice {
   public:
     BgfxRenderDevice(Detail::RenderSurfaceStateTracker surfaceStateTracker, Integration::NativeWindowSurfaceLease lease,
-                     RenderSurfaceState initialSurface, const RenderDeviceCreateParams& params,
+                     const RenderDeviceCreateParams& params,
                      u32 resetFlags,
                      bgfx::RendererType::Enum requestedRenderer) noexcept
         : surfaceStateTracker_(std::move(surfaceStateTracker)), lease_(std::move(lease)),
           ownerThread_(std::this_thread::get_id()), sceneViews_{},
-          retirementMarkerView_(SceneViewCount), committedSurfaceState_(initialSurface),
+          retirementMarkerView_(SceneViewCount),
           shadowMapExtents_(params.shadowMapExtents), drawCallCapacity_(params.drawCallCapacity),
           transientVertexBufferBytes_(params.transientVertexBufferBytes),
           transientIndexBufferBytes_(params.transientIndexBufferBytes),
@@ -1321,7 +1272,7 @@ class BgfxRenderDevice final : public IRenderDevice {
     [[nodiscard]] Core::Status initialize(const DecodedNativeWindowBinding& binding, u32 surfaceFlags)
     {
         const RenderSurfaceExtent initialBackbuffer =
-            BgfxSurfaceFramePlanner::bootstrapBackbufferExtent(committedSurfaceState_);
+            BgfxSurfaceFramePlanner::bootstrapBackbufferExtent(*surfaceStateTracker_.committedState());
 
         bgfx::Init init{};
         // Count is bgfx's "you choose" sentinel. Tina only passes it when the caller
@@ -1342,10 +1293,8 @@ class BgfxRenderDevice final : public IRenderDevice {
         swapChain_.formatColor = bgfx::TextureFormat::RGBA8;
 #endif
         init.swapChain = swapChain_;
-        // Tina submits from the RenderDevice owner thread only. Explicitly
-        // right-size bgfx's two frame-local render-item arrays and its per-
-        // encoder uniform buffers instead of accepting the 65K/8-encoder
-        // general-purpose defaults.
+        // Tina uses only the owner-thread encoder. Seed bgfx's frame storage
+        // with the configured reservation and let dynamic builds grow it.
         init.limits.maxEncoders = 1;
         init.limits.numDrawCalls = drawCallCapacity_;
         // Keep the upstream peak observation window so idle storage can shrink.
@@ -1455,16 +1404,24 @@ class BgfxRenderDevice final : public IRenderDevice {
             .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
             .add(bgfx::Attrib::Color0, 4, bgfx::AttribType::Uint8, true)
             .end();
-        if (particle3DVertexLayout_.getStride() != sizeof(BgfxParticle3DVertex))
+        if (uiVertexLayout_.getStride() != sizeof(BgfxUIDisplayVertex) ||
+            sprite2DVertexLayout_.getStride() != sizeof(BgfxSprite2DVertex) ||
+            particle3DVertexLayout_.getStride() != sizeof(BgfxParticle3DVertex))
         {
             return Core::failure(RenderErrorCode::DeviceInitializationFailed,
-                                 "bgfx did not create the expected Particle3D vertex layout stride");
+                                 "bgfx did not create the expected transient vertex layout strides");
         }
-        transientByteLayout_.begin().add(bgfx::Attrib::TexCoord7, 1, bgfx::AttribType::Uint8).end();
-        if (transientByteLayout_.getStride() != 1U)
+        const std::array transientLayouts{&uiVertexLayout_, &sprite2DVertexLayout_, &particle3DVertexLayout_};
+        for (usize index = 0; index < transientLayouts.size(); ++index)
         {
-            return Core::failure(RenderErrorCode::DeviceInitializationFailed,
-                                 "bgfx did not create the one-byte transient capacity layout");
+            // The draw-time allocator asserts on an unavailable layout handle in debug builds.
+            // Hold these layouts for the device lifetime so geometry allocation can reuse them.
+            auto& handle = transientVertexLayouts_[index];
+            handle = bgfx::createVertexLayout(*transientLayouts[index]);
+            if (!bgfx::isValid(handle))
+                return Core::failure(RenderErrorCode::DeviceInitializationFailed,
+                                     "bgfx could not reserve a transient geometry vertex layout");
+            ++statistics_.liveResources;
         }
         opaque3DVertexLayout_.begin()
             .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
@@ -2134,25 +2091,42 @@ class BgfxRenderDevice final : public IRenderDevice {
         {
             return Core::failure(std::move(postProcessSchedule.error()));
         }
-        if (auto status = validateFrameSurfaceBeforeCommit(frame); !status)
+        auto nativeBindingChanged = surfaceStateTracker_.validate(frame.primaryWindowSurface);
+        if (!nativeBindingChanged)
         {
-            return Core::failure(std::move(status.error()));
+            return Core::failure(std::move(nativeBindingChanged.error()));
         }
+        const RenderSurfaceState& currentSurface = *frame.primaryWindowSurface;
         auto framePlan =
-            BgfxSurfaceFramePlanner::planFrame(committedSurfaceState_, *frame.primaryWindowSurface, appliedBackbuffer_);
+            BgfxSurfaceFramePlanner::planFrame(*surfaceStateTracker_.committedState(), currentSurface, appliedBackbuffer_);
         if (!framePlan)
         {
-            stopped_ = true;
             return Core::failure(std::move(framePlan.error()));
+        }
+        std::optional<DecodedNativeWindowBinding> replacementBinding;
+        if (*nativeBindingChanged)
+        {
+            auto binding = decodeNativeWindowBinding(lease_, currentSurface.nativeBindingRevision);
+            if (!binding)
+            {
+                return Core::failure(std::move(binding.error()));
+            }
+            if (binding->swapChain.ndt != swapChain_.ndt)
+            {
+                return Core::failure(RenderErrorCode::InvalidNativeWindowBinding,
+                                     "Surface rebind requires the original display");
+            }
+            replacementBinding = *binding;
         }
 
         PreparedOpaque3D preparedOpaque3D{};
         PreparedSprite2D preparedSprite2D{};
         PreparedParticle3D preparedParticle3D{};
         PreparedUIDisplayList preparedUI{};
+        BgfxSceneTransientGeometry primaryGeometry{};
         RenderPassSchedule passSchedule{};
         BgfxSceneViews primarySceneViews{};
-        RenderSurfaceState primarySceneSurface = *frame.primaryWindowSurface;
+        RenderSurfaceState primarySceneSurface = currentSurface;
         bgfx::FrameBufferHandle primarySceneFramebuffer = BGFX_INVALID_HANDLE;
         std::array<PreparedOffscreenScene, 16> preparedOffscreenScenes{};
         const usize preparedOffscreenSceneCount = frame.postProcess.offscreenPasses.size();
@@ -2162,6 +2136,21 @@ class BgfxRenderDevice final : public IRenderDevice {
                                        RenderPipelineSchedule::MaximumPassCount>();
         std::array<bgfx::ViewId, RenderPipelineSchedule::MaximumPassCount>
             postProcessViews{};
+        bgfx::ViewId nextRetirementMarkerView = retirementMarkerView_;
+        bool transientAllocationAttempted = false;
+        const auto releaseTransientGeometry = [&]() noexcept {
+            if (transientAllocationAttempted)
+            {
+                // A backend may upload the allocations even without draw calls.
+                for (usize index = 0; index < preparedOffscreenSceneCount; ++index)
+                    preparedOffscreenScenes[index].geometry.clearUnusedData();
+                primaryGeometry.clearUnusedData();
+                // Flush resource commands without presenting so the next attempt starts
+                // with a fresh bgfx transient arena.
+                const u32 currentFrame = bgfx::frame(BGFX_FRAME_FLUSH);
+                completeRetirementsThrough(currentFrame);
+            }
+        };
         if (framePlan->shouldSubmit())
         {
             auto opaque3DPreflight =
@@ -2275,10 +2264,11 @@ class BgfxRenderDevice final : public IRenderDevice {
                 prepared.schedule = *offscreenSchedule;
             }
 
-            if (auto status = preflightAllTransientPools(
+            if (auto status = checkTransientGeometryBudget(
                     preparedOpaque3D, preparedSprite2D, preparedParticle3D, preparedUI,
                     std::span{preparedOffscreenScenes.data(), preparedOffscreenSceneCount},
-                    transientByteLayout_); !status)
+                    transientVertexBufferBytes_, transientIndexBufferBytes_,
+                    frame.frameIndex, statistics_.geometryBudget); !status)
                 return Core::failure(std::move(status.error()));
 
             if (auto status = syncUIGlyphAtlas(frame.primaryWindowUIGlyphAtlas); !status)
@@ -2328,27 +2318,51 @@ class BgfxRenderDevice final : public IRenderDevice {
                         "The post-process graph leaves no bgfx view for GPU retirement ordering");
                 postProcessViews[index] = static_cast<bgfx::ViewId>(nextView++);
             }
-            retirementMarkerView_ = static_cast<bgfx::ViewId>(nextView);
-        }
-        if (auto status = surfaceStateTracker_.validateAndCommit(frame.primaryWindowSurface); !status)
-        {
-            return Core::failure(std::move(status.error()));
-        }
+            nextRetirementMarkerView = static_cast<bgfx::ViewId>(nextView);
 
-        committedSurfaceState_ = *frame.primaryWindowSurface;
-        ++nextFrameIndex_;
-
+            const auto reserveGeometry = [&](const PreparedOpaque3D& opaque, const PreparedSprite2D& sprite,
+                                             const PreparedParticle3D& particle, const PreparedUIDisplayList& ui,
+                                             BgfxSceneTransientGeometry& geometry) -> Core::Status {
+                auto status = allocateSceneTransientGeometry(opaque, sprite, particle, ui, geometry,
+                                                             transientAllocationAttempted);
+                if (!status)
+                {
+                    ++statistics_.geometryBudget->rejectedByBackend;
+                    releaseTransientGeometry();
+                }
+                return status;
+            };
+            for (usize index = 0; index < preparedOffscreenSceneCount; ++index)
+            {
+                auto& prepared = preparedOffscreenScenes[index];
+                if (auto status = reserveGeometry(prepared.opaque, prepared.sprite, prepared.particle,
+                                                  prepared.ui, prepared.geometry); !status)
+                    return Core::failure(std::move(status.error()));
+            }
+            if (auto status = reserveGeometry(preparedOpaque3D, preparedSprite2D, preparedParticle3D,
+                                              preparedUI, primaryGeometry); !status)
+                return Core::failure(std::move(status.error()));
+        }
         // A replaced native window (Android background/resume) must be handed to bgfx
         // before anything is submitted against the old backbuffer. Device-scope
-        // resources -- programs, textures, meshes, shadow atlases -- survive: only the
-        // surface and swapchain are rebuilt, so no asset is re-uploaded (ADR 0034).
-        if (surfaceStateTracker_.consumeNativeBindingChanged())
+        // resources survive because only the swap chain is rebuilt (ADR 0034).
+        if (replacementBinding)
         {
-            if (auto status = rebindNativeSurface(); !status)
-            {
-                return Core::failure(std::move(status.error()));
-            }
+            swapChain_.nwh = replacementBinding->swapChain.nwh;
+            // Force one reset even when the replacement has the same extent.
+            resetBackbuffer(BgfxSurfaceFramePlanner::bootstrapBackbufferExtent(currentSurface));
+            resetFlagsDirty_ = false;
+            ++statistics_.nativeSurfaceRebinds;
         }
+        else if (framePlan->shouldSubmit() && (framePlan->resetBackbuffer || resetFlagsDirty_))
+        {
+            // Vsync changes apply even when the surface extent is unchanged.
+            resetBackbuffer(framePlan->targetExtent);
+            resetFlagsDirty_ = false;
+        }
+
+        surfaceStateTracker_.commitValidated(frame.primaryWindowSurface);
+        ++nextFrameIndex_;
 
         if (!framePlan->shouldSubmit())
         {
@@ -2357,30 +2371,17 @@ class BgfxRenderDevice final : public IRenderDevice {
             return RenderFrameSubmission::SkippedSuspendedSurface();
         }
 
-        if (framePlan->resetBackbuffer)
-        {
-            resetBackbuffer(framePlan->targetExtent);
-            resetFlagsDirty_ = false;
-        }
-        else if (resetFlagsDirty_)
-        {
-            // A vsync toggle changes no geometry, so the surface frame planner
-            // never asks for a reset. Re-apply the current extent so the new
-            // flags reach the driver instead of waiting for the next resize.
-            resetBackbuffer(appliedBackbuffer_);
-            resetFlagsDirty_ = false;
-        }
-
         statistics_.lastPrimaryScene = frame.primaryWorldScene.statistics();
+        retirementMarkerView_ = nextRetirementMarkerView;
         statistics_.lastSpriteBatches = 0;
         statistics_.lastSpriteTextureSwitches = 0;
         for (usize index = 0; index < preparedOffscreenSceneCount; ++index)
         {
             const RenderOffscreenPassView& pass = frame.postProcess.offscreenPasses[index];
-            const PreparedOffscreenScene& prepared = preparedOffscreenScenes[index];
+            PreparedOffscreenScene& prepared = preparedOffscreenScenes[index];
             submitScene(
                 prepared.surface, pass.scene, frame.resources, prepared.opaque,
-                prepared.sprite, prepared.particle, pass.ui, prepared.ui, prepared.schedule,
+                prepared.sprite, prepared.particle, pass.ui, prepared.ui, prepared.geometry, prepared.schedule,
                 prepared.views, prepared.framebuffer, pass.clearColor, pass.clearDepth,
                 packLinearClearRgba(RenderLinearColor{
                     .red = pass.clearR, .green = pass.clearG,
@@ -2395,7 +2396,7 @@ class BgfxRenderDevice final : public IRenderDevice {
                                          : packClearRgba(frame.primaryWorldScene.clearColor());
         submitScene(primarySceneSurface, frame.primaryWorldScene, frame.resources,
                     preparedOpaque3D, preparedSprite2D, preparedParticle3D, primarySceneUi,
-                    preparedUI,
+                    preparedUI, primaryGeometry,
                     passSchedule, primarySceneViews, primarySceneFramebuffer,
                     true, true, primaryClearRgba);
 
@@ -2408,9 +2409,9 @@ class BgfxRenderDevice final : public IRenderDevice {
             {
                 sceneViews_.ui = postProcessViews[index];
                 sceneFramebuffer_ = BGFX_INVALID_HANDLE;
-                configureUIView(committedSurfaceState_, false, false, 0);
-                submitUI(committedSurfaceState_, frame.primaryWindowUIDisplayList,
-                         frame.resources, preparedUI);
+                configureUIView(currentSurface, false, false, 0);
+                submitUI(currentSurface, frame.primaryWindowUIDisplayList,
+                         frame.resources, preparedUI, primaryGeometry.ui);
                 continue;
             }
             submitPostProcessPass(frame, pass, postProcessViews[index],
@@ -2483,16 +2484,17 @@ class BgfxRenderDevice final : public IRenderDevice {
         sample.gpuMilliseconds = elapsed(stats->gpuTimeBegin, stats->gpuTimeEnd, stats->gpuTimerFreq);
         if (sample.gpuMilliseconds) { sample.gpuFrame = stats->gpuFrameNum; }
         sample.drawCalls = stats->numDraw;
+        sample.peakRequestedDrawComputeCalls = stats->numDrawCallsPeak;
+        if (const auto* caps = bgfx::getCaps()) {
+            sample.drawComputeCallLimit = caps->limits.maxDrawCalls;
+        }
         sample.gpuBytes = bytes(stats->gpuMemoryUsed);
         sample.textureBytes = bytes(stats->gpuMemoryUsedByType[bgfx::MemoryType::Texture]);
         sample.renderTargetBytes = bytes(stats->gpuMemoryUsedByType[bgfx::MemoryType::RenderTarget]);
         sample.bufferBytes = bytes(stats->gpuMemoryUsedByType[bgfx::MemoryType::Buffer]);
         sample.reusableBytes = bytes(stats->gpuMemoryReusable);
-        if (stats->transientVbUsed >= 0 && stats->transientIbUsed >= 0)
-        {
-            sample.transientBufferBytes = static_cast<u64>(stats->transientVbUsed) +
-                                          static_cast<u64>(stats->transientIbUsed);
-        }
+        sample.transientVertexUsedBytes = bytes(stats->transientVbUsed);
+        sample.transientIndexUsedBytes = bytes(stats->transientIbUsed);
         return sample;
     }
 
@@ -3111,6 +3113,13 @@ class BgfxRenderDevice final : public IRenderDevice {
             // opaque3D directional/point/spot light arrays + MrParams uniforms, opaque3DDefaultTexture,
             // opaque3DDefaultMr/Normal/IBL textures, opaque3DVertexBuffer, opaque3DIndexBuffer,
             // retirement marker source/readback (+ dynamic mesh/texture/environment slots).
+            for (auto& handle : transientVertexLayouts_)
+            {
+                if (!bgfx::isValid(handle)) { continue; }
+                bgfx::destroy(handle);
+                handle = BGFX_INVALID_HANDLE;
+                accountDestroyedResources();
+            }
             if (statistics_.liveResources != 0)
             {
                 const u64 residualResources = statistics_.liveResources;
@@ -3241,21 +3250,6 @@ class BgfxRenderDevice final : public IRenderDevice {
         return Core::failure(std::move(error));
     }
 
-    [[nodiscard]] Core::Status validateFrameSurfaceBeforeCommit(const RenderFrame& frame) const
-    {
-        if (!frame.primaryWindowSurface.has_value())
-        {
-            return Core::failure(RenderErrorCode::InvalidSurfaceState,
-                                 "The bgfx render device requires a primary window surface");
-        }
-        if (frame.primaryWindowSurface->surface != committedSurfaceState_.surface)
-        {
-            return Core::failure(RenderErrorCode::InvalidSurfaceState,
-                                 "The bgfx primary surface identity changed after device creation");
-        }
-        return Core::success();
-    }
-
     [[nodiscard]] Core::Status validateSceneResources(RenderSceneView scene,
                                                       UIDisplayListView ui,
                                                       FrameResourceTableView resources) const noexcept
@@ -3332,30 +3326,6 @@ class BgfxRenderDevice final : public IRenderDevice {
         swapChain_.height = extent.height;
         bgfx::reset(resetFlags_, &swapChain_);
         appliedBackbuffer_ = extent;
-    }
-
-    // Points bgfx at the surface's current native window and rebuilds the backbuffer.
-    [[nodiscard]] Core::Status rebindNativeSurface()
-    {
-        auto binding = decodeNativeWindowBinding(lease_);
-        if (!binding)
-        {
-            return Core::failure(std::move(binding.error()));
-        }
-        if (binding->swapChain.ndt != swapChain_.ndt)
-        {
-            return Core::failure(RenderErrorCode::InvalidNativeWindowBinding,
-                                 "Surface rebind requires the original display");
-        }
-        swapChain_.nwh = binding->swapChain.nwh;
-        // Forced because the extent may be unchanged across the rebind: without this a
-        // same-size resume would skip the reset that actually rebuilds the swapchain.
-        const RenderSurfaceExtent extent =
-            BgfxSurfaceFramePlanner::bootstrapBackbufferExtent(committedSurfaceState_);
-        resetBackbuffer(extent);
-        resetFlagsDirty_ = false;
-        ++statistics_.nativeSurfaceRebinds;
-        return Core::success();
     }
 
     void submitRetirementMarkerIfNeeded() noexcept
@@ -4304,7 +4274,90 @@ class BgfxRenderDevice final : public IRenderDevice {
         return Core::success();
     }
 
-    void prepareOpaque3DInstanceBuffer(RenderSceneView scene,
+    [[nodiscard]] static Core::Status allocateTransientIndexedGeometry(
+        u32 vertexCount, u32 indexCount, const bgfx::VertexLayout& layout,
+        BgfxTransientIndexedGeometry& buffers, bool& allocationAttempted)
+    {
+        if (vertexCount == 0 && indexCount == 0) { return Core::success(); }
+        if (vertexCount == 0 || indexCount == 0)
+        {
+            return Core::failure(transientBufferCapacityError(
+                "Indexed transient geometry requires both vertices and indices"));
+        }
+        const u64 stride = layout.getStride();
+        const u64 vertexBytes = vertexCount * stride;
+        const u64 indexBytes = static_cast<u64>(indexCount) * sizeof(u32);
+        const u32 availableVertices = bgfx::getAvailTransientVertexBuffer(vertexCount, layout);
+        if (availableVertices != vertexCount)
+        {
+            return Core::failure(transientBufferCapacityError(
+                "bgfx cannot allocate the requested transient vertices", vertexBytes, availableVertices * stride));
+        }
+        const u32 availableIndices = bgfx::getAvailTransientIndexBuffer(indexCount, true);
+        if (availableIndices != indexCount)
+        {
+            return Core::failure(transientBufferCapacityError(
+                "bgfx cannot allocate the requested transient indices", indexBytes,
+                static_cast<u64>(availableIndices) * sizeof(u32)));
+        }
+        allocationAttempted = true;
+        bgfx::allocTransientVertexBuffer(&buffers.vertices, vertexCount, layout);
+        if (!buffers.vertices.data || !bgfx::isValid(buffers.vertices.handle) ||
+            !bgfx::isValid(buffers.vertices.layoutHandle) || buffers.vertices.stride != stride ||
+            buffers.vertices.size < vertexBytes)
+        {
+            return Core::failure(transientBufferCapacityError(
+                "bgfx returned an incomplete transient vertex buffer", vertexBytes, buffers.vertices.size));
+        }
+        bgfx::allocTransientIndexBuffer(&buffers.indices, indexCount, true);
+        if (!buffers.indices.data || !bgfx::isValid(buffers.indices.handle) || buffers.indices.isIndex16 ||
+            buffers.indices.size < indexBytes)
+        {
+            return Core::failure(transientBufferCapacityError(
+                "bgfx returned an incomplete transient index buffer", indexBytes, buffers.indices.size));
+        }
+        return Core::success();
+    }
+
+    [[nodiscard]] Core::Status allocateSceneTransientGeometry(
+        const PreparedOpaque3D& opaque, const PreparedSprite2D& sprite,
+        const PreparedParticle3D& particle, const PreparedUIDisplayList& ui,
+        BgfxSceneTransientGeometry& geometry, bool& allocationAttempted) const
+    {
+        constexpr u16 stride = static_cast<u16>(sizeof(BgfxOpaque3DInstanceData));
+        static_assert(stride % 16 == 0);
+        if (const u32 count = opaque.requirements.instanceCount; count != 0)
+        {
+            const auto bytesFor = [](u32 n) { return static_cast<u64>(n) * stride; };
+            const u32 available = bgfx::getAvailInstanceDataBuffer(count, stride);
+            if (available != count)
+            {
+                return Core::failure(transientBufferCapacityError(
+                    "bgfx cannot allocate the requested instance data", bytesFor(count), bytesFor(available)));
+            }
+            allocationAttempted = true;
+            bgfx::allocInstanceDataBuffer(&geometry.instances, count, stride);
+            const auto& instances = geometry.instances;
+            if (!instances.data || !bgfx::isValid(instances.handle) || instances.stride != stride ||
+                instances.num < count || instances.size < bytesFor(count))
+            {
+                return Core::failure(transientBufferCapacityError(
+                    "bgfx returned incomplete instance data", bytesFor(count), instances.size));
+            }
+        }
+        if (auto status = allocateTransientIndexedGeometry(
+                particle.requirements.vertexCount, particle.requirements.indexCount,
+                particle3DVertexLayout_, geometry.particles, allocationAttempted); !status)
+            return status;
+        if (auto status = allocateTransientIndexedGeometry(
+                sprite.requirements.vertexCount, sprite.requirements.indexCount,
+                sprite2DVertexLayout_, geometry.sprites, allocationAttempted); !status)
+            return status;
+        return allocateTransientIndexedGeometry(ui.vertexCount, ui.indexCount, uiVertexLayout_,
+                                               geometry.ui, allocationAttempted);
+    }
+
+    void writeOpaque3DInstanceBuffer(RenderSceneView scene,
                                        FrameResourceTableView resources,
                                        const PreparedOpaque3D& prepared,
                                        bgfx::InstanceDataBuffer& instanceBuffer) noexcept
@@ -4314,8 +4367,6 @@ class BgfxRenderDevice final : public IRenderDevice {
             return;
         }
 
-        constexpr u16 InstanceStride = static_cast<u16>(sizeof(BgfxOpaque3DInstanceData));
-        bgfx::allocInstanceDataBuffer(&instanceBuffer, prepared.requirements.instanceCount, InstanceStride);
         auto instances = std::span{
             reinterpret_cast<BgfxOpaque3DInstanceData*>(instanceBuffer.data),
             static_cast<usize>(prepared.requirements.instanceCount),
@@ -4477,6 +4528,7 @@ class BgfxRenderDevice final : public IRenderDevice {
                       const PreparedOpaque3D& prepared,
                       const PreparedParticle3D& preparedParticles,
                       bgfx::InstanceDataBuffer& instanceBuffer,
+                      const BgfxTransientIndexedGeometry& particleGeometry,
                       bool transparentPass) noexcept
     {
         const bool passEmpty = transparentPass
@@ -4835,16 +4887,10 @@ class BgfxRenderDevice final : public IRenderDevice {
         // sharing (texture, blendMode) then collapse into one submit; a mesh draw
         // between two particles must flush the pending run, or the merged draw would
         // jump ahead of the mesh and break the back-to-front blend.
-        bgfx::TransientVertexBuffer particleVertexBuffer{};
-        bgfx::TransientIndexBuffer particleIndexBuffer{};
+        const auto& [particleVertexBuffer, particleIndexBuffer] = particleGeometry;
         u32 submittedParticleBatches = 0;
         if (preparedParticles.requirements.particleCount != 0)
         {
-            bgfx::allocTransientVertexBuffer(&particleVertexBuffer,
-                                             preparedParticles.requirements.vertexCount,
-                                             particle3DVertexLayout_);
-            bgfx::allocTransientIndexBuffer(&particleIndexBuffer,
-                                            preparedParticles.requirements.indexCount, true);
             auto vertices =
                 std::span{reinterpret_cast<BgfxParticle3DVertex*>(particleVertexBuffer.data),
                           static_cast<usize>(preparedParticles.requirements.vertexCount)};
@@ -5011,17 +5057,14 @@ class BgfxRenderDevice final : public IRenderDevice {
     }
 
     void submitSprite2D(RenderSceneView scene, FrameResourceTableView resources,
-                        PreparedSprite2D prepared) noexcept
+                        PreparedSprite2D prepared, const BgfxTransientIndexedGeometry& geometry) noexcept
     {
         if (prepared.requirements.spriteCount == 0)
         {
             return;
         }
 
-        bgfx::TransientVertexBuffer transientVertices{};
-        bgfx::TransientIndexBuffer transientIndices{};
-        bgfx::allocTransientVertexBuffer(&transientVertices, prepared.requirements.vertexCount, sprite2DVertexLayout_);
-        bgfx::allocTransientIndexBuffer(&transientIndices, prepared.requirements.indexCount, true);
+        const auto& [transientVertices, transientIndices] = geometry;
 
         auto vertices = std::span{reinterpret_cast<BgfxSprite2DVertex*>(transientVertices.data),
                                   static_cast<usize>(prepared.requirements.vertexCount)};
@@ -6900,7 +6943,8 @@ class BgfxRenderDevice final : public IRenderDevice {
     }
 
     void submitUI(const RenderSurfaceState& surface, UIDisplayListView displayList,
-                  FrameResourceTableView resources, PreparedUIDisplayList prepared) noexcept
+                  FrameResourceTableView resources, PreparedUIDisplayList prepared,
+                  const BgfxTransientIndexedGeometry& geometry) noexcept
     {
         if (prepared.vertexCount == 0)
         {
@@ -6923,10 +6967,7 @@ class BgfxRenderDevice final : public IRenderDevice {
             atlasPages.pageCount = 1;
         }
 
-        bgfx::TransientVertexBuffer transientVertices{};
-        bgfx::TransientIndexBuffer transientIndices{};
-        bgfx::allocTransientVertexBuffer(&transientVertices, prepared.vertexCount, uiVertexLayout_);
-        bgfx::allocTransientIndexBuffer(&transientIndices, prepared.indexCount, true);
+        const auto& [transientVertices, transientIndices] = geometry;
 
         auto vertices = std::span{reinterpret_cast<BgfxUIDisplayVertex*>(transientVertices.data),
                                   static_cast<usize>(prepared.vertexCount)};
@@ -7102,15 +7143,15 @@ class BgfxRenderDevice final : public IRenderDevice {
                      FrameResourceTableView resources, PreparedOpaque3D preparedOpaque3D,
                      PreparedSprite2D preparedSprite2D,
                      PreparedParticle3D preparedParticle3D, UIDisplayListView displayList,
-                     PreparedUIDisplayList preparedUI, const RenderPassSchedule& schedule,
+                     PreparedUIDisplayList preparedUI, BgfxSceneTransientGeometry& geometry,
+                     const RenderPassSchedule& schedule,
                      BgfxSceneViews views, bgfx::FrameBufferHandle framebuffer,
                      bool clearColorEnabled, bool clearDepthEnabled, u32 clearRgba) noexcept
     {
         sceneViews_ = views;
         sceneFramebuffer_ = framebuffer;
-        bgfx::InstanceDataBuffer opaque3DInstanceBuffer{};
-        prepareOpaque3DInstanceBuffer(scene, resources, preparedOpaque3D,
-                                      opaque3DInstanceBuffer);
+        auto& opaque3DInstanceBuffer = geometry.instances;
+        writeOpaque3DInstanceBuffer(scene, resources, preparedOpaque3D, opaque3DInstanceBuffer);
 
         for (const RenderPassPlan& pass : schedule.passes())
         {
@@ -7181,7 +7222,7 @@ class BgfxRenderDevice final : public IRenderDevice {
                                     pass.clearColor && clearColorEnabled,
                                     pass.clearDepth && clearDepthEnabled, clearRgba);
                 submitMesh3D(scene, resources, preparedOpaque3D, preparedParticle3D,
-                             opaque3DInstanceBuffer, false);
+                             opaque3DInstanceBuffer, geometry.particles, false);
                 break;
             case RenderPassKind::Transparent3D:
                 requireResource(RenderPassResource::PrimarySurface);
@@ -7190,7 +7231,7 @@ class BgfxRenderDevice final : public IRenderDevice {
                                     pass.clearColor && clearColorEnabled,
                                     pass.clearDepth && clearDepthEnabled, clearRgba);
                 submitMesh3D(scene, resources, preparedOpaque3D, preparedParticle3D,
-                             opaque3DInstanceBuffer, true);
+                             opaque3DInstanceBuffer, geometry.particles, true);
                 break;
             case RenderPassKind::Sprite2D:
                 requireResource(RenderPassResource::PrimarySurface);
@@ -7198,13 +7239,13 @@ class BgfxRenderDevice final : public IRenderDevice {
                                       pass.clearColor && clearColorEnabled,
                                       pass.clearDepth && clearDepthEnabled,
                                       clearRgba);
-                submitSprite2D(scene, resources, preparedSprite2D);
+                submitSprite2D(scene, resources, preparedSprite2D, geometry.sprites);
                 break;
             case RenderPassKind::UI:
                 requireResource(RenderPassResource::PrimarySurface);
                 configureUIView(surface, pass.clearColor && clearColorEnabled,
                                 pass.clearDepth && clearDepthEnabled, clearRgba);
-                submitUI(surface, displayList, resources, preparedUI);
+                submitUI(surface, displayList, resources, preparedUI, geometry.ui);
                 break;
             }
         }
@@ -7223,7 +7264,6 @@ class BgfxRenderDevice final : public IRenderDevice {
     BgfxRenderTextureResources renderTextureResources_{};
     u64 accountedPostProcessNativeCount_ = 0;
     u64 accountedRenderTextureNativeCount_ = 0;
-    RenderSurfaceState committedSurfaceState_{};
     ShadowMapExtentConfig shadowMapExtents_{};
     u32 drawCallCapacity_ = RenderDeviceCreateParams::DefaultDrawCallCapacity;
     u32 transientVertexBufferBytes_ = RenderDeviceCreateParams::DefaultTransientVertexBufferBytes;
@@ -7240,12 +7280,13 @@ class BgfxRenderDevice final : public IRenderDevice {
     RenderStatistics statistics_{};
     u64 nextFrameIndex_ = 0;
     u64 nextSubmissionIndex_ = 0;
-    bgfx::VertexLayout transientByteLayout_{};
     bgfx::VertexLayout opaque3DVertexLayout_{};
     bgfx::VertexLayout opaque3DSkinVertexLayout_{};
     bgfx::VertexLayout sprite2DVertexLayout_{};
     bgfx::VertexLayout particle3DVertexLayout_{};
     bgfx::VertexLayout uiVertexLayout_{};
+    std::array<bgfx::VertexLayoutHandle, 3> transientVertexLayouts_ =
+        invalidBgfxHandleArray<bgfx::VertexLayoutHandle, 3>();
     bgfx::ProgramHandle opaque3DProgram_ = BGFX_INVALID_HANDLE;
     bgfx::ProgramHandle opaque3DSkinnedProgram_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle opaque3DSkinPaletteUniform_ = BGFX_INVALID_HANDLE;
@@ -7606,7 +7647,7 @@ Core::Result<std::unique_ptr<IRenderDevice>> createBgfxRenderDevice(const Render
         return Core::failure(std::move(status.error()));
     }
 
-    auto nativeBinding = decodeNativeWindowBinding(lease);
+    auto nativeBinding = decodeNativeWindowBinding(lease, initialSurface.nativeBindingRevision);
     if (!nativeBinding)
     {
         return Core::failure(std::move(nativeBinding.error()));
@@ -7621,7 +7662,7 @@ Core::Result<std::unique_ptr<IRenderDevice>> createBgfxRenderDevice(const Render
     try
     {
         auto renderDevice = std::unique_ptr<BgfxRenderDevice>(
-            new BgfxRenderDevice(std::move(*surfaceStateTracker), std::move(lease), initialSurface,
+            new BgfxRenderDevice(std::move(*surfaceStateTracker), std::move(lease),
                                  params,
                                  resetFlags, *rendererType));
 

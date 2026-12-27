@@ -22,6 +22,8 @@
 #include <tina/scene/SpriteRenderer2D.hpp>
 #include <tina/scene/Transform.hpp>
 
+#include <array>
+#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <functional>
@@ -47,26 +49,35 @@ enum class ReparentMode : u8 {
     KeepLocal,
 };
 
+namespace Detail {
+// Optional components have one presence bit per dense live entity. The three
+// intrinsic components are present on every entity and need no storage.
+template <typename... Types>
+struct ComponentColumns final {
+    static constexpr usize Count = sizeof...(Types);
+
+    template <typename T>
+    static consteval usize column() noexcept
+    {
+        constexpr std::array matches{std::same_as<std::remove_cvref_t<T>, Types>...};
+        for (usize i = 0; i < Count; ++i) {
+            if (matches[i]) return i;
+        }
+        return Count;
+    }
+};
+
+using WorldColumns = ComponentColumns<Marker2D, Camera2D, SpriteRenderer2D, PointLight2D,
+    ShadowOccluder2D, SpriteAnimationBinding2D, PhysicsBody2D, PhysicsShape2D, ResourceBinding2D,
+    PerspectiveCamera3D, MeshRenderer3D, SkinnedMeshRenderer3D, DirectionalLight3D, PointLight3D, SpotLight3D>;
+} // namespace Detail
+
 template <typename Component>
 concept WorldReadableComponent =
     std::same_as<std::remove_cvref_t<Component>, EntityMetadata>
     || std::same_as<std::remove_cvref_t<Component>, LocalTransform>
     || std::same_as<std::remove_cvref_t<Component>, WorldTransform>
-    || std::same_as<std::remove_cvref_t<Component>, Marker2D>
-    || std::same_as<std::remove_cvref_t<Component>, Camera2D>
-    || std::same_as<std::remove_cvref_t<Component>, SpriteRenderer2D>
-    || std::same_as<std::remove_cvref_t<Component>, PointLight2D>
-    || std::same_as<std::remove_cvref_t<Component>, ShadowOccluder2D>
-    || std::same_as<std::remove_cvref_t<Component>, SpriteAnimationBinding2D>
-    || std::same_as<std::remove_cvref_t<Component>, PhysicsBody2D>
-    || std::same_as<std::remove_cvref_t<Component>, PhysicsShape2D>
-    || std::same_as<std::remove_cvref_t<Component>, ResourceBinding2D>
-    || std::same_as<std::remove_cvref_t<Component>, PerspectiveCamera3D>
-    || std::same_as<std::remove_cvref_t<Component>, MeshRenderer3D>
-    || std::same_as<std::remove_cvref_t<Component>, SkinnedMeshRenderer3D>
-    || std::same_as<std::remove_cvref_t<Component>, DirectionalLight3D>
-    || std::same_as<std::remove_cvref_t<Component>, PointLight3D>
-    || std::same_as<std::remove_cvref_t<Component>, SpotLight3D>;
+    || (Detail::WorldColumns::column<Component>() < Detail::WorldColumns::Count);
 
 template <WorldReadableComponent... Components>
 class WorldView;
@@ -274,6 +285,11 @@ public:
     [[nodiscard]] std::span<const EntityId> liveEntities() const noexcept;
 
 private:
+    template <WorldReadableComponent...>
+    friend class WorldView;
+    using ComponentBlock = std::array<u64, Detail::WorldColumns::Count>;
+    [[nodiscard]] const ComponentBlock* componentBlock(usize index) const noexcept;
+
     struct EntityRecord;
     struct Impl;
 
@@ -316,7 +332,6 @@ public:
 
         Iterator& operator++() noexcept
         {
-            ++m_index;
             advanceToMatch();
             return *this;
         }
@@ -346,19 +361,33 @@ public:
             usize index) noexcept
             : m_world(world), m_entities(entities), m_filter(filter), m_index(index)
         {
-            advanceToMatch();
+            if (index < entities.size()) advanceToMatch();
+        }
+
+        template <typename T>
+        static u64 presence(const World::ComponentBlock& block) noexcept
+        {
+            constexpr usize column = Detail::WorldColumns::column<T>();
+            if constexpr (column == Detail::WorldColumns::Count) return ~u64{0};
+            else return block[column];
         }
 
         void advanceToMatch() noexcept
         {
-            while (m_world != nullptr && m_index < m_entities.size()) {
-                const EntityId entity = m_entities[m_index];
-                if (((m_world->template get<Components>(entity) != nullptr) && ...)
-                    && matchesFilter(entity)) {
-                    return;
+            while (m_world != nullptr) {
+                if (m_remaining == 0) {
+                    if (m_nextBlock * 64U >= m_entities.size()) break;
+                    const auto* block = m_world->componentBlock(m_nextBlock++);
+                    if (!block) break;
+                    m_remaining = (presence<Components>(*block) & ...);
+                    if (m_remaining == 0) continue;
                 }
-                ++m_index;
+                m_index = (m_nextBlock - 1U) * 64U + static_cast<usize>(std::countr_zero(m_remaining));
+                m_remaining &= m_remaining - 1U;
+                if (m_index >= m_entities.size()) break;
+                if (matchesFilter(m_entities[m_index])) return;
             }
+            m_index = m_entities.size();
         }
 
         // Components are checked first: the metadata lookup only runs for entities
@@ -377,6 +406,8 @@ public:
         std::span<const EntityId> m_entities{};
         EntityMetadataFilter m_filter{};
         usize m_index = 0;
+        usize m_nextBlock = 0;
+        u64 m_remaining = 0;
     };
 
     [[nodiscard]] Iterator begin() const noexcept

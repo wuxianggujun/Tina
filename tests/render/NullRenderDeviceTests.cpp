@@ -1098,7 +1098,7 @@ TEST(NullRenderDeviceTest, AcceptsNativeBindingRebindAndCountsItOncePerChange)
     ASSERT_TRUE(device->present().has_value());
     EXPECT_EQ(device->statistics().nativeSurfaceRebinds, 1U);
 
-    // The latch is consumed: a further frame on the same binding does not rebind again.
+    // A further frame on the committed binding does not rebind again.
     ASSERT_TRUE(device->submitFrame(Render::RenderFrame{.frameIndex = 2, .primaryWindowSurface = rebound}).has_value());
     ASSERT_TRUE(device->present().has_value());
     EXPECT_EQ(device->statistics().nativeSurfaceRebinds, 1U)

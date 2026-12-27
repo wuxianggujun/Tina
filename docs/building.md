@@ -613,9 +613,7 @@ cmake -S . -B out/build/tmp-android-arm64 -G Ninja \
   -DTINA_BUILD_UI_FREETYPE=OFF -DTINA_BUILD_UI_UIA=OFF \
   -DTINA_BUILD_RENDER_BGFX=ON -DTINA_RENDER_BGFX_MOBILE_SHADERS=ON \
   -DTINA_BGFX_SHADERC_EXECUTABLE="$PWD/out/build/windows-msvc-vnext-bgfx-product-2d/bin/Debug/shaderc.exe"
-cmake --build out/build/tmp-android-arm64 --target tina_core tina_task tina_platform tina_render \
-  tina_scene tina_asset_format tina_asset tina_ui tina_audio tina_runtime tina_network \
-  tina_navigation2d tina_editor tina_render_bgfx
+cmake --build out/build/tmp-android-arm64 --target tina_game_sdk
 ```
 
 要点：

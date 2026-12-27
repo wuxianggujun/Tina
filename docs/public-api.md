@@ -7,6 +7,13 @@
 - `Scene::resolveWorldCamera2DInput` 读取已更新的 WorldTransform，`RenderCamera2D::fromInput` 应用像素吸附。地图需求和渲染使用相同坐标。
 - `IRenderDevice::statistics()` 返回最近提交的 `lastPrimaryScene`、2D 批次与纹理切换、上传字节和可选 `RenderBackendSample`。
   `gpuFrame` 标识计时来源帧。缺失计数用空 optional，Null 设备不提供硬件样本。累计值和帧值的区分见 [面板说明](editor-2d.md#performance-面板)。
+- `RenderBackendSample::transientVertexUsedBytes` 和 `transientIndexUsedBytes` 分别报告后端采样帧的瞬态数据用量。
+  两项各自可缺失，采样可能落后于预检帧。
+- `RenderBackendSample::peakRequestedDrawComputeCalls` 和 `drawComputeCallLimit` 分别报告设备生命周期内的
+  单帧 draw / compute 请求峰值和后端硬上限。两项各自可缺失。`drawCalls` 仍报告样本帧的 draw 次数。
+- `RenderStatistics::geometryBudget` 在 bgfx 首次完成几何需求统计后提供最近预检帧的顶点与索引请求量。
+  配置上限、设备生命周期内的请求峰值和两类拒绝次数也随同返回。Null 保持空 optional。
+  两项配置默认分别为 6 MiB 与 2 MiB，接受非零且按 16 字节对齐的值。详见 [瞬态几何预算](rendering.md#瞬态几何预算)。
 
 公开结构布局已变化，SDK 和应用需要一起重编。
 
@@ -283,9 +290,9 @@ State/Task 超时不析构 State/backend、不调用退出回调；Audio 超时�
 Platform owner，重试不重复退出回调。首次退出原因与 Runtime error 跨重试保留。
 析构 Running/Stopping Host、错误线程析构以及 Create 回滚超时仍 fail-stop，见 ADR 0053。
 
-`EngineConfig::renderDrawCallCapacity`（1024的整数倍，或精确的 native 上限65535；默认65535）固定每帧
-backend submission storage；`RenderDeviceCreateParams` 暴露相同契约。工具可依据冻结的
-RenderScene/DisplayList 上限显式降低，非法值在 EngineConfig 和 bgfx direct factory 双双 fail closed。
+`EngineConfig::renderDrawCallCapacity`（1024 的整数倍，或精确的原生上限 65535，默认 65535）指定每帧
+后端提交存储的启动预留量。`RenderDeviceCreateParams::drawCallCapacity` 暴露相同契约。非法值在 EngineConfig
+和 bgfx 设备工厂均被拒绝。启用动态存储时，后端可按需增长到实际硬上限。
 
 `EngineConfig::rendererApi`（`Render::RendererApi`，默认 `Automatic`）让游戏选择图形 API：
 `Vulkan`/`Direct3D11`/`Direct3D12`/`Metal`/`OpenGL`/`OpenGLES`。**显式请求不被满足即失败**，不会静默
@@ -560,8 +567,9 @@ Scene、Particle2D、Trail2D、Tile 和 Render 使用同一类型，不再提供
 
 `EngineConfig::renderTransientVertexBufferBytes` / `renderTransientIndexBufferBytes` 通过
 `RenderDeviceCreateParams::transientVertexBufferBytes` / `transientIndexBufferBytes` 设置启动时的共享瞬态
-几何预算，默认 6/2 MiB，要求正的 16-byte 倍数；bgfx 另校验 native allocation 算术范围。该设置不热改、不在帧内扩容，
-不替代 `renderSceneCapacities` 或 `renderFrameResourceCapacity`。具体数量层次与配置示例见 [Render 容量说明](rendering.md#方块数量与容量预算)。
+几何预算，默认 6/2 MiB，要求正的 16-byte 倍数。bgfx 还校验原生分配参数的算术范围。
+上限在设备生命周期内固定，bgfx 可按需分配缓冲块。场景与资源表另有独立的 `renderSceneCapacities` 和
+`renderFrameResourceCapacity`。具体数量层次与配置示例见 [Render 容量说明](rendering.md#方块数量与容量预算)。
 
 `IRenderDevice` 核心方法是 `submitFrame`、`present`、`statistics`、`shutdown`。可选资源 API包括：
 
@@ -1406,19 +1414,23 @@ single-component 目录）；它拒绝非物理目录和 symlink/junction/repars
 `AssetFormat::writeCookedManifestBytes()` 与 `Asset::publishCatalogPackage()`：发布零 entry current-schema manifest 后再用
 `openCatalogPackage()` typed-validate。Project `Open` 私有组合验证选中 root 的物理 `Source/`/`Catalog/` 目录、reparse
 边界与 final containment。New/Open 都只在命令阶段排队 workspace；下一安全帧先拒绝仍有 dirty 的 Catalog document，
-再调用 `AssetSystem::reloadCatalog()` 的 Sprite/Mesh participant transaction。Browser 必须从成功 reload 后的
+再调用 `AssetSystem::reloadCatalog()` 的 Sprite/Mesh/Shader participant transaction。Browser 必须从成功 reload 后的
 `AssetSystem::catalog()` snapshot 构建，不能独立重开磁盘路径形成第二份事实；成功切换还会失效干净的动态 Catalog tab、
 重新打开固定 TileMap/Animation document 并重建 2D/3D/Animation preview。active root/workspace 与 project-switch 计数只在
-完整 preview 成功后发布；任何 commit 前失败继续使用旧 Catalog，commit 后失败作为结构化致命错误返回。
+完整 preview 成功后发布。commit 前失败继续使用旧 Catalog。已发布后可恢复的 Browser、文档与预览错误复用当前快照重试。
 
 Editor source import 同样留在 `Tina::EditorApp` 私有组合层，不扩大 document ABI。launch option parser 消费 absolute
 strict UTF-8 `--project-root`、可重复混合 `--import-recipe` / `--import-gltf` / `--import-texture` /
 `--import-audio` / `--import-audio-stream` 和 `--import-on-start`，以一个有序 owning
-集合表达完整 intended units。`--import-audio` 为 MemoryPcm，`--import-audio-stream` 为 EncodedStream。`EditorSourceImportService` 在后台只调用 Asset pipeline；Ready stage 由 owner thread 在安全帧
-携带 Sprite/Mesh participants reload。dirty Catalog document 阻止 commit 但不丢弃 stage；`CatalogReloadBusy` 也保留 stage
-重试。fresh stage 在 Ready 前已拥有 sibling state；Catalog/Browser/documents/preview 成功后只把
-`active-catalog.path` 作为项目 tool cache 的唯一原子 commit marker。Project reopen 验证 pointer、stage state、Catalog
-revision/output binding 与 physical containment 后恢复 Catalog 和完整 intended units。Editor file dialog 仍是 EditorApp 私有
+集合表达完整 intended units。`--import-audio` 为 MemoryPcm，`--import-audio-stream` 为 EncodedStream。`EditorSourceImportService` 执行后台导入，
+并以原来源快照为基准，将已保存的 Prefab2D 和 NavigationGrid2D 差异合入新候选，拒绝对象或依赖冲突。Ready stage 由 owner thread
+携带 Sprite/Mesh/Shader participants 在安全帧 reload。dirty Catalog document 和 `CatalogReloadBusy` 均保留 Ready stage，live 切换前可取消。
+新来源阶段的 state 只绑定来源包，独立编辑包由同一阶段内的 `authoring-catalog.path` 选择。原子替换
+`source-import/active-catalog.path` 一次发布两者，已导入项目没有全局编辑指针回退。磁盘待发布时保留 Ready，Retry 只重试落盘。
+外部媒体项目副本在 Ready 和落盘重试时分帧复核，候选包与状态文件按文件身份、大小和修改时间复核。
+项目锁 `import.lock`、恢复日志 `pending-import`、候选归属记录 `pending-owner`、临时项目复制任务和诊断计数均属于 EditorApp 私有实现。
+Project reopen 验证 pointer、stage state、Catalog revision/output binding 与 physical containment 后恢复完整 intended units。
+有中断日志时还需在锁内核对两份有效指针和候选归属，依据磁盘选择保留新快照或恢复旧文件名。Editor file dialog 仍是 EditorApp 私有
 adapter：Windows 调用系统 dialog，Linux 使用 `zenity` 并在缺失时回退 `kdialog`，通过 argv 直传且回收 helper 子进程。
 Linux 定向编译和真实 helper 产品门禁完成前，`2D-EDITOR` 仍保持 InProgress。
 

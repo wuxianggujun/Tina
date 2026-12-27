@@ -3,6 +3,7 @@ add_library(tina_editor_app STATIC
     EditorAnimationPreview.cpp
     EditorAnimationPreview.hpp
     EditorApplication.cpp
+    EditorDiagnosticReport.hpp
     EditorWorkspaceState.hpp
     EditorSettingsText.hpp
     EditorWorkspaceAnimation.cpp
@@ -44,8 +45,10 @@ add_library(tina_editor_app STATIC
     EditorSourceImportIngress.cpp
     EditorSourceImportIngress.hpp
     EditorSourceImportLimits.hpp
-    EditorSourceFileRename.cpp
-    EditorSourceFileRename.hpp
+    EditorSourceFile.hpp
+    EditorSourceFile.cpp
+    EditorSourceImportTransaction.hpp
+    EditorSourceImportTransaction.cpp
     EditorSourceImportSelection.cpp
     EditorSourceImportSelection.hpp
     EditorSourceImportService.cpp

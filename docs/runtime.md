@@ -16,8 +16,8 @@
 - `EngineHost` 是唯一非全局组合根；`run()` 只能在创建线程调用一次。外部驱动的 `start()`/`tick()` 是它的
   等价替代（同一帧函数体），二者互斥，见下文「外部驱动」。
 - `EngineConfig::shadowMapExtents` 在任何 module factory 前校验，并一次性传播到 independent 或
-  WindowSurface `RenderDeviceCreateParams`；设备生命周期内不可热改。`renderDrawCallCapacity` 与
-  `renderMsaaSamples` 同样是 device-lifetime。唯一例外是 `renderVsync`：它只给设备播种，之后由栈顶
+  WindowSurface `RenderDeviceCreateParams`；设备生命周期内不可热改。`renderDrawCallCapacity` 配置后端提交存储的
+  启动预留量，`renderMsaaSamples` 配置多重采样，两项均在创建时确定。`renderVsync` 设置初始值，之后由栈顶
   State 通过 `FrameUpdateContext::displaySettings()` 热改。
 - `IGameApplication` 只通过 `createInitialState()` 创建首个 State，并在已提交游戏结束时接收
   `onShutdown()`。`createInitialState()` 是 Game SDK 里唯一的纯虚钩子——没有起始 State 的
@@ -259,6 +259,8 @@ Enter 不设门控：候选正在成为栈顶。详见 [ADR 0046](adr/0046-rende
 - packet 在 extraction 前开启；extraction/UI/submit/present 的所有失败都 abandon，suspended skip 使用
   `completeSkipped()`。cross-packet/stale/wrong-kind `FrameResourceRef` 在 table resolve 时 fail closed。若
   persistent failure 使 abandon 失败，Runtime 记录 `runtime.lifecycle` 后 fail-stop，不能继续 State teardown。
+- 渲染提交返回错误时，EngineHost 结束本次运行并进入关闭流程，包括 `TransientBufferCapacityExceeded`。
+  bgfx 设备在瞬态几何超限后保留原帧号，直接调用设备的集成方可以修正输入后重试。EngineHost 当前不会重试或跳帧。
 - 所有 Sprite2D extraction 通过当前 Context 的 resource sink intern texture binding；同帧跨
   World/TileMap/Particle/Trail 重复资源由 packet 去重，游戏不得缓存 sink 或 ref 到下一帧。
 - suspended surface 返回 `SkippedSuspendedSurface`，Runtime 不调用 `present()`。

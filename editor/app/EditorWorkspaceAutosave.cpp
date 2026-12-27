@@ -305,7 +305,8 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
     const std::string stem = autosaveStem(key);
     const auto path = editorAutosaveDirectory(*activeProjectWorkspace_) / stem;
     auto bytes = Tina::Core::readFile(
-        pathToUtf8(path), Tina::Core::ReadFileConfig{.maxBytes = autosaveMaximumBytes()});
+        pathToUtf8(path), Tina::Core::ReadFileConfig{.maxBytes = autosaveMaximumBytes(),
+                                                    .memoryResource = std::pmr::new_delete_resource()});
     if (!bytes) {
         authoringFeedback_ = "Autosave restore failed: ";
         authoringFeedback_ += bytes.error().message;

@@ -5,9 +5,19 @@
 单击底部 `Performance` 展开，再次单击或使用折叠按钮收起。工作区保存选中的面板。FPS 按 `realDelta` 的采样区间计算，
 首个有效帧后每约 250 ms 更新。只有展开时才读取和刷新诊断明细。窗口较小时可上下滚动。
 
+最近 240 个有效帧保存在固定容量历史中。面板显示平均帧时间、最近秩 P95/P99、最大值及超过 16.67 ms 的帧数。
+图表从左到右显示由旧到新的数据，最多 60 根柱子，每根取对应区间的最大帧时间。横线标记 60 FPS 对应的帧时间。
+纵轴上限取 33.33 ms 与 P99 中较高者，超出量程的尖峰仍可在最大值中读到。
+
 主场景提供可见、剔除和仅投影物体数。2D 批次与主纹理切换包含离屏 pass。CPU submit 只覆盖渲染线程提交，GPU 计时可能滞后。
-工作集和 Private 来自 Windows 进程统计。显存分类可能为估算值，网格、瞬态缓冲和可复用空间与这些分类可能重叠，禁止相加推算总量。
+工作集和 Private 来自 Windows 进程统计。显存分类可能为估算值，网格数据和可复用空间与这些分类可能重叠，不能相加推算总量。
 Uploads 是累计 Texture2D 上传量，Scene 是七类提交数组的预留量，括号内为当帧扩容次数。音频 Miss 为累计欠载帧数。缺失的设备读数显示 `n/a`。
+几何预算显示最近一次预检的帧号、顶点与索引需求和上限、设备生命周期内的峰值，以及来自 Tina 上限和后端容量的累计拒绝次数。
+VB/IB 分别表示顶点和索引缓冲。`req` 显示 Tina 预检需求和配置上限，`used` 显示 bgfx 样本的已分配数据字节数。
+样本可能落后于预检帧。详见 [瞬态几何预算](rendering.md#瞬态几何预算)。
+`Draw+compute peak` 显示设备启动以来的单帧请求峰值，`Submit limit` 显示后端实际硬上限。
+曾观察到峰值高于硬上限时，后者附加 `(exceeded)`。此标记不提供当帧的丢弃数量。
+退出时的 JSON 报告也记录提交和几何预算，采集不依赖打开面板。字段见 [性能与内存](performance-memory.md#editor-ui-内存诊断)。
 
 ## 产品场景
 
@@ -80,7 +90,14 @@ switch），经 `applyWorld2DResourceNodeProperties` 重新绑定各自 template
 选中 `AudioClip` 资产或 `AudioPlayer2D` 节点时 Inspector 提供 Play/Stop 试听：MemoryPcm 走
 `AudioEngine::playPcm`，EncodedStream 走 `EncodedPcmStreamer`（专用解码线程 + owner pump），
 不另建第二套音频栈。Inspector 注记显示 Memory PCM / Stream Opus。AudioPlayer2D 跟随 Loop；资产试听为一次播放。
-有 miniaudio device 的产品构建才能从扬声器听到声音。
+试听在点击时记录 AssetId 和 Loop。切换选择后，正在播放的声音仍可通过 Stop 结束。自然结束、启动失败和停止完成都会刷新 Inspector。
+没有 miniaudio 播放设备或设备启动失败时，Inspector 与命令面板均禁用试听并显示原因。
+
+项目切换、手动刷新和导入提交先检查未保存的 Catalog 文档及帧借用，再停止旧试听。停止请求只入队一次，
+队列满时先处理完成事件，在后续帧重试。旧 voice 确认失效后才释放解码器和 AssetLease，随后允许发布新 Catalog。
+等待期间取消尚未启动的试听，保留项目切换请求或导入 Ready stage。停止失败的其他错误交给调用方处理。
+场景 Play、Prefab 发布和导航烘焙是同步命令，若试听仍在停止，本次操作会提示失败，待停止后可重新执行。
+Prefab 发布失败会保留原场景子树和文档保存基线。
 auto-demo 2D 场景覆盖全部 16 种 World2D node kind（17 个实体：根 Node2D 外另有一个容器 Node2D）。
 其中 `AudioPlayer2D` 打开 Loop，`CollisionShape2D` 挂在 `StaticBody2D` 下；Resource 节点使用 fixture 内已有或占位 AssetId，不必先从 Add Node 创建就能点 Inspector。
 Fx2D 的 `BlendMode` 在 cooked Fx2D payload 上，由 E7 FX 面板以 `0`（Premultiplied）/`1`（Additive）编辑；场景里的 `FxEmitter2D` 节点仍只绑定 Resource AssetId。
@@ -144,17 +161,14 @@ GoogleTest、sample、smoke、Visual 或平台 gate。大功能的交互、状�
 smoke。统一 gate 的失败集中修复后只重跑失败或直接受影响项，不按每个小修复重复整套验证。详细命令与证据边界
 见[测试与验证](testing.md#editor-开发与验证节奏)。
 
-### 第一批 E1/E2/E3 状态
+### Tile Palette、设置与最近项目
 
 TileMap Inspector 已提供固定容量 Tile Palette：数据来自当前 resident Tileset 的 cooked payload，选择 tile 不产生
 document revision，且无 Tileset 时 Paint 控件禁用。Editor 私有 settings carrier 已接入启动读取和退出原子写入，保存
 SplitView fraction/可见性、Bottom Panel、Layout Debugger 可见性与 snap enabled；主题和 snap 步长 Preferences UI 尚未承诺完成。Recent Projects
 在统一 Catalog switch 提交点记录最近 10 个 project root，并在 Start Center 以固定按钮行呈现；无效路径从列表移除。
-本批新增 Physics Inspector 定向单测；本次定向验证为
-`tina_editor_tests --gtest_filter=EditorNodePropertyOperationsTests.*` 13/13、
-`tina_editor_app_tests` 23/23，`tina_editor_desktop` 编译成功。既有 `tina_sample_2d --frames=300 --frame-delay-ms=0` 与
-`tina_sample_3d --frames=30 --frame-delay-ms=0` `status=ok` 证据未因本切片重跑。跨重启 settings、
-TileMap 多次选择/绘制、Recent Projects 失效移除及文件对话框重复打开仍需人工验收。
+跨重启设置恢复、TileMap 多次选择与绘制、最近项目失效移除及重复打开文件对话框的人工验收见
+[Editor 产品验收](testing.md#editor-项目持久化与异常恢复验收)和 [Backlog](backlog.md)。
 
 当前 Editor application 的 retained UI 布局已完整铺开：带 `File/Edit/View/Help` 的 Command Bar、按需出现的 Document Tab strip、
 Hierarchy/Project Assets Left Dock、active Viewport、可滚动 Inspector
@@ -432,11 +446,12 @@ normalization。`CreateNewEditorProject()` 进一步创建或采用一个既有�
 EditorApp 的 Project `New` action 在 Windows 先选择空目录，再调用该 API，写零 entry 的 current-schema manifest，通过
 `publishCatalogPackage()` manifest-last 发布，并以 typed validation 重新打开磁盘 package。Project `Open` 要求所选 root
 包含物理 `Source/` 与 `Catalog/` 目录，拒绝 symlink/junction/reparse 布局并核验 final containment。New/Open 成功后只排队
-workspace，下一安全帧在 Render packet 建立前通过 `AssetSystem::reloadCatalog()` 的 Sprite/Mesh participant transaction
+workspace，下一安全帧在 Render packet 建立前通过 `AssetSystem::reloadCatalog()` 的 Sprite/Mesh/Shader participant transaction
 验证并切换 live Catalog。commit 前脏 Catalog document 会阻止切换，其他动态 Catalog tab 在成功切换后失效；Browser
 只从 AssetSystem 已提交 snapshot 重建，固定 TileMap/Animation document 也从新 Catalog 重新打开。owning workspace、
 Browser/selection、2D/3D binding 与 animation preview 全部验证成功后才增加 project-switch 计数；commit 前失败保留旧
-Catalog，commit 后 preview 重建失败则作为结构化致命错误返回，不能伪装为成功。
+Catalog，提交后 Browser、文档或预览的可恢复错误会保留已发布的 Catalog，并在后续帧重试重建。
+项目切换保留本次发布对应的路径与来源映射，手动刷新与导入提交后的文档重试也直接使用当前快照，避免重复发布。
 
 Editor source import 已完成产品接线。自动化入口使用 strict UTF-8 absolute `--project-root=<path>`，以可重复且可混合的
 `--import-recipe=<path>` / `--import-gltf=<path>` / `--import-texture=<path>` / `--import-audio=<path>` / `--import-audio-stream=<path>` 表达完整 intended unit 集；`--import-audio` 为 MemoryPcm，`--import-audio-stream` 为 EncodedStream。`--import-on-start` 在安全帧启动导入，
@@ -444,13 +459,21 @@ Editor source import 已完成产品接线。自动化入口使用 strict UTF-8 
 原生对话框中一次批量选择 `.recipe` / `.gltf` / `.glb` / `.png` / `.jpg` / `.jpeg` /
 `.wav` / `.flac` / `.mp3` / `.ogg` / `.oga` / `.opus` 并加入同一 intended set（音频默认 MemoryPcm）；大小写不敏感。
 `File > Import Stream Audio...` 与命令面板同名命令只导入音频并 cook 为 EncodedStream。
+每条选择记录按文件顺序携带音频模式。临时项目另存、Retry、指定资产 Reimport 和命令行启动都保留该选择。
+重开项目时，Editor 用项目中记录的主路径、资源身份和当前音频导入契约核对 settingsHash，恢复 PCM 或流式模式。
+无法识别的设置会阻止项目加载。目标项目切换失败时撤销该目标的待导入文件，避免误写当前项目。
 无项目启动时选择文件后，Editor 自动在系统临时目录创建并持有唯一临时 Project，完成 live Catalog switch 后直接继续导入，
-不会紧接着弹出目录选择器。临时 Project 的 `Save` / `Save As` 才要求选择空目录：Editor 先初始化正式 Project，再通过同一后台事务复制
-`Source` 资源并在新根重新 cook，成功切换后清理旧临时目录；取消或失败保留临时 Project，未保存退出时由 Editor 定向清理。
+不会紧接着弹出目录选择器。`Save` / `Save As` 选择临时项目之外的空目录。后台任务复制项目文件、Source 相对依赖、资源元数据、
+自动保存记录和当前有效的来源及编辑快照。只迁移两个阶段目录中正在使用的版本，按新根改写绝对指针，保留稳定 ID 和音频模式，无需重新 cook。
+复制期间仍由原项目提供预览，Cancel 在文件之间生效。后台在写指针前复核来源目录和两侧文件，取消或失败时只尝试回收文件身份、大小和修改时间仍匹配的目标文件及空目录。
+复制前先在目标项目的 `.tina/pending-save` 写入原项目路径，写完两份适用的指针后才移除。标记存在时 Editor 拒绝打开目标，
+强制结束后可查看其中的 UTF-8 路径找回原临时项目。Editor 不会自动跟随该路径。目标项目按正常 Open 路径解析，核对阶段相对路径和导入单元数。
+成功切换后再次核对两边的指针，匹配才清理原临时目录。复制取消或失败后可从原项目再次另存。退出时若迁移未完成，
+保留原目录并通过 `recoveryProject` 报告恢复路径。未开始另存的临时项目仍按原生命周期清理。
 项目 `Source/` 内文件直接使用；
 外部 PNG/JPEG 与 WAV/FLAC/MP3/Ogg Vorbis/Opus 在整批预检成功后分别安全复制到 `Source/Imported/Images/` 与 `Source/Imported/Audio/`。左侧 `Source Imports`
 使用三列 DataGrid 显示完整 intended set：`Kind` 固定 88 logical px，显示 Catalog/glTF/Texture/Audio/Audio stream；`Source`
-当前约 190 logical px，显示完整 UTF-8 source path；`Status` 显示 Queued/Preparing/Copying/Cooking/Committing/Imported/Failed。
+当前约 190 logical px，显示完整 UTF-8 source path；`Status` 显示 Queued/Preparing/Copying/Cooking/Committing/Unsaved/Imported/Failed。
 DataGrid 使用固定 3 列、5 行 materialized pool、128 logical px bounded viewport、双轴滚动和 stable
 row selection；`Remove` 只读取 selected logical row。非空集合只常驻显示带数量 Badge 的标题栏，记录表默认
 `Collapsed`，用户通过 ChevronRight/ChevronDown 手动展开或收起，收起时 `Remove` 禁用，切换项目后恢复默认收起；百分比高度
@@ -462,12 +485,14 @@ Catalog 和零 unit import state；没有有效 baseline 的首次 full cook 仍
 refresh 互斥，隔离 PlaySession active 时列表与 authoring command 同步锁定。Editor 以 4096 unit 为产品上限；原生 dialog 关闭后
 UI thread 只把 owned path batch 提交给 `EditorSourceImportService`，后台 worker 在临时候选中完成整批
 扩展名识别、物理路径规范化、containment 与去重校验，任一文件非法、越界或分配失败时都不修改既有 intended set；
-外部媒体 ingress 也在任何复制前完成整批预检，后续 intended-set 合并、cook、Catalog commit、取消或 shutdown 失败会删除本批新文件与空目录。
+外部媒体也在任何复制前完成整批预检。后台按 64 KiB 分块写入候选阶段的 `ingress.part`，校对内容和文件身份后才无覆盖地移入项目。
+合并或 cook 失败、发布前取消或正常退出时，只尝试删除本批创建且身份、大小、修改时间未变的副本和本批创建的空目录。复用或被替换的文件保留。
 目标同名且内容相同时复用项目文件，内容不同时使用 `_2`、`_3` 等后缀，绝不覆盖；批内同一物理文件只复制一次。
 Project Assets 的 Source-backed Texture/Audio 资源显示真实文件名，而不是 metadata 中的 `#id` 或可漂移别名；右键
 `Rename Source File` 只对单输出 Texture2D/AudioClip 开放，输入限制为同目录、原扩展名不变的 UTF-8 文件名。
-Editor 先执行物理文件 rename，再以原 AssetId 作为 stable media override 重建完整 intended set；导入失败、取消、shutdown
-或 stage 丢失都会回滚文件，只有 Catalog、Browser、preview 与 import state 全部提交后才确认 rename。recipe、glTF 与多输出
+Editor 在项目日志和候选归属记录写入后改名，以原 AssetId 重建完整 intended set。磁盘指针发布后确认改名。
+失败、取消或退出时，先验证项目指针和候选归属再恢复原名。原名被其他文件占用时保留双方，每秒重试回滚。
+回滚完成后 Retry 可按原 AssetId 和目标文件名重新发起改名。recipe、glTF 与多输出
 资源保持只读并通过禁用的 Rename 菜单明确提示不支持。每张图片只生成一个 Texture2D；创建或编辑 Sprite2D Node 时可直接选择该 AssetId，不再等待或查找自动生成的
 全幅 Sprite wrapper。显式 recipe 中 authored Sprite 的 wrapper/dependency 路径继续可用。
 外部 `.recipe` / `.gltf` / `.glb` 因相对依赖无法靠复制单个主文件保证完整性而明确拒绝，调用方需先把完整依赖集置于
@@ -475,20 +500,45 @@ Editor 先执行物理文件 rename，再以原 AssetId 作为 stable media over
 分隔符或 `..` 形成的同文件别名按同一物理路径处理。后台 `EditorSourceImportService` 在单个有界 batch 中执行 ingress、merge 和共享 Asset pipeline，
 按 `Preparing` / `Copying` / `Cooking` 发布批级状态，probe 完整 unit 集并生成 fully validated fresh stage；文件比较每 64 KiB
 检查协作取消，不为几十张图片派生无界 per-file 线程，也不接触 UI、Render 或 `AssetSystem`；pipeline 把精确的 fully
-validated owning `CatalogSnapshot` 一并交给 Ready stage。owner thread 在下一安全帧携带当前 Sprite/Mesh participant 调用
-`reloadPreparedCatalog()`，不重新打开或验证 package。dirty Catalog document 会在 commit 前保留 Ready stage；
-`CatalogReloadBusy` 及其他 commit 前失败同样保留 snapshot/stage 并逐安全帧重试。fresh stage 在 Ready 前已包含 sibling
-current import state；Catalog、Browser、documents 与 2D/3D/Animation preview
-全部提交后，Editor 只原子发布项目 `.tina/cache/source-import/active-catalog.path`，交换完整 intended set 并确认 ingress；Ready
-在此之前拥有 rollback transaction。再次以 `--project-root` 启动或 Project Open
-时验证 pointer、stage state、Catalog revision/output binding 与 physical containment，并恢复 Catalog 和完整 intended unit 集；
-有限帧自动导入会直接返回 parser/path/cooker 的真实错误，而不是用 lifecycle 通用错误覆盖首错。Windows/GLFW 文件释放事件会在
-Editor owner thread 复制为有界 UTF-8 path batch：释放到 Project Assets committed rect 或 active viewport 都会自动走同一 Source Import
-事务；两种入口都只把资源导入 Project Assets/Catalog，不创建或修改场景节点。导入期间的 Play、modal、项目切换或另一批 import
-会保留队列并在 Editor 空闲后继续处理，不会改变既有 scene document。GLFW 3.4 已通过统一的 `glfwSetDropCallback` ingress 覆盖 Windows
+validated owning `CatalogSnapshot` 交给合并阶段，最终的 live 候选快照由 Ready stage 持有。owner thread 在下一安全帧携带当前 Sprite/Mesh/Shader participant 调用
+`reloadPreparedCatalog()`。主线程核对新来源包、可选编辑包和状态文件的身份、大小和修改时间，避免重复解码包内容。
+本批新建或复用的外部媒体项目副本在 Ready 时每帧最多复核 64 项，`CleanReuse` 也需完成复核。等待期间上次完整复核超过一秒会再检查。
+有未保存的 Catalog 文档时，保留待切换的候选并提示用户取消导入后保存，或放弃修改继续。`CatalogReloadBusy` 时复用候选快照和 Browser，
+仅在搜索、类型筛选或选择变化后重建 Browser。其他提交前错误走失败恢复或向上传递。新来源阶段在 Ready 前已包含同级
+`import-state.tmeta`，其 revision 和输出只绑定来源包。导入启动、切换 live Catalog 前和发布前均核对既有来源与编辑指针。
+需要保留编辑差异时，在私有新来源阶段写入 `authoring-catalog.path`。live Catalog 切换成功后原子替换
+`.tina/cache/source-import/active-catalog.path`，一次选择新来源及其可选编辑快照，再确认重命名、ingress 和完整 intended set。
+文档或预览的可恢复错误独立重试。Browser 按 Catalog 条目索引关联来源和编辑元数据，每个有输出的来源单元最多解析一次物理路径。
+磁盘提交失败时 Project Assets 显示 `Unsaved`，状态栏显示 `Catalog: live, unsaved`。Ready 保留本批文件和回滚事务，
+自动重试间隔为一秒。Retry 可立即发起重试，Open Output 可查错误。重试先分帧复查副本，再核对候选和两份旧指针，复用 live Catalog，无需重新复制、cook 或 reload。
+退出前针对这个状态完整复查副本并再尝试一次。若仍失败，保留旧阶段，释放 live 快照后尝试回收未发布阶段，退出报告失败。
+有限帧运行达到帧数且已累计两次发布失败时，若仍在等待落盘，直接进入上述退出流程，避免一直等待 Ready 结束。
+
+Prefab2D 和导航烘焙写入 `.tina/cache/authoring/stages/<stage>/catalog`。固定 Catalog 的编辑指针是
+`.tina/cache/authoring/active-catalog.path`。已有来源阶段时只读取该阶段 `catalog` 同级的 `authoring-catalog.path`，
+该布局没有全局编辑指针回退。指针内容为最多 4096 字节的绝对 UTF-8 路径。
+重导入按 AssetId 比较上一份来源、上一份编辑快照与新来源。后台仅将新增或实际替换的 Prefab2D、NavigationGrid2D 写入新编辑快照。
+新来源已经产出相同对象时直接使用来源版本。两边对同一 ID 产生不同结果、来源删除已编辑对象或破坏其依赖时，导入失败并保留原快照。
+`CleanReuse` 沿用当前来源和编辑快照。直接发布编辑资源时，编辑指针先写入再切换 live 快照，切换失败时仅在指针仍指向本次阶段时回滚。
+无法确认回滚时保留阶段供重开核查。
+
+来源导入、直接发布 Prefab2D 或导航、临时项目另存和恢复共用来源项目的 `.tina/cache/source-import/import.lock`。
+进程退出后系统释放锁，锁文件可保留。启动或打开项目时，先校验两份指针、目录归属、来源状态、Catalog revision 和输出绑定。
+发现 `pending-import` 后，在锁内重新核对有效指针以及来源和可选编辑候选中的 `pending-owner`。记录不一致或归属缺失时停止恢复，保留现场。
+指针仍选中旧阶段时，恢复改名并清理候选的已知产物。指针已选中新阶段时保留新快照。先移除项目日志，再释放阶段归属记录，
+让恢复过程可在再次中断后重入。强制结束后，已完整移入 Source 的副本保留，后续导入可按内容复用。该流程针对进程中断，未提供断电持久性保证。
+`sourceImportRecoveries` 统计成功恢复，`sourceImportCleanupFailures` 统计完成导入后事务收尾失败。退出时用 `sourceImportRollbackFailed` 和
+`sourceRenameRollbackFailed` 标记未完成的回滚及其是否涉及改名。有限帧自动导入保留 parser/path/cooker 的首错。
+
+GLFW 文件释放时按已提交布局确定落点。Project Assets 的列表、空白区和活动视口都只导入资源，不修改场景节点。
+队列最多 32 批，每批最多 4096 条路径，每条最多 4096 字节，排队路径的 UTF-8 文本累计最多 4 MiB。超限时拒绝整批。
+Play、模态窗口或另一批导入期间保留队列。未打开项目或切换中拒绝新拖放，成功切换后取消旧项目的待处理批次。
+GLFW 3.4 已通过统一的 `glfwSetDropCallback` ingress 覆盖 Windows
 HDROP、X11 XDND 与 Wayland `wl_data_device`；标准 callback 只有最终 release/drop，不提供 drag-enter/drag-over，因此当前不宣称真正
 的系统拖动 hover 高亮。Editor 私有 DropOverlay 仅在 release 后显示 accepted/processing/committed/rejected/failed 状态，并自动复用
-Source Import phase 与 Catalog commit 结果。失败 Retry 保存完整 intended units 和原始外部 path batch；Running Cancel 在 owner thread 停止并 join worker，清理 fresh stage、drop intent、retry snapshot 和未提交资源历史，同时保留旧 Catalog/selection。Linux X11/Wayland 构建、运行和产品拖放证据，以及 Explorer 人工拖放证据，尚未完成。
+Source Import phase 与 Catalog commit 结果。失败 Retry 保存完整 intended units 和原始外部 path batch。Running Cancel 在 owner thread 停止并 join worker。
+Ready 且尚未切换 live Catalog 时也可取消。两种取消均清理候选阶段、drop intent、retry snapshot 和未提交资源历史，保留旧 Catalog/selection。
+Linux X11/Wayland 构建、运行和产品拖放证据，以及 Explorer 人工拖放证据，尚未完成。
 Catalog commit 后重建 preview binding 时，Editor 先退休旧 Sprite/Mesh registry；首次释放失败会 drain
 `IRenderDevice` 与 `AssetSystem` 的 GPU retirement 并重试一次。若 registry 仍处于 engaged 状态，下一次 prepare 返回
 `CatalogReloadBusy`，不会用 `optional::emplace` 覆盖仍持有 live binding 的 registry 而触发析构期 `std::terminate`。
@@ -581,10 +631,9 @@ mutation；非法配置或容量失败保留上一份 publication。公共头不
   overlay 继续使用 `PointerHitPolicy::Ignore`，effective clip 仍是 axis-aligned scissor，几何命中继续由
   gizmo backend 负责。Editor 不再为整个 backbuffer 打开 8× MSAA，跨 GPU UI-003 golden 仍由 backlog
   `RENDER-LINES-001` 跟踪。
-- Layout Debugger 把 Editor 的 UI DisplayList 上限固定为49152，并为 scene submission 额外预留1024，
-  因此 `EngineConfig::renderDrawCallCapacity` 为50176。每条 overlay 边框可能被面板排除区切成两段，
-  所以预算是 `4096 节点 × 4 边框 × 2` 加选择态 overlay 与文本余量。它仍低于 bgfx 的65K通用上限，
-  同时不会让满载 layout overlay 与 world pass 争用同一份 ceiling。
+- Layout Debugger 把 Editor 的 UI DisplayList 上限设为 49152。每条 overlay 边框可能被面板排除区切成两段，
+  因此该上限覆盖 `4096 节点 × 4 边框 × 2` 加选择态 overlay 与文本余量。加上估计的 1024 条场景提交，
+  `EngineConfig::renderDrawCallCapacity` 的启动预留量为 50176。UI 与场景使用同一份后端提交容量。
 - grid、transform gizmo 与 marquee overlay node 在 root 创建期一次性预分配，未使用槽为 `Collapsed`，并保持
   `UIPointerHitPolicy::Ignore`；它们的命中仍由 `viewportPreviewLayer_` 统一路由给 navigation、transform gizmo、
   marquee 与 TileMap brush。
@@ -747,17 +796,32 @@ history 可撤销性检查。以下失败均保留 current bytes、revision、un
 Undo/Redo 无对应 revision 时分别返回 `UndoUnavailable` / `RedoUnavailable`，不改变 cursor。
 
 进程级不可恢复故障与普通 document transaction failure 分账。`TinaEditor.exe` 在任何 Editor/Runtime 创建前安装
-Core CrashHandler；每次启动**截断** `%TEMP%/tina_editor_crash.txt` 并建立 armed marker，故文件内容必定属于本次
-运行；系统临时目录查询失败时回退当前工作目录的同名文件。路径仅解析并缓存一次：Editor `writeError()`
-用原生 `std::filesystem::path` 打开文件（Windows 走宽路径），CrashHandler 接收同一路径的 UTF-8 表示后在
-平台边界转换；日志内容保持 UTF-8，不把 UTF-8 路径误交给 ANSI 文件 API。该 install 的返回值不被忽略：report file 打不开时
-Editor 在 stderr 输出 `status=warning` 并指明路径，因为 GUI subsystem 的 stderr 通常不可见，静默继续会让
-「路径不可写」与「进程死得太早来不及写」无法区分。`std::terminate`、abort 或 Windows
+Core CrashHandler。每个进程先在系统临时目录独占创建 `tina_editor_diagnostics_*` 子目录，再打开其中的
+`crash.txt` 并写入 armed marker。并行启动各用自己的文件，进程退出后保留日志供排查。
+Windows 在拆分原生命令行前即初始化日志。进入 application 时复用已安装的处理器，避免重新打开并截断日志。
+拆分或 UTF-8 转换失败使用 `phase=decode-command-line` 并返回 `2`。转换失败会记录从零开始的参数下标，
+Win32 提供错误码时记录 `nativeCode`。诊断不记录参数原文。C++ 参数缓存分配失败返回 `1`。
+Editor 使用原生路径追加错误，CrashHandler 接收同一路径的 UTF-8 表示。文件日志初始化失败时，
+Editor 在 stderr 输出 `status=warning`，有候选路径时一并输出。`std::terminate`、abort 或 Windows
 fatal exception 写 `status=crash`、reason 与 best-effort backtrace（符号解析仅 Windows）；穿过顶层 application boundary 的可表示
 `Core::Error` 写 `status=fatal`、domain/code、origin 与完整 context chain。该文件用于回答“窗口为何消失”，不代表
 Editor 能从损坏进程恢复；导入/保存等可恢复错误仍应留在 UI feedback/Output 并保持旧 Catalog/document。
-Windows 无参数交互启动在 application 返回非零退出码时显示错误弹窗并提示上述日志位置；带参数运行保持
-非模态，以免有限帧自动化被弹窗阻塞。该提示只覆盖正常返回的错误，不替代 CrashHandler。
+Windows 无参数交互启动在命令行处理或 application 返回失败时显示错误弹窗，并显示本进程日志路径或提示无法显示路径。
+带参数运行保持非模态。成功和错误 JSON 会通过 `diagnosticLog` 提供预留的日志路径，空字符串表示没有路径。
+文件与 stderr 的 Editor 错误 JSON 都包含 `severity`、`domain`、`code`、`message`、结构化 `origin` 和有序的
+`context`，有原生错误码时也包含 `nativeCode`。致命错误在文件中为 `status=fatal`，在 stderr 为 `status=error`，
+两处均为 `severity=fatal`。Play 动画推进失败后走停止和预览恢复流程，初始错误单独记为
+`status=warning`、`severity=recoverable`。若恢复流程也失败，顶层另行记录致命错误。两种输出各自尽力写入。
+`phase` 标记错误发生时正在执行的步骤。启动路径依次为 `parse-options`、`resolve-rgba-output`、
+`resolve-report-output`、`prepare-catalog`、`load-ui-font`、`create-engine`。正常退出时依次执行 `run-engine`、`destroy-engine`、
+`verify-lifecycle` 和 `write-report`。工作区退出和 Play 动画错误分别使用
+`workspace-exit`、`play-animation`。顶层捕获到异常时会记录异常发生时的阶段。
+JSON 序列化失败且目标仍可写时，尽力保留纯文本的阶段、错误码、消息和来源。
+顶层捕获到 C++ 异常时，记录当前阶段并返回 `1`。`std::bad_alloc` 使用 `OutOfMemory`，Windows 参数缓存分配失败
+沿用 `decode-command-line`，并与应用异常共享文件和 stderr 的输出路径。标准异常的 `what()` 在可用时写入
+`exceptionDetail`。异常处理入口借用消息文本，进入记录流程前不构造拥有字符串或上下文的 `Core::Error`。
+日志写入仍取决于进程状态和输出目标是否可用。
+进程直接崩溃时不会执行退出弹窗。
 
 ## 验收
 
@@ -788,10 +852,28 @@ Core 另保留 `WriteFileTests.FailedAtomicReplacePreservesExistingTargetDirecto
 
 人工操作直接启动 `TinaEditor.exe`，不传 `--frames` 与 `--auto-demo`，由窗口关闭结束；需要有限帧观察时只传较长的
 `--frames=<N>`。两种方式都不会运行自动 authoring 流程，也不会把用户产生的 revision 数量误判为自动 smoke 失败。
+要保留成功退出时的完整 JSON，可传 `--report-output=<path>`，例如 `TinaEditor.exe "--report-output=out/Editor reports/session.json"`。
+路径支持 UTF-8，缺少的父目录会自动创建。请为报告使用专用文件名，写入成功会原子替换指定文件。
+成功 JSON 的 `reportOutput` 和 `rgbaOutput` 字段记录实际使用的绝对路径，未配置的字段为空字符串。
+启动时分别检查 `--report-output` 和 `--rgba-output`。两者都必须指向文件，且不能彼此重叠，也不能与崩溃日志、
+Editor 设置、命令行指定的场景文件、导入输入或 `--catalog-root` 重叠。使用 `--project-root` 时还保护该项目的
+`Source`、`Catalog` 和 `.tina` 目录。通过界面打开项目、打开最近项目、新建项目或将临时项目另存为时，
+也会检查本次会话的输出路径。文档保存、另存为和 Scene Subtree Template 导出也会检查诊断输出、Editor Settings、项目 `Catalog` 与 `.tina` 路径，
+冲突时不会写入内容。发生项目路径冲突时，操作会停止并在界面显示原因，当前工作区保持原样。
+运行时项目检查会分别记录设置和诊断输出的冲突。设置文件冲突只停用本次会话的设置写盘，最近项目仍可在内存中打开、去重和排序。
+诊断目标冲突会阻止本次会话发布诊断输出，避免正常退出时覆盖已拒绝项目中的文件。
+项目目录检查覆盖 `Source`/`Catalog` 下的导入与资源发布，以及 `.tina` 下的自动保存和 Catalog pointer。
+输出路径解析同时比较最终目录项和符号链接解析目标，避免通过链接别名绕过重叠检查。
+运行中从文件对话框选入的外部导入输入和 Scene Subtree Template 输入也会逐项检查。发生冲突时操作在事务或读取前拒绝，
+且本次进程跳过诊断输出发布，避免退出报告覆盖后来选中的输入文件。
+可以把两种输出都放到项目下单独的 `Diagnostics` 目录，各自使用独立文件。
+省略该参数时，有可用 stdout 的进程仍输出同样的 JSON。Windows 无 stdout 的普通图形启动正常退出时不生成成功报告。
+参数无效返回 `2`。报告序列化、写入或刷新失败返回 `1`，错误沿用 stderr 和上述诊断日志。
+成功报告在引擎销毁和生命周期检查完成后发布。自动化应先检查本次退出码，再读取报告，以免把上次保留的文件当成本次结果。
 需要分析空 Editor 的 UI 内存时追加 `--profile-ui --frames=<N>`；末尾 JSON 会同时输出 UIContext PMR
 创建分类与首末帧增量、dirty/rebuild counters，以及 Catalog/Engine/首帧/末帧/销毁阶段的 Windows Working Set /
 Private Bytes。该诊断不修改产品容量；应先根据阶段 delta 定位 owner，再根据 UI PMR 分类决定是否重构稠密
-state storage，不能只看单一容量字段判断泄漏。
+state storage，不能只看单一容量字段判断泄漏。`afterEngineDestroy` 仍只在 `--profile-ui` 模式采样，此时 Editor 自己持有的 Catalog 资源仍在作用域内。
 需要隔离 Layout Debugger 拖动热点时使用 `--profile-ui-layout-drag --frames=155 --frame-delay-ms=0`。
 该模式固定执行 30 帧 warm-up、120 帧 panel overlay mutation 和 5 帧 cooldown，并在 JSON 的顶层
 `frameTiming.layoutDebuggerDrag` / `layoutDebugger` 输出拖动帧耗时、mutation 与实际 commit 后的

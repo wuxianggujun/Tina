@@ -1,7 +1,6 @@
 #pragma once
 
-#include <tina/core/base/Types.hpp>
-#include <tina/core/error/Result.hpp>
+#include <tina/render/RenderDevice.hpp>
 
 #include <span>
 
@@ -12,8 +11,17 @@ struct BgfxTransientVertexRequest final {
     u16 stride = 0;
 };
 
-[[nodiscard]] Core::Result<u32> checkedTransientVertexBudget(std::span<const BgfxTransientVertexRequest> requests);
+struct BgfxTransientGeometryBytes final {
+    u64 vertex = 0;
+    u64 index = 0;
+};
 
-[[nodiscard]] Core::Result<u32> checkedTransientIndexBudget(std::span<const u32> indexCounts);
+[[nodiscard]] Core::Result<BgfxTransientGeometryBytes> measureTransientGeometry(
+    std::span<const BgfxTransientVertexRequest> vertices, std::span<const u32> indices);
+
+// Returns whether the request fits the configured limit; the most recent
+// request and high-water marks are recorded even on rejection.
+[[nodiscard]] bool recordTransientGeometryCheck(RenderGeometryBudget& budget, u64 frameIndex,
+                                                BgfxTransientGeometryBytes request) noexcept;
 
 } // namespace Tina::Render::Bgfx

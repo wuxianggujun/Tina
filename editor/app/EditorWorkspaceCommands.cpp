@@ -996,7 +996,7 @@ auto EditorWorkspaceState::confirmProjectAssetRename(
     const auto* mapping = sourceImportMappingForAsset(assetId);
     if (sourceUnit == nullptr || mapping == nullptr ||
         !projectAssetSupportsSourceRename(assetId) ||
-        pendingProjectAssetSourceRename_.has_value()) {
+        sourceImportTransaction_.has_value()) {
         authoringFeedback_ = "Rename cancelled: the source mapping is no longer available";
         return hideProjectAssetRenameDialog(tree);
     }
@@ -1046,11 +1046,6 @@ auto EditorWorkspaceState::confirmProjectAssetRename(
             return tree.setText(projectAssetRenameInput_, *text);
         }
 
-        auto rename = Tina::EditorApp::Detail::EditorSourceFileRename::Begin(
-            pathToUtf8(previousPath), pathToUtf8(renamedPath));
-        if (!rename) {
-            return reportAuthoringFailure("Rename failed: ", rename.error());
-        }
         std::vector<Tina::EditorApp::Detail::EditorSourceImportUnit> intendedUnits =
             sourceImportUnits_;
         const auto unitIt = std::find_if(
@@ -1065,9 +1060,8 @@ auto EditorWorkspaceState::confirmProjectAssetRename(
         }
         unitIt->sourcePathUtf8 = pathToUtf8(renamedPath);
         unitIt->mediaAssetId = assetId;
-        pendingProjectAssetSourceRename_ = std::move(*rename);
-        if (auto status = startSourceImport(intendedUnits, {}); !status) {
-            if (auto rollback = rollbackProjectAssetSourceRename(); !rollback) {
+        if (auto status = startSourceImport(intendedUnits, {}, {.assetId = assetId, .newName = *text}); !status) {
+            if (auto rollback = rollbackSourceImportTransaction(); !rollback) {
                 return rollback;
             }
             return status;
@@ -2254,8 +2248,6 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
         }
         break;
     case EditorCommand::PlayStartOrResume:
-        pendingAudioPreviewPlay_ = false;
-        pendingAudioPreviewStop_ = true;
         if (!playSession_.has_value()) {
             status = Tina::Core::failure(
                 Tina::Core::CoreErrorCode::Internal,
@@ -2284,6 +2276,9 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
             authoringFeedback_ =
                 "Play is waiting for project, import, Catalog, and preview updates to settle";
             break;
+        }
+        if (auto stopped = stopAudioPreview(); !stopped) {
+            return reportAuthoringFailure("Play could not start: ", stopped.error());
         }
         resetViewportInteractionState();
         viewportToolMode_ = ViewportToolMode::Select;
@@ -2832,6 +2827,10 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
             tree, Tina::Editor::ProjectAssetTypeFilter::Other);
         break;
     case EditorCommand::RefreshProjectCatalog:
+        if (projectCatalogOperationPending()) {
+            authoringFeedback_ = "Finish the current project operation before refreshing the Catalog";
+            break;
+        }
         catalogRefreshPending_ = true;
         authoringFeedback_ = "Catalog refresh scheduled before the next render packet";
         break;
@@ -2921,10 +2920,10 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
             break;
         } else {
             try {
-                std::vector<std::string> selectedPaths;
-                selectedPaths.push_back(sourceUnit->sourcePathUtf8);
-                status = startSourceImport(
-                    sourceImportUnits_, std::move(selectedPaths));
+                status = startSourceImport(sourceImportUnits_, {
+                    .pathsUtf8 = {sourceUnit->sourcePathUtf8},
+                    .audioStorage = {sourceUnit->audioStorage},
+                });
             } catch (const std::bad_alloc&) {
                 status = Tina::Core::failure(
                     Tina::Core::CoreErrorCode::OutOfMemory,
@@ -3103,13 +3102,23 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
         status = executeCommandPaletteSelection(tree);
         break;
     case EditorCommand::AudioPreviewPlay:
-        pendingAudioPreviewStop_ = false;
-        pendingAudioPreviewPlay_ = true;
+        if (const auto reason = audioPreviewBlockReason(); !reason.empty()) {
+            authoringFeedback_ = reason;
+            break;
+        }
+        if (pendingAudioPreviewStop_ || audioPreviewStopQueued_ || pendingAudioPreviewPlay_) break;
+        pendingAudioPreviewPlay_ = resolveAudioPreviewTarget();
+        if (!pendingAudioPreviewPlay_) {
+            authoringFeedback_ = "Select an AudioClip or AudioPlayer2D to preview";
+            break;
+        }
+        audioPreviewUiDirty_ = true;
         authoringFeedback_ = "Audio preview requested";
         break;
     case EditorCommand::AudioPreviewStop:
-        pendingAudioPreviewPlay_ = false;
+        pendingAudioPreviewPlay_.reset();
         pendingAudioPreviewStop_ = true;
+        audioPreviewUiDirty_ = true;
         authoringFeedback_ = "Audio preview stop requested";
         break;
     case EditorCommand::ShowAbout:
@@ -3276,7 +3285,8 @@ auto EditorWorkspaceState::saveSceneSubtreeTemplate(u32 stableId) -> Tina::Core:
                                           assetId.error());
         }
         if (auto status = publishPrefab2DToCatalog(*assetId, *payload); !status) {
-            return status;
+            if (isFatalSourceImportError(status.error())) return status;
+            return reportAuthoringFailure("Save as Prefab2D failed: ", status.error());
         }
         auto replaced = Tina::Editor::replaceWorld2DSubtreeWithPrefabInstance(
             document_, stableId, *assetId);
@@ -3309,6 +3319,23 @@ auto EditorWorkspaceState::saveSceneSubtreeTemplate(u32 stableId) -> Tina::Core:
     if (!selectedPath->has_value()) {
         authoringFeedback_ = "Save Subtree Template cancelled; scene preserved";
         return Tina::Core::success();
+    }
+    if (auto status = validateEditorDiagnosticInputPath(
+            options_, **selectedPath, "the Scene Subtree Template"); !status) {
+        return reportAuthoringFailure("Save Subtree Template rejected: ", status.error());
+    }
+    if (auto status = validateEditorSettingsPathSeparation(
+            **selectedPath, "the Scene Subtree Template save target"); !status) {
+        counters_.editorSettingsPathConflict = true;
+        return reportAuthoringFailure("Save Subtree Template rejected: ", status.error());
+    }
+    if (activeProjectWorkspace_.has_value()) {
+        if (auto status = validateEditorProjectWritePath(
+                **selectedPath, "the Scene Subtree Template save target",
+                activeProjectWorkspace_->projectRootUtf8(),
+                activeProjectWorkspace_->cookedCatalogRootUtf8()); !status) {
+            return reportAuthoringFailure("Save Subtree Template rejected: ", status.error());
+        }
     }
     auto written = Tina::Core::writeFile(
         **selectedPath, bytes,
@@ -3358,6 +3385,24 @@ auto EditorWorkspaceState::pasteSceneSubtreeTemplate(u32 parentStableId)
     }
     if (!selectedPath->has_value()) {
         authoringFeedback_ = "Paste Template cancelled; scene preserved";
+        return std::optional<u32>{};
+    }
+    if (auto status = validateEditorDiagnosticInputPath(
+            options_, **selectedPath, "the Scene Subtree Template input"); !status) {
+        counters_.diagnosticOutputInputConflict = true;
+        if (auto feedback = reportAuthoringFailure(
+                "Paste Template rejected: ", status.error()); !feedback) {
+            return Tina::Core::failure(std::move(feedback.error()));
+        }
+        return std::optional<u32>{};
+    }
+    if (auto status = validateEditorSettingsPathSeparation(
+            **selectedPath, "the Scene Subtree Template input"); !status) {
+        counters_.editorSettingsPathConflict = true;
+        if (auto feedback = reportAuthoringFailure(
+                "Paste Template rejected: ", status.error()); !feedback) {
+            return Tina::Core::failure(std::move(feedback.error()));
+        }
         return std::optional<u32>{};
     }
     const Tina::Core::u64 maximumFileBytes =

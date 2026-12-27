@@ -1,5 +1,7 @@
 ﻿#include "EditorWorkspaceState.hpp"
 
+#include "EditorDiagnosticReport.hpp"
+
 #include <tina/audio/AudioDecode.hpp>
 #include <tina/core/trace/Trace.hpp>
 #include <tina/ui/UIErrors.hpp>
@@ -82,6 +84,7 @@ inline constexpr double FileDropFeedbackDismissSeconds = 4.0;
 void EditorWorkspaceState::setFileDropFeedback(
     FileDropFeedbackState state, std::string_view message) noexcept
 {
+    fileDropFeedbackDirty_ = true;
     fileDropFeedbackState_ = state;
     fileDropFeedbackStarted_ = fileDropFeedbackClock_.now();
     try {
@@ -97,17 +100,21 @@ auto EditorWorkspaceState::refreshFileDropFeedbackUi(
     if (!fileDropFeedbackRoot_.hasValue()) {
         return Tina::Core::success();
     }
-    const Tina::Core::MonotonicTimePoint now = fileDropFeedbackClock_.now();
     const bool terminal =
         fileDropFeedbackState_ == FileDropFeedbackState::Committed ||
         fileDropFeedbackState_ == FileDropFeedbackState::Rejected ||
         fileDropFeedbackState_ == FileDropFeedbackState::Failed;
     if (terminal &&
-        Tina::Core::durationBetween(fileDropFeedbackStarted_, now).count() >=
+        Tina::Core::durationBetween(fileDropFeedbackStarted_, fileDropFeedbackClock_.now()).count() >=
             FileDropFeedbackDismissSeconds) {
         fileDropFeedbackState_ = FileDropFeedbackState::Hidden;
         fileDropFeedbackDetail_.clear();
+        fileDropFeedbackDirty_ = true;
     }
+    if (!fileDropFeedbackDirty_ && (fileDropFeedbackState_ != FileDropFeedbackState::Processing ||
+        fileDropFeedbackPhase_ == sourceImportObservedPhase_)) return Tina::Core::success();
+    fileDropFeedbackPhase_ = sourceImportObservedPhase_;
+    fileDropFeedbackDirty_ = false;
 
     UI::UILayoutStyle rootLayout = fileDropFeedbackRootLayout_;
     rootLayout.visibility = fileDropFeedbackState_ == FileDropFeedbackState::Hidden
@@ -141,7 +148,7 @@ auto EditorWorkspaceState::refreshFileDropFeedbackUi(
         } else if (sourceImportService_.state() == ImportState::Running) {
             using ImportPhase =
                 Tina::EditorApp::Detail::EditorSourceImportPhase;
-            switch (sourceImportService_.phase()) {
+            switch (fileDropFeedbackPhase_) {
             case ImportPhase::Preparing:
                 progress = 0.20F;
                 break;
@@ -213,6 +220,8 @@ auto EditorWorkspaceState::refreshFileDropFeedbackUi(
 }
 
 auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept -> void{
+    // Preserve the final frame diagnostics before teardown can drain GPU work.
+    counters_.renderStatisticsAtExit = context.renderDevice().statistics();
 #if defined(TINA_EDITOR_AUDIO_MINIAUDIO)
     if (audioPreviewDevice_) {
         audioPreviewDevice_->stop();
@@ -228,17 +237,44 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
     editorSettings_.bottomPanel = bottomPanel_;
     editorSettings_.layoutDebuggerVisible = layoutDebuggerVisible_;
     editorSettings_.snapEnabled = viewportTransformGizmo_.snap().enabled;
-    (void)saveEditorSettings(editorSettings_);
+    if (!counters_.editorSettingsPathConflict) {
+        (void)saveEditorSettings(editorSettings_);
+    }
     platformEventSubscription_.reset();
+    if (temporaryProjectCopy_.valid()) {
+        temporaryProjectMigration_->stop.request_stop();
+        temporaryProjectCopy_.wait();
+        temporaryProjectCopy_ = {};
+    }
+    temporaryProjectMigration_.reset();
     pendingFileDrops_.clear();
+    queuedFileDropBytes_ = 0;
+    fileDropRejection_ = {};
     cancelSourceImportPending_ = false;
-    sourceImportRetryUnits_.clear();
-    sourceImportRetryPathsUtf8_.clear();
     previewAssetBindingsFailureFeedbackPending_ = false;
     fileDropFeedbackState_ = FileDropFeedbackState::Hidden;
     fileDropFeedbackDetail_.clear();
     using ImportState =
         Tina::EditorApp::Detail::EditorSourceImportServiceState;
+    // Only retry a marker write that actually failed. A fatal error during
+    // live Catalog installation may have left the rest of the state incomplete.
+    if (sourceImportPublishPending_ && sourceImportLastFailed_) {
+        try {
+            if (auto* ready = sourceImportService_.readyStage()) {
+                auto saved = ready->ingress ? ready->ingress->validateCopies({}) : Tina::Core::success();
+                if (saved) saved = publishCommittedSourceImportState(*ready);
+                if (!saved) {
+                    ++counters_.sourceImportPublishFailures;
+                    writeEditorError(EditorErrorSeverity::Recoverable, saved.error(), nullptr, "import-exit");
+                } else if (auto status = finalizeSourceImport(*ready); !status) {
+                    writeEditorError(EditorErrorSeverity::Fatal, status.error(), nullptr, "import-exit");
+                }
+            }
+        } catch (...) {
+            // Keep teardown noexcept. The pending marker determines which stage survives.
+        }
+    }
+    sourceImportRetry_ = {};
     if (sourceImportService_.state() == ImportState::Running) {
         (void)sourceImportService_.cancel();
     } else if (sourceImportService_.state() == ImportState::Ready) {
@@ -246,8 +282,8 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
     } else if (sourceImportService_.state() == ImportState::Failed) {
         (void)sourceImportService_.dismissFailure();
     }
-    cleanupFailedSourceImportStage();
-    (void)rollbackProjectAssetSourceRename();
+    clearSourceImportCandidate();
+    finishSourceImportProfile();
     counters_.sourceImportRunning = false;
     if (playSession_.has_value()) {
         (void)playSession_->stop();
@@ -268,7 +304,7 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
     viewportNormalized_.reset();
     previewBindings_.clear();
     if (auto status = releasePlayWorld3D(); !status) {
-        writeError(status.error());
+        writeEditorError(EditorErrorSeverity::Fatal, status.error(), nullptr, "workspace-exit");
         std::terminate();
     }
     releasePlayAnimators();
@@ -287,22 +323,22 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
         }
         previewRelease = releasePreviewAssetBindings();
         if (!previewRelease) {
-            writeError(firstFailure);
-            writeError(previewRelease.error());
+            writeEditorError(EditorErrorSeverity::Fatal, firstFailure, nullptr, "workspace-exit");
+            writeEditorError(EditorErrorSeverity::Fatal, previewRelease.error(), nullptr,
+                             "workspace-exit");
             std::terminate();
         }
     }
     if (assetResources_.system.has_value()) {
         if (auto status = assetResources_.system->drainGpuRetirements(); !status) {
-            writeError(status.error());
+            writeEditorError(EditorErrorSeverity::Fatal, status.error(), nullptr, "workspace-exit");
             std::terminate();
         }
     }
-    // Keep the committed stage alive for AssetSystem; only retire superseded
-    // request-owned stages during shutdown.
-    cleanupOwnedSourceImportStage(sourceImportSupersededCatalogRootUtf8_);
+    // A live-only import never replaced the project marker. Its old stages
+    // are still the only reopenable version and must survive shutdown.
+    counters_.sourceImportPublishAborted = sourceImportPublishPending_;
     sourceImportSupersededCatalogRootUtf8_.clear();
-    cleanupOwnedAuthoringStage(sourceImportSupersededAuthoringCatalogRootUtf8_);
     sourceImportSupersededAuthoringCatalogRootUtf8_.clear();
     imageResolverRegistration_.reset();
     if (uiRoot_) {
@@ -311,17 +347,25 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
     }
     iconResources_.release();
     snackbarHost_.reset();
-    if (sourceImportCatalogCommitted_ || !temporaryProjectRootUtf8_.empty() ||
-        !pendingTemporaryProjectCleanupRootUtf8_.empty()) {
+    if (sourceImportPublishPending_ || !temporaryProjectRootUtf8_.empty()) {
         assetResources_.system.reset();
     }
-    cleanupFailedSourceImportStage();
+    // Only after the live snapshot is gone can its unpublished stage be removed.
+    sourceImportPublishPending_ = false;
+    if (auto rollback = rollbackSourceImportTransaction(); !rollback) {
+        counters_.sourceImportRollbackFailed = true;
+        counters_.sourceRenameRollbackFailed = sourceImportTransaction_->hasRename();
+        if (temporaryProjectActive()) preserveTemporaryProject_ = true;
+        writeEditorError(EditorErrorSeverity::Recoverable, rollback.error(), nullptr, "import-rollback-exit");
+    }
     pendingProjectSwitch_.reset();
     projectSwitchBlockedByDirty_ = false;
     activeProjectWorkspace_.reset();
-    cleanupOwnedTemporaryProject(pendingTemporaryProjectCleanupRootUtf8_);
+    // Closing or cancelling a migration must not delete the input project.
+    if (preserveTemporaryProject_) {
+        counters_.temporaryProjectRecoveryRootUtf8.swap(temporaryProjectRootUtf8_);
+    }
     cleanupOwnedTemporaryProject(temporaryProjectRootUtf8_);
-    sourceImportCatalogCommitted_ = false;
     previewAssetBindingsFailureFeedbackPending_ = false;
     ++counters_.stateExits;
 }
@@ -336,6 +380,9 @@ auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tin
         static_cast<double>(context.frameTiming().realDelta.count());
     // Sample once per update. Several UI paths can refresh the status text in one frame.
     if (counters_.lastFrameSeconds > 0.0 && std::isfinite(counters_.lastFrameSeconds)) {
+        performanceFrameMilliseconds_[performanceFrameWriteIndex_] = counters_.lastFrameSeconds * 1000.0;
+        performanceFrameWriteIndex_ = (performanceFrameWriteIndex_ + 1U) % PerformanceHistoryCapacity;
+        performanceFrameCount_ = std::min(performanceFrameCount_ + 1U, PerformanceHistoryCapacity);
         statusFrameMetricElapsedSeconds_ += counters_.lastFrameSeconds;
         ++statusFrameMetricFrames_;
         if (!statusFrameMetricValid_ || statusFrameMetricElapsedSeconds_ >= StatusFrameMetricIntervalSeconds) {
@@ -423,7 +470,8 @@ auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tin
         // world's animators with the steps it just produced.
         if (auto status = advancePlayAnimators(*steps); !status) {
             Tina::Core::Error failure = std::move(status.error());
-            writeError(failure);
+            // Report the Play failure before recovery, which can fail separately.
+            writeEditorError(EditorErrorSeverity::Recoverable, failure, nullptr, "play-animation");
             if (auto stopped = playSession_->stop(); !stopped) return stopped;
             if (auto restored = validateRuntimePreview(); !restored) return restored;
             ++counters_.playStops;
@@ -447,18 +495,19 @@ auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tin
         }
         if (*switched) {
             pendingProjectSwitch_.reset();
+            temporaryProjectMigration_.reset();
         }
     }
     if (auto status = updateSourceImport(); !status) {
         return status;
     }
-    if (catalogRefreshPending_) {
+    if (catalogRefreshPending_ && !pendingProjectSwitch_) {
         catalogRefreshPending_ = false;
         if (auto status = refreshProjectCatalog(); !status) {
             return status;
         }
     }
-    if (previewAssetBindingsRefreshPending_) {
+    if (previewAssetBindingsRefreshPending_ && !publishedProjectCatalog_ && !catalogRefreshPublished_) {
         if (auto status = rebuildLiveCatalogPreview(
                 "Catalog preview bindings refreshed at the frame boundary");
             !status) {
@@ -484,7 +533,7 @@ auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tin
         previewAssetBindingsRefreshPending_ = false;
         if (previewAssetBindingsFailureFeedbackPending_) {
             previewAssetBindingsFailureFeedbackPending_ = false;
-            sourceImportFailureMessageUtf8_.clear();
+            if (!sourceImportLastFailed_) sourceImportFailureMessageUtf8_.clear();
             sourceImportUiRefreshPending_ = true;
             authoringFeedback_ =
                 "Catalog, Project Browser, documents, and runtime preview bindings refreshed";
@@ -991,15 +1040,17 @@ auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tin
         counters_.frameUpdates >= automaticDemoStartFrame_ &&
         counters_.frameUpdates - automaticDemoStartFrame_ >=
             AutomaticAuthoringMinimumFrameCount - u64{1};
+    // A permanent pointer write error must not keep a finite-frame run alive
+    // forever. Shutdown makes one final attempt and reports any unsaved stage.
+    const bool publishStalled = sourceImportPublishPending_ && sourceImportLastFailed_ &&
+                                counters_.sourceImportPublishFailures >= 2U;
     if (options_.targetFrameCount != 0 &&
         counters_.frameUpdates >= options_.targetFrameCount &&
-        sourceImportSettled &&
-        (automaticDemoSettled || automaticDemoDeadlineReached)) {
+        (publishStalled || (sourceImportSettled && (automaticDemoSettled || automaticDemoDeadlineReached)))) {
         context.requestExitAfterFrame();
     }
     if (workspaceMode_ == WorkspaceMode::World2D && viewportNormalized_ && previewWorld_ &&
-        !pendingProjectSwitch_ && !previewAssetBindingsRefreshPending_ &&
-        sourceImportService_.state() != Tina::EditorApp::Detail::EditorSourceImportServiceState::Ready) {
+        !catalogPreviewBlocked()) {
         if (auto status = prepareWorld2DViewport(); !status) { return status; }
     }
     if (options_.frameDelayMilliseconds != 0) {
@@ -1077,14 +1128,20 @@ auto EditorWorkspaceState::prepareWorld2DViewport() -> Tina::Core::Status {
     return owner.runtime.commitReady();
 }
 
+auto EditorWorkspaceState::catalogPreviewBlocked() const noexcept -> bool
+{
+    // Copying files and retrying a disk marker do not mutate the live snapshot.
+    return (pendingProjectSwitch_ && !temporaryProjectCopy_.valid()) ||
+           previewAssetBindingsRefreshPending_ || catalogRefreshPublished_ ||
+           (!sourceImportPublishPending_ && sourceImportService_.state() ==
+               Tina::EditorApp::Detail::EditorSourceImportServiceState::Ready);
+}
+
 auto EditorWorkspaceState::extractRenderScene(Tina::RenderSceneExtractionContext& context) const -> Tina::Core::Status{
     ++counters_.renderExtractions;
     counters_.gpuViewportSprites = 0;
     counters_.gpuViewportMeshes = 0;
-    if (pendingProjectSwitch_.has_value() ||
-        previewAssetBindingsRefreshPending_ ||
-        sourceImportService_.state() ==
-            Tina::EditorApp::Detail::EditorSourceImportServiceState::Ready) {
+    if (catalogPreviewBlocked()) {
         return Tina::Core::success();
     }
     if (!viewportNormalized_ || surfacePixelWidth_ == 0 || surfacePixelHeight_ == 0) {
@@ -1290,8 +1347,15 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
             }
         }
     }
-    if (auto rect = tree->committedLayoutRect(projectAssetList_); rect) {
-        projectAssetListRect_ = *rect;
+    projectAssetListRect_ = {};
+    if (projectAssetListLayout_.visibility == UI::UIVisibility::Visible) {
+        if (auto rect = tree->committedLayoutRect(projectAssetList_); rect) projectAssetListRect_ = *rect;
+    }
+    if (projectAssetEmptyStateLayout_.visibility == UI::UIVisibility::Visible) {
+        const auto emptyRect = tree->committedLayoutRect(projectAssetEmptyState_);
+        projectAssetDropTargetRect_ = emptyRect ? *emptyRect : UI::UILogicalRect{};
+    } else {
+        projectAssetDropTargetRect_ = projectAssetListRect_;
     }
     if (nodePropertySections_[0].resourceSlot.hasValue()) {
         if (auto rect = tree->committedLayoutRect(
@@ -1967,6 +2031,9 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
         return status;
     }
     counters_.hierarchyLogicalItems = metrics->logicalItemCount;
+    if (audioPreviewUiDirty_ || displayedAudioPreviewBlockReason_ != audioPreviewBlockReason()) {
+        if (auto status = refreshAudioPreviewUi(*tree); !status) return status;
+    }
     if (auto status = refreshOutputAndStatusUi(*tree); !status) {
         return status;
     }
@@ -2032,6 +2099,11 @@ auto EditorWorkspaceState::captureRequestedRgbaFrame(
 {
     if (options_.rgbaOutputUtf8.empty() || counters_.rgbaCaptureAttempted) {
         return Tina::Core::success();
+    }
+    if (counters_.diagnosticOutputInputConflict) {
+        return Tina::Core::failure(
+            Tina::Core::CoreErrorCode::InvalidArgument,
+            "RGBA capture is disabled because a diagnostic output overlaps a selected input");
     }
 
     bool stageReady = false;
@@ -2111,7 +2183,8 @@ auto EditorWorkspaceState::captureRequestedRgbaFrame(
             options_.rgbaOutputUtf8,
             std::span<const std::byte>{captured->rgba8Pixels});
         !status) {
-        return status;
+        return Tina::Core::failure(std::move(status.error()).withContext(
+            "--rgba-output", options_.rgbaOutputUtf8));
     }
     counters_.rgbaCaptureWidth = captured->width;
     counters_.rgbaCaptureHeight = captured->height;
@@ -2692,9 +2765,9 @@ auto EditorWorkspaceState::playStartReady() const noexcept -> bool{
         Tina::EditorApp::Detail::EditorSourceImportServiceState;
     return sceneDocumentActive() && counters_.runtimePreviewValid &&
            !sourceImportStartPending_ &&
-           pendingSourceImportPathsUtf8_.empty() &&
+           pendingSourceImportFiles_.pathsUtf8.empty() &&
            sourceImportService_.state() == ImportState::Idle &&
-           !sourceImportCatalogCommitted_ &&
+           !sourceImportPublishPending_ &&
            !pendingProjectSwitch_.has_value() &&
            !catalogRefreshPending_ &&
            !projectBrowserUiRefreshPending_ &&
@@ -2741,112 +2814,98 @@ auto EditorWorkspaceState::previewEntityHasSelectedAncestor(
                              viewportSelectedEntityCount_});
 }
 
+void EditorWorkspaceState::enqueueFileDrop(const Tina::Platform::FileDropEvent& drop) noexcept
+{
+    // Resolve the user's target at release. A queued drop must never acquire a
+    // different target just because a panel moved while another batch cooked.
+    if (!activeProjectWorkspace_ || pendingProjectSwitch_) {
+        fileDropRejection_ = "Open a project and finish switching before dropping files";
+        return;
+    }
+    if (!logicalPointInRect(projectAssetDropTargetRect_, drop.logicalX, drop.logicalY) &&
+        !logicalPointInRect(viewportLogicalRect_, drop.logicalX, drop.logicalY)) {
+        fileDropRejection_ = "Release files over Project Assets or the active viewport";
+        return;
+    }
+    constexpr Tina::Core::usize MaximumQueuedFileDrops = 32U;
+    constexpr Tina::EditorApp::Detail::EditorSourceImportServiceConfig limits{};
+    if (drop.paths.empty() || pendingFileDrops_.size() >= MaximumQueuedFileDrops || drop.paths.size() > limits.maxUnits) {
+        fileDropRejection_ = "The drop batch exceeds the Editor queue capacity";
+        return;
+    }
+    PendingFileDrop request;
+    for (const std::string_view path : drop.paths) {
+        if (path.empty() || path.size() > limits.maxPathBytes ||
+            path.size() > limits.maxAggregatePathBytes - queuedFileDropBytes_ - request.pathBytes ||
+            !Tina::Core::isStrictUtf8WithoutNul(path)) {
+            fileDropRejection_ = "A dropped path is invalid or exceeds the queue size limit";
+            return;
+        }
+        request.pathBytes += path.size();
+    }
+    try {
+        request.pathsUtf8.reserve(drop.paths.size());
+        for (const std::string_view path : drop.paths) request.pathsUtf8.emplace_back(path);
+        pendingFileDrops_.push_back(std::move(request));
+        queuedFileDropBytes_ += pendingFileDrops_.back().pathBytes;
+        sourceImportUiRefreshPending_ = true;
+        if (fileDropFeedbackState_ != FileDropFeedbackState::Processing && !sourceImportPublishPending_)
+            setFileDropFeedback(FileDropFeedbackState::Accepted, "Files queued for import into Project Assets");
+    } catch (const std::bad_alloc&) {
+        fileDropRejection_ = "The Editor could not retain the dropped file paths";
+    }
+}
+
 auto EditorWorkspaceState::processPendingFileDrops(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
-    if (fileDropQueueOverflowed_) {
-        fileDropQueueOverflowed_ = false;
-        authoringFeedback_ =
-            "File drop rejected: the queue is full and excess files were not accepted";
-        setFileDropFeedback(
-            FileDropFeedbackState::Rejected,
-            "The drop queue is full; excess files were not accepted");
-        sourceImportUiRefreshPending_ = true;
+    if (hierarchyRefreshPending_) {
+        hierarchyRefreshPending_ = false;
+        if (auto status = refreshHierarchyTree(tree, pendingSelectionStableId_.value_or(0U)); !status) return status;
     }
-    if (pendingFileDrops_.empty()) {
-        if (hierarchyRefreshPending_) {
-            hierarchyRefreshPending_ = false;
-            if (auto status = refreshHierarchyTree(
-                    tree, pendingSelectionStableId_.value_or(0U)); !status) {
-                return status;
-            }
-        }
+    if (!fileDropRejection_.empty()) {
+        authoringFeedback_ = "File drop rejected: ";
+        authoringFeedback_ += fileDropRejection_;
+        if (fileDropFeedbackState_ != FileDropFeedbackState::Processing && !sourceImportPublishPending_)
+            setFileDropFeedback(FileDropFeedbackState::Rejected, fileDropRejection_);
+        fileDropRejection_ = {};
         return Tina::Core::success();
+    }
+    if (pendingFileDrops_.empty() || projectCatalogOperationPending() || !authoringEnabled() ||
+        projectBrowserUiRefreshPending_ || previewAssetBindingsRefreshPending_ ||
+        pendingSceneAddRequest_ || pendingDirtyCloseKey_ || pendingSceneDeleteConfirmation_) {
+        return Tina::Core::success();
+    }
+    for (const auto dialog : {sceneAddDialog_.modal, spriteAssetPickerDialog_.modal, dirtyCloseDialog_.modal,
+             sceneDeleteDialog_.modal, projectAssetRemoveDialog_.modal, projectAssetRenameDialog_.modal,
+             projectAssetFolderDialog_.modal, aboutDialog_.modal, commandPaletteDialog_.modal,
+             autosaveRestoreDialog_.modal}) {
+        if (!dialog.hasValue()) continue;
+        auto open = tree.isDialogOpen(dialog);
+        if (!open) return Tina::Core::failure(std::move(open.error()));
+        if (*open) return Tina::Core::success();
     }
     PendingFileDrop request = std::move(pendingFileDrops_.front());
     pendingFileDrops_.erase(pendingFileDrops_.begin());
-
-    using ImportState = Tina::EditorApp::Detail::EditorSourceImportServiceState;
-    if (!activeProjectWorkspace_.has_value()) {
-        authoringFeedback_ = "File drop rejected: open a Tina project first";
-        setFileDropFeedback(
-            FileDropFeedbackState::Rejected,
-            "Open a Tina project before releasing files");
-        return Tina::Core::success();
+    queuedFileDropBytes_ -= request.pathBytes;
+    sourceImportUiRefreshPending_ = true;
+    setFileDropFeedback(FileDropFeedbackState::Processing, "Preparing dropped files");
+    if (auto status = startSourceImport(sourceImportUnits_, {std::move(request.pathsUtf8), {}}); !status) {
+        setFileDropFeedback(FileDropFeedbackState::Failed, status.error().message);
+        if (isFatalSourceImportError(status.error())) return status;
+        return reportAuthoringFailure("File drop rejected: ", status.error());
     }
-    if (pendingProjectSwitch_.has_value() || playSessionActive() ||
-        pendingSceneAddRequest_.has_value() || pendingDirtyCloseKey_.has_value() ||
-        pendingSceneDeleteConfirmation_.has_value() ||
-        sourceImportService_.state() != ImportState::Idle ||
-        !authoringEnabled()) {
-        authoringFeedback_ = "File drop queued; it will retry when the Editor is idle";
-        setFileDropFeedback(
-            FileDropFeedbackState::Accepted,
-            "Drop accepted; processing will resume when the Editor is idle");
-        sourceImportUiRefreshPending_ = true;
-        try {
-            pendingFileDrops_.insert(pendingFileDrops_.begin(), std::move(request));
-        } catch (const std::bad_alloc&) {
-            fileDropQueueOverflowed_ = true;
-        }
-        return Tina::Core::success();
-    }
-
-    const bool droppedOnProjectAssets = logicalPointInRect(
-        projectAssetListRect_, request.logicalX, request.logicalY);
-    const bool droppedOnViewport = logicalPointInRect(
-        viewportLogicalRect_, request.logicalX, request.logicalY);
-    if (droppedOnProjectAssets || droppedOnViewport) {
-        if (auto status = importSelectedSourceFiles(std::move(request.pathsUtf8)); !status) {
-            setFileDropFeedback(
-                FileDropFeedbackState::Failed,
-                status.error().message);
-            if (isFatalSourceImportError(status.error())) {
-                return status;
-            }
-            return reportAuthoringFailure("File drop rejected: ", status.error());
-        }
-        if (sourceImportService_.state() != ImportState::Running) {
-            return Tina::Core::success();
-        }
+    if (sourceImportService_.state() == Tina::EditorApp::Detail::EditorSourceImportServiceState::Running) {
         authoringFeedback_ = "Dropped files are importing into Project Assets";
         setFileDropFeedback(
             FileDropFeedbackState::Processing,
             "Dropped files are validating and cooking into Project Assets");
-        return Tina::Core::success();
     }
-
-    authoringFeedback_ = "File drop rejected: use Project Assets or the active viewport";
-    setFileDropFeedback(
-        FileDropFeedbackState::Rejected,
-        "Release files over Project Assets or the active viewport");
     return Tina::Core::success();
 }
 
-auto EditorWorkspaceState::importSelectedSourceFiles(
-    std::vector<std::string> selectedPathsUtf8,
-    Tina::AssetFormat::AudioClipStorage selectedAudioStorage) -> Tina::Core::Status
-{
-    if (!activeProjectWorkspace_.has_value()) {
-        authoringFeedback_ = "File import requires an open Tina project";
-        return Tina::Core::success();
-    }
-
-    return startSourceImport(sourceImportUnits_, std::move(selectedPathsUtf8),
-                             selectedAudioStorage);
-}
-
 auto EditorWorkspaceState::importSourceFromDialog() -> Tina::Core::Status{
-    using ImportState =
-        Tina::EditorApp::Detail::EditorSourceImportServiceState;
-    const bool importBusy =
-        pendingProjectSwitch_.has_value() || catalogRefreshPending_ ||
-        sourceImportCatalogCommitted_ || projectBrowserUiRefreshPending_ ||
-        previewAssetBindingsRefreshPending_ ||
-        !pendingSourceImportPathsUtf8_.empty() || sourceImportStartPending_ ||
-        retrySourceImportPending_ ||
-        sourceImportService_.state() != ImportState::Idle;
-    if (importBusy) {
+    if (projectCatalogOperationPending() || projectBrowserUiRefreshPending_ || previewAssetBindingsRefreshPending_) {
         authoringFeedback_ =
             "Finish the current resource import and refresh before selecting more files";
         return Tina::Core::success();
@@ -2902,25 +2961,15 @@ auto EditorWorkspaceState::importSourceFromDialog() -> Tina::Core::Status{
     }
 
     if (activeProjectWorkspace_.has_value()) {
-        return importSelectedSourceFiles(std::move(selected->selectedPathsUtf8));
+        return startSourceImport(sourceImportUnits_, {std::move(selected->selectedPathsUtf8), {}});
     }
 
-    return createTemporaryProjectForImport(
-        std::move(selected->selectedPathsUtf8));
+    return createTemporaryProjectForImport({std::move(selected->selectedPathsUtf8), {}});
 }
 
 auto EditorWorkspaceState::importStreamAudioFromDialog() -> Tina::Core::Status
 {
-    using ImportState =
-        Tina::EditorApp::Detail::EditorSourceImportServiceState;
-    const bool importBusy =
-        pendingProjectSwitch_.has_value() || catalogRefreshPending_ ||
-        sourceImportCatalogCommitted_ || projectBrowserUiRefreshPending_ ||
-        previewAssetBindingsRefreshPending_ ||
-        !pendingSourceImportPathsUtf8_.empty() || sourceImportStartPending_ ||
-        retrySourceImportPending_ ||
-        sourceImportService_.state() != ImportState::Idle;
-    if (importBusy) {
+    if (projectCatalogOperationPending() || projectBrowserUiRefreshPending_ || previewAssetBindingsRefreshPending_) {
         authoringFeedback_ =
             "Finish the current resource import and refresh before selecting more files";
         return Tina::Core::success();
@@ -2965,13 +3014,15 @@ auto EditorWorkspaceState::importStreamAudioFromDialog() -> Tina::Core::Status
         authoringFeedback_ = "Stream audio import cancelled";
         return Tina::Core::success();
     }
-    if (activeProjectWorkspace_.has_value()) {
-        return importSelectedSourceFiles(
-            std::move(selected->selectedPathsUtf8),
-            Tina::AssetFormat::AudioClipStorage::EncodedStream);
+    SourceImportFiles files{std::move(selected->selectedPathsUtf8), {}};
+    try {
+        files.audioStorage.assign(files.pathsUtf8.size(), Tina::AssetFormat::AudioClipStorage::EncodedStream);
+    } catch (const std::bad_alloc&) {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
+                                   "Editor could not stage stream audio selection");
     }
-    pendingSourceImportAudioStorage_ = Tina::AssetFormat::AudioClipStorage::EncodedStream;
-    return createTemporaryProjectForImport(std::move(selected->selectedPathsUtf8));
+    if (activeProjectWorkspace_) return startSourceImport(sourceImportUnits_, files);
+    return createTemporaryProjectForImport(std::move(files));
 }
 
 auto EditorWorkspaceState::activateWorkspace(Tina::PrimaryWindowUITreeUpdater& tree, WorkspaceMode mode) -> Tina::Core::Status{

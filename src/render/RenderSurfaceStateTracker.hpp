@@ -4,7 +4,6 @@
 #include <tina/render/RenderSurface.hpp>
 
 #include <optional>
-#include <utility>
 
 namespace Tina::Render::Detail {
 
@@ -19,22 +18,23 @@ class RenderSurfaceStateTracker final {
     [[nodiscard]] static Core::Result<RenderSurfaceStateTracker>
     create(const std::optional<RenderSurfaceState>& initialState);
 
-    [[nodiscard]] Core::Status validateAndCommit(const std::optional<RenderSurfaceState>& state);
+    // Returns whether the validated state replaces the native window (ADR 0034).
+    [[nodiscard]] Core::Result<bool> validate(const std::optional<RenderSurfaceState>& state) const;
 
-    // True when the last successful commit replaced the native window behind the
-    // surface (ADR 0034). A backend reads this to rebind its backbuffer instead of
-    // inferring a rebind from geometry, which cannot distinguish a new window from a
-    // resize to the same size. Cleared by the next commit that does not rebind.
-    [[nodiscard]] bool consumeNativeBindingChanged() noexcept
+    // Publish the same state after validation, with no intervening tracker commit.
+    void commitValidated(const std::optional<RenderSurfaceState>& state) noexcept
     {
-        return std::exchange(nativeBindingChanged_, false);
+        committedState_ = state;
+    }
+
+    [[nodiscard]] const std::optional<RenderSurfaceState>& committedState() const noexcept
+    {
+        return committedState_;
     }
 
   private:
     explicit RenderSurfaceStateTracker(const std::optional<RenderSurfaceState>& initialState) noexcept;
 
-    bool compositionPresent_ = false;
-    bool nativeBindingChanged_ = false;
     std::optional<RenderSurfaceState> committedState_{};
 };
 

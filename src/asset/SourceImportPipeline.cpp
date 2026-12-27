@@ -9,6 +9,7 @@
 #include "SourceImportExecutor.hpp"
 #include <tina/asset/SourceImportPlan.hpp>
 #include <tina/asset_format/AssetFormatErrors.hpp>
+#include <tina/asset_format/ShaderPayload.hpp>
 #include <tina/core/io/ReadFile.hpp>
 #include <tina/core/text/Utf8.hpp>
 
@@ -170,16 +171,6 @@ pipelineMemory(const SourceImportPipelineRequest& request) noexcept
     return request.stageConfig.validation.manifest.catalog.memoryResource;
 }
 
-[[nodiscard]] CatalogPackageOpenConfig
-fullValidationConfig(const SourceImportPipelineRequest& request) noexcept
-{
-    auto config = request.stageConfig.validation;
-    config.packageRelativePath = DefaultCatalogPackageRelativePath;
-    config.objectValidation = Tina::Asset::CatalogObjectValidation::OnOpen;
-    config.validation.verifyContent = true;
-    return config;
-}
-
 [[nodiscard]] CatalogPackageChangeDetectorConfig
 revisionConfig(const SourceImportPipelineRequest& request) noexcept
 {
@@ -203,11 +194,41 @@ loadBaseline(const SourceImportPipelineRequest& request)
         }
         return Core::failure(std::move(revision.error()));
     }
-    auto catalog = openCatalogPackage(request.baselineCatalogRootUtf8,
-                                      fullValidationConfig(request));
+    // Check the manifest before typed validation. An obsolete shader cannot be
+    // parsed by the current reader and must never reach incremental reuse.
+    auto config = request.stageConfig.validation;
+    config.packageRelativePath = DefaultCatalogPackageRelativePath;
+    config.objectValidation = CatalogObjectValidation::OnDemand;
+    auto catalog = openCatalogPackage(request.baselineCatalogRootUtf8, config);
     if (!catalog)
     {
         return Core::failure(std::move(catalog.error()));
+    }
+    bool incompatibleShader = false;
+    for (Core::u32 index = 0; index < catalog->entryCount(); ++index)
+    {
+        const auto entry = catalog->entry(index);
+        if (entry && entry->assetKind == AssetFormat::AssetKind::Shader &&
+            entry->assetTypeVersion != AssetFormat::ShaderWire::SchemaVersion)
+        {
+            incompatibleShader = true;
+            break;
+        }
+    }
+    // Even a discarded baseline must pass object size, identity and hash checks.
+    config.validation.verifyContent = true;
+    if (incompatibleShader) config.validation.verifyTypedPayload = false;
+    if (!config.validation.file.memoryResource)
+        config.validation.file.memoryResource = config.manifest.catalog.memoryResource;
+    if (auto status = validateCatalogPackage(*catalog, config.validation); !status)
+        return Core::failure(std::move(status.error()).withContext("loadBaseline", "validate"));
+    if (incompatibleShader)
+    {
+        return BaselineLoadResult{
+            .probeState = SourceImportProbeState::Dirty,
+            .probeReason = SourceImportProbeReason::ImporterVersionChanged,
+            .catalogPresent = true,
+        };
     }
 
     auto stateBytes = Core::readFile(

@@ -1,7 +1,9 @@
 ﻿#include "EditorWorkspaceState.hpp"
 
-#include <tina/core/diagnostics/Assert.hpp>
+#include "EditorDiagnosticReport.hpp"
+
 #include <tina/core/diagnostics/CrashHandler.hpp>
+#include <tina/core/io/WriteFile.hpp>
 #include <tina/core/text/JsonWriter.hpp>
 #include <tina/desktop/UiFontFile.hpp>
 #include <tina/editor_app/EditorApplication.hpp>
@@ -9,14 +11,182 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <new>
+#include <optional>
+#include <span>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+
+#if defined(_WIN32)
+#include <cstdio>
+#include <io.h>
+#endif
 
 namespace Tina::EditorApp::WorkspaceInternal {
+
+static void writeRenderDiagnostics(Tina::Core::JsonWriter& writer,
+                                   const Tina::Render::RenderStatistics* statistics) noexcept;
+
+const std::filesystem::path& editorDiagnosticReportPath() noexcept
+{
+    static const auto path = []() noexcept -> std::filesystem::path {
+        try {
+            auto directory = createUniqueEditorTempDirectory("tina_editor_diagnostics_");
+            if (directory) {
+                return *directory / "crash.txt";
+            }
+        } catch (...) {
+            // Keep stderr reporting available if the file path cannot be allocated.
+        }
+        return {};
+    }();
+    return path;
+}
+
+static const std::string& editorDiagnosticReportPathUtf8() noexcept
+{
+    static const auto path = []() noexcept -> std::string {
+        try {
+            return pathToUtf8(editorDiagnosticReportPath());
+        } catch (...) {
+            return {};
+        }
+    }();
+    return path;
+}
+
+static void writeDiagnosticLocation(Tina::Core::JsonWriter& writer,
+                                    const Tina::Core::SourceLocation& location) noexcept
+{
+    writer.member("file", location.file_name());
+    writer.member("line", location.line());
+    writer.member("column", location.column());
+    writer.member("function", location.function_name());
+}
+
+struct EditorErrorView final {
+    Tina::Core::ErrorCode code;
+    std::string_view message;
+    Tina::Core::SourceLocation origin;
+    std::optional<Tina::Core::i64> nativeCode;
+    std::span<const Tina::Core::ErrorContext> context;
+    std::string_view exceptionDetail;
+};
+
+static void writeEditorErrorJson(std::ostream& output, std::string_view status, bool fatal,
+                                 const EditorErrorView& error,
+                                 const Tina::Render::RenderStatistics* renderStatistics,
+                                 std::string_view phase)
+{
+    Tina::Core::JsonWriter writer(output);
+    writer.beginObject();
+    writer.member("status", status);
+    writer.member("severity", fatal ? "fatal" : "recoverable");
+    writer.member("application", "TinaEditor");
+    if (!phase.empty()) {
+        writer.member("phase", phase);
+    }
+    writer.member("domain", static_cast<Tina::Core::u16>(error.code.domain));
+    writer.member("code", error.code.value);
+    writer.member("message", error.message);
+    writer.member("diagnosticLog", editorDiagnosticReportPathUtf8());
+    if (!error.exceptionDetail.empty()) {
+        writer.member("exceptionDetail", error.exceptionDetail);
+    }
+    if (error.nativeCode.has_value()) {
+        writer.member("nativeCode", *error.nativeCode);
+    }
+    writer.beginObjectMember("origin");
+    writeDiagnosticLocation(writer, error.origin);
+    writer.endObject();
+    writer.beginArrayMember("context");
+    for (const auto& entry : error.context) {
+        writer.beginObjectElement();
+        writer.member("operation", entry.operation);
+        writer.member("detail", entry.detail);
+        writer.beginObjectMember("location");
+        writeDiagnosticLocation(writer, entry.location);
+        writer.endObject();
+        writer.endObject();
+    }
+    writer.endArray();
+    if (renderStatistics) { writeRenderDiagnostics(writer, renderStatistics); }
+    writer.endObject();
+    if (!writer.balanced() && output) {
+        output << "TinaEditor " << status;
+        if (!phase.empty()) {
+            output << " [" << phase << ']';
+        }
+        output << " ("
+               << static_cast<Tina::Core::u16>(error.code.domain) << '/' << error.code.value
+               << "): " << error.message << "\n  origin: " << error.origin.file_name()
+               << ':' << error.origin.line();
+        if (!error.exceptionDetail.empty()) {
+            output << "\n  exception: " << error.exceptionDetail;
+        }
+    }
+}
+
+static void writeEditorErrorToSinks(EditorErrorSeverity severity, const EditorErrorView& error,
+                                    const Tina::Render::RenderStatistics* renderStatistics,
+                                    std::string_view phase) noexcept
+{
+    const bool fatal = severity == EditorErrorSeverity::Fatal;
+    try {
+        const auto& logPath = editorDiagnosticReportPath();
+        if (!logPath.empty()) {
+            // The native path keeps Windows logging independent of the active code page.
+            std::ofstream report{logPath, std::ios::app | std::ios::binary};
+            if (report) {
+                report << (fatal ? "\n==== Tina fatal error ====\n"
+                                 : "\n==== Tina recoverable error ====\n");
+                writeEditorErrorJson(report, fatal ? "fatal" : "warning", fatal, error,
+                                     renderStatistics, phase);
+                report << (fatal ? "\n==== end Tina fatal error ====\n"
+                                 : "\n==== end Tina recoverable error ====\n") << std::flush;
+            }
+        }
+    } catch (...) {
+        // Diagnostic I/O must not change the caller's recovery or shutdown path.
+    }
+    try {
+        writeEditorErrorJson(std::cerr, fatal ? "error" : "warning", fatal, error,
+                             renderStatistics, phase);
+        std::cerr << '\n';
+    } catch (...) {
+        // The process log has already been attempted independently.
+    }
+}
+
+void writeEditorError(EditorErrorSeverity severity, const Tina::Core::Error& error,
+                      const Tina::Render::RenderStatistics* renderStatistics,
+                      std::string_view phase) noexcept
+{
+    writeEditorErrorToSinks(severity,
+        {error.code, error.message, error.origin, error.nativeCode, error.context, {}},
+        renderStatistics, phase);
+}
+
+void writeEditorException(Tina::Core::ErrorCode code, std::string_view message,
+                          std::string_view phase, std::string_view exceptionDetail,
+                          Tina::Core::SourceLocation origin) noexcept
+{
+    writeEditorErrorToSinks(EditorErrorSeverity::Fatal,
+        {code, message, origin, {}, {}, exceptionDetail}, nullptr, phase);
+}
 
 class EditorApplication final : public Tina::IGameApplication {
   public:
     EditorApplication(EditorLaunchOptions options, LifecycleCounters& counters,
                       EditorAssetResources& assetResources) noexcept
-        : options_(options), counters_(counters), assetResources_(assetResources)
+        : options_(std::move(options)), counters_(counters), assetResources_(assetResources)
     {
     }
 
@@ -112,8 +282,8 @@ class EditorApplication final : public Tina::IGameApplication {
         LayoutDebugDisplayListEntryCapacity;
     config.primaryWindowUIDisplayListCapacities.batchCapacity =
         LayoutDebugDisplayListEntryCapacity;
-    // The UI DisplayList may consume its full budget, so the scene pass gets its own
-    // headroom block on top rather than sharing the same ceiling.
+    // Size the shared startup reservation for a full UI DisplayList with one
+    // extra block for scene submissions.
     config.renderDrawCallCapacity = EditorRenderDrawCallCapacity;
     using Key = Tina::Platform::Key;
     constexpr std::array bindings{
@@ -238,9 +408,76 @@ void writeFrameTimingStatistics(
     writer.endObject();
 }
 
+static void writeRenderDiagnostics(Tina::Core::JsonWriter& writer,
+                                   const Tina::Render::RenderStatistics* statistics) noexcept
+{
+    constexpr std::string_view key = "renderDiagnostics";
+    if (!statistics) {
+        writer.rawMember(key, "null");
+        return;
+    }
+
+    writer.beginObjectMember(key);
+    writer.member("submittedFrames", statistics->submitted);
+    writer.member("presentedFrames", statistics->presented);
+    writer.member("skippedSuspendedSurfaceFrames", statistics->skippedSuspendedSurfaceFrames);
+
+    if (const auto& backend = statistics->backend) {
+        writer.beginObjectMember("backend");
+        const auto writeOptional = [&](std::string_view field, const auto& value) {
+            if (value) { writer.member(field, *value); }
+            else { writer.rawMember(field, "null"); }
+        };
+        writer.member("drawCalls", backend->drawCalls);
+        writeOptional("gpuFrame", backend->gpuFrame);
+        writeOptional("peakRequestedDrawComputeCalls", backend->peakRequestedDrawComputeCalls);
+        writeOptional("drawComputeCallLimit", backend->drawComputeCallLimit);
+        writeOptional("drawComputeCallLimitExceeded",
+            backend->peakRequestedDrawComputeCalls && backend->drawComputeCallLimit
+                ? std::optional{*backend->peakRequestedDrawComputeCalls > *backend->drawComputeCallLimit}
+                : std::nullopt);
+        writeOptional("transientVertexUsedBytes", backend->transientVertexUsedBytes);
+        writeOptional("transientIndexUsedBytes", backend->transientIndexUsedBytes);
+        writer.endObject();
+    } else {
+        writer.rawMember("backend", "null");
+    }
+
+    if (const auto& geometry = statistics->geometryBudget) {
+        writer.beginObjectMember("geometryBudget");
+        writer.member("lastCheckedFrameIndex", geometry->lastCheckedFrameIndex);
+        writer.member("requestedVertexBytes", geometry->requestedVertexBytes);
+        writer.member("requestedIndexBytes", geometry->requestedIndexBytes);
+        writer.member("peakRequestedVertexBytes", geometry->peakRequestedVertexBytes);
+        writer.member("peakRequestedIndexBytes", geometry->peakRequestedIndexBytes);
+        writer.member("vertexLimitBytes", geometry->vertexLimitBytes);
+        writer.member("indexLimitBytes", geometry->indexLimitBytes);
+        writer.member("rejectedByLimit", geometry->rejectedByLimit);
+        writer.member("rejectedByBackend", geometry->rejectedByBackend);
+        writer.endObject();
+    } else {
+        writer.rawMember("geometryBudget", "null");
+    }
+    writer.endObject();
+}
+
 [[nodiscard]] Tina::Core::Status verifyLifecycle(Tina::RunExitReason exitReason, const EditorLaunchOptions& options,
                                                  const LifecycleCounters& counters)
 {
+    if (!counters.temporaryProjectRecoveryRootUtf8.empty()) {
+        Tina::Core::Error error{Tina::Core::CoreErrorCode::Io,
+                                "Temporary project retained after incomplete migration"};
+        error.addContext("recoveryProject", counters.temporaryProjectRecoveryRootUtf8);
+        return Tina::Core::failure(std::move(error));
+    }
+    if (counters.sourceImportRollbackFailed) {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::Io,
+                                   "Editor could not finish import rollback during shutdown. Reopen the project");
+    }
+    if (counters.sourceImportPublishAborted) {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::Io,
+                                   "Editor closed before the imported Catalog was saved; previous project state retained");
+    }
     if (options.targetFrameCount == 0) {
         if (exitReason != Tina::RunExitReason::PrimaryWindowRequestedClose ||
             counters.stateEnters != 1 || counters.stateExits != 1 ||
@@ -686,23 +923,377 @@ void writeFrameTimingStatistics(
     return Tina::Core::success();
 }
 
-[[nodiscard]] int runEditor(int argumentCount, char** arguments)
+struct EditorPathLocations final {
+    std::filesystem::path entry;
+    std::filesystem::path target;
+};
+
+[[nodiscard]] static Tina::Core::Result<EditorPathLocations> resolveEditorPathLocations(
+    const std::filesystem::path& path, std::string_view label)
 {
+    namespace fs = std::filesystem;
+    std::error_code error;
+    const auto absolute = fs::absolute(path, error);
+    auto target = error ? fs::path{} : fs::weakly_canonical(absolute, error);
+    if (error) {
+        Tina::Core::Error failure{Tina::Core::CoreErrorCode::Io,
+                                 std::string{"Could not resolve "} + std::string{label}};
+        failure.setNativeCode(error.value());
+        return Tina::Core::failure(std::move(failure));
+    }
+    if (target != target.root_path() && !target.has_filename()) {
+        target = target.parent_path();
+    }
+    auto entry = target;
+    // Replacing a file can change the final directory entry even if it is a symlink.
+    if (absolute.has_filename() && absolute.filename() != "." && absolute.filename() != "..") {
+        const auto parent = fs::weakly_canonical(absolute.parent_path(), error);
+        if (error) {
+            Tina::Core::Error failure{Tina::Core::CoreErrorCode::Io,
+                                     std::string{"Could not resolve the parent directory of "} +
+                                         std::string{label}};
+            failure.setNativeCode(error.value());
+            return Tina::Core::failure(std::move(failure));
+        }
+        entry = parent / absolute.filename();
+    }
+    return EditorPathLocations{std::move(entry), std::move(target)};
+}
+
+[[nodiscard]] static Tina::Core::Status requireSeparateEditorPaths(
+    const EditorPathLocations& output, std::string_view optionName,
+    const std::filesystem::path& path, std::string_view label)
+{
+    if (path.empty()) {
+        return Tina::Core::success();
+    }
+    const auto protectedPath = resolveEditorPathLocations(path, label);
+    if (!protectedPath) {
+        return Tina::Core::failure(protectedPath.error());
+    }
+    using Tina::Core::Detail::pathsOverlap;
+    if (pathsOverlap(output.entry, protectedPath->entry) ||
+        pathsOverlap(output.entry, protectedPath->target) ||
+        pathsOverlap(output.target, protectedPath->entry) ||
+        pathsOverlap(output.target, protectedPath->target)) {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::InvalidArgument,
+                                   std::string{optionName} + " overlaps " + std::string{label});
+    }
+    return Tina::Core::success();
+}
+
+[[nodiscard]] static Tina::Core::Status requireSeparateEditorProjectPaths(
+    const EditorPathLocations& output, std::string_view optionName,
+    std::string_view projectRootUtf8)
+{
+    if (projectRootUtf8.empty()) {
+        return Tina::Core::success();
+    }
+    const auto projectRoot = Tina::Core::Detail::pathFromUtf8Bytes(projectRootUtf8);
+    for (const auto* directory : {"Source", "Catalog", ".tina"}) {
+        if (auto status = requireSeparateEditorPaths(
+                output, optionName, projectRoot / directory, std::string{"project "} + directory);
+            !status) {
+            return status;
+        }
+    }
+    return Tina::Core::success();
+}
+
+Tina::Core::Status validateEditorProjectProtectedPaths(
+    const EditorLaunchOptions& options, std::string_view projectRootUtf8, LifecycleCounters& counters)
+{
+    try {
+        if (!projectRootUtf8.empty() && !Tina::Core::isStrictUtf8WithoutNul(projectRootUtf8)) {
+            return Tina::Core::failure(Tina::Core::CoreErrorCode::InvalidArgument,
+                                       "Editor project root must be strict UTF-8 without NUL");
+        }
+        // Check both destinations even if the first one conflicts. A rejected
+        // project can still be overwritten by an unrelated write on exit.
+        Tina::Core::Status result = Tina::Core::success();
+        const auto settingsPath = editorSettingsPath();
+        if (!settingsPath.empty()) {
+            auto settings = resolveEditorPathLocations(settingsPath, "the Editor settings file");
+            if (!settings) {
+                result = Tina::Core::failure(std::move(settings.error()));
+            } else {
+                result = requireSeparateEditorProjectPaths(*settings, "Editor settings", projectRootUtf8);
+            }
+            if (!result) counters.editorSettingsPathConflict = true;
+        }
+        for (const auto& [path, optionName] : std::array{
+                 std::pair{std::string_view{options.rgbaOutputUtf8}, "--rgba-output"},
+                 std::pair{std::string_view{options.reportOutputUtf8}, "--report-output"}}) {
+            if (path.empty()) {
+                continue;
+            }
+            auto output = resolveEditorPathLocations(
+                Tina::Core::Detail::pathFromUtf8Bytes(path), optionName);
+            if (!output) {
+                counters.diagnosticOutputInputConflict = true;
+                return Tina::Core::failure(std::move(output.error()));
+            }
+            if (auto status = requireSeparateEditorProjectPaths(*output, optionName, projectRootUtf8);
+                !status) {
+                counters.diagnosticOutputInputConflict = true;
+                return status;
+            }
+        }
+        return result;
+    } catch (const std::bad_alloc&) {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
+                                   "Editor project output validation ran out of memory");
+    } catch (const std::filesystem::filesystem_error& exception) {
+        Tina::Core::Error failure{Tina::Core::CoreErrorCode::Io,
+                                  "Editor project output path validation failed"};
+        failure.setNativeCode(exception.code().value());
+        return Tina::Core::failure(std::move(failure));
+    }
+}
+
+Tina::Core::Status validateEditorDiagnosticInputPath(
+    const EditorLaunchOptions& options, std::string_view inputPathUtf8,
+    std::string_view inputLabel)
+{
+    if (inputPathUtf8.empty()) {
+        return Tina::Core::success();
+    }
+    try {
+        if (!Tina::Core::isStrictUtf8WithoutNul(inputPathUtf8)) {
+            return Tina::Core::failure(Tina::Core::CoreErrorCode::InvalidArgument,
+                                       "Editor input path must be strict UTF-8 without NUL");
+        }
+        const auto inputPath = Tina::Core::Detail::pathFromUtf8Bytes(inputPathUtf8);
+        for (const auto& [path, optionName] : std::array{
+                 std::pair{std::string_view{options.rgbaOutputUtf8}, "--rgba-output"},
+                 std::pair{std::string_view{options.reportOutputUtf8}, "--report-output"}}) {
+            if (path.empty()) {
+                continue;
+            }
+            auto output = resolveEditorPathLocations(
+                Tina::Core::Detail::pathFromUtf8Bytes(path), optionName);
+            if (!output) {
+                return Tina::Core::failure(std::move(output.error()));
+            }
+            if (auto status = requireSeparateEditorPaths(
+                    *output, optionName, inputPath, inputLabel); !status) {
+                return status;
+            }
+        }
+        return Tina::Core::success();
+    } catch (const std::bad_alloc&) {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
+                                   "Editor input output validation ran out of memory");
+    } catch (const std::filesystem::filesystem_error& exception) {
+        Tina::Core::Error failure{Tina::Core::CoreErrorCode::Io,
+                                  "Editor input output path validation failed"};
+        failure.setNativeCode(exception.code().value());
+        return Tina::Core::failure(std::move(failure));
+    }
+}
+
+Tina::Core::Status validateEditorSettingsPathSeparation(
+    std::string_view pathUtf8, std::string_view pathLabel)
+{
+    if (pathUtf8.empty()) {
+        return Tina::Core::success();
+    }
+    try {
+        if (!Tina::Core::isStrictUtf8WithoutNul(pathUtf8)) {
+            return Tina::Core::failure(Tina::Core::CoreErrorCode::InvalidArgument,
+                                       "Editor input path must be strict UTF-8 without NUL");
+        }
+        const auto input = resolveEditorPathLocations(
+            Tina::Core::Detail::pathFromUtf8Bytes(pathUtf8), pathLabel);
+        if (!input) {
+            return Tina::Core::failure(input.error());
+        }
+        const auto settingsPath = editorSettingsPath();
+        if (settingsPath.empty()) {
+            return Tina::Core::success();
+        }
+        const auto settings = resolveEditorPathLocations(
+            settingsPath, "the Editor settings file");
+        if (!settings) {
+            return Tina::Core::failure(settings.error());
+        }
+        using Tina::Core::Detail::pathsOverlap;
+        if (pathsOverlap(input->entry, settings->entry) ||
+            pathsOverlap(input->entry, settings->target) ||
+            pathsOverlap(input->target, settings->entry) ||
+            pathsOverlap(input->target, settings->target)) {
+            return Tina::Core::failure(
+                Tina::Core::CoreErrorCode::InvalidArgument,
+                std::string{pathLabel} + " overlaps the Editor settings file");
+        }
+        return Tina::Core::success();
+    } catch (const std::bad_alloc&) {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
+                                   "Editor settings input validation ran out of memory");
+    } catch (const std::filesystem::filesystem_error& exception) {
+        Tina::Core::Error failure{Tina::Core::CoreErrorCode::Io,
+                                  "Editor settings input path validation failed"};
+        failure.setNativeCode(exception.code().value());
+        return Tina::Core::failure(std::move(failure));
+    }
+}
+
+Tina::Core::Status validateEditorProjectWritePath(
+    std::string_view pathUtf8, std::string_view pathLabel,
+    std::string_view projectRootUtf8, std::string_view catalogRootUtf8)
+{
+    if (pathUtf8.empty() || projectRootUtf8.empty()) {
+        return Tina::Core::success();
+    }
+    try {
+        if (!Tina::Core::isStrictUtf8WithoutNul(pathUtf8) ||
+            !Tina::Core::isStrictUtf8WithoutNul(projectRootUtf8) ||
+            catalogRootUtf8.empty() ||
+            !Tina::Core::isStrictUtf8WithoutNul(catalogRootUtf8)) {
+            return Tina::Core::failure(Tina::Core::CoreErrorCode::InvalidArgument,
+                                       "Editor project write paths must be strict UTF-8 without NUL");
+        }
+        auto target = resolveEditorPathLocations(
+            Tina::Core::Detail::pathFromUtf8Bytes(pathUtf8), pathLabel);
+        if (!target) {
+            return Tina::Core::failure(std::move(target.error()));
+        }
+        const auto projectRoot = Tina::Core::Detail::pathFromUtf8Bytes(projectRootUtf8);
+        const auto catalogRoot = Tina::Core::Detail::pathFromUtf8Bytes(catalogRootUtf8);
+        const std::array protectedDirectories{
+            std::pair{catalogRoot, std::string_view{"the project Catalog"}},
+            std::pair{projectRoot / ".tina", std::string_view{"the project internal state"}},
+        };
+        for (const auto& [directory, label] : protectedDirectories) {
+            if (auto status = requireSeparateEditorPaths(
+                    *target, "Editor write path", directory, label); !status) {
+                return status;
+            }
+        }
+        return Tina::Core::success();
+    } catch (const std::bad_alloc&) {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
+                                   "Editor project write path validation ran out of memory");
+    } catch (const std::filesystem::filesystem_error& exception) {
+        Tina::Core::Error failure{Tina::Core::CoreErrorCode::Io,
+                                  "Editor project write path validation failed"};
+        failure.setNativeCode(exception.code().value());
+        return Tina::Core::failure(std::move(failure));
+    }
+}
+
+[[nodiscard]] static Tina::Core::Result<std::string> resolveEditorDiagnosticOutput(
+    const EditorLaunchOptions& options, std::string_view destination,
+    std::string_view optionName, std::string_view otherDestination = {},
+    std::string_view otherOptionName = {})
+{
+    if (destination.empty()) {
+        return std::string{};
+    }
+
+    namespace fs = std::filesystem;
+    using Tina::Core::Detail::pathFromUtf8Bytes;
+    std::error_code error;
+    const auto output = pathFromUtf8Bytes(destination);
+    if (!output.has_filename() || output.filename() == "." || output.filename() == "..") {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::InvalidArgument,
+                                   std::string{optionName} + " must name a file");
+    }
+    const auto locations = resolveEditorPathLocations(output, optionName);
+    if (!locations) {
+        return Tina::Core::failure(locations.error());
+    }
+    const auto outputStatus = fs::status(locations->target, error);
+    if (error && error != std::errc::no_such_file_or_directory) {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::Io,
+                                   std::string{"Could not inspect "} + std::string{optionName});
+    }
+    if (fs::exists(outputStatus) && !fs::is_regular_file(outputStatus)) {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::InvalidArgument,
+                                   std::string{optionName} + " must name a regular file");
+    }
+
+    const auto requireSeparatePath = [&](const fs::path& path, std::string_view label) {
+        return requireSeparateEditorPaths(*locations, optionName, path, label);
+    };
+
+    if (auto status = requireSeparatePath(editorDiagnosticReportPath(), "the crash log"); !status) {
+        return Tina::Core::failure(std::move(status.error()));
+    }
+    if (auto status = requireSeparatePath(editorSettingsPath(), "the Editor settings file"); !status) {
+        return Tina::Core::failure(std::move(status.error()));
+    }
+    if (auto status = requireSeparatePath(pathFromUtf8Bytes(otherDestination), otherOptionName); !status) {
+        return Tina::Core::failure(std::move(status.error()));
+    }
+    for (const auto& [path, label] : std::array{
+             std::pair{std::string_view{options.world2DDocumentPathUtf8}, "--world2d-path"},
+             std::pair{std::string_view{options.world3DDocumentPathUtf8}, "--world3d-path"},
+             std::pair{std::string_view{options.catalogRootUtf8}, "--catalog-root"}}) {
+        if (auto status = requireSeparatePath(pathFromUtf8Bytes(path), label); !status) {
+            return Tina::Core::failure(std::move(status.error()));
+        }
+    }
+    if (auto status = requireSeparateEditorProjectPaths(
+            *locations, optionName, options.sourceImport.projectRootUtf8); !status) {
+        return Tina::Core::failure(std::move(status.error()));
+    }
+    for (const auto& unit : options.sourceImport.intendedUnits) {
+        if (auto status = requireSeparatePath(pathFromUtf8Bytes(unit.pathUtf8), "a source import input");
+            !status) {
+            return Tina::Core::failure(std::move(status.error()));
+        }
+    }
+
+    return pathToUtf8(locations->entry);
+}
+
+[[nodiscard]] int runEditor(int argumentCount, char** arguments, std::string_view& phase)
+{
+    const auto reportFailure = [&phase](
+        const Tina::Core::Error& error,
+        const Tina::Render::RenderStatistics* renderStatistics = nullptr) noexcept {
+        writeEditorError(EditorErrorSeverity::Fatal, error, renderStatistics, phase);
+    };
+
+    phase = "parse-options";
     auto optionsResult = parseOptions(argumentCount, arguments);
     if (!optionsResult) {
-        writeError(optionsResult.error());
+        reportFailure(optionsResult.error());
         return 2;
     }
-    const EditorLaunchOptions options = *optionsResult;
-
+    EditorLaunchOptions& options = *optionsResult;
+    phase = "resolve-rgba-output";
+    auto rgbaOutput = resolveEditorDiagnosticOutput(options, options.rgbaOutputUtf8, "--rgba-output");
+    if (!rgbaOutput) {
+        reportFailure(rgbaOutput.error());
+        return rgbaOutput.error().code == Tina::Core::CoreErrorCode::InvalidArgument ? 2 : 1;
+    }
+    phase = "resolve-report-output";
+    auto reportOutput = resolveEditorDiagnosticOutput(
+        options, options.reportOutputUtf8, "--report-output", *rgbaOutput, "--rgba-output");
+    if (!reportOutput) {
+        reportFailure(reportOutput.error());
+        return reportOutput.error().code == Tina::Core::CoreErrorCode::InvalidArgument ? 2 : 1;
+    }
+    options.rgbaOutputUtf8 = std::move(*rgbaOutput);
+    options.reportOutputUtf8 = std::move(*reportOutput);
+    phase = "validate-project-paths";
     LifecycleCounters counters{};
+    if (auto status = validateEditorProjectProtectedPaths(
+            options, options.sourceImport.projectRootUtf8, counters); !status) {
+        reportFailure(status.error());
+        return status.error().code == Tina::Core::CoreErrorCode::InvalidArgument ? 2 : 1;
+    }
+
     if (options.profileUi) {
         counters.processAfterOptions = queryEditorProcessMemory();
         recordEditorProcessMemory(counters, counters.processAfterOptions);
     }
+    phase = "prepare-catalog";
     EditorAssetResources assetResources{};
     if (auto status = prepareEditorCatalog(options, assetResources); !status) {
-        writeError(status.error());
+        reportFailure(status.error());
         return 1;
     }
     if (options.profileUi) {
@@ -713,19 +1304,21 @@ void writeFrameTimingStatistics(
     desktopOptions.acceptFileDropEvents = true;
     // The Editor is a shipped product, so its font travels beside TinaEditor.exe rather
     // than being compiled in as a path to whichever machine built it.
+    phase = "load-ui-font";
     auto uiFont = Tina::Desktop::resolveUiFontBytes();
     if (!uiFont)
     {
-        writeError(uiFont.error());
+        reportFailure(uiFont.error());
         return 1;
     }
     desktopOptions.uiFontBytes = std::move(uiFont->bytes);
     desktopOptions.uiFontAtlasBytes = std::move(uiFont->atlasBytes);
     desktopOptions.uiFallbackFontBytes = std::move(uiFont->fallbackBytes);
+    phase = "create-engine";
     const Tina::EngineConfig engineConfig = createEngineConfig();
     auto hostResult = Tina::Desktop::CreateEngine(engineConfig, std::move(desktopOptions));
     if (!hostResult) {
-        writeError(hostResult.error());
+        reportFailure(hostResult.error());
         return 1;
     }
     if (options.profileUi) {
@@ -733,37 +1326,67 @@ void writeFrameTimingStatistics(
         recordEditorProcessMemory(counters, counters.processAfterEngineCreate);
     }
 
+    phase = "run-engine";
     EditorApplication application{options, counters, assetResources};
     auto runResult = (*hostResult)->run(application);
+    const auto* renderStatistics = counters.renderStatisticsAtExit
+        ? &*counters.renderStatisticsAtExit : nullptr;
     if (options.profileUi) {
         counters.processAfterRun = queryEditorProcessMemory();
         recordEditorProcessMemory(counters, counters.processAfterRun);
     }
     if (!runResult) {
-        writeError(runResult.error());
+        reportFailure(runResult.error(), renderStatistics);
         return 1;
     }
+    phase = "destroy-engine";
+    hostResult->reset();
     if (options.profileUi) {
-        hostResult->reset();
         counters.processAfterEngineDestroy = queryEditorProcessMemory();
         recordEditorProcessMemory(counters, counters.processAfterEngineDestroy);
     }
 
+    phase = "verify-lifecycle";
     auto lifecycleStatus = verifyLifecycle(*runResult, options, counters);
     if (!lifecycleStatus) {
-        writeError(lifecycleStatus.error());
+        reportFailure(lifecycleStatus.error(), renderStatistics);
         return 1;
     }
+    if (counters.diagnosticOutputInputConflict) {
+        reportFailure(
+            Tina::Core::Error{
+                Tina::Core::CoreErrorCode::InvalidArgument,
+                "Diagnostic output publication was skipped because an output overlaps a selected input"},
+            renderStatistics);
+        return 1;
+    }
+
+    const bool writeReportToFile = !options.reportOutputUtf8.empty();
+#if defined(_WIN32)
+    // The Windows CRT returns -2 for a standard stream with no associated handle.
+    // An ordinary GUI launch may have no report destination at all.
+    if (!writeReportToFile && ::_fileno(stdout) == -2) {
+        return 0;
+    }
+#endif
+    phase = "write-report";
+    std::optional<std::ostringstream> reportBuffer;
+    if (writeReportToFile) {
+        reportBuffer.emplace();
+    }
+    std::ostream& reportStream = writeReportToFile ? *reportBuffer : std::cout;
 
     const Tina::UI::UIContextCapacityConfig& uiCapacities =
         engineConfig.primaryWindowUICapacities;
     const Tina::UI::UIComponentStateCapacityConfig& componentStateCapacities =
         uiCapacities.componentStates;
 
-    Tina::Core::JsonWriter writer(std::cout);
+    Tina::Core::JsonWriter writer(reportStream);
     writer.beginObject();
     writer.member("status", "ok");
     writer.member("application", "TinaEditor");
+    writer.member("reportOutput", options.reportOutputUtf8);
+    writer.member("diagnosticLog", editorDiagnosticReportPathUtf8());
     writer.member("readOnly", false);
     writer.member("editorModule", true);
     writer.member("supports2D", true);
@@ -826,6 +1449,7 @@ void writeFrameTimingStatistics(
     writer.member("configuredRenderDrawCallCapacity", engineConfig.renderDrawCallCapacity);
     writer.member("configuredRenderMsaaSamples",
                   static_cast<u32>(engineConfig.renderMsaaSamples));
+    writeRenderDiagnostics(writer, renderStatistics);
     writer.member("uiStatisticsSamples", counters.uiStatisticsSamples);
     writer.member("uiPmrFirstBytes", counters.uiStatisticsFirst.pmrCurrentBytes);
     writer.member("uiPmrLastBytes", counters.uiStatisticsLast.pmrCurrentBytes);
@@ -1096,12 +1720,19 @@ void writeFrameTimingStatistics(
     writer.member("sourceImportStarts", counters.sourceImportStarts);
     writer.member("sourceImportCompletions", counters.sourceImportCompletions);
     writer.member("sourceImportFailures", counters.sourceImportFailures);
+    writer.member("sourceImportPublishFailures", counters.sourceImportPublishFailures);
+    writer.member("sourceImportPublishAborted", counters.sourceImportPublishAborted);
+    writer.member("sourceImportRecoveries", counters.sourceImportRecoveries);
+    writer.member("sourceImportCleanupFailures", counters.sourceImportCleanupFailures);
+    writer.member("sourceImportRollbackFailed", counters.sourceImportRollbackFailed);
+    writer.member("sourceRenameRollbackFailed", counters.sourceRenameRollbackFailed);
     writer.member("sourceImportBusyRetries", counters.sourceImportBusyRetries);
     writer.member("sourceImportCatalogReloads", counters.sourceImportCatalogReloads);
     writer.member("sourceImportUnitsTotal", counters.sourceImportUnitsTotal);
     writer.member("sourceImportUnitsRecooked", counters.sourceImportUnitsRecooked);
     writer.member("sourceImportUnitsRemoved", counters.sourceImportUnitsRemoved);
     writer.member("sourceImportObjectsReused", counters.sourceImportObjectsReused);
+    writer.member("sourceImportAuthoredObjectsPreserved", counters.sourceImportAuthoredObjectsPreserved);
     writer.member("sourceImportObjectsCooked", counters.sourceImportObjectsCooked);
     writer.member("sourceImportRunning", counters.sourceImportRunning);
     writer.member("sourceImportReady", counters.sourceImportReady);
@@ -1196,9 +1827,64 @@ void writeFrameTimingStatistics(
     writer.member("finalSelectionIndex", counters.finalSelectionIndex);
     writer.member("selectionVerified", counters.selectionVerified);
     writer.endObject();
-    TINA_ASSERT(writer.balanced(), "Editor report JSON left a scope open");
-    std::cout << '\n';
+    if (!writer.balanced()) {
+        const auto code = reportStream ? Tina::Core::CoreErrorCode::Internal
+                                       : Tina::Core::CoreErrorCode::Io;
+        reportFailure(Tina::Core::Error{code, "Could not serialize or write the Editor report"},
+                      renderStatistics);
+        return 1;
+    }
+    reportStream << '\n' << std::flush;
+    if (!reportStream) {
+        reportFailure(Tina::Core::Error{Tina::Core::CoreErrorCode::Io,
+                                        "Could not finish writing the Editor report"},
+                      renderStatistics);
+        return 1;
+    }
+    if (reportBuffer) {
+        const std::string_view report = reportBuffer->view();
+        if (auto status = Tina::Core::writeFile(
+                options.reportOutputUtf8, std::as_bytes(std::span{report.data(), report.size()}));
+            !status) {
+            auto error = std::move(status.error()).withContext(
+                "--report-output", options.reportOutputUtf8);
+            reportFailure(error, renderStatistics);
+            return 1;
+        }
+    }
     return 0;
+}
+
+void initializeEditorDiagnostics() noexcept
+{
+    // Installing the Core handler reopens its log. Arm it once per process.
+    static const bool initialized = []() noexcept {
+        // Reserve the process log and arm the handler before parsing arguments or
+        // creating the runtime. On Windows the GUI may have no stderr destination.
+        const auto& diagnosticPath = editorDiagnosticReportPathUtf8();
+        const bool reportFileReady = Tina::Core::Diagnostics::installCrashHandler(
+            Tina::Core::Diagnostics::CrashHandlerConfig{
+                .applicationName = "TinaEditor",
+                .reportPathUtf8 = diagnosticPath,
+                .captureBacktrace = true,
+            });
+        if (!reportFileReady || diagnosticPath.empty()) {
+            try {
+                Tina::Core::JsonWriter writer(std::cerr);
+                writer.beginObject();
+                writer.member("status", "warning");
+                writer.member("application", "TinaEditor");
+                writer.member("message", "Crash log is unavailable to the crash handler");
+                writer.member("reportPath", diagnosticPath);
+                writer.endObject();
+                std::cerr << '\n';
+            } catch (...) {
+                // A missing diagnostic sink should not prevent startup.
+            }
+        }
+        return true;
+    }();
+    (void)initialized;
 }
 
 } // namespace Tina::EditorApp::WorkspaceInternal
@@ -1209,59 +1895,23 @@ using namespace Tina::EditorApp::WorkspaceInternal;
 
 int runEditorApplication(int argumentCount, char** arguments)
 {
-    // Installed before any other work: the try/catch below only sees exceptions,
-    // while std::terminate (the engine calls it in many invariant checks), an
-    // access violation, or a stack overflow would otherwise kill the process
-    // without printing anything at all.
-    //
-    // TinaEditor is a GUI subsystem binary, so stderr is usually not visible.
-    // The report file is what the user can actually read afterwards; writeError()
-    // appends fatal non-crash exits to the same file.
-    // The result is not ignorable here, even though nothing can be done to recover.
-    // A false return means the report file could not be opened, so every crash from
-    // this point on would reach stderr only -- and this is a GUI-subsystem binary
-    // whose stderr nobody sees. Saying so on stderr at least gives an operator who
-    // did launch from a console the reason the file they were told to read is
-    // missing; silently continuing made an unopenable path indistinguishable from a
-    // process that died before it could write.
-    if (!Tina::Core::Diagnostics::installCrashHandler(
-            Tina::Core::Diagnostics::CrashHandlerConfig{
-                .applicationName = "TinaEditor",
-                .reportPathUtf8 = editorDiagnosticReportPathUtf8(),
-                .captureBacktrace = true,
-            })) {
-        {
-            Tina::Core::JsonWriter writer(std::cerr);
-            writer.beginObject();
-            writer.member("status", "warning");
-            writer.member("application", "TinaEditor");
-            writer.member("message",
-                          "crash report file could not be opened; fatal errors will reach "
-                          "stderr only");
-            writer.member("reportPath", editorDiagnosticReportPathUtf8());
-            writer.endObject();
-        }
-        std::cerr << '\n';
-    }
+    initializeEditorDiagnostics();
+    std::string_view phase = "parse-options";
     try {
-        return runEditor(argumentCount, arguments);
+        return runEditor(argumentCount, arguments, phase);
     } catch (const std::bad_alloc&) {
-        Tina::Core::Error error{Tina::Core::CoreErrorCode::OutOfMemory,
-                                "Tina Editor ran out of memory"};
-        writeError(error);
-        return 1;
+        writeEditorException(Tina::Core::CoreErrorCode::OutOfMemory,
+                             "Tina Editor ran out of memory", phase);
     } catch (const std::exception& exception) {
-        Tina::Core::Error error{Tina::Core::CoreErrorCode::Internal,
-                                "An exception crossed the Tina Editor boundary"};
-        error.addContext("Tina::EditorApp", exception.what() != nullptr ? exception.what() : "");
-        writeError(error);
-        return 1;
+        const char* const detail = exception.what();
+        writeEditorException(Tina::Core::CoreErrorCode::Internal,
+                             "An exception crossed the Tina Editor boundary", phase,
+                             detail != nullptr ? detail : "");
     } catch (...) {
-        Tina::Core::Error error{Tina::Core::CoreErrorCode::Internal,
-                                "A non-standard exception crossed the Tina Editor boundary"};
-        writeError(error);
-        return 1;
+        writeEditorException(Tina::Core::CoreErrorCode::Internal,
+                             "A non-standard exception crossed the Tina Editor boundary", phase);
     }
+    return 1;
 }
 
 } // namespace Tina::EditorApp

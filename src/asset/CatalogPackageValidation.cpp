@@ -83,7 +83,12 @@ Core::Status validateCatalogPackage(const CatalogSnapshot& catalog,
             }
             if (config.verifyTypedPayload)
             {
-                if (entry->assetKind == AssetFormat::AssetKind::Texture2D)
+                if (entry->assetKind == AssetFormat::AssetKind::Shader)
+                {
+                    auto typed = parseShaderFromCooked(*asset);
+                    if (!typed)
+                        return Core::failure(withEntryContext(std::move(typed.error()), *entry, "typedShader"));
+                } else if (entry->assetKind == AssetFormat::AssetKind::Texture2D)
                 {
                     auto typed = parseTexture2DFromCooked(*asset);
                     if (!typed)

@@ -1,77 +1,64 @@
 #include "BgfxTransientFrameBudget.hpp"
 
+#include <algorithm>
 #include <limits>
-#include <utility>
 
 namespace Tina::Render::Bgfx {
 namespace {
 
-[[nodiscard]] Core::Result<u32> requestBudget(BgfxTransientVertexRequest request)
+[[nodiscard]] bool accumulateBytes(u64& total, u64 bytes) noexcept
 {
-    if (request.count == 0U)
-    {
-        return u32{0};
-    }
-    if (request.stride == 0U)
-    {
-        return Core::failure(Core::CoreErrorCode::InvalidArgument,
-                             "Transient vertex requests with a non-zero count must have a non-zero stride");
-    }
-
-    constexpr u64 MaxU32 = static_cast<u64>((std::numeric_limits<u32>::max)());
-    const u64 stride = static_cast<u64>(request.stride);
-    const u64 budget = (stride - 1ULL) + static_cast<u64>(request.count) * stride;
-    if (budget > MaxU32)
-    {
-        return Core::failure(Core::CoreErrorCode::CapacityExceeded,
-                             "Transient vertex request budget exceeds the u32 range");
-    }
-
-    return static_cast<u32>(budget);
+    if (bytes > (std::numeric_limits<u64>::max)() - total) { return false; }
+    total += bytes;
+    return true;
 }
 
 } // namespace
 
-Core::Result<u32> checkedTransientVertexBudget(std::span<const BgfxTransientVertexRequest> requests)
+Core::Result<BgfxTransientGeometryBytes> measureTransientGeometry(
+    std::span<const BgfxTransientVertexRequest> vertices, std::span<const u32> indices)
 {
-    constexpr u64 MaxU32 = static_cast<u64>((std::numeric_limits<u32>::max)());
-    u64 totalBudget = 0U;
-
-    for (const BgfxTransientVertexRequest& request : requests)
+    BgfxTransientGeometryBytes bytes{};
+    for (const auto request : vertices)
     {
-        auto budget = requestBudget(request);
-        if (!budget)
+        if (request.count == 0U) { continue; }
+        if (request.stride == 0U)
         {
-            return Core::failure(std::move(budget.error()));
+            return Core::failure(Core::CoreErrorCode::InvalidArgument,
+                                 "Non-empty transient vertex requests require a non-zero stride");
         }
-
-        totalBudget += *budget;
-        if (totalBudget > MaxU32)
+        const u64 stride = request.stride;
+        if (!accumulateBytes(bytes.vertex, static_cast<u64>(request.count) * stride + stride - 1U))
         {
-            return Core::failure(Core::CoreErrorCode::CapacityExceeded,
-                                 "Transient vertex request budget exceeds the u32 range");
+            return Core::failure(RenderErrorCode::TransientBufferCapacityExceeded,
+                                 "Transient vertex byte demand exceeds the u64 range");
         }
     }
-
-    return static_cast<u32>(totalBudget);
+    for (const u32 count : indices)
+    {
+        if (!accumulateBytes(bytes.index, static_cast<u64>(count) * sizeof(u32)))
+        {
+            return Core::failure(RenderErrorCode::TransientBufferCapacityExceeded,
+                                 "Transient index byte demand exceeds the u64 range");
+        }
+    }
+    return bytes;
 }
 
-Core::Result<u32> checkedTransientIndexBudget(std::span<const u32> indexCounts)
+bool recordTransientGeometryCheck(RenderGeometryBudget& budget, u64 frameIndex,
+                                  BgfxTransientGeometryBytes request) noexcept
 {
-    constexpr u64 MaxU32 = static_cast<u64>((std::numeric_limits<u32>::max)());
-    u64 totalBudget = 0U;
-
-    for (const u32 indexCount : indexCounts)
+    budget.lastCheckedFrameIndex = frameIndex;
+    budget.requestedVertexBytes = request.vertex;
+    budget.requestedIndexBytes = request.index;
+    budget.peakRequestedVertexBytes = std::max(budget.peakRequestedVertexBytes, request.vertex);
+    budget.peakRequestedIndexBytes = std::max(budget.peakRequestedIndexBytes, request.index);
+    if (request.vertex > budget.vertexLimitBytes || request.index > budget.indexLimitBytes)
     {
-        totalBudget += static_cast<u64>(indexCount);
-        if (totalBudget > MaxU32)
-        {
-            return Core::failure(Core::CoreErrorCode::CapacityExceeded,
-                                 "Transient index request budget exceeds the u32 range");
-        }
+        ++budget.rejectedByLimit;
+        return false;
     }
-
-    return static_cast<u32>(totalBudget);
+    return true;
 }
 
 } // namespace Tina::Render::Bgfx

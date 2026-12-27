@@ -152,19 +152,8 @@ Diagnostics 仍存活时记录后 terminate，不继续析构 Worker 可能访�
 TaskGroup barrier、Runtime-owned Asset/Audio lease drain 与通用 GPU completion，但必须保持
 “join/completion 之前不释放被访问 owner”。
 
-## 当前差距
+## 后续工作
 
-| Backlog | 目标差距 |
-| --- | --- |
-| `TASK-001` | **Done**：Desktop 交互 CPU worker 默认 |
-| `RUNTIME-001` | **Done**：stack/commands/唯一提交点、四相位 policy、`blocksGameplayInputBelow` 空 snapshot 与产品暂停 overlay |
-| `RUNTIME-002` | FramePin + present-return CPU completion **Done**；RENDER-FENCE 的 Asset/Texture/Mesh/EnvironmentMap readback retirement 亦已完成，通用 submission fence 非当前契约 |
-| `3D-001` / `ASSET-001` | multi-mesh E2E + URI 安全 + base/MR/normal texture sampling + Cook-Torrance GGX/cooked EnvironmentMap IBL + 固定4级联 directional CSM + 单 SpotLight/PointLight shadow + startup-only shadow extent + pass scheduler **Done** |
-| `UI-002` / `UI-002-LINUX` / `UI-003` | action seam、Windows UIA patterns/HWND 产品接线与跨进程 gate 已有；Narrator/Inspect、AT-SPI 与 OS 级 DPI/跨 GPU 视觉矩阵仍开放 |
-| `UI-004` / `UI-005` | **Done**：Focus Scope/Modal/Pointer Capture，以及 ScrollView、Dropdown/Popup、虚拟 ListView/TreeView |
-| `TEXT-001` | InProgress：多行、UAX #29 grapheme 子集与 Windows IMM32 placement 的代码/自动 gate 已完成；BiDi/复杂 shaping、Linux 原生 XIM/Wayland 与 Windows 真机 IME 人工证据仍开放 |
-| `PERF-001` / `PERF-002` | schema v1 **Done**；固定机 hard gate / 多进程 MAD 由 PERF-002 继续跟踪 |
-| `CLEAN-001`～`CLEAN-004` | **Done**（依赖、转发头、旧 alias/参数与死 fallback 扫尾记录） |
-| `TEST-001` / `TEST-002` | **Done**：Linux tip GCC13/Clang22（含 sanitizer）复验与 product-2d 同轮门禁 |
+开放事项及验收见 [Backlog](backlog.md)。当前模块与数据流见[架构总览](architecture.md)。
 
 实现目标差距时，若反转 Accepted 决策必须新增 ADR 并 supersede 旧 ADR；不能只修改本文。

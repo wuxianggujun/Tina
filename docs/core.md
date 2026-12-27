@@ -207,9 +207,8 @@ backtrace 的**符号解析目前仅 Windows 具备**（私有 DbgHelp），其�
 只有第一份并发或级联故障会完整输出；`reportFatalAndTerminate()` 走同一漏斗并以非零状态结束进程。
 `crashReportCount()` 是进程生命周期累计值，不在重复 install 时清零。该路径避免动态分配和 C++ iostream，
 但仍依赖平台/CRT/符号服务，因此不是损坏堆栈下必然成功的 crash-safe dump 协议。当前 `TinaEditor.exe` 在最早期
-安装，并将 crash 与顶层 fatal `Core::Error` 统一写入 `%TEMP%/tina_editor_crash.txt`；后者额外保留
-domain/code、origin 与 context chain。若 `std::filesystem::temp_directory_path()` 不可用，Editor 回退到当前工作目录下的
-同名文件；该回退不改变 CrashHandler 本身的 best-effort 边界。
+安装。crash 与顶层 fatal `Core::Error` 共享本进程专用的 `tina_editor_diagnostics_*/crash.txt`，目录位于系统临时目录。
+后者额外保留 domain/code、origin 与 context chain。文件日志不可用时仍保留 stderr 输出。
 
 ## Trace
 

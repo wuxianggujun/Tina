@@ -23,35 +23,21 @@ struct World::EntityRecord final {
     EntityId parent{};
     EntityId firstChild{};
     EntityId nextSibling{};
-    bool hasMarker2D = false;
+    u32 pendingIndex = EntityId::InvalidIndex;
     Marker2D marker2D{};
-    bool hasCamera2D = false;
     Camera2D camera2D{};
-    bool hasSpriteRenderer2D = false;
     SpriteRenderer2D spriteRenderer2D{};
-    bool hasPointLight2D = false;
     PointLight2D pointLight2D{};
-    bool hasPhysicsBody2D = false;
     PhysicsBody2D physicsBody2D{};
-    bool hasPhysicsShape2D = false;
     PhysicsShape2D physicsShape2D{};
-    bool hasResourceBinding2D = false;
     ResourceBinding2D resourceBinding2D{};
-    bool hasShadowOccluder2D = false;
     ShadowOccluder2D shadowOccluder2D{};
-    bool hasSpriteAnimationBinding2D = false;
     SpriteAnimationBinding2D spriteAnimationBinding2D{};
-    bool hasPerspectiveCamera3D = false;
     PerspectiveCamera3D perspectiveCamera3D{};
-    bool hasMeshRenderer3D = false;
     MeshRenderer3D meshRenderer3D{};
-    bool hasSkinnedMeshRenderer3D = false;
     SkinnedMeshRenderer3D skinnedMeshRenderer3D{};
-    bool hasDirectionalLight3D = false;
     DirectionalLight3D directionalLight3D{};
-    bool hasPointLight3D = false;
     PointLight3D pointLight3D{};
-    bool hasSpotLight3D = false;
     SpotLight3D spotLight3D{};
 };
 
@@ -67,6 +53,8 @@ struct World::Impl final {
           entities(std::move(entityPool)),
           liveEntities(&memoryResource),
           liveIndexByEntityIndex(&memoryResource),
+          componentBlocks(&memoryResource),
+          pendingTransforms(&memoryResource),
           traversalStack(&memoryResource),
           destroyStack(&memoryResource),
           visitedByIndex(&memoryResource),
@@ -82,15 +70,55 @@ struct World::Impl final {
         // EntityPool itself grows last, so a published id always has all scratch.
         liveEntities.reserve(slots);
         liveIndexByEntityIndex.reserve(slots);
+        const usize blocks = slots / 64U + (slots % 64U != 0U);
+        componentBlocks.reserve(blocks);
+        pendingTransforms.reserve(slots);
         traversalStack.reserve(slots);
         destroyStack.reserve(slots);
         visitedByIndex.reserve(slots);
         worldScratch.reserve(slots);
         computedByIndex.reserve(slots);
         liveIndexByEntityIndex.resize(slots, InvalidLiveIndex);
+        componentBlocks.resize(blocks, ComponentBlock{});
         visitedByIndex.resize(slots, 0);
         worldScratch.resize(slots);
         computedByIndex.resize(slots, 0);
+    }
+
+    template <typename T>
+    void setPresence(EntityId entity, bool present) noexcept
+    {
+        const u32 index = liveIndexByEntityIndex[entity.index()];
+        const u64 mask = u64{1} << (index % 64U);
+        auto& word = componentBlocks[index / 64U][Detail::WorldColumns::column<T>()];
+        word = present ? word | mask : word & ~mask;
+    }
+
+    template <typename T>
+    [[nodiscard]] bool hasComponent(EntityId entity) const noexcept
+    {
+        const u32 index = liveIndexByEntityIndex[entity.index()];
+        const u64 word = componentBlocks[index / 64U][Detail::WorldColumns::column<T>()];
+        return (word & (u64{1} << (index % 64U))) != 0;
+    }
+
+    void erasePresence(usize index, usize last) noexcept
+    {
+        auto& destination = componentBlocks[index / 64U];
+        auto& source = componentBlocks[last / 64U];
+        const u64 dst = u64{1} << (index % 64U);
+        const u64 src = u64{1} << (last % 64U);
+        for (usize i = 0; i < source.size(); ++i) {
+            destination[i] = (destination[i] & ~dst) | ((source[i] & src) ? dst : 0U);
+            source[i] &= ~src;
+        }
+    }
+
+    void markDirty(EntityId entity, EntityRecord& entry) noexcept
+    {
+        if (entry.pendingIndex != EntityId::InvalidIndex) return;
+        entry.pendingIndex = static_cast<u32>(pendingTransforms.size());
+        pendingTransforms.push_back(entity);
     }
 
     [[nodiscard]] bool isOwnerThread() const noexcept
@@ -105,12 +133,13 @@ struct World::Impl final {
     EntityPool entities;
     std::pmr::vector<EntityId> liveEntities;
     std::pmr::vector<u32> liveIndexByEntityIndex;
+    std::pmr::vector<ComponentBlock> componentBlocks;
+    std::pmr::vector<EntityId> pendingTransforms;
     std::pmr::vector<EntityId> traversalStack;
     std::pmr::vector<EntityId> destroyStack;
     std::pmr::vector<u8> visitedByIndex;
     std::pmr::vector<WorldTransform> worldScratch;
     std::pmr::vector<u8> computedByIndex;
-    bool worldDirty = false;
 };
 
 namespace {
@@ -392,13 +421,26 @@ Core::Status World::eraseEntity(EntityId entity) noexcept
             "Scene live registry lost an entity");
     }
 
+    const auto* entry = record(entity);
+    const u32 pendingIndex = entry ? entry->pendingIndex : EntityId::InvalidIndex;
     if (m_impl->entities.erase(entity) != Core::GenerationEraseResult::Erased) {
         return Core::failure(
             SceneErrorCode::StaleEntity,
             "Scene entity could not be erased");
     }
 
+    // destroySubtree can run after a failed transform update. Remove queued
+    // identities before the generation pool can hand out their slots again.
+    if (pendingIndex != EntityId::InvalidIndex) {
+        auto& pending = m_impl->pendingTransforms;
+        if (pendingIndex != pending.size() - 1U) {
+            pending[pendingIndex] = pending.back();
+            record(pending[pendingIndex])->pendingIndex = pendingIndex;
+        }
+        pending.pop_back();
+    }
     const EntityId moved = m_impl->liveEntities.back();
+    m_impl->erasePresence(liveIndex, m_impl->liveEntities.size() - 1U);
     m_impl->liveEntities[liveIndex] = moved;
     m_impl->liveEntities.pop_back();
     m_impl->liveIndexByEntityIndex[entity.index()] = Impl::InvalidLiveIndex;
@@ -499,8 +541,6 @@ Core::Result<EntityId> World::createEntity(LocalTransform local)
     }
     m_impl->liveIndexByEntityIndex[entity.index()] = static_cast<u32>(
         m_impl->liveEntities.size() - 1);
-    m_impl->worldScratch[entity.index()] = entityRecord->world;
-    m_impl->computedByIndex[entity.index()] = 1;
     return entity;
 }
 
@@ -525,9 +565,10 @@ Core::Status World::setLocalTransform(
         return invalidTransformStatus();
     }
     local.rotation = Math::normalized(local.rotation);
-    if (record(entity)->local == local) { return Core::success(); }
-    record(entity)->local = local;
-    m_impl->worldDirty = true;
+    auto* entry = record(entity);
+    if (entry->local == local) { return Core::success(); }
+    entry->local = local;
+    m_impl->markDirty(entity, *entry);
     return Core::success();
 }
 
@@ -629,7 +670,7 @@ Core::Status World::setParent(
     if (mode == ReparentMode::KeepWorld) {
         // Reparenting must preserve the current world pose, so publish pending
         // local edits before deriving the new local transform.
-        if (m_impl->worldDirty) {
+        if (!m_impl->pendingTransforms.empty()) {
             if (const Core::Status status = updateWorldTransforms(); !status) {
                 return status;
             }
@@ -655,7 +696,7 @@ Core::Status World::setParent(
         newParentRecord->firstChild = child;
     }
     childRecord->local = replacementLocal;
-    m_impl->worldDirty = mode == ReparentMode::KeepLocal;
+    if (mode == ReparentMode::KeepLocal) m_impl->markDirty(child, *childRecord);
     return Core::success();
 }
 
@@ -677,7 +718,7 @@ Core::Status World::destroyEntity(EntityId entity) noexcept
     // Keep-world destruction needs a current snapshot. The update is
     // transactional, so a malformed hierarchy or overflow leaves the World
     // unchanged and prevents a partial detach.
-    if (m_impl->worldDirty) {
+    if (!m_impl->pendingTransforms.empty()) {
         if (const Core::Status status = updateWorldTransforms(); !status) {
             return status;
         }
@@ -833,34 +874,43 @@ Core::Status World::updateWorldTransforms() noexcept
             "Scene World mutation must run on its owner thread");
     }
 
-    // New roots publish immediately. KeepWorld and destruction publish any
-    // pending changes before editing links, so a clean world needs no walk.
-    if (!m_impl->worldDirty) { return Core::success(); }
-    for (const EntityId entity : m_impl->liveEntities) {
-        if (entity.index() >= m_impl->visitedByIndex.size()
-            || entity.index() >= m_impl->worldScratch.size()) {
+    auto& pending = m_impl->pendingTransforms;
+    if (pending.empty()) return Core::success();
+
+    // Expand in place, once per affected node. A child may be edited before
+    // its parent. Deduplicating here also bounds retries after a failed update.
+    for (usize i = 0; i < pending.size(); ++i) {
+        const EntityId entity = pending[i];
+        const auto* entry = record(entity);
+        if (entry == nullptr || entry->pendingIndex != i) {
             return Core::failure(
                 SceneErrorCode::CorruptHierarchy,
-                "Scene entity index exceeds World storage");
+                "Scene transform queue lost an entity");
         }
-        m_impl->visitedByIndex[entity.index()] = 0;
         m_impl->computedByIndex[entity.index()] = 0;
+        usize siblings = 0;
+        for (EntityId child = entry->firstChild; child.hasValue();) {
+            auto* childRecord = record(child);
+            if (!childRecord || childRecord->parent != entity || ++siblings > m_impl->liveEntities.size()) {
+                return Core::failure(SceneErrorCode::CorruptHierarchy,
+                                     "Scene child link is inconsistent with its parent");
+            }
+            m_impl->markDirty(child, *childRecord);
+            child = childRecord->nextSibling;
+        }
     }
 
+    // Only roots of the affected forest inherit a previously published pose.
     m_impl->traversalStack.clear();
-    for (const EntityId entity : m_impl->liveEntities) {
-        const EntityRecord* entityRecord = record(entity);
-        if (entityRecord == nullptr) {
-            return Core::failure(
-                SceneErrorCode::CorruptHierarchy,
-                "Scene live registry contains a stale entity");
-        }
-        if (entityRecord->parent.hasValue() && record(entityRecord->parent) == nullptr) {
+    for (const EntityId entity : pending) {
+        const EntityId parent = record(entity)->parent;
+        const auto* parentRecord = parent ? record(parent) : nullptr;
+        if (parent && !parentRecord) {
             return Core::failure(
                 SceneErrorCode::CorruptHierarchy,
                 "Scene entity parent is stale");
         }
-        if (!entityRecord->parent.hasValue()) {
+        if (!parentRecord || parentRecord->pendingIndex == EntityId::InvalidIndex) {
             m_impl->traversalStack.push_back(entity);
         }
     }
@@ -870,31 +920,29 @@ Core::Status World::updateWorldTransforms() noexcept
         const EntityId current = m_impl->traversalStack.back();
         m_impl->traversalStack.pop_back();
         const EntityRecord* currentRecord = record(current);
-        if (currentRecord == nullptr || current.index() >= m_impl->visitedByIndex.size()) {
+        if (currentRecord == nullptr || currentRecord->pendingIndex == EntityId::InvalidIndex) {
             return Core::failure(
                 SceneErrorCode::CorruptHierarchy,
                 "Scene transform traversal found an invalid entity");
         }
-        if (m_impl->visitedByIndex[current.index()] != 0) {
+        if (m_impl->computedByIndex[current.index()] != 0) {
             return Core::failure(
                 SceneErrorCode::HierarchyCycle,
                 "Scene transform traversal visited an entity twice");
         }
-        m_impl->visitedByIndex[current.index()] = 1;
         ++visitedCount;
 
         WorldTransform computedWorld{};
         if (currentRecord->parent.hasValue()) {
             const EntityRecord* parentRecord = record(currentRecord->parent);
-            if (parentRecord == nullptr
-                || currentRecord->parent.index() >= m_impl->computedByIndex.size()
-                || m_impl->computedByIndex[currentRecord->parent.index()] == 0) {
+            const bool pendingParent = parentRecord && parentRecord->pendingIndex != EntityId::InvalidIndex;
+            if (!parentRecord || (pendingParent && m_impl->computedByIndex[currentRecord->parent.index()] == 0)) {
                 return Core::failure(
                     SceneErrorCode::CorruptHierarchy,
                     "Scene transform traversal found an uncomputed parent");
             }
-            const WorldTransform& parentWorld =
-                m_impl->worldScratch[currentRecord->parent.index()];
+            const WorldTransform& parentWorld = pendingParent
+                ? m_impl->worldScratch[currentRecord->parent.index()] : parentRecord->world;
             if (!isValid(currentRecord->local) || !isValid(parentWorld)) {
                 return Core::failure(
                     SceneErrorCode::InvalidTransform,
@@ -922,30 +970,14 @@ Core::Status World::updateWorldTransforms() noexcept
         m_impl->computedByIndex[current.index()] = 1;
 
         EntityId child = currentRecord->firstChild;
-        usize siblingCount = 0;
         while (child.hasValue()) {
-            if (++siblingCount > m_impl->entities.capacity()) {
-                return Core::failure(
-                    SceneErrorCode::CorruptHierarchy,
-                    "Scene transform traversal exceeded sibling capacity");
-            }
-            const EntityRecord* childRecord = record(child);
-            if (childRecord == nullptr || childRecord->parent != current) {
-                return Core::failure(
-                    SceneErrorCode::CorruptHierarchy,
-                    "Scene child link is inconsistent with its parent");
-            }
-            if (m_impl->traversalStack.size() >= m_impl->entities.capacity()) {
-                return Core::failure(
-                    SceneErrorCode::CorruptHierarchy,
-                    "Scene transform traversal exceeded fixed storage");
-            }
+            // The expansion pass checked every link on this owner thread.
             m_impl->traversalStack.push_back(child);
-            child = childRecord->nextSibling;
+            child = record(child)->nextSibling;
         }
     }
 
-    if (visitedCount != m_impl->liveEntities.size()) {
+    if (visitedCount != pending.size()) {
         return Core::failure(
             SceneErrorCode::HierarchyCycle,
             "Scene hierarchy contains a cycle or unreachable entity");
@@ -953,18 +985,12 @@ Core::Status World::updateWorldTransforms() noexcept
 
     // Publish only after every node was validated. A bad transform or broken
     // hierarchy therefore cannot leave a partially updated World snapshot.
-    for (const EntityId entity : m_impl->liveEntities) {
+    for (const EntityId entity : pending) {
         EntityRecord* entityRecord = record(entity);
-        if (entityRecord == nullptr
-            || entity.index() >= m_impl->computedByIndex.size()
-            || m_impl->computedByIndex[entity.index()] == 0) {
-            return Core::failure(
-                SceneErrorCode::CorruptHierarchy,
-                "Scene transform publication lost an entity");
-        }
         entityRecord->world = m_impl->worldScratch[entity.index()];
+        entityRecord->pendingIndex = EntityId::InvalidIndex;
     }
-    m_impl->worldDirty = false;
+    pending.clear();
     return Core::success();
 }
 
@@ -1164,7 +1190,7 @@ Core::Status World::setMarker2D(EntityId entity) noexcept
             SceneErrorCode::CorruptHierarchy,
             "Scene entity could not be resolved for Marker2D");
     }
-    entityRecord->hasMarker2D = true;
+    m_impl->setPresence<Marker2D>(entity, true);
     return Core::success();
 }
 
@@ -1189,7 +1215,7 @@ Core::Status World::clearMarker2D(EntityId entity) noexcept
             SceneErrorCode::CorruptHierarchy,
             "Scene entity could not be resolved for Marker2D clear");
     }
-    entityRecord->hasMarker2D = false;
+    m_impl->setPresence<Marker2D>(entity, false);
     return Core::success();
 }
 
@@ -1220,7 +1246,7 @@ Core::Status World::setCamera2D(EntityId entity, Camera2D camera) noexcept
             "Scene entity could not be resolved for Camera2D");
     }
     entityRecord->camera2D = camera;
-    entityRecord->hasCamera2D = true;
+    m_impl->setPresence<Camera2D>(entity, true);
     return Core::success();
 }
 
@@ -1245,7 +1271,7 @@ Core::Status World::clearCamera2D(EntityId entity) noexcept
             SceneErrorCode::CorruptHierarchy,
             "Scene entity could not be resolved for Camera2D clear");
     }
-    entityRecord->hasCamera2D = false;
+    m_impl->setPresence<Camera2D>(entity, false);
     entityRecord->camera2D = {};
     return Core::success();
 }
@@ -1279,7 +1305,7 @@ Core::Status World::setSpriteRenderer2D(
             "Scene entity could not be resolved for SpriteRenderer2D");
     }
     entityRecord->spriteRenderer2D = sprite;
-    entityRecord->hasSpriteRenderer2D = true;
+    m_impl->setPresence<SpriteRenderer2D>(entity, true);
     return Core::success();
 }
 
@@ -1304,7 +1330,7 @@ Core::Status World::clearSpriteRenderer2D(EntityId entity) noexcept
             SceneErrorCode::CorruptHierarchy,
             "Scene entity could not be resolved for SpriteRenderer2D clear");
     }
-    entityRecord->hasSpriteRenderer2D = false;
+    m_impl->setPresence<SpriteRenderer2D>(entity, false);
     entityRecord->spriteRenderer2D = {};
     return Core::success();
 }
@@ -1336,7 +1362,7 @@ Core::Status World::setPointLight2D(EntityId entity, PointLight2D light) noexcep
             "Scene entity could not be resolved for PointLight2D");
     }
     entityRecord->pointLight2D = light;
-    entityRecord->hasPointLight2D = true;
+    m_impl->setPresence<PointLight2D>(entity, true);
     return Core::success();
 }
 
@@ -1361,7 +1387,7 @@ Core::Status World::clearPointLight2D(EntityId entity) noexcept
             SceneErrorCode::CorruptHierarchy,
             "Scene entity could not be resolved for PointLight2D clear");
     }
-    entityRecord->hasPointLight2D = false;
+    m_impl->setPresence<PointLight2D>(entity, false);
     entityRecord->pointLight2D = {};
     return Core::success();
 }
@@ -1393,7 +1419,7 @@ Core::Status World::setPhysicsBody2D(EntityId entity, PhysicsBody2D body) noexce
             "Scene entity could not be resolved for PhysicsBody2D");
     }
     entityRecord->physicsBody2D = body;
-    entityRecord->hasPhysicsBody2D = true;
+    m_impl->setPresence<PhysicsBody2D>(entity, true);
     return Core::success();
 }
 
@@ -1418,7 +1444,7 @@ Core::Status World::clearPhysicsBody2D(EntityId entity) noexcept
             SceneErrorCode::CorruptHierarchy,
             "Scene entity could not be resolved for PhysicsBody2D clear");
     }
-    entityRecord->hasPhysicsBody2D = false;
+    m_impl->setPresence<PhysicsBody2D>(entity, false);
     entityRecord->physicsBody2D = {};
     return Core::success();
 }
@@ -1450,7 +1476,7 @@ Core::Status World::setPhysicsShape2D(EntityId entity, PhysicsShape2D shape) noe
             "Scene entity could not be resolved for PhysicsShape2D");
     }
     entityRecord->physicsShape2D = shape;
-    entityRecord->hasPhysicsShape2D = true;
+    m_impl->setPresence<PhysicsShape2D>(entity, true);
     return Core::success();
 }
 
@@ -1475,7 +1501,7 @@ Core::Status World::clearPhysicsShape2D(EntityId entity) noexcept
             SceneErrorCode::CorruptHierarchy,
             "Scene entity could not be resolved for PhysicsShape2D clear");
     }
-    entityRecord->hasPhysicsShape2D = false;
+    m_impl->setPresence<PhysicsShape2D>(entity, false);
     entityRecord->physicsShape2D = {};
     return Core::success();
 }
@@ -1507,7 +1533,7 @@ Core::Status World::setResourceBinding2D(EntityId entity, ResourceBinding2D bind
             "Scene entity could not be resolved for ResourceBinding2D");
     }
     entityRecord->resourceBinding2D = binding;
-    entityRecord->hasResourceBinding2D = true;
+    m_impl->setPresence<ResourceBinding2D>(entity, true);
     return Core::success();
 }
 
@@ -1532,7 +1558,7 @@ Core::Status World::clearResourceBinding2D(EntityId entity) noexcept
             SceneErrorCode::CorruptHierarchy,
             "Scene entity could not be resolved for ResourceBinding2D clear");
     }
-    entityRecord->hasResourceBinding2D = false;
+    m_impl->setPresence<ResourceBinding2D>(entity, false);
     entityRecord->resourceBinding2D = {};
     return Core::success();
 }
@@ -1566,7 +1592,7 @@ Core::Status World::setShadowOccluder2D(
             "Scene entity could not be resolved for ShadowOccluder2D");
     }
     entityRecord->shadowOccluder2D = occluder;
-    entityRecord->hasShadowOccluder2D = true;
+    m_impl->setPresence<ShadowOccluder2D>(entity, true);
     return Core::success();
 }
 
@@ -1591,7 +1617,7 @@ Core::Status World::clearShadowOccluder2D(EntityId entity) noexcept
             SceneErrorCode::CorruptHierarchy,
             "Scene entity could not be resolved for ShadowOccluder2D clear");
     }
-    entityRecord->hasShadowOccluder2D = false;
+    m_impl->setPresence<ShadowOccluder2D>(entity, false);
     entityRecord->shadowOccluder2D = {};
     return Core::success();
 }
@@ -1602,7 +1628,7 @@ const Marker2D* World::marker2D(EntityId entity) const noexcept
         return nullptr;
     }
     const EntityRecord* entityRecord = record(entity);
-    if (entityRecord == nullptr || !entityRecord->hasMarker2D) {
+    if (entityRecord == nullptr || !m_impl->hasComponent<Marker2D>(entity)) {
         return nullptr;
     }
     return &entityRecord->marker2D;
@@ -1614,7 +1640,7 @@ const Camera2D* World::camera2D(EntityId entity) const noexcept
         return nullptr;
     }
     const EntityRecord* entityRecord = record(entity);
-    if (entityRecord == nullptr || !entityRecord->hasCamera2D) {
+    if (entityRecord == nullptr || !m_impl->hasComponent<Camera2D>(entity)) {
         return nullptr;
     }
     return &entityRecord->camera2D;
@@ -1626,7 +1652,7 @@ const SpriteRenderer2D* World::spriteRenderer2D(EntityId entity) const noexcept
         return nullptr;
     }
     const EntityRecord* entityRecord = record(entity);
-    if (entityRecord == nullptr || !entityRecord->hasSpriteRenderer2D) {
+    if (entityRecord == nullptr || !m_impl->hasComponent<SpriteRenderer2D>(entity)) {
         return nullptr;
     }
     return &entityRecord->spriteRenderer2D;
@@ -1638,7 +1664,7 @@ const PointLight2D* World::pointLight2D(EntityId entity) const noexcept
         return nullptr;
     }
     const EntityRecord* entityRecord = record(entity);
-    if (entityRecord == nullptr || !entityRecord->hasPointLight2D) {
+    if (entityRecord == nullptr || !m_impl->hasComponent<PointLight2D>(entity)) {
         return nullptr;
     }
     return &entityRecord->pointLight2D;
@@ -1650,7 +1676,7 @@ const PhysicsBody2D* World::physicsBody2D(EntityId entity) const noexcept
         return nullptr;
     }
     const EntityRecord* entityRecord = record(entity);
-    if (entityRecord == nullptr || !entityRecord->hasPhysicsBody2D) {
+    if (entityRecord == nullptr || !m_impl->hasComponent<PhysicsBody2D>(entity)) {
         return nullptr;
     }
     return &entityRecord->physicsBody2D;
@@ -1662,7 +1688,7 @@ const PhysicsShape2D* World::physicsShape2D(EntityId entity) const noexcept
         return nullptr;
     }
     const EntityRecord* entityRecord = record(entity);
-    if (entityRecord == nullptr || !entityRecord->hasPhysicsShape2D) {
+    if (entityRecord == nullptr || !m_impl->hasComponent<PhysicsShape2D>(entity)) {
         return nullptr;
     }
     return &entityRecord->physicsShape2D;
@@ -1674,7 +1700,7 @@ const ResourceBinding2D* World::resourceBinding2D(EntityId entity) const noexcep
         return nullptr;
     }
     const EntityRecord* entityRecord = record(entity);
-    if (entityRecord == nullptr || !entityRecord->hasResourceBinding2D) {
+    if (entityRecord == nullptr || !m_impl->hasComponent<ResourceBinding2D>(entity)) {
         return nullptr;
     }
     return &entityRecord->resourceBinding2D;
@@ -1686,7 +1712,7 @@ const ShadowOccluder2D* World::shadowOccluder2D(EntityId entity) const noexcept
         return nullptr;
     }
     const EntityRecord* entityRecord = record(entity);
-    if (entityRecord == nullptr || !entityRecord->hasShadowOccluder2D) {
+    if (entityRecord == nullptr || !m_impl->hasComponent<ShadowOccluder2D>(entity)) {
         return nullptr;
     }
     return &entityRecord->shadowOccluder2D;
@@ -1721,7 +1747,7 @@ Core::Status World::setSpriteAnimationBinding2D(
             "Scene entity could not be resolved for SpriteAnimationBinding2D");
     }
     entityRecord->spriteAnimationBinding2D = binding;
-    entityRecord->hasSpriteAnimationBinding2D = true;
+    m_impl->setPresence<SpriteAnimationBinding2D>(entity, true);
     return Core::success();
 }
 
@@ -1746,7 +1772,7 @@ Core::Status World::clearSpriteAnimationBinding2D(EntityId entity) noexcept
             SceneErrorCode::CorruptHierarchy,
             "Scene entity could not be resolved for SpriteAnimationBinding2D clear");
     }
-    entityRecord->hasSpriteAnimationBinding2D = false;
+    m_impl->setPresence<SpriteAnimationBinding2D>(entity, false);
     entityRecord->spriteAnimationBinding2D = {};
     return Core::success();
 }
@@ -1757,7 +1783,7 @@ const SpriteAnimationBinding2D* World::spriteAnimationBinding2D(EntityId entity)
         return nullptr;
     }
     const EntityRecord* entityRecord = record(entity);
-    if (entityRecord == nullptr || !entityRecord->hasSpriteAnimationBinding2D) {
+    if (entityRecord == nullptr || !m_impl->hasComponent<SpriteAnimationBinding2D>(entity)) {
         return nullptr;
     }
     return &entityRecord->spriteAnimationBinding2D;
@@ -1790,7 +1816,7 @@ Core::Status World::setPerspectiveCamera3D(EntityId entity, PerspectiveCamera3D 
             "Scene entity could not be resolved for PerspectiveCamera3D");
     }
     entityRecord->perspectiveCamera3D = camera;
-    entityRecord->hasPerspectiveCamera3D = true;
+    m_impl->setPresence<PerspectiveCamera3D>(entity, true);
     return Core::success();
 }
 
@@ -1815,7 +1841,7 @@ Core::Status World::clearPerspectiveCamera3D(EntityId entity) noexcept
             SceneErrorCode::CorruptHierarchy,
             "Scene entity could not be resolved for PerspectiveCamera3D clear");
     }
-    entityRecord->hasPerspectiveCamera3D = false;
+    m_impl->setPresence<PerspectiveCamera3D>(entity, false);
     entityRecord->perspectiveCamera3D = {};
     return Core::success();
 }
@@ -1847,8 +1873,8 @@ Core::Status World::setMeshRenderer3D(EntityId entity, MeshRenderer3D mesh) noex
             "Scene entity could not be resolved for MeshRenderer3D");
     }
     entityRecord->meshRenderer3D = mesh;
-    entityRecord->hasMeshRenderer3D = true;
-    entityRecord->hasSkinnedMeshRenderer3D = false;
+    m_impl->setPresence<MeshRenderer3D>(entity, true);
+    m_impl->setPresence<SkinnedMeshRenderer3D>(entity, false);
     entityRecord->skinnedMeshRenderer3D = {};
     return Core::success();
 }
@@ -1874,7 +1900,7 @@ Core::Status World::clearMeshRenderer3D(EntityId entity) noexcept
             SceneErrorCode::CorruptHierarchy,
             "Scene entity could not be resolved for MeshRenderer3D clear");
     }
-    entityRecord->hasMeshRenderer3D = false;
+    m_impl->setPresence<MeshRenderer3D>(entity, false);
     entityRecord->meshRenderer3D = {};
     return Core::success();
 }
@@ -1908,8 +1934,8 @@ Core::Status World::setSkinnedMeshRenderer3D(
             "Scene entity could not be resolved for SkinnedMeshRenderer3D");
     }
     entityRecord->skinnedMeshRenderer3D = mesh;
-    entityRecord->hasSkinnedMeshRenderer3D = true;
-    entityRecord->hasMeshRenderer3D = false;
+    m_impl->setPresence<SkinnedMeshRenderer3D>(entity, true);
+    m_impl->setPresence<MeshRenderer3D>(entity, false);
     entityRecord->meshRenderer3D = {};
     return Core::success();
 }
@@ -1935,7 +1961,7 @@ Core::Status World::clearSkinnedMeshRenderer3D(EntityId entity) noexcept
             SceneErrorCode::CorruptHierarchy,
             "Scene entity could not be resolved for SkinnedMeshRenderer3D clear");
     }
-    entityRecord->hasSkinnedMeshRenderer3D = false;
+    m_impl->setPresence<SkinnedMeshRenderer3D>(entity, false);
     entityRecord->skinnedMeshRenderer3D = {};
     return Core::success();
 }
@@ -1969,7 +1995,7 @@ Core::Status World::setDirectionalLight3D(
             "Scene entity could not be resolved for DirectionalLight3D");
     }
     entityRecord->directionalLight3D = light;
-    entityRecord->hasDirectionalLight3D = true;
+    m_impl->setPresence<DirectionalLight3D>(entity, true);
     return Core::success();
 }
 
@@ -1994,7 +2020,7 @@ Core::Status World::clearDirectionalLight3D(EntityId entity) noexcept
             SceneErrorCode::CorruptHierarchy,
             "Scene entity could not be resolved for DirectionalLight3D clear");
     }
-    entityRecord->hasDirectionalLight3D = false;
+    m_impl->setPresence<DirectionalLight3D>(entity, false);
     entityRecord->directionalLight3D = {};
     return Core::success();
 }
@@ -2026,7 +2052,7 @@ Core::Status World::setPointLight3D(EntityId entity, PointLight3D light) noexcep
             "Scene entity could not be resolved for PointLight3D");
     }
     entityRecord->pointLight3D = light;
-    entityRecord->hasPointLight3D = true;
+    m_impl->setPresence<PointLight3D>(entity, true);
     return Core::success();
 }
 
@@ -2051,7 +2077,7 @@ Core::Status World::clearPointLight3D(EntityId entity) noexcept
             SceneErrorCode::CorruptHierarchy,
             "Scene entity could not be resolved for PointLight3D clear");
     }
-    entityRecord->hasPointLight3D = false;
+    m_impl->setPresence<PointLight3D>(entity, false);
     entityRecord->pointLight3D = {};
     return Core::success();
 }
@@ -2083,7 +2109,7 @@ Core::Status World::setSpotLight3D(EntityId entity, SpotLight3D light) noexcept
             "Scene entity could not be resolved for SpotLight3D");
     }
     entityRecord->spotLight3D = light;
-    entityRecord->hasSpotLight3D = true;
+    m_impl->setPresence<SpotLight3D>(entity, true);
     return Core::success();
 }
 
@@ -2108,7 +2134,7 @@ Core::Status World::clearSpotLight3D(EntityId entity) noexcept
             SceneErrorCode::CorruptHierarchy,
             "Scene entity could not be resolved for SpotLight3D clear");
     }
-    entityRecord->hasSpotLight3D = false;
+    m_impl->setPresence<SpotLight3D>(entity, false);
     entityRecord->spotLight3D = {};
     return Core::success();
 }
@@ -2119,7 +2145,7 @@ const PerspectiveCamera3D* World::perspectiveCamera3D(EntityId entity) const noe
         return nullptr;
     }
     const EntityRecord* entityRecord = record(entity);
-    if (entityRecord == nullptr || !entityRecord->hasPerspectiveCamera3D) {
+    if (entityRecord == nullptr || !m_impl->hasComponent<PerspectiveCamera3D>(entity)) {
         return nullptr;
     }
     return &entityRecord->perspectiveCamera3D;
@@ -2131,7 +2157,7 @@ const MeshRenderer3D* World::meshRenderer3D(EntityId entity) const noexcept
         return nullptr;
     }
     const EntityRecord* entityRecord = record(entity);
-    if (entityRecord == nullptr || !entityRecord->hasMeshRenderer3D) {
+    if (entityRecord == nullptr || !m_impl->hasComponent<MeshRenderer3D>(entity)) {
         return nullptr;
     }
     return &entityRecord->meshRenderer3D;
@@ -2143,7 +2169,7 @@ const SkinnedMeshRenderer3D* World::skinnedMeshRenderer3D(EntityId entity) const
         return nullptr;
     }
     const EntityRecord* entityRecord = record(entity);
-    if (entityRecord == nullptr || !entityRecord->hasSkinnedMeshRenderer3D) {
+    if (entityRecord == nullptr || !m_impl->hasComponent<SkinnedMeshRenderer3D>(entity)) {
         return nullptr;
     }
     return &entityRecord->skinnedMeshRenderer3D;
@@ -2155,7 +2181,7 @@ const DirectionalLight3D* World::directionalLight3D(EntityId entity) const noexc
         return nullptr;
     }
     const EntityRecord* entityRecord = record(entity);
-    if (entityRecord == nullptr || !entityRecord->hasDirectionalLight3D) {
+    if (entityRecord == nullptr || !m_impl->hasComponent<DirectionalLight3D>(entity)) {
         return nullptr;
     }
     return &entityRecord->directionalLight3D;
@@ -2167,7 +2193,7 @@ const PointLight3D* World::pointLight3D(EntityId entity) const noexcept
         return nullptr;
     }
     const EntityRecord* entityRecord = record(entity);
-    if (entityRecord == nullptr || !entityRecord->hasPointLight3D) {
+    if (entityRecord == nullptr || !m_impl->hasComponent<PointLight3D>(entity)) {
         return nullptr;
     }
     return &entityRecord->pointLight3D;
@@ -2179,7 +2205,7 @@ const SpotLight3D* World::spotLight3D(EntityId entity) const noexcept
         return nullptr;
     }
     const EntityRecord* entityRecord = record(entity);
-    if (entityRecord == nullptr || !entityRecord->hasSpotLight3D) {
+    if (entityRecord == nullptr || !m_impl->hasComponent<SpotLight3D>(entity)) {
         return nullptr;
     }
     return &entityRecord->spotLight3D;
@@ -2216,6 +2242,12 @@ EntityGroup World::group(EntityId entity) const noexcept
 {
     const EntityMetadata* entityMetadata = metadata(entity);
     return entityMetadata == nullptr ? NoEntityGroup : entityMetadata->group;
+}
+
+const World::ComponentBlock* World::componentBlock(usize index) const noexcept
+{
+    if (!isOwnerThread() || index >= m_impl->componentBlocks.size()) return nullptr;
+    return &m_impl->componentBlocks[index];
 }
 
 std::span<const EntityId> World::liveEntities() const noexcept

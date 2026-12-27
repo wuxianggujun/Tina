@@ -232,6 +232,33 @@ TEST(World2DSnapshotTests, RejectsDuplicateAndForwardParentStableIds)
     EXPECT_FALSE(writeWorld2DSnapshotBytes(World2DSnapshotDesc{.entities = forwardParent}));
 }
 
+TEST(World2DSnapshotTests, MaximumSparseHierarchyChecksLateDuplicateAndMissingParent)
+{
+    std::vector<World2DEntityDesc> entities(World2DSnapshotWire::MaximumEntities);
+    Core::u32 parent = 0U;
+    for (Core::u32 i = 0U; i < entities.size(); ++i)
+    {
+        entities[i].stableEntityId = 0xffffffffU - (i << 16U);
+        entities[i].parentStableEntityId = parent;
+        parent = entities[i].stableEntityId;
+    }
+    auto payload = writeWorld2DSnapshotBytes(World2DSnapshotDesc{.entities = entities});
+    ASSERT_TRUE(payload) << payload.error().message;
+    std::vector<World2DEntityDesc> parsed;
+    ASSERT_TRUE(parseWorld2DSnapshot(*payload, parsed));
+    ASSERT_EQ(parsed.size(), entities.size());
+    EXPECT_EQ(parsed.back().parentStableEntityId, entities.back().parentStableEntityId);
+
+    entities.back().stableEntityId = entities.front().stableEntityId;
+    auto duplicate = writeWorld2DSnapshotBytes(World2DSnapshotDesc{.entities = entities});
+    ASSERT_FALSE(duplicate);
+    EXPECT_EQ(duplicate.error().code, AssetFormatErrorCode::InvalidIdentity);
+    entities.back().parentStableEntityId = 123U;
+    auto missing = writeWorld2DSnapshotBytes(World2DSnapshotDesc{.entities = entities});
+    ASSERT_FALSE(missing);
+    EXPECT_EQ(missing.error().code, AssetFormatErrorCode::InvalidLayout);
+}
+
 TEST(World2DSnapshotTests, RejectsNonCanonicalAbsentComponentAtomically)
 {
     const std::array entities{World2DEntityDesc{.stableEntityId = 1}};

@@ -71,7 +71,7 @@ Carbon 取证只是输入，以下事实由 Tina 当前源码/测试独立证明
   `RenderPipelineSchedule`/`buildRenderPipelineSchedule`（`include/tina/render/RenderPostProcess.hpp`）；
   [测试](testing.md) 的 G3 记为 deterministic pass scheduler。
 - **进程级崩溃取证**：`include/tina/core/diagnostics/CrashHandler.hpp`；`TinaEditor.exe` 把 crash 与
-  顶层 fatal error 写入 `%TEMP%/tina_editor_crash.txt`。
+  顶层 fatal error 写入本进程专用的临时日志 `tina_editor_diagnostics_*/crash.txt`。
 - **Trace 前端**：`include/tina/core/trace/Trace.hpp`（Tracy 后端在 `src/trace/tracy`）。
 
 ## 仍可借鉴但尚未落地

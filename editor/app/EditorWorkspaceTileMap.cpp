@@ -3,6 +3,10 @@
 namespace Tina::EditorApp::WorkspaceInternal {
 
 auto EditorWorkspaceState::bakeAndPublishNavigation2D() -> Tina::Core::Status{
+    if (projectCatalogOperationPending()) {
+        authoringFeedback_ = "Finish the current Catalog update before baking navigation";
+        return Tina::Core::success();
+    }
     if (!tileMapEditingContext() || !previewTileMap_.has_value()) {
         return Tina::Core::failure(
             Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
@@ -36,11 +40,10 @@ auto EditorWorkspaceState::bakeAndPublishNavigation2D() -> Tina::Core::Status{
         return Tina::Core::failure(std::move(stageParent.error()));
     }
     auto cleanupStage = Tina::Core::makeScopeExit([&stageParent]() noexcept {
-        std::error_code cleanupError;
-        std::filesystem::remove_all(*stageParent, cleanupError);
+        Tina::EditorApp::Detail::removeRetiredCatalogStage(*stageParent, false);
     });
     const std::filesystem::path catalogPath = *stageParent / "catalog";
-    const std::string catalogRootUtf8 = pathToUtf8(catalogPath);
+    std::string catalogRootUtf8 = pathToUtf8(catalogPath);
     std::pmr::unsynchronized_pool_resource operationMemory{};
     Tina::Asset::CatalogPackageStageConfig stageConfig =
         Tina::EditorApp::Detail::makeEditorSourceImportStageConfig(operationMemory);
@@ -51,135 +54,14 @@ auto EditorWorkspaceState::bakeAndPublishNavigation2D() -> Tina::Core::Status{
         return Tina::Core::failure(std::move(staged.error()));
     }
 
-    const auto previousFilter = projectAssets_.typeFilter();
-    std::optional<Tina::Core::AssetId> previousSelection{};
-    previousSelection = projectAssets_.selectedAssetId();
-    const std::string_view previousSearchQuery = projectAssets_.searchQuery();
-    auto browser = prepareProjectBrowserForSnapshot(
-        *staged, previousFilter, previousSelection, previousSearchQuery,
-        sourceImportUnitOutputs_, assetMetadata_,
-        activeProjectWorkspace_.has_value()
-            ? activeProjectWorkspace_->sourceRootUtf8()
-            : std::string_view{});
-    if (!browser) {
-        return Tina::Core::failure(std::move(browser.error()));
-    }
-
-    Tina::Asset::Sprite2DBindingRegistry* spriteParticipant =
-        spriteBindings_.has_value() ? &*spriteBindings_ : nullptr;
-    Tina::Asset::Mesh3DBindingRegistry* meshParticipant =
-        mesh3DBindings_.has_value() ? &*mesh3DBindings_ : nullptr;
-    Tina::Asset::ShaderBindingRegistry* shaderParticipant =
-        shaderBindings_.has_value() ? &*shaderBindings_ : nullptr;
-    Tina::Asset::CatalogReloadConfig reloadConfig{};
-    reloadConfig.package.manifest.catalog.maxEntries = 4096;
-    reloadConfig.package.manifest.catalog.maxDependencies = 16384;
-    reloadConfig.package.manifest.catalog.maxDependenciesPerAsset = 4096;
-    reloadConfig.package.validation.verifyTypedPayload = true;
-    if (spriteParticipant != nullptr) {
-        reloadConfig.bindings.sprite2D =
-            std::span<Tina::Asset::Sprite2DBindingRegistry*>{&spriteParticipant, 1U};
-    }
-    if (meshParticipant != nullptr) {
-        reloadConfig.bindings.mesh3D =
-            std::span<Tina::Asset::Mesh3DBindingRegistry*>{&meshParticipant, 1U};
-    }
-    if (shaderParticipant != nullptr) {
-        reloadConfig.bindings.shader =
-            std::span<Tina::Asset::ShaderBindingRegistry*>{&shaderParticipant, 1U};
-    }
-    const bool persistentProjectStage = activeProjectWorkspace_.has_value();
-    bool temporaryOwnerRegistered = false;
-    if (!persistentProjectStage) {
-        try {
-            assetResources_.ownedCatalogStageRoots.reserve(
-                assetResources_.ownedCatalogStageRoots.size() + 1U);
-            assetResources_.ownedCatalogStageRoots.push_back(*stageParent);
-            temporaryOwnerRegistered = true;
-        } catch (const std::bad_alloc&) {
-            return Tina::Core::failure(
-                Tina::Core::CoreErrorCode::OutOfMemory,
-                "Navigation Catalog stage ownership allocation failed before reload");
-        }
-    }
-
-    std::filesystem::path authoringPointerPath;
-    std::string previousPointerBytes;
-    bool pointerExisted = false;
-    if (activeProjectWorkspace_.has_value()) {
-        const auto cache = authoringCachePaths(*activeProjectWorkspace_);
-        authoringPointerPath = cache.activeCatalogPointer;
-        std::error_code pointerError;
-        const auto pointerStatus = std::filesystem::symlink_status(authoringPointerPath, pointerError);
-        if (!pointerError && std::filesystem::is_regular_file(pointerStatus)) {
-            auto bytes = Tina::Core::readFile(pathToUtf8(authoringPointerPath),
-                                              {.maxBytes = 4096, .memoryResource = &operationMemory});
-            if (!bytes) {
-                if (temporaryOwnerRegistered) {
-                    assetResources_.ownedCatalogStageRoots.pop_back();
-                }
-                return Tina::Core::failure(std::move(bytes.error()));
-            }
-            previousPointerBytes.assign(reinterpret_cast<const char*>(bytes->data()), bytes->size());
-            pointerExisted = true;
-        } else if (pointerError && pointerError != std::errc::no_such_file_or_directory) {
-            if (temporaryOwnerRegistered) {
-                assetResources_.ownedCatalogStageRoots.pop_back();
-            }
-            return Tina::Core::failure(Tina::Core::CoreErrorCode::Io,
-                                       "Navigation authoring Catalog pointer inspection failed");
-        }
-        const std::string stageRootText = catalogRootUtf8;
-        const auto pointerText = std::as_bytes(
-            std::span{stageRootText.data(), stageRootText.size()});
-        if (auto status = Tina::Core::writeFile(pathToUtf8(authoringPointerPath), pointerText); !status) {
-            if (temporaryOwnerRegistered) {
-                assetResources_.ownedCatalogStageRoots.pop_back();
-            }
-            return status;
-        }
-    }
-
-    auto reload = assetResources_.system->reloadCatalog(catalogRootUtf8, reloadConfig);
-    if (!reload) {
-        if (activeProjectWorkspace_.has_value()) {
-            if (pointerExisted) {
-                const auto bytes = std::as_bytes(std::span{previousPointerBytes.data(), previousPointerBytes.size()});
-                (void)Tina::Core::writeFile(pathToUtf8(authoringPointerPath), bytes);
-            } else {
-                std::error_code pointerError;
-                std::filesystem::remove(authoringPointerPath, pointerError);
-            }
-        }
-        if (temporaryOwnerRegistered) {
-            assetResources_.ownedCatalogStageRoots.pop_back();
-        }
-        return reportAuthoringFailure(
-            "Navigation bake staged; previous Catalog preserved: ", reload.error());
-    }
-
-    std::string nextCatalogRoot = catalogRootUtf8;
-    std::string supersededAuthoringCatalogRoot;
-    if (persistentProjectStage) {
-        supersededAuthoringCatalogRoot = assetResources_.authoringCatalogRootUtf8;
-    }
     cleanupStage.release();
-    assetResources_.catalogRootUtf8.swap(nextCatalogRoot);
-    if (persistentProjectStage) {
-        assetResources_.authoringCatalogRootUtf8 = assetResources_.catalogRootUtf8;
-        cleanupOwnedAuthoringStage(supersededAuthoringCatalogRoot);
+    if (auto status = commitAuthoringCatalog(*stageParent, std::move(catalogRootUtf8), std::move(*staged));
+        !status) {
+        if (isFatalSourceImportError(status.error())) return status;
+        return reportAuthoringFailure("Navigation bake not published: ", status.error());
     }
-    assetResources_.catalogEntryCount = static_cast<u32>(browser->itemCount());
-    counters_.catalogEntryCount = assetResources_.catalogEntryCount;
-    projectAssets_ = std::move(*browser);
     navigationDocument_.markCatalogPublished();
     ++counters_.navigationCatalogPublishes;
-    observedProjectAssetSelectionIndex_.reset();
-    projectBrowserUiRefreshPending_ = true;
-    // This command runs during UIUpdate, after RenderExtract has borrowed the
-    // current bindings into the frame packet. Rebuild them next frame before
-    // the next extraction, once those borrows have been released.
-    previewAssetBindingsRefreshPending_ = true;
     authoringFeedback_ =
         "Navigation2D baked and published; preview rebuild scheduled";
     return Tina::Core::success();

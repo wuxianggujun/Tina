@@ -1,8 +1,11 @@
 #include "EditorSourceImportService.hpp"
 
 #include "EditorSourceImportSelection.hpp"
+#include "core/io/PathUtil.hpp"
 
 #include <tina/asset/AssetErrors.hpp>
+#include <tina/asset/CatalogPackage.hpp>
+#include <tina/asset/CookedAssetFile.hpp>
 #include <tina/core/base/CancellationSignal.hpp>
 #include <tina/core/memory/CountingMemoryResource.hpp>
 #include <tina/core/memory/MemoryTracker.hpp>
@@ -164,6 +167,23 @@ namespace {
         return Core::failure(Core::CoreErrorCode::InvalidArgument,
                              "Editor source import stage root must differ from the baseline Catalog root");
     }
+    if (request.previousAuthoringRootUtf8.empty() != request.freshAuthoringRootUtf8.empty())
+    {
+        return invalidState("An editing snapshot requires both the previous and fresh Catalog paths");
+    }
+    if (!request.previousAuthoringRootUtf8.empty())
+    {
+        if (request.baselineCatalogRootUtf8.empty() ||
+            request.previousAuthoringRootUtf8 == request.freshAuthoringRootUtf8 ||
+            request.freshAuthoringRootUtf8 == request.freshStageRootUtf8)
+        {
+            return invalidState("Editing snapshots require separate source and authoring stages");
+        }
+        if (auto status = acceptPath(request.previousAuthoringRootUtf8, false,
+                                     "Previous editing Catalog path is invalid"); !status) return status;
+        if (auto status = acceptPath(request.freshAuthoringRootUtf8, false,
+                                     "Fresh editing Catalog path is invalid"); !status) return status;
+    }
 
     for (const auto& unit : request.units)
     {
@@ -316,6 +336,165 @@ struct EditorSourceImportCompletion final {
     return Core::success();
 }
 
+// Compare semantic dependencies, not their entry indices, which can move when
+// an unrelated asset is inserted. A payload hash alone cannot describe a graph.
+[[nodiscard]] bool sameCatalogObject(const Asset::CatalogSnapshot& left, Core::u32 leftIndex,
+                                     const Asset::CatalogSnapshot& right, Core::u32 rightIndex) noexcept
+{
+    const auto a = left.entry(leftIndex);
+    const auto b = right.entry(rightIndex);
+    if (!a || !b || a->assetId != b->assetId || a->assetKind != b->assetKind ||
+        a->assetTypeVersion != b->assetTypeVersion || a->contentHash != b->contentHash ||
+        a->dependencyCount != b->dependencyCount || a->cookedFileBytes != b->cookedFileBytes) return false;
+    for (Core::u32 i = 0; i < a->dependencyCount; ++i)
+    {
+        const auto x = left.dependency(leftIndex, i);
+        const auto y = right.dependency(rightIndex, i);
+        if (!x || !y || x->assetId != y->assetId || x->expectedKind != y->expectedKind ||
+            x->flags != y->flags) return false;
+    }
+    return true;
+}
+
+[[nodiscard]] Core::Error editConflict(Core::AssetId id, std::string_view message)
+{
+    Core::Error error{Core::CoreErrorCode::InvalidArgument, message};
+    const auto text = id.canonicalText();
+    error.addContext("AssetId", std::string_view{text.data(), text.size()});
+    return error;
+}
+
+// Each authored package is a complete snapshot. Only its differences from the
+// preceding source package belong to the editor. A fresh import must never
+// carry unchanged source objects forward from the previous editing snapshot.
+[[nodiscard]] Core::Status mergeAuthoredObjects(
+    const EditorSourceImportRequest& request, EditorSourceImportWorkResult& result,
+    const Asset::CatalogPackageStageConfig& config, std::stop_token stop)
+{
+    if (!result.stageCreated || request.previousAuthoringRootUtf8.empty()) return Core::success();
+    if (auto status = checkStopped(stop); !status) return status;
+    auto open = config.validation;
+    open.manifest.catalog.memoryResource = open.validation.file.memoryResource;
+    auto baseline = Asset::openCatalogPackage(request.baselineCatalogRootUtf8, open);
+    if (!baseline) return Core::failure(std::move(baseline.error()).withContext("merge", "previous source"));
+    auto edited = Asset::openCatalogPackage(request.previousAuthoringRootUtf8, open);
+    if (!edited) return Core::failure(std::move(edited.error()).withContext("merge", "previous edits"));
+
+    const auto& incoming = result.catalog;
+    Asset::CatalogCookRequest changes{.targetPlatform = request.targetPlatform};
+    std::vector<bool> replaced(incoming.entryCount());
+    std::vector<bool> carried(edited->entryCount());
+    Core::u32 matchedBaseline = 0;
+    for (Core::u32 i = 0; i < edited->entryCount(); ++i)
+    {
+        if (auto status = checkStopped(stop); !status) return status;
+        const auto entry = edited->entry(i);
+        if (!entry) return invalidState("Missing object in editing snapshot");
+        const auto id = entry->assetId;
+        const auto old = baseline->find(id);
+        if (old)
+        {
+            ++matchedBaseline;
+            if (sameCatalogObject(*edited, i, *baseline, *old)) continue;
+            const auto original = baseline->entry(*old);
+            if (!original || original->assetKind != entry->assetKind)
+            {
+                return Core::failure(editConflict(id, "Editing snapshot changed the asset kind"));
+            }
+        }
+        if (entry->assetKind != AssetFormat::AssetKind::Prefab2D &&
+            entry->assetKind != AssetFormat::AssetKind::NavigationGrid2D)
+        {
+            return Core::failure(editConflict(id, "Unexpected modification in the editing snapshot"));
+        }
+        const auto next = incoming.find(id);
+        if (next && sameCatalogObject(*edited, i, incoming, *next)) continue;
+        if (old && !next)
+        {
+            return Core::failure(editConflict(id, "Import would remove an asset with local edits"));
+        }
+        if (next)
+        {
+            if (!old || !sameCatalogObject(*baseline, *old, incoming, *next))
+            {
+                return Core::failure(editConflict(id, "Source import conflicts with local edits to the same asset"));
+            }
+            replaced[*next] = true;
+        }
+        auto object = Asset::loadCookedAssetFromCatalog(*edited, id, open.validation.file);
+        if (!object) return Core::failure(std::move(object.error()).withContext("merge", "read local edit"));
+        if (object->header().targetPlatform != request.targetPlatform ||
+            object->header().dependencyCount != entry->dependencyCount)
+        {
+            return Core::failure(editConflict(id, "Edited asset does not match its project Catalog"));
+        }
+        Asset::CatalogCookAssetSpec spec{.assetKind = entry->assetKind, .assetId = id,
+                                         .assetTypeVersion = entry->assetTypeVersion};
+        const auto payload = object->payload();
+        spec.payload.assign(payload.begin(), payload.end());
+        spec.dependencies.reserve(entry->dependencyCount);
+        for (Core::u32 dep = 0; dep < entry->dependencyCount; ++dep)
+        {
+            const auto ref = object->dependency(dep);
+            const auto declared = edited->dependency(i, dep);
+            if (!ref || !declared || ref->assetId != declared->assetId ||
+                ref->expectedKind != declared->expectedKind || ref->flags != declared->flags)
+            {
+                return Core::failure(editConflict(id, "Edited asset dependencies do not match the Catalog"));
+            }
+            spec.dependencies.push_back({.assetId = ref->assetId, .expectedKind = ref->expectedKind,
+                                         .flags = ref->flags});
+        }
+        changes.assets.push_back(std::move(spec));
+        carried[i] = true;
+    }
+    if (matchedBaseline != baseline->entryCount())
+        return invalidState("Editing snapshot is missing objects from its original source Catalog");
+    if (changes.assets.empty()) return Core::success();
+
+    // The cooker checks the complete graph. Check the carried edges here so a
+    // removed or retyped source dependency identifies both assets to the user.
+    for (const auto& spec : changes.assets)
+    {
+        if (auto status = checkStopped(stop); !status) return status;
+        for (const auto& ref : spec.dependencies)
+        {
+            const auto next = incoming.find(ref.assetId);
+            const auto local = edited->find(ref.assetId);
+            const auto target = next ? incoming.entry(*next)
+                : local && carried[*local] ? edited->entry(*local) : std::nullopt;
+            if (!target || target->assetKind != ref.expectedKind)
+            {
+                auto error = editConflict(spec.assetId, target
+                    ? "Import changes the kind of an asset required by a local edit"
+                    : "Import removes an asset required by a local edit");
+                const auto text = ref.assetId.canonicalText();
+                error.addContext("dependency", std::string_view{text.data(), text.size()});
+                return Core::failure(std::move(error));
+            }
+        }
+    }
+
+    std::vector<Core::AssetId> clean;
+    clean.reserve(incoming.entryCount());
+    for (Core::u32 i = 0; i < incoming.entryCount(); ++i)
+    {
+        if (replaced[i]) continue;
+        const auto entry = incoming.entry(i);
+        if (!entry) return invalidState("Missing object in the imported Catalog");
+        clean.push_back(entry->assetId);
+    }
+    if (clean.size() + changes.assets.size() > config.validation.manifest.catalog.maxEntries)
+        return Core::failure(Core::CoreErrorCode::CapacityExceeded, "Merged Catalog exceeds the Editor asset limit");
+    if (auto status = checkStopped(stop); !status) return status;
+    auto merged = Asset::cookAndStageIncrementalCatalogPackage(
+        request.freshAuthoringRootUtf8, request.freshStageRootUtf8, incoming, clean, changes, config);
+    if (!merged) return Core::failure(std::move(merged.error()).withContext("merge", "validate edited Catalog"));
+    result.catalog = std::move(*merged);
+    result.statistics.authoredObjectsPreserved = static_cast<Core::u32>(changes.assets.size());
+    return Core::success();
+}
+
 void reportIngressCopying(void* context) noexcept
 {
     auto* phase = static_cast<std::atomic<EditorSourceImportPhase>*>(context);
@@ -358,6 +537,7 @@ void reportIngressCopying(void* context) noexcept
             EditorSourceImportIngressProgress{
                 .context = &phase,
                 .copyingStarted = &reportIngressCopying,
+                .stageCatalogRootUtf8 = request.freshStageRootUtf8,
             });
         if (!prepared)
         {
@@ -407,6 +587,10 @@ void reportIngressCopying(void* context) noexcept
     result->intendedUnits = std::move(request.units);
     if (ingress.has_value())
     {
+        if (auto status = ingress->validateCopies(stopToken); !status)
+        {
+            return Core::failure(std::move(status.error()));
+        }
         result->ingress.emplace(std::move(*ingress));
     }
     result->selectedPathCount = selectedPathCount;
@@ -551,6 +735,27 @@ EditorSourceImportWorker makeEditorSourceImportPipelineWorker()
             .stageCreated = pipeline->stageCreated,
             .unitOutputs = std::move(pipeline->unitOutputs),
         };
+        // Keep the identities of the files that produced the Ready snapshot.
+        // A replacement during a long wait must not become the reopen target.
+        if (result.stageCreated) {
+            auto package = sourceFileStamp(Core::Detail::pathFromUtf8Bytes(request.freshStageRootUtf8) /
+                                           Asset::DefaultCatalogPackageRelativePath);
+            if (!package) return Core::failure(std::move(package.error()));
+            auto state = sourceFileStamp(Core::Detail::pathFromUtf8Bytes(request.freshStageStatePathUtf8));
+            if (!state) return Core::failure(std::move(state.error()));
+            result.files.sourcePackage = *package;
+            result.files.state = *state;
+        }
+        if (auto status = mergeAuthoredObjects(request, result, stageConfig, stopToken); !status)
+        {
+            return Core::failure(std::move(status.error()));
+        }
+        if (result.statistics.authoredObjectsPreserved != 0U) {
+            auto package = sourceFileStamp(Core::Detail::pathFromUtf8Bytes(request.freshAuthoringRootUtf8) /
+                                           Asset::DefaultCatalogPackageRelativePath);
+            if (!package) return Core::failure(std::move(package.error()));
+            result.files.editingPackage = *package;
+        }
         const Core::MemoryStatistics transientPeakStatistics =
             transientTracker.snapshot(Core::MemoryTag::Cooker);
         transientMemory.release();
@@ -759,6 +964,7 @@ Core::Status EditorSourceImportService::poll()
         .copiedFileCount = result->copiedFileCount,
         .reusedFileCount = result->reusedFileCount,
         .unitOutputs = std::move(result->unitOutputs),
+        .files = result->files,
     });
     impl_->pendingStageRootUtf8.clear();
     impl_->pendingStatePathUtf8.clear();

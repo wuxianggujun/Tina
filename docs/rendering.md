@@ -1,5 +1,21 @@
 # Rendering
 
+## 瞬态几何预算
+
+`EngineConfig::renderTransientVertexBufferBytes` 和 `renderTransientIndexBufferBytes` 是创建设备时指定的单帧上限，
+默认分别为 6 MiB 和 2 MiB。配置值须非零且按 16 字节对齐。主场景、离屏 pass 内的实例、精灵和粒子，以及 UI 共用预算。
+预检按 64 位字节数累加。每个非空顶点请求计入最多 `stride - 1` 字节的对齐余量，索引请求按 U32 计费。
+先检查 Tina 配置上限。后端按每次实例、粒子、精灵或 UI 请求的实际步长和数量查询并分配，随后检查返回的缓冲区。
+全部分配成功后才写入几何和提交绘制命令。限额超出或 bgfx 返回容量不足时，`submitFrame` 返回
+`TransientBufferCapacityExceeded`，保留失败需求和峰值，且不消费该 Tina 帧号。若此前已尝试过分配，设备推进一次不呈现的
+bgfx 内部帧以回收瞬态空间。此时前置创建的图集、阴影资源或 framebuffer 可由后续帧复用。
+
+bgfx 使用同一组配置初始化 `minTransientVbSize` 和 `minTransientIbSize`。两者控制 bgfx 的最小分配口径，
+后端可随需求增加缓冲块。`RenderStatistics::geometryBudget` 表示 Tina 预检的需求与拒绝，Null 不提供此读数。
+后端样本分别报告顶点和索引的已分配数据字节数。bgfx 汇总各次分配的数据大小，未计入块间空余和块内对齐间隙。
+多线程渲染下，设备在 present 后从 bgfx 回收的提交槽读取样本，因此统计可能落后于最近一次 Tina 预检。
+单帧请求量、后端样本和配置值都不能用于推算实际显存。
+
 主相机和阴影通道共用帧资源。开启阴影时，屏外 Opaque/Mask 投影物可保留在帧内，点光和聚光按影响球过滤。
 静态批次的 `cameraItemCount` 是主相机可见前缀，深度通道使用完整 `itemCount`。蒙皮项通过 `shadowOnly` 区分。
 可见计数只覆盖主相机，屏外投影物另有统计。2D 在解析纹理前按投影后的 quad 剔除屏外精灵。
@@ -55,7 +71,7 @@ bgfx 每个 Sprite vertex 为 48 bytes：position.xy + uv.xy + 两个 float4 Col
 颜色**不是 batch key**，同纹理/材质的不同染色仍可合批。自定义 Sprite fragment 的首行必须声明
 `$input v_texcoord0, v_color0, v_color1, v_worldPos` 并包含 `tina_sprite2d.sh`，用 `tinaSpriteColor(sampled, v_color0, v_color1)`
 取得 clamp-alpha 后的 straight color，完成光照后自行且仅一次 premultiply。
-Shader payload 已到 v4，必须重新 cook；World2D v8 与 Fx2D v2 保存完整八个 float，无 RGBA8 fallback。
+World2D v9 与 Fx2D v3 保存完整八个 float。旧 Shader 产物须用支持 v5 的 Cooker 重建。
 
 Editor Sprite Inspector 按 Multiply RG/BA、Add RG/BA 编辑八个 float，支持负数/HDR 与逐通道 Mixed；
 未编辑的混合通道保留各选中节点自己的值。显示采用可 round-trip 的 float 精度。
@@ -99,13 +115,13 @@ backbuffer 的 surface 与 swapchain 必须重建。合并会让引擎持有一�
 （[ADR 0034](adr/0034-native-surface-rebind.md)）。
 
 校验集中在 `RenderSurfaceStateTracker`：递增必须伴随新的 `surfaceRevision` 与新的
-`sourceMetricsRevision`（binding 变化本身就是一次 surface fact 变化），后退与 0 一律拒绝。tracker 用
-一个 latch 把「本次提交发生了 rebind」告知 backend，因此不 rebind 的 backend 无需任何改动，且被拒绝的
-提交不会遗留待处理的 rebind。
+`sourceMetricsRevision`（binding 变化本身就是一次 surface fact 变化），后退与 0 一律拒绝。tracker 在校验时返回
+是否需要重绑，后端完成准备后才提交状态。bgfx 在初始化和重绑时要求 lease 与渲染快照的 binding revision 一致。
+重绑校验失败时不分配瞬态几何、不提交窗口状态，也不推进帧号。尺寸超出 bgfx view 上限时同样拒绝本帧，设备仍可接收修正后的提交。
 
 bgfx API 178 的后端把 `bgfx::SwapChain` 保存在 device 内。rebind 只替换其中的 native window handle，
-要求 display/context 指针保持不变，然后用 `bgfx::reset(resetFlags, &swapChain)` 强制重建，**不调用
-`bgfx::shutdown()`**。reset 是强制的，因为 resume 时 extent 可能不变，只看几何会漏掉 same-size resume。
+要求 display 指针保持不变，然后用 `bgfx::reset(resetFlags, &swapChain)` 强制重建，**不调用
+`bgfx::shutdown()`**。同尺寸恢复也会重建。重绑与 resize 或 VSync 更新同帧发生时，合并为一次 reset。
 
 因此 **program/texture/mesh/shadow atlas 等 device 资源与全部 `AssetLease` 都存活**，没有资源被重新上传。
 `RenderStatistics::nativeSurfaceRebinds` 记录次数；桌面恒为 0（native window 在 device 生命周期内不变），
@@ -214,12 +230,17 @@ Mesh3D Blend 输出 straight RGB/A，不能共用错误的 alpha 数学约定。
 EngineHost 在创建任何 module factory 前 fail closed，Null/bgfx 直接 factory 也独立校验。bgfx 的 D16
 资源创建、shadow view rect 与3×3 PCF texel size 使用同一份实际 extent；不支持热改或旧固定尺寸分支。
 
-`EngineConfig::renderDrawCallCapacity` 是每帧 backend submission 的启动定容，合法值为 `[1024,65535]` 内1024的整数倍或
-精确的 native 上限65535，默认65535以保持通用 Runtime 上限。bgfx 将它传给 `Init::limits.numDrawCalls`，并因 Tina
-只允许 RenderDevice owner thread 提交而把 `maxEncoders` 固定为1；工具可依据其冻结的 scene/UI 容量显式降低。
-`TinaEditor` 使用50176：48K 对应 Layout Debugger 可占满的 UI DisplayList（overlay 边框会被面板排除区
-最多切成两段），额外1K留给有界 scene pass；
-这仍避免空会话承担 bgfx 的65K双帧 render-item arrays 与默认多 encoder uniform buffers。
+### Draw / compute 提交预算
+
+`EngineConfig::renderDrawCallCapacity` 指定每帧 draw / compute 提交存储的启动预留量。合法值为 1024 至 65535
+之间的 1024 整数倍，或精确的原生上限 65535。默认 65535。bgfx 通过 `Init::limits.numDrawCalls` 接收该值。
+当前启用动态存储，后端可按需增长到 `Caps::Limits::maxDrawCalls`。关闭动态存储的构建以配置值为硬上限。
+Tina 只在 RenderDevice 所属线程提交，使用单个 encoder。Editor 按 49152 条 UI DisplayList 和额外 1024 条
+场景提交估算启动预留量，设为 50176。各 pass 共享后端的提交槽位。
+
+`RenderBackendSample::drawCalls` 是后端样本帧报告的 draw 次数。`peakRequestedDrawComputeCalls` 是设备
+生命周期内单帧 draw 与 compute 请求的最大值，包含后端未保留的请求。`drawComputeCallLimit` 报告后端实际硬上限。
+峰值超过硬上限说明至少一帧的请求量超过了提交容量。帧样本可能滞后，峰值和帧 draw 次数的差值无法计算逐帧丢弃量。
 
 ### 方块数量与容量预算
 
@@ -230,15 +251,14 @@ EngineHost 在创建任何 module factory 前 fail closed，Null/bgfx 直接 fac
 | 单个 Cooked mesh | StaticMesh v3 / SkinnedMesh v4 已是 U32 三角索引；单资源上限 1,048,576 vertices / 4,194,304 indices | 这是单资源校验预算，不是整个世界上限；大世界分 chunk，复用网格、剔除不可见面 |
 | CPU scene snapshot | `mesh3DItemCapacity` 默认 16,384、最大 1,048,576；batch 默认 4,096、最大 262,144 | 创建 Host 前配置 `EngineConfig::renderSceneCapacities`；透明 draw/palette 等预算按使用面一起规划 |
 | packet 资源表 | 默认 320，最大 1,048,576 个资源描述符 | `renderFrameResourceCapacity`；重复网格/材质复用描述符，不应给每个方块造独立资源 |
-| bgfx 瞬态顶点池 | 默认 6 MiB；3D 静态实例、Sprite2D 和 UI 共享 | `renderTransientVertexBufferBytes`，启动时分配，不在帧中扩容 |
-| bgfx 瞬态索引池 | 默认 2 MiB；Sprite2D/UI 使用 U32 索引，static mesh 索引是持久 GPU buffer | `renderTransientIndexBufferBytes`，不要把它当成 voxel mesh 的顶点上限 |
+| 瞬态顶点预算 | Tina 默认每帧 6 MiB；3D 实例、Sprite2D、粒子和 UI 共享 | `renderTransientVertexBufferBytes` |
+| 瞬态索引预算 | Tina 默认每帧 2 MiB；瞬态索引按 U32 计费，静态网格索引使用持久缓冲 | `renderTransientIndexBufferBytes` |
 | backend draw submissions | 默认及 native 最大 65,535，shadow/UI pass 也消耗 submission | 用批处理/instancing/剔除减少 draw，而不是把 native 数值随意改大；同一个 draw 可以包含多个实例 |
 | voxel sample 世界尺寸 | `VoxelWorld.hpp` 固定 8×4×8 个 16³ chunk，即 128×64×128 blocks；按可见面生成 chunk mesh | 这是 sample 的静态世界设计。更大连续世界需要 chunk streaming，不是只改 DrawCall 常量 |
 
-瞬态预算经 `EngineConfig` → 两种 EngineHost factory 分支 → `RenderDeviceCreateParams` → bgfx
-`Init::limits.maxTransientVbSize/maxTransientIbSize` 传递。Null 校验公共参数，但不模拟真实 GPU 预算。
-预算是正的 16-byte 倍数，bgfx 还会拒绝加上自身 allocation header 后溢出 U32 的值；默认保持 6/2 MiB，
-避免给小项目无条件增加内存。后端可能维护多份 CPU/GPU frame buffer，总内存不等于这两个数字简单相加。
+两种 EngineHost factory 都通过 `RenderDeviceCreateParams` 传递这两项 `EngineConfig` 设置。
+bgfx 路径将其用于 Tina 预检，并同时设置 `Init::limits.minTransientVbSize/minTransientIbSize`。
+Null 校验公共参数，且不模拟 GPU 瞬态分配。参数范围和统计口径见 [瞬态几何预算](#瞬态几何预算)。
 
 例如，针对复用同一个 mesh/material 的不透明实例，可在创建 Host 前显式选择：
 
@@ -377,7 +397,7 @@ order 保留完整 i32，仅在相同空间深度决胜，不与 depth 相加或
 显式失败。Tile/FX 的非空 extraction 必须在相机之后，空 FX 不要求相机。
 
 等距 Camera 的 width/height/elevation step/view height 为 authored basis，而非默认常量；forward projection、
-inverse picking 和 World2D v8 持久化使用同一组值，见 [ADR 0059](adr/0059-isometric-2d-extraction.md)。
+inverse picking 和 World2D v9 持久化使用同一组值，见 [ADR 0059](adr/0059-isometric-2d-extraction.md)。
 
 `RenderSceneBuilder` 事务式构建 Camera、Sprite 和 Mesh。`RenderSceneCapacity` 指定单帧上限。
 Sprite、静态网格、静态批次、蒙皮网格、粒子、透明 draw、骨骼调色板的启动预留依次为 128、32、16、4、32、32、128，
@@ -602,7 +622,7 @@ spot shadow / 六张 point shadow face / emissive）。所以作者上限**按 k
 接受它等于让多出来的 sampler 去读引擎刚绑在那个 stage 上的纹理。stage 在 upload 按反射顺序一次分配好，
 不是每 draw 挑，否则会和引擎的固定分配撞车。常量由公开的 `GpuShaderTextureStages` 统一定义，
 cooker 与 backend 共用。PostProcess 保留 stage 0/1 给 source/auxiliary，作者从 stage 2 开始，最多 8 张纹理。
-Shader payload 当前为 schema v4，旧二进制必须重新 cook；sample cook 的文件依赖包含 cooker executable，
+Shader payload 当前为 schema v5，旧二进制必须重新 cook；sample cook 的文件依赖包含 cooker executable，
 避免工具已升级而增量构建仍交付旧 schema payload。
 
 绑定时校验的是"这个 id 是本设备的活资源"，不只是形状：draw 阶段没有报错渠道，只能回落默认纹理。已发布

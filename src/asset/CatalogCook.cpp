@@ -1481,8 +1481,32 @@ findCookAsset(std::span<const CookAssetValidationView> assets, Core::AssetId ass
     return Core::success();
 }
 
+[[nodiscard]] Core::Status validateCookAssets(std::span<const CookAssetValidationView> assets)
+{
+    for (const auto& asset : assets)
+    {
+        if (asset.assetKind == AssetFormat::AssetKind::Shader)
+        {
+            if (asset.assetTypeVersion != AssetFormat::ShaderWire::SchemaVersion)
+                return Core::failure(AssetErrorCode::InvalidCatalogConfig, "Unsupported shader asset version");
+            auto shader = AssetFormat::parseShaderPayload(asset.payload);
+            if (!shader) return Core::failure(std::move(shader.error()).withContext("validateCookAssets", "shader"));
+        }
+        else if (asset.assetKind == AssetFormat::AssetKind::Font)
+        {
+            if (auto status = validateBitmapFontCookAsset(asset, assets); !status) return status;
+        }
+        else if (asset.assetKind == AssetFormat::AssetKind::TileMap)
+        {
+            if (auto status = validateTileMapCookAsset(asset, assets); !status)
+                return Core::failure(std::move(status.error()).withContext("validateCookAssets", "validateTileMap"));
+        }
+    }
+    return Core::success();
+}
+
 [[nodiscard]] Core::Result<CookedPackage> cookPackageInternal(const CatalogCookRequest& request,
-                                                               bool validateTileMaps = true)
+                                                               bool completeCatalog = true)
 {
     if (request.assets.empty())
     {
@@ -1493,8 +1517,21 @@ findCookAsset(std::span<const CookAssetValidationView> assets, Core::AssetId ass
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "cook request requires target platform");
     }
 
-    std::vector<CatalogCookAssetSpec> sorted = request.assets;
-    std::sort(sorted.begin(), sorted.end(), [](const CatalogCookAssetSpec& left, const CatalogCookAssetSpec& right) {
+    // Sort borrowing views. The request owns payloads and dependency lists until
+    // the manifest and all cooked objects have been serialized.
+    std::vector<CookAssetValidationView> sorted;
+    sorted.reserve(request.assets.size());
+    for (const auto& asset : request.assets)
+    {
+        sorted.push_back(CookAssetValidationView{
+            .assetKind = asset.assetKind,
+            .assetId = asset.assetId,
+            .assetTypeVersion = asset.assetTypeVersion,
+            .payload = asset.payload,
+            .dependencies = asset.dependencies,
+        });
+    }
+    std::sort(sorted.begin(), sorted.end(), [](const auto& left, const auto& right) {
         return left.assetId < right.assetId;
     });
     for (Tina::Core::usize index = 1; index < sorted.size(); ++index)
@@ -1505,7 +1542,7 @@ findCookAsset(std::span<const CookAssetValidationView> assets, Core::AssetId ass
         }
     }
     // Dependency streams must be strictly increasing AssetId (manifest + cooked validation).
-    for (const CatalogCookAssetSpec& asset : sorted)
+    for (const auto& asset : sorted)
     {
         for (Tina::Core::usize depIndex = 1; depIndex < asset.dependencies.size(); ++depIndex)
         {
@@ -1516,33 +1553,11 @@ findCookAsset(std::span<const CookAssetValidationView> assets, Core::AssetId ass
             }
         }
     }
-    std::vector<CookAssetValidationView> validationViews;
-    validationViews.reserve(sorted.size());
-    for (const CatalogCookAssetSpec& asset : sorted)
+    // Incremental cooking validates once, after merging retained and dirty entries.
+    if (completeCatalog)
     {
-        validationViews.push_back(CookAssetValidationView{
-            .assetKind = asset.assetKind,
-            .assetId = asset.assetId,
-            .assetTypeVersion = asset.assetTypeVersion,
-            .payload = asset.payload,
-            .dependencies = asset.dependencies,
-        });
-    }
-    if (validateTileMaps)
-    {
-        for (const CookAssetValidationView& asset : validationViews)
-        {
-            if (asset.assetKind == AssetFormat::AssetKind::Font)
-                if (auto status = validateBitmapFontCookAsset(asset, validationViews); !status) return Core::failure(status.error());
-            if (asset.assetKind == AssetFormat::AssetKind::TileMap)
-            {
-                if (auto status = validateTileMapCookAsset(asset, validationViews); !status)
-                {
-                    return Core::failure(
-                        std::move(status.error()).withContext("cookCatalogPackage", "validateTileMap"));
-                }
-            }
-        }
+        if (auto status = validateCookAssets(sorted); !status)
+            return Core::failure(std::move(status.error()).withContext("cookCatalogPackage", "validate"));
     }
 
     CookedPackage package{};
@@ -1558,6 +1573,8 @@ findCookAsset(std::span<const CookAssetValidationView> assets, Core::AssetId ass
         {
             return Core::failure(AssetErrorCode::InvalidCatalogConfig, "cook asset requires id and kind");
         }
+        auto hash = Core::digestContentHashV1(asset.payload);
+        if (!hash) return Core::failure(std::move(hash.error()));
         auto cooked = AssetFormat::writeCookedAssetBytes(AssetFormat::CookedAssetWriteDesc{
             .assetKind = asset.assetKind,
             .assetTypeVersion = asset.assetTypeVersion,
@@ -1565,16 +1582,12 @@ findCookAsset(std::span<const CookAssetValidationView> assets, Core::AssetId ass
             .assetId = asset.assetId,
             .dependencies = asset.dependencies,
             .payload = asset.payload,
-            .computeContentHash = true,
+            .computeContentHash = false,
+            .contentHash = *hash,
         });
         if (!cooked)
         {
             return Core::failure(std::move(cooked.error()).withContext("cookCatalogPackage", "writeAsset"));
-        }
-        auto hash = Core::digestContentHashV1(asset.payload);
-        if (!hash)
-        {
-            return Core::failure(std::move(hash.error()));
         }
         dependencyCount += static_cast<Core::u32>(asset.dependencies.size());
         entries.push_back(AssetFormat::CookedManifestWriteEntry{
@@ -1900,19 +1913,9 @@ cookAndStageIncrementalCatalogPackage(std::string_view stagingRootUtf8,
                 .dependencies = entry.dependencies,
             });
         }
-        for (const CookAssetValidationView& entry : validationViews)
-        {
-            if (entry.assetKind == AssetFormat::AssetKind::Font)
-                if (auto status = validateBitmapFontCookAsset(entry, validationViews); !status) return Core::failure(status.error());
-            if (entry.assetKind == AssetFormat::AssetKind::TileMap)
-            {
-                if (auto status = validateTileMapCookAsset(entry, validationViews); !status)
-                {
-                    return Core::failure(std::move(status.error()).withContext(
-                        "cookAndStageIncrementalCatalogPackage", "validateTileMap"));
-                }
-            }
-        }
+        if (auto status = validateCookAssets(validationViews); !status)
+            return Core::failure(std::move(status.error()).withContext(
+                "cookAndStageIncrementalCatalogPackage", "validate"));
 
         std::vector<AssetFormat::CookedManifestWriteEntry> manifestEntries;
         manifestEntries.reserve(entries.size());
@@ -3261,6 +3264,12 @@ parseCatalogCookRecipeInternal(std::string_view recipeText,
         if (!payload)
         {
             return Core::failure(std::move(payload.error()).withContext("parseCatalogCookRecipe", "readPayload"));
+        }
+        if (kind == AssetFormat::AssetKind::Shader)
+        {
+            auto shader = AssetFormat::parseShaderPayload(*payload);
+            if (!shader)
+                return Core::failure(std::move(shader.error()).withContext("parseCatalogCookRecipe", "shader"));
         }
         if (auto captured = captureRecipeDependencyBytes(sourceCapture, *payloadPath, *payload); !captured)
         {

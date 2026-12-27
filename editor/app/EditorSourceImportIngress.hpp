@@ -1,6 +1,7 @@
 #pragma once
 
 #include "EditorSourceImportLimits.hpp"
+#include "EditorSourceFile.hpp"
 
 #include <tina/core/error/Result.hpp>
 
@@ -15,6 +16,7 @@ namespace Tina::EditorApp::Detail {
 struct EditorSourceImportIngressProgress final {
     void* context = nullptr;
     void (*copyingStarted)(void* context) noexcept = nullptr;
+    std::string_view stageCatalogRootUtf8{};
 
     void notifyCopyingStarted() const noexcept
     {
@@ -36,6 +38,9 @@ public:
     [[nodiscard]] std::span<const std::string> projectPathsUtf8() const noexcept;
     [[nodiscard]] Core::u32 copiedFileCount() const noexcept;
     [[nodiscard]] Core::u32 reusedFileCount() const noexcept;
+    [[nodiscard]] Core::Status validateCopies(std::stop_token stop) const;
+    // After Ready was blocked, recheck a bounded number of files per safe frame.
+    [[nodiscard]] Core::Result<bool> recheckCopies(Core::usize& cursor) const;
 
     void commit() noexcept;
 
@@ -44,8 +49,14 @@ private:
 
     void rollback() noexcept;
 
+    struct ProjectCopy final {
+        std::filesystem::path path;
+        EditorSourceFileStamp stamp;
+        bool created = false;
+        [[nodiscard]] Core::Status validate() const;
+    };
     std::vector<std::string> projectPathsUtf8_{};
-    std::vector<std::string> createdFilePathsUtf8_{};
+    std::vector<ProjectCopy> projectCopies_{};
     std::vector<std::string> createdDirectoryPathsUtf8_{};
     Core::u32 copiedFileCount_ = 0;
     Core::u32 reusedFileCount_ = 0;

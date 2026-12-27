@@ -1023,6 +1023,23 @@ auto EditorWorkspaceState::saveActiveDocument(
                 Tina::Core::CoreErrorCode::InvalidArgument,
                 "Editor save path must be non-empty strict UTF-8 without NUL");
         }
+        if (auto status = validateEditorDiagnosticInputPath(
+                options_, target, "the Editor document"); !status) {
+            return status;
+        }
+        if (auto status = validateEditorSettingsPathSeparation(
+                target, "the Editor document save target"); !status) {
+            counters_.editorSettingsPathConflict = true;
+            return status;
+        }
+        if (activeProjectWorkspace_.has_value()) {
+            if (auto status = validateEditorProjectWritePath(
+                    target, "the Editor document save target",
+                    activeProjectWorkspace_->projectRootUtf8(),
+                    activeProjectWorkspace_->cookedCatalogRootUtf8()); !status) {
+                return status;
+            }
+        }
         if (documentPathOwnedByOtherSession(target, tab->key)) {
             return Tina::Core::failure(
                 Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,

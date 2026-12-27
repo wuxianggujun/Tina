@@ -12,7 +12,7 @@
 #include "EditorIconResources.hpp"
 #include "EditorSettingsText.hpp"
 #include "EditorSourceImportLaunchOptions.hpp"
-#include "EditorSourceFileRename.hpp"
+#include "EditorSourceImportTransaction.hpp"
 #include "EditorSourceImportSelection.hpp"
 #include "EditorSourceImportService.hpp"
 #include "EditorWorkspaceUiRecipes.hpp"
@@ -39,6 +39,7 @@
 #include <tina/asset/SourceImportCapture.hpp>
 #include <tina/asset/SourceImportPipeline.hpp>
 #include <tina/asset/SourceImportPlan.hpp>
+#include <tina/asset/SourceImportProbe.hpp>
 #include <tina/asset/Sprite2DBindingRegistry.hpp>
 #include <tina/asset/TileChunkRender.hpp>
 #include <tina/asset/TileMapInstance.hpp>
@@ -86,6 +87,7 @@
 #include <tina/editor/World3DAuthoringFile.hpp>
 #include <tina/editor_app/EditorApplication.hpp>
 #include <tina/render/FramePin.hpp>
+#include <tina/render/RenderDevice.hpp>
 #include <tina/render/RenderScene.hpp>
 #include <tina/runtime/GameApplication.hpp>
 #include <tina/runtime/GameState.hpp>
@@ -131,6 +133,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -138,6 +141,7 @@
 #include <numbers>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -422,7 +426,8 @@ loadEditorAssetMetadata(const Tina::Editor::EditorProjectWorkspace& workspace) n
     try {
         const auto path = editorAssetMetadataPath(workspace);
         auto bytes = Tina::Core::readFile(
-            pathToUtf8(path), {.maxBytes = 2U * 1024U * 1024U});
+            pathToUtf8(path), {.maxBytes = 2U * 1024U * 1024U,
+                               .memoryResource = std::pmr::new_delete_resource()});
         if (!bytes) {
             return std::vector<EditorAssetMetadataRecord>{};
         }
@@ -549,7 +554,8 @@ struct EditorSettings final {
         if (path.empty()) {
             return settings;
         }
-        auto bytes = Tina::Core::readFile(pathToUtf8(path), {.maxBytes = 128U * 1024U});
+        auto bytes = Tina::Core::readFile(pathToUtf8(path), {
+            .maxBytes = 128U * 1024U, .memoryResource = std::pmr::new_delete_resource()});
         if (!bytes) {
             return settings;
         }
@@ -830,6 +836,7 @@ struct EditorLaunchOptions final {
     std::string world3DDocumentPathUtf8{};
     std::string catalogRootUtf8{};
     std::string rgbaOutputUtf8{};
+    std::string reportOutputUtf8{};
     Tina::EditorApp::Detail::EditorSourceImportLaunchOptions sourceImport{};
     WorkspaceMode initialWorkspace = WorkspaceMode::World2D;
     RgbaCaptureStage rgbaStage = RgbaCaptureStage::Workspace;
@@ -840,6 +847,19 @@ struct EditorLaunchOptions final {
     // without relying on an external pointer automation harness.
     bool profileUiLayoutDrag = false;
 };
+
+struct LifecycleCounters;
+[[nodiscard]] Tina::Core::Status validateEditorProjectProtectedPaths(
+    const EditorLaunchOptions& options, std::string_view projectRootUtf8, LifecycleCounters& counters);
+[[nodiscard]] Tina::Core::Status validateEditorDiagnosticInputPath(
+    const EditorLaunchOptions& options, std::string_view inputPathUtf8,
+    std::string_view inputLabel);
+[[nodiscard]] Tina::Core::Status validateEditorSettingsPathSeparation(
+    std::string_view pathUtf8, std::string_view pathLabel);
+[[nodiscard]] Tina::Core::Status validateEditorProjectWritePath(
+    std::string_view pathUtf8, std::string_view pathLabel,
+    std::string_view projectRootUtf8, std::string_view catalogRootUtf8);
+
 enum class OutputFilter : u8 {
     All,
     Info,
@@ -999,7 +1019,6 @@ struct EditorSourceImportStagePaths final {
 struct EditorAuthoringCachePaths final {
     std::filesystem::path root{};
     std::filesystem::path stages{};
-    std::filesystem::path activeCatalogPointer{};
 };
 struct ResolvedEditorProjectCatalog final {
     std::string catalogRootUtf8{};
@@ -1009,13 +1028,15 @@ struct ResolvedEditorProjectCatalog final {
     std::vector<Tina::EditorApp::Detail::EditorSourceImportUnit> sourceImportUnits{};
     std::vector<Tina::Asset::SourceImportPipelineUnitOutput> sourceImportUnitOutputs{};
     std::vector<EditorAssetMetadataRecord> assetMetadata{};
+    bool importRecovered = false;
 };
+inline constexpr char PendingProjectSaveFile[] = "pending-save";
 [[nodiscard]] inline EditorSourceImportCachePaths sourceImportCachePaths(
     const Tina::Editor::EditorProjectWorkspace& workspace)
 {
     const auto projectRoot = std::filesystem::u8path(
         workspace.projectRootUtf8().begin(), workspace.projectRootUtf8().end());
-    const auto root = projectRoot / ".tina" / "cache" / "source-import";
+    const auto root = (projectRoot / ".tina" / "cache" / "source-import").lexically_normal();
     return {
         .root = root,
         .stages = root / "stages",
@@ -1028,12 +1049,22 @@ struct ResolvedEditorProjectCatalog final {
 {
     const auto projectRoot = std::filesystem::u8path(
         workspace.projectRootUtf8().begin(), workspace.projectRootUtf8().end());
-    const auto root = projectRoot / ".tina" / "cache" / "authoring";
+    const auto root = (projectRoot / ".tina" / "cache" / "authoring").lexically_normal();
     return {
         .root = root,
         .stages = root / "stages",
-        .activeCatalogPointer = root / "active-catalog.path",
     };
+}
+// The source-import marker selects both the source snapshot and its optional
+// authoring overlay. A new import must never see the previous stage's overlay.
+[[nodiscard]] inline std::filesystem::path authoringCatalogPointer(
+    const Tina::Editor::EditorProjectWorkspace& workspace, std::string_view sourceCatalogRootUtf8)
+{
+    if (sourceCatalogRootUtf8 == workspace.cookedCatalogRootUtf8()) {
+        return authoringCachePaths(workspace).root / "active-catalog.path";
+    }
+    return Tina::Core::Detail::pathFromUtf8Bytes(sourceCatalogRootUtf8).parent_path() /
+           "authoring-catalog.path";
 }
 [[nodiscard]] inline std::filesystem::path editorAutosaveDirectory(
     const Tina::Editor::EditorProjectWorkspace& workspace)
@@ -1316,6 +1347,8 @@ restoreSourceImportUnits(
                 "Editor source-import metadata primary path escaped the Source root");
         }
         Tina::Core::AssetId mediaAssetId{};
+        using Storage = Tina::AssetFormat::AudioClipStorage;
+        auto audioStorage = Storage::MemoryPcm;
         if (kind == Tina::EditorApp::Detail::EditorSourceImportUnitKind::Texture ||
             kind == Tina::EditorApp::Detail::EditorSourceImportUnitKind::Audio) {
             if (metadataUnit->outputCount != 1U) {
@@ -1343,26 +1376,52 @@ restoreSourceImportUnits(
             if (output->assetId != *derivedId) {
                 mediaAssetId = output->assetId;
             }
+            // Renaming back to the original path can leave an explicit stable
+            // ID equal to the derived ID. Only the saved settings distinguish them.
+            const bool audio = expectedKind == Tina::AssetFormat::AssetKind::AudioClip;
+            bool matched = false;
+            for (const auto id : {mediaAssetId, output->assetId}) {
+                for (const auto storage : {Storage::MemoryPcm, Storage::EncodedStream}) {
+                    if (!audio && storage == Storage::EncodedStream) break;
+                    auto contract = audio
+                        ? Tina::Asset::currentAudioSourceImportContract(*primaryPath, id, storage)
+                        : Tina::Asset::currentTextureSourceImportContract(*primaryPath, id);
+                    if (!contract) return Tina::Core::failure(std::move(contract.error()));
+                    if (contract->settingsHash == metadataUnit->settingsHash) {
+                        mediaAssetId = id;
+                        audioStorage = storage;
+                        matched = true;
+                        break;
+                    }
+                }
+                if (matched || mediaAssetId) break;
+            }
+            if (!matched) {
+                return Tina::Core::failure(Tina::Core::CoreErrorCode::InvalidArgument,
+                                           "Unrecognized media import settings in project metadata");
+            }
         }
         units.push_back({
             .kind = kind,
             .sourcePathUtf8 = pathToUtf8(absolutePath),
             .mediaAssetId = mediaAssetId,
+            .audioStorage = audioStorage,
         });
     }
     return units;
 }
 [[nodiscard]] inline Tina::Core::Result<std::vector<Tina::Asset::SourceImportPipelineUnitOutput>>
 restoreSourceImportUnitOutputs(
-    const Tina::Editor::EditorProjectWorkspace& workspace,
+    std::span<const Tina::EditorApp::Detail::EditorSourceImportUnit> units,
     const Tina::AssetFormat::SourceImportMetadataView& metadata)
 {
     try {
+        if (units.size() != metadata.header().unitCount) {
+            return Tina::Core::failure(Tina::Core::CoreErrorCode::Internal,
+                                       "Restored import units do not match project metadata");
+        }
         std::vector<Tina::Asset::SourceImportPipelineUnitOutput> outputs;
-        outputs.reserve(metadata.header().unitCount);
-        const auto sourceRoot = std::filesystem::u8path(
-            workspace.sourceRootUtf8().begin(), workspace.sourceRootUtf8().end())
-                                    .lexically_normal();
+        outputs.reserve(units.size());
         for (u32 unitIndex = 0; unitIndex < metadata.header().unitCount; ++unitIndex) {
             const auto metadataUnit = metadata.unit(unitIndex);
             if (!metadataUnit) {
@@ -1370,34 +1429,9 @@ restoreSourceImportUnitOutputs(
                     Tina::Core::CoreErrorCode::Internal,
                     "Editor source-import output unit disappeared after validation");
             }
-            std::optional<std::string_view> primaryPath{};
-            for (u32 inputIndex = 0; inputIndex < metadataUnit->inputCount; ++inputIndex) {
-                const auto input = metadata.unitInputForUnit(unitIndex, inputIndex);
-                if (!input || !Tina::AssetFormat::hasSourceImportInputFlag(
-                                   input->flags,
-                                   Tina::AssetFormat::SourceImportInputFlags::Primary)) {
-                    continue;
-                }
-                primaryPath = metadata.sourcePath(input->sourceIndex);
-                break;
-            }
-            if (!primaryPath.has_value()) {
-                return Tina::Core::failure(
-                    Tina::Core::CoreErrorCode::InvalidArgument,
-                    "Editor source-import output unit has no primary input");
-            }
-            const auto relativePath = std::filesystem::u8path(
-                primaryPath->begin(), primaryPath->end());
-            const auto absolutePath = (sourceRoot / relativePath).lexically_normal();
-            if (relativePath.is_absolute() || !pathIsSameOrDescendant(absolutePath, sourceRoot) ||
-                absolutePath == sourceRoot) {
-                return Tina::Core::failure(
-                    Tina::Core::CoreErrorCode::PermissionDenied,
-                    "Editor source-import output path escaped the Source root");
-            }
             Tina::Asset::SourceImportPipelineUnitOutput mapping{
                 .unitId = metadataUnit->unitId,
-                .sourceUtf8Path = pathToUtf8(absolutePath),
+                .sourceUtf8Path = units[unitIndex].sourcePathUtf8,
             };
             mapping.outputs.reserve(metadataUnit->outputCount);
             for (u32 outputIndex = 0; outputIndex < metadataUnit->outputCount; ++outputIndex) {
@@ -1429,12 +1463,15 @@ restoreSourceImportUnitOutputs(
         std::error_code existsError;
         const auto pointerStatus =
             std::filesystem::symlink_status(cache.activeCatalogPointer, existsError);
-        if (existsError == std::errc::no_such_file_or_directory) {
-            existsError.clear();
+        if (existsError == std::errc::no_such_file_or_directory ||
+            (!existsError && !std::filesystem::exists(pointerStatus))) {
+            auto metadata = loadEditorAssetMetadata(workspace);
+            if (!metadata) return Tina::Core::failure(std::move(metadata.error()));
             return ResolvedEditorProjectCatalog{
                 .catalogRootUtf8 = std::string{workspace.cookedCatalogRootUtf8()},
                 .sourceImportCatalogRootUtf8 = std::string{workspace.cookedCatalogRootUtf8()},
                 .sourceImportStatePathUtf8 = pathToUtf8(cache.baselineState),
+                .assetMetadata = std::move(*metadata),
             };
         }
         if (existsError) {
@@ -1442,14 +1479,7 @@ restoreSourceImportUnitOutputs(
                 Tina::Core::CoreErrorCode::Io,
                 "Editor could not inspect the active import Catalog pointer");
         }
-        if (!std::filesystem::exists(pointerStatus)) {
-            return ResolvedEditorProjectCatalog{
-                .catalogRootUtf8 = std::string{workspace.cookedCatalogRootUtf8()},
-                .sourceImportCatalogRootUtf8 = std::string{workspace.cookedCatalogRootUtf8()},
-                .sourceImportStatePathUtf8 = pathToUtf8(cache.baselineState),
-            };
-        }
-        if (!std::filesystem::is_regular_file(pointerStatus)) {
+        if (!Tina::EditorApp::Detail::isPhysicalImportFile(cache.activeCatalogPointer, pointerStatus)) {
             return Tina::Core::failure(
                 Tina::Core::CoreErrorCode::InvalidArgument,
                 "Editor active import Catalog pointer must be a physical regular file");
@@ -1480,7 +1510,7 @@ restoreSourceImportUnitOutputs(
             return Tina::Core::failure(std::move(status.error()));
         }
         const auto stageRoot = catalogRoot.parent_path().lexically_normal();
-        if (stageRoot.empty()) {
+        if (stageRoot.empty() || catalogRoot.filename() != "catalog") {
             return Tina::Core::failure(
                 Tina::Core::CoreErrorCode::PermissionDenied,
                 "Editor active import Catalog is not owned by a direct stage directory");
@@ -1490,8 +1520,8 @@ restoreSourceImportUnitOutputs(
             return Tina::Core::failure(std::move(status.error()));
         }
         const auto statePath = stageRoot / "import-state.tmeta";
-        const bool hasState = std::filesystem::is_regular_file(
-            std::filesystem::symlink_status(statePath, existsError));
+        const bool hasState = Tina::EditorApp::Detail::isPhysicalImportFile(
+            statePath, std::filesystem::symlink_status(statePath, existsError));
         if (existsError || !hasState) {
             return Tina::Core::failure(
                 Tina::Core::CoreErrorCode::NotFound,
@@ -1544,7 +1574,7 @@ restoreSourceImportUnitOutputs(
             std::filesystem::weakly_canonical(projectRoot, canonicalError);
         if (canonicalError ||
             !pathIsSameOrDescendant(physicalStages, physicalProject) ||
-            !pathIsSameOrDescendant(physicalCatalog, physicalStages)) {
+            !pathsReferToSameLocation(physicalCatalog.parent_path(), physicalStage)) {
             return Tina::Core::failure(
                 Tina::Core::CoreErrorCode::PermissionDenied,
                 "Editor active import Catalog escaped the project tool cache");
@@ -1596,7 +1626,7 @@ restoreSourceImportUnitOutputs(
         if (!units) {
             return Tina::Core::failure(std::move(units.error()));
         }
-        auto unitOutputs = restoreSourceImportUnitOutputs(workspace, *metadata);
+        auto unitOutputs = restoreSourceImportUnitOutputs(*units, *metadata);
         if (!unitOutputs) {
             return Tina::Core::failure(std::move(unitOutputs.error()));
         }
@@ -1622,7 +1652,7 @@ restoreSourceImportUnitOutputs(
         return Tina::Core::failure(std::move(error));
     }
 }
-[[nodiscard]] inline Tina::Core::Result<ResolvedEditorProjectCatalog> resolveProjectCatalog(
+[[nodiscard]] inline Tina::Core::Result<ResolvedEditorProjectCatalog> resolveProjectCatalogSnapshots(
     const Tina::Editor::EditorProjectWorkspace& workspace)
 {
     auto resolved = resolveSourceImportCatalog(workspace);
@@ -1631,20 +1661,21 @@ restoreSourceImportUnitOutputs(
     }
     try {
         const auto cache = authoringCachePaths(workspace);
+        const auto pointer = authoringCatalogPointer(workspace, resolved->sourceImportCatalogRootUtf8);
         std::error_code pointerError;
         const auto pointerStatus = std::filesystem::symlink_status(
-            cache.activeCatalogPointer, pointerError);
+            pointer, pointerError);
         if (pointerError == std::errc::no_such_file_or_directory ||
             (!pointerError && !std::filesystem::exists(pointerStatus))) {
             return resolved;
         }
-        if (pointerError || !std::filesystem::is_regular_file(pointerStatus)) {
+        if (pointerError || !Tina::EditorApp::Detail::isPhysicalImportFile(pointer, pointerStatus)) {
             return Tina::Core::failure(Tina::Core::CoreErrorCode::InvalidArgument,
                                        "Editor active authoring Catalog pointer is invalid");
         }
         std::pmr::unsynchronized_pool_resource validationMemory;
         auto pointerBytes = Tina::Core::readFile(
-            pathToUtf8(cache.activeCatalogPointer),
+            pathToUtf8(pointer),
             {.maxBytes = 4096, .memoryResource = &validationMemory});
         if (!pointerBytes) {
             return Tina::Core::failure(std::move(pointerBytes.error()));
@@ -1657,20 +1688,25 @@ restoreSourceImportUnitOutputs(
         }
         const auto catalogRoot = std::filesystem::u8path(pointerText.begin(), pointerText.end());
         const auto stageRoot = catalogRoot.parent_path().lexically_normal();
-        if (!catalogRoot.is_absolute() || stageRoot.empty()) {
+        if (!catalogRoot.is_absolute() || stageRoot.empty() || catalogRoot.filename() != "catalog") {
             return Tina::Core::failure(Tina::Core::CoreErrorCode::InvalidArgument,
                                        "Editor active authoring Catalog pointer must be absolute");
         }
         const auto projectRoot = std::filesystem::u8path(
             workspace.projectRootUtf8().begin(), workspace.projectRootUtf8().end());
-        std::error_code canonicalError;
-        const auto physicalProject = std::filesystem::weakly_canonical(projectRoot, canonicalError);
-        const auto physicalStages = std::filesystem::weakly_canonical(cache.stages, canonicalError);
-        const auto physicalStage = std::filesystem::weakly_canonical(stageRoot, canonicalError);
-        const auto physicalCatalog = std::filesystem::weakly_canonical(catalogRoot, canonicalError);
-        if (canonicalError || !pathIsSameOrDescendant(physicalStages, physicalProject) ||
-            physicalStage.parent_path() != physicalStages ||
-            !pathIsSameOrDescendant(physicalCatalog, physicalStage)) {
+        for (const auto& directory : {cache.root.parent_path().parent_path(), cache.root.parent_path(),
+                                      cache.root, cache.stages, stageRoot, catalogRoot}) {
+            if (auto status = validatePhysicalProjectDirectory(directory, "authoringCatalog"); !status) {
+                return Tina::Core::failure(std::move(status.error()));
+            }
+        }
+        const auto physicalProject = std::filesystem::weakly_canonical(projectRoot);
+        const auto physicalStages = std::filesystem::weakly_canonical(cache.stages);
+        const auto physicalStage = std::filesystem::weakly_canonical(stageRoot);
+        const auto physicalCatalog = std::filesystem::weakly_canonical(catalogRoot);
+        if (!pathIsSameOrDescendant(physicalStages, physicalProject) ||
+            !pathsReferToSameLocation(physicalStage.parent_path(), physicalStages) ||
+            !pathsReferToSameLocation(physicalCatalog.parent_path(), physicalStage)) {
             return Tina::Core::failure(Tina::Core::CoreErrorCode::PermissionDenied,
                                        "Editor active authoring Catalog escaped its project cache");
         }
@@ -1697,6 +1733,40 @@ restoreSourceImportUnitOutputs(
         error.setNativeCode(exception.code().value());
         return Tina::Core::failure(std::move(error));
     }
+}
+
+[[nodiscard]] inline Tina::Core::Result<ResolvedEditorProjectCatalog> resolveProjectCatalog(
+    const Tina::Editor::EditorProjectWorkspace& workspace)
+try {
+    const auto saving = Tina::Core::Detail::pathFromUtf8Bytes(workspace.projectRootUtf8()) /
+                        ".tina" / PendingProjectSaveFile;
+    if (std::filesystem::exists(std::filesystem::symlink_status(saving))) {
+        Tina::Core::Error error{Tina::Core::CoreErrorCode::Io,
+            "Project save is incomplete. If interrupted, check .tina/pending-save for the original project path"};
+        error.addContext("pendingSave", pathToUtf8(saving));
+        return Tina::Core::failure(std::move(error));
+    }
+    auto resolved = resolveProjectCatalogSnapshots(workspace);
+    if (!resolved) return resolved;
+    // Recovery may move a media file. Only the verified source manifest and
+    // selected editing snapshot can identify the committed side of the move.
+    auto recovered = Tina::EditorApp::Detail::EditorSourceImportTransaction::Recover({
+        .cacheRoot = sourceImportCachePaths(workspace).root,
+        .editingPointer = authoringCatalogPointer(workspace, resolved->sourceImportCatalogRootUtf8),
+        .sourceRoot = workspace.sourceRootUtf8(),
+        .cookedCatalog = workspace.cookedCatalogRootUtf8(),
+        .sourceCatalog = resolved->sourceImportCatalogRootUtf8,
+        .editingCatalog = resolved->authoringCatalogRootUtf8,
+        .units = resolved->sourceImportUnits,
+        .outputs = resolved->sourceImportUnitOutputs,
+    });
+    if (!recovered) return Tina::Core::failure(std::move(recovered.error()));
+    resolved->importRecovered = *recovered;
+    return resolved;
+} catch (const std::bad_alloc&) {
+    return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory, "Project recovery allocation failed");
+} catch (const std::system_error&) {
+    return Tina::Core::failure(Tina::Core::CoreErrorCode::Io, "Cannot resolve the project recovery path");
 }
 [[nodiscard]] inline Tina::Core::Result<std::filesystem::path> createUniqueEditorTempDirectory(
     std::string_view directoryPrefix = "tina_editor_catalog_")
@@ -1860,6 +1930,7 @@ struct EditorAssetResources final {
     std::vector<Tina::Asset::SourceImportPipelineUnitOutput> initialSourceImportUnitOutputs{};
     std::vector<EditorAssetMetadataRecord> initialAssetMetadata{};
     std::optional<Tina::Editor::EditorProjectWorkspace> initialProjectWorkspace{};
+    bool initialImportRecovered = false;
     u32 catalogEntryCount = 0;
     bool projectCatalogConfigured = false;
     bool testFixtureCatalog = false;
@@ -1909,6 +1980,7 @@ struct EditorAssetResources final {
         resources.initialSourceImportUnitOutputs =
             std::move(resolvedCatalog->sourceImportUnitOutputs);
         resources.initialAssetMetadata = std::move(resolvedCatalog->assetMetadata);
+        resources.initialImportRecovered = resolvedCatalog->importRecovered;
         resources.initialProjectWorkspace.emplace(std::move(*workspace));
     } else if (resources.projectCatalogConfigured) {
         resources.catalogRootUtf8 = options.catalogRootUtf8;
@@ -1952,6 +2024,9 @@ struct EditorAssetResources final {
         return Tina::Core::failure(std::move(system.error()));
     }
     Tina::Asset::CatalogPackageOpenConfig openConfig{};
+    openConfig.manifest.catalog.maxEntries = 4096;
+    openConfig.manifest.catalog.maxDependencies = 16384;
+    openConfig.manifest.catalog.maxDependenciesPerAsset = 4096;
     openConfig.validation.verifyTypedPayload = true;
     if (auto status = system->openAndBindCatalog(resources.catalogRootUtf8, openConfig); !status) {
         return status;
@@ -1977,6 +2052,9 @@ struct EditorFrameTimingStatistics final {
 
 struct LifecycleCounters final {
     u64 frameUpdates = 0;
+    bool diagnosticOutputInputConflict = false;
+    bool editorSettingsPathConflict = false;
+    std::optional<Tina::Render::RenderStatistics> renderStatisticsAtExit{};
     double lastFrameSeconds = 0.0;
     // Profile-only CPU timing for the Editor UI orchestration and the layout
     // debugger refresh. These are intentionally separate from Runtime phase
@@ -2214,6 +2292,7 @@ struct LifecycleCounters final {
     u64 sourceImportUnitsRecooked = 0;
     u64 sourceImportUnitsRemoved = 0;
     u64 sourceImportObjectsReused = 0;
+    u64 sourceImportAuthoredObjectsPreserved = 0;
     u64 sourceImportObjectsCooked = 0;
     u64 sourceImportCookedPayloadBytes = 0;
     u64 sourceImportTransientMemoryPeakBytes = 0;
@@ -2231,6 +2310,13 @@ struct LifecycleCounters final {
     bool sourceImportRunning = false;
     bool sourceImportReady = false;
     bool sourceImportStateCommitted = false;
+    bool sourceImportPublishAborted = false;
+    u64 sourceImportRecoveries = 0;
+    u64 sourceImportCleanupFailures = 0;
+    bool sourceImportRollbackFailed = false;
+    bool sourceRenameRollbackFailed = false;
+    u64 sourceImportPublishFailures = 0;
+    std::string temporaryProjectRecoveryRootUtf8{};
     bool navigationBakeReady = false;
     bool navigationBakeDirty = true;
 };
@@ -2511,78 +2597,6 @@ enum class EditorCommand : u32 {
     }
     return false;
 }
-// Native path of the diagnostic report shared with the crash handler. A single
-// file keeps "the window vanished" answerable regardless of which of the two
-// paths ended the process.
-[[nodiscard]] inline const std::filesystem::path& editorDiagnosticReportPath()
-{
-    static const std::filesystem::path path = [] {
-        std::error_code error;
-        const std::filesystem::path temp = std::filesystem::temp_directory_path(error);
-        return (error ? std::filesystem::path{"."} : temp) / "tina_editor_crash.txt";
-    }();
-    return path;
-}
-
-[[nodiscard]] inline const std::string& editorDiagnosticReportPathUtf8()
-{
-    static const std::string path = pathToUtf8(editorDiagnosticReportPath());
-    return path;
-}
-
-inline void writeError(const Tina::Core::Error& error)
-{
-    {
-        Tina::Core::JsonWriter writer(std::cerr);
-        writer.beginObject();
-        writer.member("status", "error");
-        writer.member("application", "TinaEditor");
-        writer.member("domain", static_cast<Tina::Core::u16>(error.code.domain));
-        writer.member("code", error.code.value);
-        writer.member("message", error.message);
-        writer.endObject();
-    }
-    std::cerr << '\n';
-
-    // TinaEditor is a GUI-subsystem binary, so the stderr line above is invisible
-    // in normal use: a fatal error looked exactly like a crash or a clean exit.
-    // Append the same failure to the report file, including the origin and the
-    // full context chain, which is what actually locates the fault.
-    // filesystem::path selects the native wide-path overload on Windows. A
-    // UTF-8 std::string here would be reinterpreted through the process ANSI CP.
-    std::ofstream report{editorDiagnosticReportPath(), std::ios::app | std::ios::binary};
-    if (!report) {
-        return;
-    }
-    report << "\n==== Tina fatal error ====\n"
-           << "  application: TinaEditor\n"
-           << "  reason: the Editor exited with a fatal error\n"
-           << "  domain: " << static_cast<Tina::Core::u16>(error.code.domain)
-           << "  code: " << error.code.value << '\n'
-           << "  message: " << error.message << '\n'
-           << "  origin: " << error.origin.file_name() << '(' << error.origin.line() << ") in "
-           << error.origin.function_name() << '\n';
-    if (error.nativeCode.has_value()) {
-        report << "  nativeCode: " << *error.nativeCode << '\n';
-    }
-    for (Tina::Core::usize index = 0; index < error.context.size(); ++index) {
-        const Tina::Core::ErrorContext& entry = error.context[index];
-        report << "  context[" << index << "]: " << entry.operation;
-        if (!entry.detail.empty()) {
-            report << " — " << entry.detail;
-        }
-        report << "\n    at " << entry.location.file_name() << '(' << entry.location.line()
-               << ") in " << entry.location.function_name() << '\n';
-    }
-    {
-        Tina::Core::JsonWriter writer(report);
-        writer.beginObject();
-        writer.member("status", "fatal");
-        writer.member("code", error.code.value);
-        writer.endObject();
-    }
-    report << '\n' << "==== end Tina fatal error ====\n";
-}
 [[nodiscard]] inline bool parseFiniteFloat(std::string_view text, float& value) noexcept
 {
     const auto parsed = Tina::Core::parseStrictFloat(text);
@@ -2841,6 +2855,26 @@ parseInspectorTransformValue(std::string_view text, std::string_view fieldName)
                     "--rgba-stage must be workspace, color-picker, or delete-dialog");
             }
             hasRgbaStage = true;
+            continue;
+        }
+        if (const auto value = scanner.value("--report-output")) {
+            if (!options.reportOutputUtf8.empty()) {
+                return Tina::Core::failure(
+                    Tina::Core::CoreErrorCode::InvalidArgument,
+                    "Duplicate --report-output argument");
+            }
+            if (value->empty() || !Tina::Core::isStrictUtf8WithoutNul(*value)) {
+                return Tina::Core::failure(
+                    Tina::Core::CoreErrorCode::InvalidArgument,
+                    "--report-output must be a non-empty strict UTF-8 path");
+            }
+            try {
+                options.reportOutputUtf8.assign(*value);
+            } catch (const std::bad_alloc&) {
+                return Tina::Core::failure(
+                    Tina::Core::CoreErrorCode::OutOfMemory,
+                    "Could not retain --report-output");
+            }
             continue;
         }
         if (const auto value = scanner.value("--workspace")) {
@@ -3113,25 +3147,24 @@ enum class FileDropFeedbackState : u8 {
 // projection used by Project Assets and the source-import grid.
 enum class EditorAssetImportStatus : u8 {
     Ready = 0,
-    Queued = 1,
-    Preparing = 2,
-    Copying = 3,
-    Cooking = 4,
-    ReadyToCommit = 5,
-    Committed = 6,
-    Error = 7,
+    Preparing,
+    Copying,
+    Cooking,
+    ReadyToCommit,
+    Committed,
+    Error,
 };
 
 struct EditorAssetImportHistoryEntry final {
     Tina::Core::AssetId assetId{};
+    u32 mappingIndex = 0;
     EditorAssetImportStatus status = EditorAssetImportStatus::Ready;
+    bool active = false;
 };
 
 struct PendingFileDrop final {
-    Tina::Platform::WindowId window{};
-    double logicalX = 0.0;
-    double logicalY = 0.0;
     std::vector<std::string> pathsUtf8{};
+    Tina::Core::usize pathBytes = 0;
 };
 
 struct SavedTileMapChunkBaseline final {
@@ -3942,6 +3975,55 @@ createProjectAssetBrowser(
             physicalSourceRoot.emplace(std::move(resolvedSourceRoot));
         }
 
+        struct SourcePresentation final {
+            std::string_view pathUtf8;
+            std::string name;
+            std::string folder;
+        };
+        const u32 noSource = catalog.entryCount();
+        std::vector<u32> sourceByEntry(sourceMappings.empty() ? 0U : catalog.entryCount(), noSource);
+        std::vector<SourcePresentation> sources;
+        for (const auto& mapping : sourceMappings) {
+            u32 sourceIndex = noSource;
+            for (const auto& output : mapping.outputs) {
+                const auto index = catalog.find(output.assetId);
+                if (!index || sourceByEntry[*index] != noSource) continue;
+                if (sourceIndex == noSource) {
+                    SourcePresentation source{.pathUtf8 = mapping.sourceUtf8Path};
+                    const auto absolute = std::filesystem::u8path(
+                        source.pathUtf8.begin(), source.pathUtf8.end());
+                    source.name = pathToUtf8(absolute.filename());
+                    if (physicalSourceRoot) {
+                        // Resolve Windows aliases before deriving the Source-relative folder.
+                        std::error_code canonicalError;
+                        const auto physicalSource = std::filesystem::weakly_canonical(absolute, canonicalError);
+                        if (canonicalError) {
+                            Tina::Core::Error failure{Tina::Core::CoreErrorCode::Io,
+                                "Tina Editor could not resolve an imported source path"};
+                            failure.setNativeCode(canonicalError.value());
+                            failure.addContext("source", source.pathUtf8);
+                            return Tina::Core::failure(std::move(failure));
+                        }
+                        const auto relative = physicalSource.lexically_relative(*physicalSourceRoot);
+                        if (!relative.empty() && relative != "." &&
+                            !relative.has_root_path() && relative.parent_path() != ".") {
+                            source.folder = pathToUtf8(relative.parent_path());
+                        }
+                    }
+                    sourceIndex = static_cast<u32>(sources.size());
+                    sources.push_back(std::move(source));
+                }
+                sourceByEntry[*index] = sourceIndex;
+            }
+        }
+        std::vector<const EditorAssetMetadataRecord*> metadataByEntry(
+            metadata.empty() ? 0U : catalog.entryCount(), nullptr);
+        for (const auto& record : metadata) {
+            if (const auto index = catalog.find(record.assetId); index && !metadataByEntry[*index]) {
+                metadataByEntry[*index] = &record;
+            }
+        }
+
         std::vector<Tina::Editor::ProjectAssetDescriptor> assets;
         assets.reserve(catalog.entryCount());
         for (u32 index = 0; index < catalog.entryCount(); ++index) {
@@ -3953,58 +4035,16 @@ createProjectAssetBrowser(
             std::string displayName{Tina::Editor::projectAssetKindLabel(entry->assetKind)};
             std::string sourcePathUtf8;
             std::string folderPathUtf8;
-            for (const auto& mapping : sourceMappings) {
-                const auto output = std::find_if(
-                    mapping.outputs.begin(), mapping.outputs.end(),
-                    [entry](const auto& candidate) {
-                        return candidate.assetId == entry->assetId;
-                    });
-                if (output == mapping.outputs.end()) {
-                    continue;
-                }
-                sourcePathUtf8 = mapping.sourceUtf8Path;
-                if (physicalSourceRoot.has_value()) {
-                    const auto absolute = std::filesystem::u8path(
-                        sourcePathUtf8.begin(), sourcePathUtf8.end());
-                    // Windows can expose the same directory through an 8.3 alias
-                    // in the workspace and a long path in the import mapping.
-                    // Resolve both sides before deriving the Source-relative folder
-                    // so the browser never receives synthetic ".." components.
-                    std::error_code canonicalError;
-                    const auto physicalSource = std::filesystem::weakly_canonical(
-                        absolute, canonicalError);
-                    if (canonicalError) {
-                        Tina::Core::Error failure{
-                            Tina::Core::CoreErrorCode::Io,
-                            "Tina Editor could not resolve an imported source path"};
-                        failure.setNativeCode(canonicalError.value());
-                        return Tina::Core::failure(std::move(failure));
-                    }
-                    const auto relative =
-                        physicalSource.lexically_relative(*physicalSourceRoot);
-                    if (!relative.empty() && relative != "." &&
-                        !relative.has_root_path() && relative.parent_path() != ".") {
-                        folderPathUtf8 = pathToUtf8(relative.parent_path());
-                    }
-                }
-                const auto filename = std::filesystem::u8path(
-                    sourcePathUtf8.begin(), sourcePathUtf8.end()).filename();
-                if (!filename.empty()) {
-                    displayName = pathToUtf8(filename);
-                }
-                break;
+            if (!sourceByEntry.empty() && sourceByEntry[index] != noSource) {
+                const auto& source = sources[sourceByEntry[index]];
+                sourcePathUtf8 = source.pathUtf8;
+                folderPathUtf8 = source.folder;
+                if (!source.name.empty()) displayName = source.name;
             }
-            for (const auto& record : metadata) {
-                if (record.assetId != entry->assetId) {
-                    continue;
-                }
-                if (sourcePathUtf8.empty() && !record.displayName.empty()) {
-                    displayName = record.displayName;
-                }
-                if (sourcePathUtf8.empty()) {
-                    folderPathUtf8 = record.folderPathUtf8;
-                }
-                break;
+            if (sourcePathUtf8.empty() && !metadataByEntry.empty() && metadataByEntry[index]) {
+                const auto& record = *metadataByEntry[index];
+                if (!record.displayName.empty()) displayName = record.displayName;
+                folderPathUtf8 = record.folderPathUtf8;
             }
             std::vector<Tina::AssetFormat::AssetDependency> dependencies;
             dependencies.reserve(entry->dependencyCount);
@@ -4131,11 +4171,11 @@ class EditorWorkspaceState final : public Tina::IGameState {
           sourceImportService_(
               Tina::EditorApp::Detail::makeEditorSourceImportPipelineWorker())
     {
-        assetImportHistory_.reserve(4096U);
-        activeAssetImportIds_.reserve(4096U);
         activeProjectWorkspace_ = std::move(assetResources_.initialProjectWorkspace);
         assetMetadata_ = std::move(assetResources_.initialAssetMetadata);
+        if (assetResources_.initialImportRecovered) ++counters_.sourceImportRecoveries;
         sourceImportUnitOutputs_ = std::move(assetResources_.initialSourceImportUnitOutputs);
+        setAssetImportHistory(sourceImportUnitOutputs_, EditorAssetImportStatus::Committed);
         sourceImportStartPending_ = options_.sourceImport.importOnStart;
         if (options_.sourceImport.intendedUnits.empty()) {
             sourceImportUnits_ = std::move(assetResources_.initialSourceImportUnits);
@@ -4160,6 +4200,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
                 sourceImportUnits_.push_back({
                     .kind = kind,
                     .sourcePathUtf8 = unit.pathUtf8,
+                    .audioStorage = unit.audioStorage,
                 });
             }
         }
@@ -4322,6 +4363,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     void handleProjectAssetPointerCancel(UI::UIRoutedPointerEvent& event) noexcept;
     void setFileDropFeedback(
         FileDropFeedbackState state, std::string_view message) noexcept;
+    void enqueueFileDrop(const Tina::Platform::FileDropEvent& drop) noexcept;
     [[nodiscard]] Tina::Core::Status refreshFileDropFeedbackUi(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status updateSnackbarUi(
@@ -4627,6 +4669,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
         std::string_view sourceRootUtf8 = {});
     [[nodiscard]] Tina::Core::Result<Tina::Editor::EditorDocumentTabs>
     prepareProjectSwitchDocumentTabs();
+    [[nodiscard]] Tina::Core::Result<bool> hasDirtyCatalogDocument();
+    [[nodiscard]] Tina::Core::Result<Tina::Editor::EditorDocumentTabs> stageCleanDocumentTabs();
     [[nodiscard]] Tina::Core::Status switchCatalogAuthoringOwnersToPinnedTabs();
     [[nodiscard]] Tina::Core::Status refreshPinnedCatalogAuthoringDocuments(
         const Tina::Editor::ProjectAssetBrowserModel& browser);
@@ -4636,13 +4680,29 @@ class EditorWorkspaceState final : public Tina::IGameState {
         std::string successFeedback);
     [[nodiscard]] Tina::Core::Result<bool> switchLiveProjectCatalog(
         Tina::Editor::EditorProjectWorkspace& workspace);
+    [[nodiscard]] Tina::Core::Status reloadWorkspaceCatalog(std::string_view root);
+    [[nodiscard]] Tina::Core::Status applyCatalogSnapshot(
+        std::string_view root, Tina::Asset::CatalogSnapshot* prepared);
+    [[nodiscard]] Tina::Core::Status commitAuthoringCatalog(
+        const std::filesystem::path& stageParent, std::string catalogRootUtf8,
+        Tina::Asset::CatalogSnapshot&& staged);
+    [[nodiscard]] bool projectCatalogOperationPending() const noexcept;
+    [[nodiscard]] bool catalogPreviewBlocked() const noexcept;
     [[nodiscard]] Tina::Core::Result<Tina::Editor::EditorProjectWorkspace>
     initializeNewProjectAt(std::string_view projectRootUtf8);
+    struct SourceImportFiles final {
+        std::vector<std::string> pathsUtf8;
+        std::vector<Tina::AssetFormat::AudioClipStorage> audioStorage;
+    };
+    struct SourceImportRetry final {
+        std::vector<Tina::EditorApp::Detail::EditorSourceImportUnit> units;
+        SourceImportFiles files;
+        Tina::Core::AssetId renameAssetId{};
+        std::string renameName;
+    };
     [[nodiscard]] Tina::Core::Status scheduleNewProjectAt(
-        std::string_view projectRootUtf8,
-        std::vector<std::string> pendingSourceImportPathsUtf8 = {});
-    [[nodiscard]] Tina::Core::Status createTemporaryProjectForImport(
-        std::vector<std::string> pendingSourceImportPathsUtf8);
+        std::string_view projectRootUtf8, SourceImportFiles files);
+    [[nodiscard]] Tina::Core::Status createTemporaryProjectForImport(SourceImportFiles files);
     [[nodiscard]] Tina::Core::Status saveTemporaryProjectFromDialog();
     [[nodiscard]] bool temporaryProjectActive() const noexcept;
     void cleanupOwnedTemporaryProject(std::string& projectRootUtf8) noexcept;
@@ -4650,15 +4710,10 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Status openProjectFromDialog();
     [[nodiscard]] Tina::Core::Status startSourceImport(
         std::span<const Tina::EditorApp::Detail::EditorSourceImportUnit> intendedUnits,
-        std::vector<std::string> selectedPathsUtf8,
-        Tina::AssetFormat::AudioClipStorage selectedAudioStorage =
-            Tina::AssetFormat::AudioClipStorage::MemoryPcm);
+        const SourceImportFiles& files,
+        Tina::EditorApp::Detail::SourceRenameRequest rename = {});
     [[nodiscard]] static bool isFatalSourceImportError(
         const Tina::Core::Error& error) noexcept;
-    [[nodiscard]] Tina::Core::Status importSelectedSourceFiles(
-        std::vector<std::string> selectedPathsUtf8,
-        Tina::AssetFormat::AudioClipStorage selectedAudioStorage =
-            Tina::AssetFormat::AudioClipStorage::MemoryPcm);
     [[nodiscard]] Tina::Core::Status importSourceFromDialog();
     [[nodiscard]] Tina::Core::Status importStreamAudioFromDialog();
     [[nodiscard]] Tina::Core::Status removeSelectedSourceImport();
@@ -4667,20 +4722,36 @@ class EditorWorkspaceState final : public Tina::IGameState {
         Tina::EditorApp::Detail::EditorSourceImportPhase phase) noexcept;
     [[nodiscard]] EditorAssetImportStatus
     projectAssetImportStatus(Tina::Core::AssetId assetId) const noexcept;
+    [[nodiscard]] const EditorAssetImportHistoryEntry* findImportHistory(Tina::Core::AssetId assetId) const noexcept;
     [[nodiscard]] std::string_view
     projectAssetImportStatusLabel(Tina::Core::AssetId assetId) const noexcept;
     void setAssetImportHistory(
         std::span<const Tina::Asset::SourceImportPipelineUnitOutput> outputs,
-        EditorAssetImportStatus status) noexcept;
+        EditorAssetImportStatus status,
+        std::span<const Tina::EditorApp::Detail::EditorSourceImportUnit> intendedUnits = {},
+        Tina::Core::AssetId renamed = {}) noexcept;
     void setCurrentImportAssetHistory(EditorAssetImportStatus status) noexcept;
     void pruneAssetImportHistoryToCatalog() noexcept;
     void clearAssetImportHistory() noexcept;
     void cleanupOwnedSourceImportStage(std::string_view catalogRootUtf8) noexcept;
     void cleanupOwnedAuthoringStage(std::string_view catalogRootUtf8) noexcept;
-    void cleanupFailedSourceImportStage() noexcept;
+    void retireSupersededImportStages() noexcept;
+    void clearSourceImportCandidate() noexcept;
+    void finishSourceImportProfile() noexcept;
+    [[nodiscard]] Tina::Core::Status prepareSourceImportOverlay(
+        const Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready);
+    [[nodiscard]] Tina::Core::Status checkProjectCatalogPointers(
+        std::string_view sourceRoot, std::string_view authoringRoot) const;
+    [[nodiscard]] Tina::Core::Status finalizeSourceImport(
+        Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready);
+    [[nodiscard]] Tina::Core::Status validatePendingSourceImportStage(
+        const Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready) const;
+    [[nodiscard]] Tina::Core::Result<bool> recheckSourceImportCopies(
+        const Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready);
     [[nodiscard]] Tina::Core::Status publishCommittedSourceImportState(
         const Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready);
-    [[nodiscard]] Tina::Core::Status commitSourceImportCatalog(
+    // Only true permits the caller to publish and consume the Ready stage.
+    [[nodiscard]] Tina::Core::Result<bool> commitSourceImportCatalog(
         Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready);
     [[nodiscard]] Tina::Core::Status updateSourceImport();
     [[nodiscard]] Tina::Core::Status processPendingFileDrops(
@@ -4770,10 +4841,12 @@ class EditorWorkspaceState final : public Tina::IGameState {
         bool loop = false;
     };
     [[nodiscard]] std::optional<AudioPreviewTarget> resolveAudioPreviewTarget() const noexcept;
+    [[nodiscard]] std::string_view audioPreviewBlockReason() const noexcept;
+    [[nodiscard]] bool canStopAudioPreview() const noexcept;
     [[nodiscard]] Tina::Core::Status refreshAudioPreviewUi(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status tickAudioPreview(Tina::Audio::AudioEngine* audio);
-    [[nodiscard]] Tina::Core::Status stopAudioPreview(Tina::Audio::AudioEngine* audio);
+    [[nodiscard]] Tina::Core::Status stopAudioPreview() noexcept;
     [[nodiscard]] Tina::Core::Status startAudioPreview(
         Tina::Audio::AudioEngine& audio, AudioPreviewTarget target);
     [[nodiscard]] UI::UIListViewDataSource commandPaletteDataSource() const noexcept;
@@ -5020,7 +5093,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     // process can be holding the global clipboard lock -- so it becomes user
     // feedback, not a Status that would fail the whole command dispatch.
     void copyTextToClipboard(std::string_view textUtf8, std::string_view label) noexcept;
-    [[nodiscard]] Tina::Core::Status rollbackProjectAssetSourceRename() noexcept;
+    [[nodiscard]] Tina::Core::Status rollbackSourceImportTransaction() noexcept;
     [[nodiscard]] Tina::Core::Result<InspectorMixedTransformFlags>
     inspectorMixedTransformFlags(u32 primaryStableId) const;
     [[nodiscard]] Tina::Core::Status publishInspector(Tina::PrimaryWindowUITreeUpdater& tree,
@@ -5163,13 +5236,24 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::vector<EditorAssetMetadataRecord> assetMetadata_{};
     Tina::Editor::EditorDocumentTabs documentTabs_;
     std::optional<Tina::Editor::EditorProjectWorkspace> pendingProjectSwitch_{};
+    // Retain the exact snapshot inputs while Browser/document adoption retries.
+    std::optional<ResolvedEditorProjectCatalog> publishedProjectCatalog_{};
     bool projectSwitchBlockedByDirty_ = false;
     std::optional<Tina::Editor::EditorProjectWorkspace> activeProjectWorkspace_{};
     EditorSettings editorSettings_{};
     std::optional<u32> pendingRecentProjectIndex_{};
     std::string temporaryProjectRootUtf8_{};
-    std::string temporaryProjectSaveTargetRootUtf8_{};
-    std::string pendingTemporaryProjectCleanupRootUtf8_{};
+    struct TemporaryProjectMigration final {
+        std::stop_source stop{};
+        std::unique_ptr<Tina::EditorApp::Detail::EditorProjectCatalogLock> sourceLock;
+        std::string targetRoot;
+        std::string sourceCatalog;
+        std::string authoringCatalog;
+    };
+    std::optional<TemporaryProjectMigration> temporaryProjectMigration_{};
+    // Destroy the async copy before its source lock even during unwinding.
+    std::future<Tina::Core::Status> temporaryProjectCopy_{};
+    bool preserveTemporaryProject_ = false;
     EditorAssetResources& assetResources_;
     // Host-lifetime borrow recorded in onEnter. The Editor is always the top state,
     // and EngineHost destroys the device only after onExit, so every non-phase
@@ -5189,10 +5273,15 @@ class EditorWorkspaceState final : public Tina::IGameState {
     SceneClipboardKind sceneClipboardKind_ = SceneClipboardKind::Empty;
     std::vector<Tina::AssetFormat::World2DEntityDesc> sceneClipboardWorld2D_{};
     std::vector<Tina::AssetFormat::PrefabNodeDesc> sceneClipboardWorld3D_{};
+    // Destruction joins the worker before releasing its project lock.
+    std::optional<Tina::EditorApp::Detail::EditorSourceImportTransaction> sourceImportTransaction_{};
     Tina::EditorApp::Detail::EditorSourceImportService sourceImportService_;
     std::optional<Tina::PlatformEventSubscription> platformEventSubscription_{};
     std::vector<PendingFileDrop> pendingFileDrops_{};
-    bool fileDropQueueOverflowed_ = false;
+    Tina::Core::usize queuedFileDropBytes_ = 0;
+    std::string_view fileDropRejection_{};
+    bool fileDropFeedbackDirty_ = false;
+    Tina::EditorApp::Detail::EditorSourceImportPhase fileDropFeedbackPhase_{};
     FileDropFeedbackState fileDropFeedbackState_ =
         FileDropFeedbackState::Hidden;
     std::string fileDropFeedbackDetail_{};
@@ -5203,23 +5292,22 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::vector<Tina::Asset::SourceImportPipelineUnitOutput>
         sourceImportUnitOutputs_{};
     std::vector<EditorAssetImportHistoryEntry> assetImportHistory_{};
-    std::vector<Tina::Core::AssetId> activeAssetImportIds_{};
-    std::vector<Tina::EditorApp::Detail::EditorSourceImportUnit>
-        sourceImportRetryUnits_{};
-    std::vector<std::string> sourceImportRetryPathsUtf8_{};
-    std::vector<std::string> pendingSourceImportPathsUtf8_{};
-    Tina::AssetFormat::AudioClipStorage pendingSourceImportAudioStorage_ =
-        Tina::AssetFormat::AudioClipStorage::MemoryPcm;
-    std::string sourceImportPointerPathUtf8_{};
-    std::string sourceImportPendingStageRootUtf8_{};
+    SourceImportRetry sourceImportRetry_{};
+    SourceImportFiles pendingSourceImportFiles_{};
+    std::optional<Tina::Editor::ProjectAssetBrowserModel> sourceImportBrowser_{};
+    std::optional<Tina::Core::AssetId> sourceImportBrowserSelection_{};
+    std::string sourceImportPendingAuthoringRootUtf8_{};
+    bool sourceImportOverlayPrepared_ = false;
+    bool sourceImportDirtyGateReported_ = false;
+    Tina::Core::usize sourceImportCopyCursor_ = 0;
+    std::chrono::steady_clock::time_point sourceImportCopiesCheckedAt_{};
     std::string sourceImportSupersededCatalogRootUtf8_{};
     std::string sourceImportSupersededAuthoringCatalogRootUtf8_{};
     bool sourceImportStartPending_ = false;
     bool retrySourceImportPending_ = false;
     bool cancelSourceImportPending_ = false;
-    bool sourceImportCatalogCommitted_ = false;
-    std::optional<Tina::EditorApp::Detail::EditorSourceFileRename>
-        pendingProjectAssetSourceRename_{};
+    bool sourceImportPublishPending_ = false;
+    std::chrono::steady_clock::time_point sourceImportRetryAt_{};
     Tina::EditorApp::Detail::EditorSourceImportPhase sourceImportObservedPhase_ =
         Tina::EditorApp::Detail::EditorSourceImportPhase::Idle;
     Tina::EditorApp::Detail::EditorFileDialog fileDialog_{};
@@ -5419,7 +5507,16 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId performancePanel_{};
     UI::UINodeId performanceCollapseButton_{};
     UI::UILayoutStyle performancePanelLayout_{};
-    std::array<UI::UINodeId, 14> performanceReadouts_{};
+    static constexpr Tina::Core::usize PerformanceHistoryCapacity = 240;
+    static constexpr Tina::Core::usize PerformanceReadoutCount = 28;
+    static constexpr float PerformanceGraphWidth = 240.0F;
+    static constexpr float PerformanceGraphHeight = 52.0F;
+    std::array<UI::UINodeId, PerformanceReadoutCount> performanceReadouts_{};
+    std::array<std::string, PerformanceReadoutCount> performancePublishedText_{};
+    UI::UINodeId performanceGraph_{};
+    std::array<double, PerformanceHistoryCapacity> performanceFrameMilliseconds_{};
+    Tina::Core::usize performanceFrameWriteIndex_ = 0;
+    Tina::Core::usize performanceFrameCount_ = 0;
     bool performanceRefreshPending_ = true;
     UI::UINodeId layoutDebugStatusButton_{};
     UI::UINodeId layoutDebugShowAllButton_{};
@@ -5493,9 +5590,10 @@ class EditorWorkspaceState final : public Tina::IGameState {
     bool audioPreviewStopQueued_ = false;
     std::optional<Tina::Audio::EncodedPcmStreamer> audioPreviewStreamer_{};
     Tina::Core::AssetId audioPreviewAssetId_{};
-    bool audioPreviewPlaying_ = false;
-    bool pendingAudioPreviewPlay_ = false;
+    std::optional<AudioPreviewTarget> pendingAudioPreviewPlay_{};
     bool pendingAudioPreviewStop_ = false;
+    bool audioPreviewUiDirty_ = true;
+    std::string_view displayedAudioPreviewBlockReason_{};
 #if defined(TINA_EDITOR_AUDIO_MINIAUDIO)
     std::optional<Tina::Audio::MiniaudioDevice> audioPreviewDevice_{};
     bool audioPreviewDeviceFailed_ = false;
@@ -5799,6 +5897,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UITreeViewMetrics hierarchyTreeMetrics_{};
     float hierarchyTreeRowHeight_ = 28.0F;
     UI::UILogicalRect projectAssetListRect_{};
+    UI::UILogicalRect projectAssetDropTargetRect_{};
     UI::UIVirtualGridViewMetrics projectAssetListMetrics_{};
     UI::UILayoutStyle projectAssetListLayout_{};
     UI::UIVirtualGridViewStyle projectAssetListStyle_{};
@@ -5958,6 +6057,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     // successful frame-boundary retry can restore the user-facing feedback.
     bool previewAssetBindingsFailureFeedbackPending_ = false;
     bool catalogRefreshPending_ = false;
+    bool catalogRefreshPublished_ = false;
     bool projectBrowserUiRefreshPending_ = false;
     bool projectAssetSelectionSyncPending_ = false;
     bool sourceImportUiRefreshPending_ = false;

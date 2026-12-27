@@ -13,6 +13,189 @@ constexpr float ImportCopyingProgress = 0.50F;
 constexpr float ImportCookingProgress = 0.75F;
 constexpr float ImportReadyToCommitProgress = 1.0F;
 
+// The import metadata uses Source-relative paths. Only the two active Catalog
+// markers contain absolute paths. Copying the actual packages preserves stable
+// media IDs, sidecars and authored assets that have no import unit at all.
+struct TemporaryProjectCopy final {
+    std::filesystem::path from;
+    std::filesystem::path to;
+    std::filesystem::path sourceCatalog;
+    std::filesystem::path authoringCatalog;
+    std::stop_token stop;
+
+    [[nodiscard]] Tina::Core::Status operator()() const
+    try {
+        namespace fs = std::filesystem;
+        using Tina::EditorApp::Detail::EditorSourceFileStamp;
+        using Tina::EditorApp::Detail::sourceFileStamp;
+        const auto sourceCache = from / ".tina" / "cache" / "source-import";
+        const auto editCache = from / ".tina" / "cache" / "authoring";
+        const auto sourcePointer = sourceCache / "active-catalog.path";
+        const auto editPointer = sourceCatalog.empty() ? editCache / "active-catalog.path"
+                                                       : sourceCatalog.parent_path() / "authoring-catalog.path";
+        const auto destination = [&](const fs::path& path) { return to / path.lexically_relative(from); };
+        if (auto status = validatePhysicalProjectDirectory(from, "temporaryProject"); !status) return status;
+        if (auto status = validatePhysicalProjectDirectory(to, "savedProject"); !status) return status;
+        if ((!sourceCatalog.empty() && sourceCatalog.parent_path().parent_path() != sourceCache / "stages") ||
+            (!authoringCatalog.empty() && authoringCatalog.parent_path().parent_path() != editCache / "stages") ||
+            pathIsSameOrDescendant(fs::canonical(to), fs::canonical(from))) {
+            return Tina::Core::failure(Tina::Core::CoreErrorCode::InvalidArgument,
+                                       "Project copy paths do not match the expected project layout");
+        }
+        // Keep the original and the copy independently identifiable. A failed
+        // save must never remove a file somebody replaced at the destination.
+        struct SavedFile final {
+            fs::path output;
+            EditorSourceFileStamp stamp;
+            std::optional<EditorSourceFileStamp> original;
+        };
+        struct SavedDirectory final {
+            fs::path input;
+            fs::file_time_type modified;
+        };
+        std::vector<SavedFile> files;
+        std::vector<SavedDirectory> directories{{from, fs::last_write_time(from)}};
+        std::vector<fs::path> created{to / "Source", to / "Catalog"};
+        const auto targetTools = to / ".tina";
+        const auto pendingSave = targetTools / PendingProjectSaveFile;
+        bool ownsTargetTools = false;
+        std::optional<EditorSourceFileStamp> pendingStamp;
+        const auto matches = [](const fs::path& path, const EditorSourceFileStamp& expected) {
+            const auto actual = sourceFileStamp(path);
+            return actual && *actual == expected;
+        };
+        auto rollback = Tina::Core::makeScopeExit([&]() noexcept {
+            for (auto it = files.rbegin(); it != files.rend(); ++it) {
+                try {
+                    if (matches(it->output, it->stamp)) fs::remove(it->output);
+                } catch (...) {}
+            }
+            for (auto it = created.rbegin(); it != created.rend(); ++it) {
+                try {
+                    if (validatePhysicalProjectDirectory(*it, "savedProjectDirectory") && fs::is_empty(*it))
+                        fs::remove(*it);
+                } catch (...) {}
+            }
+            // Keep the recovery path if a partial source or Catalog survived.
+            // Remove the marker last so a second interruption remains visible.
+            try {
+                if (!ownsTargetTools || !validatePhysicalProjectDirectory(targetTools, "savedProjectTools")) return;
+                if (pendingStamp && matches(pendingSave, *pendingStamp) &&
+                    !fs::exists(fs::symlink_status(to / "Source")) &&
+                    !fs::exists(fs::symlink_status(to / "Catalog"))) fs::remove(pendingSave);
+                if (fs::is_empty(targetTools)) fs::remove(targetTools);
+            } catch (...) {}
+        });
+        // Open must never adopt a partially copied Catalog. This path is for
+        // manual recovery only. No operation follows a path read from it.
+        if (!fs::create_directory(targetTools)) return Tina::Core::failure(
+            Tina::Core::CoreErrorCode::AlreadyExists, "Project destination changed before copying");
+        ownsTargetTools = true;
+        const auto recoveryRoot = pathToUtf8(from);
+        if (auto status = Tina::Core::writeFile(pathToUtf8(pendingSave), std::as_bytes(std::span{recoveryRoot}),
+                                               {.createParents = false}); !status) return status;
+        auto markerStamp = sourceFileStamp(pendingSave);
+        if (!markerStamp) return Tina::Core::failure(std::move(markerStamp.error()));
+        pendingStamp = *markerStamp;
+        for (fs::recursive_directory_iterator it{from}, end; it != end; ++it) {
+            if (stop.stop_requested()) return Tina::Core::failure(
+                Tina::Core::CoreErrorCode::Io, "Project save cancelled");
+            const auto& input = it->path();
+            if (input == sourceCache / "import.lock") continue;
+            if (input == sourceCache / "pending-import") {
+                return Tina::Core::failure(Tina::Core::CoreErrorCode::Io,
+                    "Resolve the interrupted import before copying the project");
+            }
+            const auto output = destination(input);
+            const auto state = it->symlink_status();
+            if (fs::is_directory(state)) {
+                if (auto status = validatePhysicalProjectDirectory(input, "temporaryProjectDirectory");
+                    !status) return status;
+                if ((input.parent_path() == sourceCache / "stages" && input != sourceCatalog.parent_path()) ||
+                    (input.parent_path() == editCache / "stages" && input != authoringCatalog.parent_path())) {
+                    it.disable_recursion_pending();
+                    continue;
+                }
+                directories.push_back({input, fs::last_write_time(input)});
+                if (input == from / "Source" || input == from / "Catalog" || output == targetTools) {
+                    if (auto status = validatePhysicalProjectDirectory(output, "savedProjectDirectory");
+                        !status) return status;
+                } else {
+                    if (!fs::create_directory(output)) return Tina::Core::failure(
+                        Tina::Core::CoreErrorCode::AlreadyExists, "Project save directory already exists");
+                    created.push_back(output);
+                }
+                continue;
+            }
+            if (!Tina::EditorApp::Detail::isPhysicalImportFile(input, state)) return Tina::Core::failure(
+                Tina::Core::CoreErrorCode::InvalidArgument, "Project save requires physical files");
+            if ((input.parent_path() == sourceCatalog.parent_path() ||
+                 input.parent_path() == authoringCatalog.parent_path()) &&
+                (input.filename() == "pending-owner" || input.filename() == "ingress.part")) continue;
+            if (input == sourcePointer || input == editPointer || input == editCache / "active-catalog.path") continue;
+            auto original = sourceFileStamp(input);
+            if (!original) return Tina::Core::failure(std::move(original.error()));
+            if (!fs::copy_file(input, output)) return Tina::Core::failure(
+                Tina::Core::CoreErrorCode::Io, "Could not copy project file");
+            auto copied = sourceFileStamp(output);
+            if (!copied) return Tina::Core::failure(std::move(copied.error()));
+            files.push_back({output, *copied, *original});
+            if (original->size != copied->size || !matches(input, *original)) {
+                return Tina::Core::failure(Tina::Core::CoreErrorCode::Io, "Project file changed during copy");
+            }
+        }
+        // A file copied early in a large batch may have changed while the
+        // other files were copying. Check both sides before selecting a stage.
+        for (const auto& directory : directories) {
+            if (stop.stop_requested()) return Tina::Core::failure(Tina::Core::CoreErrorCode::Io, "Project save cancelled");
+            if (!validatePhysicalProjectDirectory(directory.input, "temporaryProjectDirectory") ||
+                !validatePhysicalProjectDirectory(destination(directory.input), "savedProjectDirectory") ||
+                fs::last_write_time(directory.input) != directory.modified) {
+                return Tina::Core::failure(Tina::Core::CoreErrorCode::Io, "Project directory changed during copy");
+            }
+        }
+        for (const auto& file : files) {
+            if (stop.stop_requested()) return Tina::Core::failure(Tina::Core::CoreErrorCode::Io, "Project save cancelled");
+            const auto original = from / file.output.lexically_relative(to);
+            if (!file.original || !matches(original, *file.original) || !matches(file.output, file.stamp)) {
+                return Tina::Core::failure(Tina::Core::CoreErrorCode::Io, "Project file changed before save completed");
+            }
+        }
+        const auto writeMarker = [&](const fs::path& marker, const fs::path& catalog) -> Tina::Core::Status {
+            if (catalog.empty()) return Tina::Core::success();
+            const auto path = destination(marker);
+            const auto root = pathToUtf8(destination(catalog).lexically_normal());
+            if (root.size() > 4096U) return Tina::Core::failure(
+                Tina::Core::CoreErrorCode::CapacityExceeded, "Saved Catalog path exceeds the reopen limit");
+            if (fs::exists(fs::symlink_status(path))) return Tina::Core::failure(
+                Tina::Core::CoreErrorCode::AlreadyExists, "Project destination changed during save");
+            if (auto status = Tina::Core::writeFile(pathToUtf8(path), std::as_bytes(std::span{root}),
+                                                    {.createParents = false}); !status) return status;
+            auto stamp = sourceFileStamp(path);
+            if (!stamp) return Tina::Core::failure(std::move(stamp.error()));
+            files.push_back({path, *stamp, std::nullopt});
+            return Tina::Core::success();
+        };
+        if (stop.stop_requested()) return Tina::Core::failure(Tina::Core::CoreErrorCode::Io, "Project save cancelled");
+        if (!matches(pendingSave, *pendingStamp)) return Tina::Core::failure(
+            Tina::Core::CoreErrorCode::Io, "Project save marker changed during copy");
+        if (auto status = writeMarker(editPointer, authoringCatalog); !status) return status;
+        if (auto status = writeMarker(sourcePointer, sourceCatalog); !status) return status;
+        if (!matches(pendingSave, *pendingStamp) || !fs::remove(pendingSave)) {
+            return Tina::Core::failure(Tina::Core::CoreErrorCode::Io, "Project save marker changed during copy");
+        }
+        rollback.release();
+        return Tina::Core::success();
+    } catch (const std::filesystem::filesystem_error& exception) {
+        Tina::Core::Error error{Tina::Core::CoreErrorCode::Io, "Temporary project copy failed"};
+        error.setNativeCode(exception.code().value());
+        error.addContext("file", pathToUtf8(exception.path1()));
+        return Tina::Core::failure(std::move(error));
+    } catch (const std::bad_alloc&) {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory, "Project copy allocation failed");
+    }
+};
+
 [[nodiscard]] constexpr EditorIcon projectAssetIcon(
     Tina::AssetFormat::AssetKind kind) noexcept
 {
@@ -133,10 +316,10 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
     const bool fileDropPending = !pendingFileDrops_.empty();
     const bool importPending =
         pendingProjectSwitch_.has_value() ||
-        sourceImportCatalogCommitted_ ||
+        sourceImportPublishPending_ ||
         projectBrowserUiRefreshPending_ ||
         previewAssetBindingsRefreshPending_ ||
-        !pendingSourceImportPathsUtf8_.empty() ||
+        !pendingSourceImportFiles_.pathsUtf8.empty() ||
         sourceImportStartPending_ || retrySourceImportPending_ ||
         fileDropPending ||
         importState == ImportState::Running ||
@@ -144,12 +327,21 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
     std::string_view importProgressSummary = "Preparing project import...";
     std::string_view importStatusLabel = "Preparing";
     float importProgressValue = ImportQueuedProgress;
-    if (fileDropPending && importState == ImportState::Idle) {
+    if (temporaryProjectCopy_.valid()) {
+        importProgressSummary = "Saving project files and Catalog snapshots...";
+        importStatusLabel = "Saving";
+        importProgressValue = ImportCopyingProgress;
+    } else if (sourceImportPublishPending_) {
+        importProgressSummary = "Catalog live in memory. Retrying save...";
+        importStatusLabel = "Unsaved";
+    } else if (fileDropPending && importState == ImportState::Idle) {
         importProgressSummary = "File drop queued; waiting for the Editor to become idle...";
         importStatusLabel = "Drop queued";
     } else if (importState == ImportState::Ready) {
-        importProgressSummary = "Import ready; committing Catalog...";
-        importStatusLabel = "Committing";
+        importProgressSummary = sourceImportDirtyGateReported_
+            ? "Unsaved edits. Cancel import to save them."
+            : "Import ready. Committing Catalog...";
+        importStatusLabel = sourceImportDirtyGateReported_ ? "Waiting" : "Committing";
         importProgressValue = ImportReadyToCommitProgress;
     } else if (importState == ImportState::Running) {
         using ImportPhase =
@@ -297,7 +489,8 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         return status;
     }
     projectAssetActivityLayout_.visibility =
-        importPending ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
+        importPending && !sourceImportPublishPending_ ? UI::UIVisibility::Visible
+                                                      : UI::UIVisibility::Collapsed;
     if (auto status = tree.setLayoutStyle(
             projectAssetActivity_, projectAssetActivityLayout_);
         !status) {
@@ -321,21 +514,23 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
     }
     if (auto status = tree.setEnabled(
             cancelSourceImportButton_,
-            sourceImportService_.state() ==
-                    Tina::EditorApp::Detail::EditorSourceImportServiceState::Running &&
+            (temporaryProjectCopy_.valid() || importState == ImportState::Running ||
+             (importState == ImportState::Ready && !sourceImportPublishPending_)) &&
                 !cancelSourceImportPending_);
         !status) {
         return status;
     }
-    std::string importFailureText = "Import failed";
+    const bool rollbackPending = sourceImportTransaction_ && importState == ImportState::Idle;
+    const bool showImportError = sourceImportLastFailed_ && (!importPending || sourceImportPublishPending_ || rollbackPending);
+    std::string importFailureText = rollbackPending ? "Import rollback pending" :
+        sourceImportPublishPending_ ? "Catalog not saved" : "Import failed";
     if (!sourceImportFailureMessageUtf8_.empty()) {
         importFailureText += ": ";
         importFailureText += sourceImportFailureMessageUtf8_;
     }
-    importFailureText += ". Previous Catalog preserved.";
+    if (!sourceImportPublishPending_ && !rollbackPending) importFailureText += ". Previous Catalog preserved.";
     projectAssetImportCalloutLayout_.visibility =
-        sourceImportLastFailed_ && !importPending ? UI::UIVisibility::Visible
-                                                  : UI::UIVisibility::Collapsed;
+        showImportError ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
     if (auto status = tree.setLayoutStyle(
             projectAssetImportCallout_, projectAssetImportCalloutLayout_);
         !status) {
@@ -408,9 +603,9 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle;
     const bool sourceImportAvailable =
         !pendingProjectSwitch_.has_value() && !catalogRefreshPending_ &&
-        !sourceImportCatalogCommitted_ && !projectBrowserUiRefreshPending_ &&
+        !sourceImportPublishPending_ && !sourceImportTransaction_ && !projectBrowserUiRefreshPending_ &&
         !previewAssetBindingsRefreshPending_ &&
-        pendingSourceImportPathsUtf8_.empty() &&
+        pendingSourceImportFiles_.pathsUtf8.empty() &&
         !sourceImportStartPending_ && !retrySourceImportPending_ && sourceImportIdle;
     const bool sourceImportEditable =
         activeProjectWorkspace_.has_value() && sourceImportAvailable;
@@ -428,15 +623,11 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
     }
     if (auto status = tree.setEnabled(refreshProjectCatalogButton_,
                                       assetResources_.projectCatalogConfigured &&
-                                          !catalogRefreshPending_ &&
-                                          !pendingProjectSwitch_.has_value() &&
-                                          sourceImportIdle);
+                                          !projectCatalogOperationPending());
         !status) {
         return status;
     }
-    const bool projectLifecycleAvailable =
-        authoringEnabled() && !pendingProjectSwitch_.has_value() &&
-        sourceImportIdle;
+    const bool projectLifecycleAvailable = authoringEnabled() && !projectCatalogOperationPending();
     if (auto status = tree.setEnabled(fileCreateProjectMenuItem_,
                                       projectLifecycleAvailable);
         !status) {
@@ -474,15 +665,13 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
     }
     if (auto status = tree.setEnabled(
             retrySourceImportButton_,
-            activeProjectWorkspace_.has_value() && sourceImportLastFailed_ &&
-                (!sourceImportRetryUnits_.empty() ||
-                 !sourceImportRetryPathsUtf8_.empty()) &&
-                sourceImportAvailable);
+            activeProjectWorkspace_.has_value() && showImportError &&
+                (sourceImportPublishPending_ || sourceImportAvailable));
         !status) {
         return status;
     }
     if (auto status = tree.setEnabled(
-            openImportOutputButton_, sourceImportLastFailed_ && !importPending);
+            openImportOutputButton_, showImportError);
         !status) {
         return status;
     }
@@ -524,7 +713,8 @@ auto EditorWorkspaceState::refreshRecentProjectsUi(
 
 void EditorWorkspaceState::rememberRecentProject(std::string_view projectRootUtf8) noexcept
 {
-    if (projectRootUtf8.empty() || !Tina::Core::isStrictUtf8WithoutNul(projectRootUtf8)) {
+    if (projectRootUtf8.empty() ||
+        !Tina::Core::isStrictUtf8WithoutNul(projectRootUtf8)) {
         return;
     }
     try {
@@ -535,16 +725,25 @@ void EditorWorkspaceState::rememberRecentProject(std::string_view projectRootUtf
                 break;
             }
         }
-        const u32 limit = (std::min)(editorSettings_.recentProjectCount, RecentProjectCapacity - 1U);
-        const u32 shiftStart = existing < editorSettings_.recentProjectCount ? existing : limit;
+        std::string root(projectRootUtf8);
+        const u32 shiftStart = (std::min)(existing, RecentProjectCapacity - 1U);
         for (u32 index = shiftStart; index > 0U; --index) {
             editorSettings_.recentProjects[index] = std::move(editorSettings_.recentProjects[index - 1U]);
         }
-        editorSettings_.recentProjects[0] = std::string(projectRootUtf8);
-        editorSettings_.recentProjectCount = (std::min)(limit + 1U, RecentProjectCapacity);
-        (void)saveEditorSettings(editorSettings_);
+        editorSettings_.recentProjects[0] = std::move(root);
+        if (existing == editorSettings_.recentProjectCount && existing < RecentProjectCapacity) {
+            ++editorSettings_.recentProjectCount;
+        }
+        if (!counters_.editorSettingsPathConflict) (void)saveEditorSettings(editorSettings_);
     } catch (...) {
     }
+}
+
+auto EditorWorkspaceState::projectCatalogOperationPending() const noexcept -> bool
+{
+    return pendingProjectSwitch_ || sourceImportTransaction_ || catalogRefreshPending_ || sourceImportStartPending_ ||
+           retrySourceImportPending_ || !pendingSourceImportFiles_.pathsUtf8.empty() ||
+           sourceImportService_.state() != Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle;
 }
 
 auto EditorWorkspaceState::processPendingRecentProject() -> Tina::Core::Status
@@ -554,6 +753,10 @@ auto EditorWorkspaceState::processPendingRecentProject() -> Tina::Core::Status
     }
     const u32 index = *pendingRecentProjectIndex_;
     pendingRecentProjectIndex_.reset();
+    if (projectCatalogOperationPending() || temporaryProjectActive() || playSessionActive()) {
+        authoringFeedback_ = "Finish the current project operation before opening a recent project";
+        return Tina::Core::success();
+    }
     if (index >= editorSettings_.recentProjectCount) {
         return Tina::Core::success();
     }
@@ -564,8 +767,12 @@ auto EditorWorkspaceState::processPendingRecentProject() -> Tina::Core::Status
             editorSettings_.recentProjects[cursor] = std::move(editorSettings_.recentProjects[cursor + 1U]);
         }
         if (editorSettings_.recentProjectCount > 0U) --editorSettings_.recentProjectCount;
-        (void)saveEditorSettings(editorSettings_);
+        if (!counters_.editorSettingsPathConflict) (void)saveEditorSettings(editorSettings_);
         return reportAuthoringFailure("Recent project is unavailable: ", workspace.error());
+    }
+    if (auto status = validateEditorProjectProtectedPaths(options_, workspace->projectRootUtf8(), counters_);
+        !status) {
+        return reportAuthoringFailure("Recent project open blocked: ", status.error());
     }
     pendingProjectSwitch_ = std::move(*workspace);
     projectSwitchBlockedByDirty_ = false;
@@ -608,26 +815,36 @@ auto EditorWorkspaceState::prepareProjectBrowserForSnapshot(
     return std::move(*browser);
 }
 
-auto EditorWorkspaceState::prepareProjectSwitchDocumentTabs() -> Tina::Core::Result<Tina::Editor::EditorDocumentTabs>{
+auto EditorWorkspaceState::hasDirtyCatalogDocument() -> Tina::Core::Result<bool>
+{
     if (auto status = synchronizeActiveTabDirty(); !status) {
         return Tina::Core::failure(std::move(status.error()));
     }
+    for (Tina::Core::usize index = 0; index < documentTabs_.tabCount(); ++index) {
+        const auto* tab = documentTabs_.tab(index);
+        if (!tab) return Tina::Core::failure(Tina::Core::CoreErrorCode::Internal,
+                                              "Editor document tab disappeared during project switch staging");
+        if (tab->key.assetId && tab->dirty) return true;
+    }
+    return false;
+}
 
+auto EditorWorkspaceState::prepareProjectSwitchDocumentTabs() -> Tina::Core::Result<Tina::Editor::EditorDocumentTabs>{
+    auto dirty = hasDirtyCatalogDocument();
+    if (!dirty) return Tina::Core::failure(std::move(dirty.error()));
+    if (*dirty) return Tina::Core::failure(
+        Tina::Editor::EditorErrorCode::DirtyDocumentRequiresConfirmation,
+        "Save or discard modified Catalog documents before switching projects");
+    return stageCleanDocumentTabs();
+}
+
+auto EditorWorkspaceState::stageCleanDocumentTabs() -> Tina::Core::Result<Tina::Editor::EditorDocumentTabs>
+{
     std::vector<Tina::Editor::EditorDocumentTabDesc> retainedTabs;
     try {
         retainedTabs.reserve(documentTabs_.tabCount());
         for (Tina::Core::usize index = 0; index < documentTabs_.tabCount(); ++index) {
             const auto* tab = documentTabs_.tab(index);
-            if (tab == nullptr) {
-                return Tina::Core::failure(
-                    Tina::Core::CoreErrorCode::Internal,
-                    "Editor document tab disappeared during project switch staging");
-            }
-            if (tab->key.assetId && tab->dirty) {
-                return Tina::Core::failure(
-                    Tina::Editor::EditorErrorCode::DirtyDocumentRequiresConfirmation,
-                    "Save or discard modified Catalog documents before switching projects");
-            }
             if (tab->pinned || !tab->key.assetId) {
                 retainedTabs.push_back(*tab);
             }
@@ -767,7 +984,6 @@ auto EditorWorkspaceState::commitProjectSwitchDocumentTabs(
     fxPreview_.reset();
     fxPreviewRevision_ = 0;
     fxPreviewPlaying_ = true;
-    pendingAudioPreviewStop_ = audioPreviewVoice_.hasValue();
     fxTrailPhase_ = 0.0F;
     synchronizeViewportSelectionFromHierarchy();
     counters_.documentTabCount = documentTabs_.tabCount();
@@ -826,8 +1042,186 @@ auto EditorWorkspaceState::rebuildLiveCatalogPreview(
     return Tina::Core::success();
 }
 
+auto EditorWorkspaceState::reloadWorkspaceCatalog(std::string_view root) -> Tina::Core::Status
+{
+    if (previewAssetBindingsHaveActiveFrameBorrows()) {
+        return Tina::Core::failure(Tina::Asset::AssetErrorCode::CatalogReloadBusy,
+                                   "Waiting for the previous preview frame to finish");
+    }
+    if (auto stopped = stopAudioPreview(); !stopped) return stopped;
+    return applyCatalogSnapshot(root, nullptr);
+}
+
+auto EditorWorkspaceState::applyCatalogSnapshot(
+    std::string_view root, Tina::Asset::CatalogSnapshot* prepared) -> Tina::Core::Status
+{
+    auto* sprite = spriteBindings_ ? &*spriteBindings_ : nullptr;
+    auto* mesh = mesh3DBindings_ ? &*mesh3DBindings_ : nullptr;
+    auto* shader = shaderBindings_ ? &*shaderBindings_ : nullptr;
+    Tina::Asset::CatalogReloadConfig config{};
+    config.package.manifest.catalog.maxEntries = 4096;
+    config.package.manifest.catalog.maxDependencies = 16384;
+    config.package.manifest.catalog.maxDependenciesPerAsset = 4096;
+    config.package.validation.verifyTypedPayload = true;
+    if (sprite) config.bindings.sprite2D = std::span{&sprite, 1U};
+    if (mesh) config.bindings.mesh3D = std::span{&mesh, 1U};
+    if (shader) config.bindings.shader = std::span{&shader, 1U};
+    auto reload = prepared
+        ? assetResources_.system->reloadPreparedCatalog(root, std::move(*prepared), config)
+        : assetResources_.system->reloadCatalog(root, config);
+    if (!reload) return Tina::Core::failure(std::move(reload.error()));
+    return Tina::Core::success();
+}
+
+auto EditorWorkspaceState::checkProjectCatalogPointers(
+    std::string_view sourceRoot, std::string_view authoringRoot) const -> Tina::Core::Status
+try {
+    using Tina::EditorApp::Detail::checkCatalogPointer;
+    if (!activeProjectWorkspace_ || sourceRoot.empty()) {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::Internal,
+                                   "Catalog publication requires a project baseline");
+    }
+    const auto& workspace = *activeProjectWorkspace_;
+    const auto expected = sourceRoot == workspace.cookedCatalogRootUtf8() ? std::string_view{} : sourceRoot;
+    if (auto status = checkCatalogPointer(sourceImportCachePaths(workspace).activeCatalogPointer,
+                                          expected); !status) return status;
+    return checkCatalogPointer(authoringCatalogPointer(workspace, sourceRoot), authoringRoot);
+} catch (const std::filesystem::filesystem_error&) {
+    return Tina::Core::failure(Tina::Core::CoreErrorCode::Io, "Could not inspect project Catalog pointers");
+} catch (const std::bad_alloc&) {
+    return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory, "Catalog pointer check allocation failed");
+}
+
+auto EditorWorkspaceState::commitAuthoringCatalog(
+    const std::filesystem::path& stageParent, std::string catalogRootUtf8,
+    Tina::Asset::CatalogSnapshot&& staged) -> Tina::Core::Status
+{
+    // The caller transfers ownership of its fresh stage. Once the marker has
+    // changed, only a confirmed rollback permits deletion of that stage.
+    bool keepStage = false;
+    bool registered = false;
+    auto cleanup = Tina::Core::makeScopeExit([&]() noexcept {
+        if (keepStage) return;
+        if (registered) assetResources_.ownedCatalogStageRoots.pop_back();
+        Tina::EditorApp::Detail::removeRetiredCatalogStage(stageParent, false);
+    });
+    if (projectCatalogOperationPending() || sourceImportPublishPending_ || publishedProjectCatalog_ || catalogRefreshPublished_) {
+        return Tina::Core::failure(Tina::Asset::AssetErrorCode::CatalogReloadBusy,
+                                   "Finish the current Catalog update before publishing edits");
+    }
+    auto browser = prepareProjectBrowserForSnapshot(
+        staged, projectAssets_.typeFilter(), projectAssets_.selectedAssetId(),
+        projectAssets_.searchQuery(), sourceImportUnitOutputs_, assetMetadata_,
+        activeProjectWorkspace_ ? activeProjectWorkspace_->sourceRootUtf8() : std::string_view{});
+    if (!browser) return Tina::Core::failure(std::move(browser.error()));
+
+    std::string nextAuthoringRoot;
+    std::filesystem::path pointer;
+    std::string pointerUtf8;
+    const auto& previous = assetResources_.authoringCatalogRootUtf8;
+    try {
+        if (activeProjectWorkspace_) {
+            if (catalogRootUtf8.size() > 4096U) {
+                return Tina::Core::failure(Tina::Core::CoreErrorCode::CapacityExceeded,
+                                           "Authoring Catalog path exceeds the reopen limit");
+            }
+            nextAuthoringRoot = catalogRootUtf8;
+            pointer = authoringCatalogPointer(*activeProjectWorkspace_,
+                                               assetResources_.sourceImportCatalogRootUtf8);
+            pointerUtf8 = pathToUtf8(pointer);
+        } else {
+            assetResources_.ownedCatalogStageRoots.push_back(stageParent);
+            registered = true;
+        }
+    } catch (const std::bad_alloc&) {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
+                                   "Editor could not stage authoring Catalog ownership");
+    } catch (const std::filesystem::filesystem_error&) {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::Io,
+                                   "Editor could not prepare the authoring Catalog pointer");
+    }
+    Tina::EditorApp::Detail::EditorProjectCatalogLock publicationLock;
+    if (activeProjectWorkspace_) {
+        auto cache = ensureSourceImportCache(*activeProjectWorkspace_);
+        if (!cache) return Tina::Core::failure(std::move(cache.error()));
+        if (auto status = publicationLock.acquire(cache->root); !status) return status;
+        if (auto status = checkProjectCatalogPointers(assetResources_.sourceImportCatalogRootUtf8,
+                                                      previous); !status) return status;
+    }
+    if (auto stopped = stopAudioPreview(); !stopped) return stopped;
+    if (activeProjectWorkspace_) {
+        if (auto status = Tina::Core::writeFile(pointerUtf8, std::as_bytes(std::span{catalogRootUtf8}),
+                                                {.createParents = false}); !status) return status;
+        keepStage = true;
+    }
+    if (auto reload = applyCatalogSnapshot(catalogRootUtf8, &staged); !reload) {
+        if (!activeProjectWorkspace_) return reload;
+        if (auto status = checkProjectCatalogPointers(assetResources_.sourceImportCatalogRootUtf8,
+                                                      catalogRootUtf8); !status) {
+            status.error().addContext("reload", reload.error().message);
+            status.error().addContext("rollback", "Pointer changed. Authoring stage retained");
+            return status;
+        }
+        if (previous.empty()) {
+            std::error_code error;
+            std::filesystem::remove(pointer, error);
+            if (error) {
+                Tina::Core::Error failure{Tina::Core::CoreErrorCode::Io,
+                    "Catalog reload and pointer removal failed; stage retained, reopen the project"};
+                failure.setNativeCode(error.value());
+                failure.addContext("reload", reload.error().message);
+                return Tina::Core::failure(std::move(failure));
+            }
+        } else if (auto rollback = Tina::Core::writeFile(
+                       pointerUtf8, std::as_bytes(std::span{previous}), {.createParents = false}); !rollback) {
+            rollback.error().addContext("reload", reload.error().message);
+            rollback.error().addContext("rollback", "Authoring stage retained; reopen the project");
+            return rollback;
+        }
+        keepStage = false;
+        return reload;
+    }
+    keepStage = true;
+    assetResources_.catalogRootUtf8.swap(catalogRootUtf8);
+    assetResources_.authoringCatalogRootUtf8.swap(nextAuthoringRoot);
+    assetResources_.catalogEntryCount = static_cast<u32>(browser->itemCount());
+    counters_.catalogEntryCount = assetResources_.catalogEntryCount;
+    projectAssets_ = std::move(*browser);
+    observedProjectAssetSelectionIndex_.reset();
+    projectBrowserUiRefreshPending_ = true;
+    previewAssetBindingsRefreshPending_ = true;
+    cleanupOwnedAuthoringStage(nextAuthoringRoot);
+    return Tina::Core::success();
+}
+
 auto EditorWorkspaceState::switchLiveProjectCatalog(
     Tina::Editor::EditorProjectWorkspace& workspace) -> Tina::Core::Result<bool>{
+    if (temporaryProjectCopy_.valid()) {
+        if (cancelSourceImportPending_) {
+            temporaryProjectMigration_->stop.request_stop();
+            cancelSourceImportPending_ = false;
+        }
+        if (temporaryProjectCopy_.wait_for(std::chrono::seconds{0}) != std::future_status::ready) {
+            return false;
+        }
+        const bool cancelled = temporaryProjectMigration_->stop.stop_requested();
+        sourceImportUiRefreshPending_ = true;
+        try {
+            auto copied = temporaryProjectCopy_.get();
+            if (!copied || cancelled) {
+                if (!copied) {
+                    if (auto status = reportAuthoringFailure("Temporary project retained. ", copied.error());
+                        !status) return Tina::Core::failure(std::move(status.error()));
+                } else {
+                    authoringFeedback_ = "Copy finished before cancellation. Temporary project remains active";
+                }
+                return true;
+            }
+        } catch (const std::exception&) {
+            authoringFeedback_ = "Project copy interrupted. Temporary project remains active";
+            return true;
+        }
+    }
     if (!assetResources_.system.has_value()) {
         return Tina::Core::failure(
             Tina::Core::CoreErrorCode::Internal,
@@ -840,7 +1234,8 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
             Tina::Editor::EditorErrorCode::DirtyDocumentRequiresConfirmation) {
             projectSwitchBlockedByDirty_ = true;
             if (auto status = reportAuthoringFailure(
-                "Project switch blocked; previous Catalog preserved: ",
+                publishedProjectCatalog_ ? "Project Catalog is live; document update blocked: "
+                                         : "Project switch blocked; previous Catalog preserved: ",
                 candidateTabs.error()); !status) {
                 return Tina::Core::failure(std::move(status.error()));
             }
@@ -861,15 +1256,50 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
         return false;
     }
 
-    auto resolvedCatalog = resolveProjectCatalog(workspace);
-    if (!resolvedCatalog) {
-        if (auto status = reportAuthoringFailure(
-                "Project switch could not resolve its active Catalog: ",
-                resolvedCatalog.error()); !status) {
-            return Tina::Core::failure(std::move(status.error()));
+    if (!publishedProjectCatalog_) {
+        auto candidate = resolveProjectCatalog(workspace);
+        if (candidate && candidate->importRecovered) ++counters_.sourceImportRecoveries;
+        if (candidate && temporaryProjectMigration_) {
+            const auto& migration = *temporaryProjectMigration_;
+            using Tina::Core::Detail::pathFromUtf8Bytes;
+            const auto matchesCopy = [&](std::string_view original, std::string_view saved) {
+                if (original.empty() || saved.empty()) return original.empty() && saved.empty();
+                return pathFromUtf8Bytes(original).lexically_relative(pathFromUtf8Bytes(temporaryProjectRootUtf8_)) ==
+                       pathFromUtf8Bytes(saved).lexically_relative(pathFromUtf8Bytes(migration.targetRoot));
+            };
+            if (workspace.projectRootUtf8() != migration.targetRoot ||
+                !matchesCopy(migration.sourceCatalog, candidate->sourceImportCatalogRootUtf8) ||
+                !matchesCopy(migration.authoringCatalog, candidate->authoringCatalogRootUtf8) ||
+                candidate->sourceImportUnits.size() != sourceImportUnits_.size()) {
+                authoringFeedback_ = "Saved project does not match the original. Temporary project retained";
+                return true;
+            }
         }
-        return true;
+        auto published = candidate ? reloadWorkspaceCatalog(candidate->catalogRootUtf8)
+                                   : Tina::Core::Status{Tina::Core::failure(std::move(candidate.error()))};
+        if (!published) {
+            if (published.error().code == Tina::Asset::AssetErrorCode::CatalogReloadBusy) {
+                authoringFeedback_ = published.error().message;
+                return false;
+            }
+            if (isFatalSourceImportError(published.error())) {
+                return Tina::Core::failure(std::move(published.error()));
+            }
+            // The pending files belong to the rejected destination. Never
+            // hand them to updateSourceImport() with the old project active.
+            pendingSourceImportFiles_ = {};
+            if (!temporaryProjectActive() && workspace.projectRootUtf8() == temporaryProjectRootUtf8_) {
+                cleanupOwnedTemporaryProject(temporaryProjectRootUtf8_);
+            }
+            if (auto status = reportAuthoringFailure(
+                    "Project switch failed; previous Catalog preserved: ", published.error()); !status) {
+                return Tina::Core::failure(std::move(status.error()));
+            }
+            return true;
+        }
+        publishedProjectCatalog_.emplace(std::move(*candidate));
     }
+    auto& resolvedCatalog = publishedProjectCatalog_;
     std::string nextCatalogRoot;
     std::string nextSourceImportCatalogRoot;
     std::string nextSourceImportStatePath;
@@ -886,45 +1316,6 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
         return Tina::Core::failure(
             Tina::Core::CoreErrorCode::OutOfMemory,
             "Project switch path staging allocation failed");
-    }
-
-    Tina::Asset::Sprite2DBindingRegistry* spriteParticipant =
-        spriteBindings_.has_value() ? &*spriteBindings_ : nullptr;
-    Tina::Asset::Mesh3DBindingRegistry* meshParticipant =
-        mesh3DBindings_.has_value() ? &*mesh3DBindings_ : nullptr;
-    Tina::Asset::ShaderBindingRegistry* shaderParticipant =
-        shaderBindings_.has_value() ? &*shaderBindings_ : nullptr;
-    Tina::Asset::CatalogReloadConfig reloadConfig{};
-    reloadConfig.package.manifest.catalog.maxEntries = 1024;
-    reloadConfig.package.manifest.catalog.maxDependencies = 4096;
-    reloadConfig.package.manifest.catalog.maxDependenciesPerAsset = 64;
-    reloadConfig.package.validation.verifyTypedPayload = true;
-    if (spriteParticipant != nullptr) {
-        reloadConfig.bindings.sprite2D =
-            std::span<Tina::Asset::Sprite2DBindingRegistry*>{&spriteParticipant, 1U};
-    }
-    if (meshParticipant != nullptr) {
-        reloadConfig.bindings.mesh3D =
-            std::span<Tina::Asset::Mesh3DBindingRegistry*>{&meshParticipant, 1U};
-    }
-    if (shaderParticipant != nullptr) {
-        reloadConfig.bindings.shader =
-            std::span<Tina::Asset::ShaderBindingRegistry*>{&shaderParticipant, 1U};
-    }
-    auto reload = assetResources_.system->reloadCatalog(
-        resolvedCatalog->catalogRootUtf8, reloadConfig);
-    if (!reload) {
-        if (reload.error().code == Tina::Asset::AssetErrorCode::CatalogReloadBusy) {
-            authoringFeedback_ =
-                "Project switch is waiting for the previous preview frame to finish";
-            return false;
-        }
-        if (auto status = reportAuthoringFailure(
-                "Project switch failed; previous Catalog preserved: ", reload.error());
-            !status) {
-            return Tina::Core::failure(std::move(status.error()));
-        }
-        return true;
     }
 
     const Tina::Asset::CatalogSnapshot* committedCatalog =
@@ -1024,6 +1415,15 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     projectAssetDragOverViewport_ = false;
     pendingProjectAssetDrop_.reset();
     commitProjectSwitchDocumentTabs(std::move(*candidateTabs));
+    const bool migratedTemporaryProject = temporaryProjectMigration_ && temporaryProjectActive() &&
+        workspace.projectRootUtf8() == temporaryProjectMigration_->targetRoot &&
+        checkProjectCatalogPointers(temporaryProjectMigration_->sourceCatalog,
+                                    temporaryProjectMigration_->authoringCatalog);
+    if (!pendingFileDrops_.empty()) {
+        pendingFileDrops_.clear();
+        queuedFileDropBytes_ = 0;
+        setFileDropFeedback(FileDropFeedbackState::Rejected, "Queued drops cancelled because the project changed");
+    }
     activeProjectWorkspace_ = std::move(workspace);
     autosaveEpoch_ = {};
     autosaveRecords_ = {};
@@ -1034,21 +1434,20 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     sourceImportUnits_ = std::move(resolvedCatalog->sourceImportUnits);
     sourceImportUnitOutputs_ = std::move(resolvedCatalog->sourceImportUnitOutputs);
     assetMetadata_ = std::move(resolvedCatalog->assetMetadata);
+    publishedProjectCatalog_.reset();
     sourceImportExpanded_ = false;
     sourceImportVisibilityRefreshPending_ = false;
-    clearAssetImportHistory();
-    sourceImportRetryUnits_.clear();
-    sourceImportRetryPathsUtf8_.clear();
+    setAssetImportHistory(sourceImportUnitOutputs_, EditorAssetImportStatus::Committed);
+    sourceImportRetry_ = {};
     sourceImportLastFailed_ = false;
     sourceImportFailureMessageUtf8_.clear();
     counters_.sourceImportIntendedUnits = sourceImportUnits_.size();
     observedSourceImportSelectionIndex_.reset();
     sourceImportUiRefreshPending_ = true;
-    sourceImportPointerPathUtf8_.clear();
-    sourceImportPendingStageRootUtf8_.clear();
+    clearSourceImportCandidate();
     sourceImportSupersededCatalogRootUtf8_.clear();
     sourceImportSupersededAuthoringCatalogRootUtf8_.clear();
-    sourceImportCatalogCommitted_ = false;
+    sourceImportPublishPending_ = false;
     previewAssetBindingsFailureFeedbackPending_ = false;
     projectSwitchBlockedByDirty_ = false;
     ++counters_.projectSwitches;
@@ -1056,17 +1455,17 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     previewAssetBindingsRefreshPending_ = false;
     previewAssetBindingsFailureFeedbackPending_ = false;
     projectBrowserUiRefreshPending_ = true;
-    if (!temporaryProjectSaveTargetRootUtf8_.empty() &&
-        activeProjectWorkspace_->projectRootUtf8() ==
-            temporaryProjectSaveTargetRootUtf8_) {
-        pendingTemporaryProjectCleanupRootUtf8_ =
-            std::move(temporaryProjectRootUtf8_);
-        temporaryProjectSaveTargetRootUtf8_.clear();
-        if (pendingSourceImportPathsUtf8_.empty()) {
-            cleanupOwnedTemporaryProject(
-                pendingTemporaryProjectCleanupRootUtf8_);
-            authoringFeedback_ = "Temporary project saved to its permanent location";
+    if (temporaryProjectMigration_) {
+        if (migratedTemporaryProject && checkProjectCatalogPointers(assetResources_.sourceImportCatalogRootUtf8,
+                                                                   assetResources_.authoringCatalogRootUtf8)) {
+            // Windows cannot remove an open exclusive lock file.
+            temporaryProjectMigration_->sourceLock.reset();
+            cleanupOwnedTemporaryProject(temporaryProjectRootUtf8_);
         }
+        preserveTemporaryProject_ = !temporaryProjectRootUtf8_.empty();
+        authoringFeedback_ = preserveTemporaryProject_
+            ? "Project saved. Temporary copy retained at " + temporaryProjectRootUtf8_
+            : "Temporary project saved to its permanent location";
     }
     return true;
 }
@@ -1075,6 +1474,9 @@ auto EditorWorkspaceState::initializeNewProjectAt(
     std::string_view projectRootUtf8)
     -> Tina::Core::Result<Tina::Editor::EditorProjectWorkspace>
 {
+    if (auto status = validateEditorProjectProtectedPaths(options_, projectRootUtf8, counters_); !status) {
+        return Tina::Core::failure(std::move(status.error()));
+    }
     auto workspace = Tina::Editor::CreateNewEditorProject({
         .projectRootUtf8 = projectRootUtf8,
         .targetPlatform = editorTargetPlatform(),
@@ -1107,7 +1509,7 @@ auto EditorWorkspaceState::initializeNewProjectAt(
 
 auto EditorWorkspaceState::scheduleNewProjectAt(
     std::string_view projectRootUtf8,
-    std::vector<std::string> pendingSourceImportPathsUtf8) -> Tina::Core::Status
+    SourceImportFiles files) -> Tina::Core::Status
 {
     auto workspace = initializeNewProjectAt(projectRootUtf8);
     if (!workspace) {
@@ -1115,11 +1517,11 @@ auto EditorWorkspaceState::scheduleNewProjectAt(
     }
 
     try {
-        std::string feedback = pendingSourceImportPathsUtf8.empty()
+        std::string feedback = files.pathsUtf8.empty()
                                    ? "Project created; live Catalog switch scheduled: "
                                    : "Project created; selected files will import after the Catalog switch: ";
         feedback += workspace->projectRootUtf8();
-        pendingSourceImportPathsUtf8_ = std::move(pendingSourceImportPathsUtf8);
+        pendingSourceImportFiles_ = std::move(files);
         pendingProjectSwitch_ = std::move(*workspace);
         projectSwitchBlockedByDirty_ = false;
         authoringFeedback_.swap(feedback);
@@ -1132,8 +1534,22 @@ auto EditorWorkspaceState::scheduleNewProjectAt(
 }
 
 auto EditorWorkspaceState::createTemporaryProjectForImport(
-    std::vector<std::string> pendingSourceImportPathsUtf8) -> Tina::Core::Status
+    SourceImportFiles files) -> Tina::Core::Status
 {
+    for (const auto& path : files.pathsUtf8) {
+        if (auto status = validateEditorDiagnosticInputPath(
+                options_, path, "a selected source import input"); !status) {
+            counters_.diagnosticOutputInputConflict = true;
+            return reportAuthoringFailure(
+                "Temporary project import rejected: ", status.error());
+        }
+        if (auto status = validateEditorSettingsPathSeparation(
+                path, "a selected source import input"); !status) {
+            counters_.editorSettingsPathConflict = true;
+            return reportAuthoringFailure(
+                "Temporary project import rejected: ", status.error());
+        }
+    }
     auto projectRoot = createUniqueEditorTempDirectory("tina_editor_project_");
     if (!projectRoot) {
         return reportAuthoringFailure(
@@ -1150,8 +1566,7 @@ auto EditorWorkspaceState::createTemporaryProjectForImport(
             "Temporary project path allocation failed");
     }
 
-    auto status = scheduleNewProjectAt(
-        temporaryProjectRootUtf8_, std::move(pendingSourceImportPathsUtf8));
+    auto status = scheduleNewProjectAt(temporaryProjectRootUtf8_, std::move(files));
     if (!status || !pendingProjectSwitch_.has_value()) {
         cleanupOwnedTemporaryProject(temporaryProjectRootUtf8_);
         return status;
@@ -1163,19 +1578,18 @@ auto EditorWorkspaceState::createTemporaryProjectForImport(
 
 auto EditorWorkspaceState::saveTemporaryProjectFromDialog() -> Tina::Core::Status
 {
-    using ImportState =
-        Tina::EditorApp::Detail::EditorSourceImportServiceState;
     if (!temporaryProjectActive()) {
         return Tina::Core::failure(
             Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
             "No temporary Editor project is active");
     }
-    if (pendingProjectSwitch_.has_value() ||
-        !pendingSourceImportPathsUtf8_.empty() ||
-        sourceImportService_.state() != ImportState::Idle) {
+    if (projectCatalogOperationPending()) {
         authoringFeedback_ =
             "Wait for the current resource import to finish before saving the project";
         return Tina::Core::success();
+    }
+    if (auto tabs = prepareProjectSwitchDocumentTabs(); !tabs) {
+        return Tina::Core::failure(std::move(tabs.error()));
     }
 
     auto selected = fileDialog_.pickFolder({
@@ -1194,32 +1608,61 @@ auto EditorWorkspaceState::saveTemporaryProjectFromDialog() -> Tina::Core::Statu
         return Tina::Core::success();
     }
 
-    auto workspace = initializeNewProjectAt(selected->selectedPathUtf8);
-    if (!workspace) {
-        return reportAuthoringFailure(
-            "Project save failed; temporary project preserved: ",
-            workspace.error());
-    }
-
+    preserveTemporaryProject_ = true;
     try {
-        std::vector<std::string> temporarySourcePaths;
-        temporarySourcePaths.reserve(sourceImportUnits_.size());
-        for (const auto& unit : sourceImportUnits_) {
-            temporarySourcePaths.push_back(unit.sourcePathUtf8);
+        using Tina::Core::Detail::pathFromUtf8Bytes;
+        if (auto status = validateEditorProjectProtectedPaths(options_, selected->selectedPathUtf8, counters_);
+            !status) return status;
+        const auto from = pathFromUtf8Bytes(temporaryProjectRootUtf8_).lexically_normal();
+        const auto target = pathFromUtf8Bytes(selected->selectedPathUtf8);
+        if (pathIsSameOrDescendant(std::filesystem::weakly_canonical(target),
+                                   std::filesystem::weakly_canonical(from))) {
+            return Tina::Core::failure(Tina::Core::CoreErrorCode::InvalidArgument,
+                                       "Choose a folder outside the temporary project");
         }
-
-        std::string targetRoot{workspace->projectRootUtf8()};
-        std::string feedback =
-            temporarySourcePaths.empty()
-                ? "Temporary project save scheduled: "
-                : "Temporary project save scheduled; resources will migrate in the background at: ";
-        feedback += targetRoot;
-
-        pendingSourceImportPathsUtf8_ = std::move(temporarySourcePaths);
-        temporaryProjectSaveTargetRootUtf8_ = std::move(targetRoot);
+        auto sourceCache = ensureSourceImportCache(*activeProjectWorkspace_);
+        if (!sourceCache) return Tina::Core::failure(std::move(sourceCache.error()));
+        auto sourceLock = std::make_unique<Tina::EditorApp::Detail::EditorProjectCatalogLock>();
+        if (auto status = sourceLock->acquire(sourceCache->root); !status) return status;
+        if (auto status = checkProjectCatalogPointers(assetResources_.sourceImportCatalogRootUtf8,
+                                                      assetResources_.authoringCatalogRootUtf8); !status) return status;
+        auto workspace = Tina::Editor::CreateNewEditorProject({
+            .projectRootUtf8 = selected->selectedPathUtf8, .targetPlatform = editorTargetPlatform()});
+        if (!workspace) return Tina::Core::failure(std::move(workspace.error()));
+        auto rollbackReservation = Tina::Core::makeScopeExit([&]() noexcept {
+            temporaryProjectMigration_.reset();
+            try {
+                std::error_code ignored;
+                std::filesystem::remove(target / "Source", ignored);
+                std::filesystem::remove(target / "Catalog", ignored);
+            } catch (...) {}
+        });
+        const auto& source = assetResources_.sourceImportCatalogRootUtf8;
+        temporaryProjectMigration_.emplace(TemporaryProjectMigration{
+            .sourceLock = std::move(sourceLock),
+            .targetRoot = std::string{workspace->projectRootUtf8()},
+            .sourceCatalog = source,
+            .authoringCatalog = assetResources_.authoringCatalogRootUtf8,
+        });
+        std::string feedback = "Saving temporary project to ";
+        feedback += workspace->projectRootUtf8();
+        temporaryProjectCopy_ = std::async(std::launch::async, TemporaryProjectCopy{
+            .from = from,
+            .to = pathFromUtf8Bytes(workspace->projectRootUtf8()),
+            .sourceCatalog = source == activeProjectWorkspace_->cookedCatalogRootUtf8()
+                ? std::filesystem::path{} : pathFromUtf8Bytes(source),
+            .authoringCatalog = pathFromUtf8Bytes(assetResources_.authoringCatalogRootUtf8),
+            .stop = temporaryProjectMigration_->stop.get_token(),
+        });
+        rollbackReservation.release();
         pendingProjectSwitch_ = std::move(*workspace);
         projectSwitchBlockedByDirty_ = false;
+        sourceImportUiRefreshPending_ = true;
         authoringFeedback_.swap(feedback);
+    } catch (const std::system_error& exception) {
+        Tina::Core::Error error{Tina::Core::CoreErrorCode::Io, "Could not prepare the temporary project copy"};
+        error.setNativeCode(exception.code().value());
+        return Tina::Core::failure(std::move(error));
     } catch (const std::bad_alloc&) {
         return Tina::Core::failure(
             Tina::Core::CoreErrorCode::OutOfMemory,
@@ -1268,6 +1711,10 @@ auto EditorWorkspaceState::cleanupOwnedTemporaryProject(
 }
 
 auto EditorWorkspaceState::createNewProjectFromDialog() -> Tina::Core::Status{
+    if (projectCatalogOperationPending()) {
+        authoringFeedback_ = "Finish the current project operation before creating a project";
+        return Tina::Core::success();
+    }
     if (temporaryProjectActive()) {
         authoringFeedback_ =
             "Save the temporary project before creating another project";
@@ -1294,10 +1741,14 @@ auto EditorWorkspaceState::createNewProjectFromDialog() -> Tina::Core::Status{
         authoringFeedback_ = "New project creation cancelled";
         return Tina::Core::success();
     }
-    return scheduleNewProjectAt(selected->selectedPathUtf8);
+    return scheduleNewProjectAt(selected->selectedPathUtf8, {});
 }
 
 auto EditorWorkspaceState::openProjectFromDialog() -> Tina::Core::Status{
+    if (projectCatalogOperationPending()) {
+        authoringFeedback_ = "Finish the current project operation before opening a project";
+        return Tina::Core::success();
+    }
     if (temporaryProjectActive()) {
         authoringFeedback_ =
             "Save the temporary project before opening another project";
@@ -1331,6 +1782,10 @@ auto EditorWorkspaceState::openProjectFromDialog() -> Tina::Core::Status{
     if (!workspace) {
         return reportAuthoringFailure("Project open failed: ", workspace.error());
     }
+    if (auto status = validateEditorProjectProtectedPaths(options_, workspace->projectRootUtf8(), counters_);
+        !status) {
+        return reportAuthoringFailure("Project open blocked: ", status.error());
+    }
     try {
         std::string feedback = "Project open scheduled: ";
         feedback += workspace->projectRootUtf8();
@@ -1354,6 +1809,14 @@ auto EditorWorkspaceState::refreshProjectCatalog() -> Tina::Core::Status{
 
     auto candidateTabs = prepareProjectSwitchDocumentTabs();
     if (!candidateTabs) {
+        if (isFatalSourceImportError(candidateTabs.error())) {
+            return Tina::Core::failure(std::move(candidateTabs.error()));
+        }
+        if (catalogRefreshPublished_) {
+            catalogRefreshPending_ = true;
+            authoringFeedback_ = "Catalog is live; document refresh is waiting for open edits";
+            return Tina::Core::success();
+        }
         return reportAuthoringFailure(
             "Catalog refresh blocked; previous Catalog preserved: ",
             candidateTabs.error());
@@ -1365,34 +1828,18 @@ auto EditorWorkspaceState::refreshProjectCatalog() -> Tina::Core::Status{
     std::optional<Tina::Core::AssetId> previousSelection{};
     previousSelection = projectAssets_.selectedAssetId();
 
-    Tina::Asset::Sprite2DBindingRegistry* spriteParticipant =
-        spriteBindings_.has_value() ? &*spriteBindings_ : nullptr;
-    Tina::Asset::Mesh3DBindingRegistry* meshParticipant =
-        mesh3DBindings_.has_value() ? &*mesh3DBindings_ : nullptr;
-    Tina::Asset::ShaderBindingRegistry* shaderParticipant =
-        shaderBindings_.has_value() ? &*shaderBindings_ : nullptr;
-    Tina::Asset::CatalogReloadConfig reloadConfig{};
-    reloadConfig.package.manifest.catalog.maxEntries = 1024;
-    reloadConfig.package.manifest.catalog.maxDependencies = 4096;
-    reloadConfig.package.manifest.catalog.maxDependenciesPerAsset = 64;
-    reloadConfig.package.validation.verifyTypedPayload = true;
-    if (spriteParticipant != nullptr) {
-        reloadConfig.bindings.sprite2D =
-            std::span<Tina::Asset::Sprite2DBindingRegistry*>{&spriteParticipant, 1U};
-    }
-    if (meshParticipant != nullptr) {
-        reloadConfig.bindings.mesh3D =
-            std::span<Tina::Asset::Mesh3DBindingRegistry*>{&meshParticipant, 1U};
-    }
-    if (shaderParticipant != nullptr) {
-        reloadConfig.bindings.shader =
-            std::span<Tina::Asset::ShaderBindingRegistry*>{&shaderParticipant, 1U};
-    }
-    auto reload = assetResources_.system->reloadCatalog(
-        assetResources_.catalogRootUtf8, reloadConfig);
-    if (!reload) {
-        return reportAuthoringFailure(
-            "Catalog refresh failed; previous Catalog preserved: ", reload.error());
+    if (!catalogRefreshPublished_) {
+        if (auto reload = reloadWorkspaceCatalog(assetResources_.catalogRootUtf8); !reload) {
+            if (reload.error().code == Tina::Asset::AssetErrorCode::CatalogReloadBusy) {
+                catalogRefreshPending_ = true;
+                authoringFeedback_ = reload.error().message;
+                return Tina::Core::success();
+            }
+            if (isFatalSourceImportError(reload.error())) return reload;
+            return reportAuthoringFailure(
+                "Catalog refresh failed; previous Catalog preserved: ", reload.error());
+        }
+        catalogRefreshPublished_ = true;
     }
 
     const Tina::Asset::CatalogSnapshot* committedCatalog =
@@ -1489,12 +1936,13 @@ auto EditorWorkspaceState::refreshProjectCatalog() -> Tina::Core::Status{
     projectAssetDragOverViewport_ = false;
     pendingProjectAssetDrop_.reset();
     commitProjectSwitchDocumentTabs(std::move(*candidateTabs));
+    catalogRefreshPublished_ = false;
     observedProjectAssetSelectionIndex_.reset();
     projectBrowserUiRefreshPending_ = true;
     previewAssetBindingsRefreshPending_ = false;
     if (previewAssetBindingsFailureFeedbackPending_) {
         previewAssetBindingsFailureFeedbackPending_ = false;
-        sourceImportFailureMessageUtf8_.clear();
+        if (!sourceImportLastFailed_) sourceImportFailureMessageUtf8_.clear();
         sourceImportUiRefreshPending_ = true;
         authoringFeedback_ =
             "Catalog, Project Browser, documents, and runtime preview bindings refreshed";
@@ -1564,6 +2012,10 @@ auto EditorWorkspaceState::sourceImportUnitForAsset(
     if (mapping == nullptr) {
         return nullptr;
     }
+    const auto index = static_cast<Tina::Core::usize>(mapping - sourceImportUnitOutputs_.data());
+    if (index < sourceImportUnits_.size() && sourceImportUnits_[index].sourcePathUtf8 == mapping->sourceUtf8Path) {
+        return &sourceImportUnits_[index];
+    }
     const auto unit = std::find_if(
         sourceImportUnits_.begin(), sourceImportUnits_.end(),
         [mapping](const auto& candidate) {
@@ -1579,6 +2031,11 @@ auto EditorWorkspaceState::sourceImportMappingForAsset(
     if (!assetId) {
         return nullptr;
     }
+    if (const auto* entry = findImportHistory(assetId); entry && entry->mappingIndex < sourceImportUnitOutputs_.size()) {
+        return &sourceImportUnitOutputs_[entry->mappingIndex];
+    }
+    // The status index is best effort. Preserve command availability if it
+    // could not be allocated or a Catalog refresh pruned the display history.
     for (const auto& mapping : sourceImportUnitOutputs_) {
         const bool ownsAsset = std::any_of(
             mapping.outputs.begin(), mapping.outputs.end(),
@@ -1629,7 +2086,6 @@ auto EditorWorkspaceState::resolveProjectAssetItem(const void* state, u64 logica
     const EditorAssetImportStatus assetImportStatus =
         self->projectAssetImportStatus(asset->assetId);
     const bool assetImportPending =
-        assetImportStatus == EditorAssetImportStatus::Queued ||
         assetImportStatus == EditorAssetImportStatus::Preparing ||
         assetImportStatus == EditorAssetImportStatus::Copying ||
         assetImportStatus == EditorAssetImportStatus::Cooking ||

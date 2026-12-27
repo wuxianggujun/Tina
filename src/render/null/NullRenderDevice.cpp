@@ -340,15 +340,17 @@ class NullRenderDevice final : public IRenderDevice {
             return Core::failure(std::move(probe.error()));
         }
 
-        if (auto status = surfaceStateTracker_.validateAndCommit(frame.primaryWindowSurface); !status)
+        auto nativeBindingChanged = surfaceStateTracker_.validate(frame.primaryWindowSurface);
+        if (!nativeBindingChanged)
         {
-            return Core::failure(std::move(status.error()));
+            return Core::failure(std::move(nativeBindingChanged.error()));
         }
+        surfaceStateTracker_.commitValidated(frame.primaryWindowSurface);
 
         // The Null device owns no native surface, so a rebind costs it nothing -- but it
         // still counts one, so the same headless test can assert that a rebind was
         // observed exactly once per published binding change (ADR 0034).
-        if (surfaceStateTracker_.consumeNativeBindingChanged())
+        if (*nativeBindingChanged)
         {
             ++statistics_.nativeSurfaceRebinds;
         }

@@ -108,8 +108,10 @@ Motion 只遍历 active list，`M == 0` 不产生额外 dirty；Image/Icon/NineS
 
 ### Editor UI 内存诊断
 
-`TinaEditor --profile-ui --frames=180 --frame-delay-ms=0` 会在每个 UI phase 采样并在末尾输出 JSON。该模式只增加
-诊断账本和进程快照，不额外修改 Editor 的 node、paint、display-list、draw-call 或 MSAA 容量：
+`TinaEditor --profile-ui --frames=180 --frame-delay-ms=0 --report-output=out/editor-profile.json` 会在每个 UI phase 采样，
+并在成功退出时将完整 JSON 写入指定文件。先检查退出码再读取文件，顶层 `reportOutput` 会回显绝对路径。
+该模式只增加诊断账本和进程快照，
+不额外修改 Editor 的 node、paint、display-list、draw-call 或 MSAA 容量。
 
 针对 Layout Debugger 拖动，使用 `TinaEditor --profile-ui-layout-drag --frames=155 --frame-delay-ms=0`。
 该 deterministic workload 会打开 Layout Debugger，先 warm-up 30 帧，再以固定轨迹提交 120 帧 overlay
@@ -127,8 +129,13 @@ CPU 成本，不代表真实鼠标设备的输入采样或 present/GPU 时间。
   固定 state storage 构造成本，`uiPmrIndexAlignedStorageBytes` 会量出所有 node-index aligned 通用数组；
 - `uiPmrFailedAllocationCount` / `uiPmrInvalidDeallocationCount`：账本自身的失败和错误释放信号；
 - `configuredUiNodeCapacity`、`configuredUiPaintCapacity`、三类 `configuredDisplayList*Capacity`、
-  `configuredRenderDrawCallCapacity` 与 `configuredRenderMsaaSamples`：本次进程实际生效的启动定容；其中
+  `configuredRenderDrawCallCapacity` 与 `configuredRenderMsaaSamples`：本次运行的创建配置。Draw call 容量字段表示启动预留量。
   `configuredUiPaintCapacity` 会把公开配置中的派生值 `0` 展开为实际 node capacity，不输出容易误判的原始 `0`；
+- `renderDiagnostics` 保存工作区退出时的渲染统计，独立于 `--profile-ui` 和 Performance 面板。它记录设备提交、呈现和
+  因 surface 暂停而跳过的帧数。`backend` 包含样本帧的 draw 次数、GPU 计时对应的帧号、draw / compute 请求峰值、
+  实际硬上限、峰值是否超过上限，以及样本帧的瞬态顶点与索引字节数。后端样本可能滞后于最后一次 Tina 预检。
+  `geometryBudget` 包含最近预检帧的请求字节、生命周期峰值、配置上限，以及 Tina 上限和后端分配两类累计拒绝次数。
+  尚无预算或后端样本时对应项为 `null`。工作区退出回调已取得统计时，运行错误的 JSON 与诊断日志也附带该统计。
 - `configuredVirtualGrid*StateCapacity` 与 `configuredDataGrid*StateCapacity`：按
   `min(nodeCapacity, Default*)` 展开后的六个 bounded sparse pool 实际容量，用于确认可选集合组件不再按全局
   node capacity 构造 state 数组；这些配置证据共同用于拒绝旧 executable 或错误配置产生的伪对比；
@@ -181,9 +188,9 @@ Editor 的 resident `CookedAssetFile` bytes 使用可实际 deallocate 的独立
 - `UIContext::Create()` 现完整转发 normalized `componentStates`。VirtualGrid/DataGrid 的 view/grid/item/column/
   row/cell state 改为独立 bounded sparse pool，layout scratch 跟随 owner state，避免每一种可选组件都按全局
   node capacity 构造大型数组；
-- bgfx 通用默认会为65K draw calls 的双帧 render-item arrays 和多个 encoder uniform buffer 定容。
-  Runtime 现显式传播 `renderDrawCallCapacity` 并固定单 owner-thread encoder；Editor 为48K UI DisplayList
-  加1K scene headroom，使用50176；
+- Runtime 将 `renderDrawCallCapacity` 作为 bgfx 帧提交存储的启动预留量，并使用单个 owner-thread encoder。
+  Editor 以 48K UI DisplayList 加 1K 场景余量估算，使用 50176。当前动态存储可增长到后端实际硬上限，
+  Performance 面板分别报告单帧请求峰值和硬上限；
 - Editor 不再开启全 backbuffer 8× MSAA；Directional/Spot/Point shadow atlas/map 也不在空启动时创建，
   只在首次出现对应 pass 时按需分配，启动只保留1×1 sampled D16 fallback；
 - `EditorWorkspaceState::onEnter()` 会创建 PlaySession，但16 MB `canonicalByteCapacity` 只是运行快照的合法上限。

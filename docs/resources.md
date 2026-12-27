@@ -139,31 +139,40 @@ Editor source import 已在同一 Project/Catalog owner 上闭环。launch parse
 `--import-on-start` 只负责排队安全帧启动；人工 `Import Files...` 支持 `.recipe`、`.gltf`、`.glb`、`.png`、`.jpg`、`.jpeg`、
 `.wav`、`.flac`、`.mp3`、`.ogg`、`.oga`、`.opus` 并复用该集合（扩展名大小写不敏感）。
 无项目时，人工导入先创建 Editor 独占的系统临时 Project 并直接 cook，不要求用户提前选择永久目录；用户点击
-`Save` / `Save As` 后才选择空目录。保存路径会初始化新的 Project，再由同一后台 batch 把临时 `Source` 资源事务迁移到新根并重新 cook，
-不会复制包含绝对路径的 `.tina/cache` active pointer；成功切换后清理旧临时 Project，取消、迁移失败或 cook 失败均保留
-至少一份 Source 数据，未保存退出时只删除 Editor 自己创建且仍持有的临时 Project。
+`Save` / `Save As` 后才选择空目录。后台复制项目文件、Source 相对依赖、元数据、自动保存记录、当前有效的来源包、状态和编辑包，
+按新根重写绝对指针，保持媒体 ID 和音频模式，无需重新 cook。目标项目按正常 Open 路径恢复，切换成功且两边指针仍匹配时才清理原临时项目。
+复制期间目标的 `.tina/pending-save` 记录原项目路径并阻止打开未完成的副本。已开始另存但未完成时保留临时项目，正常退出报告 `recoveryProject`。
+未开始另存的临时项目按原生命周期清理。
 项目 `Source/` 内文件直接进入 intended set；外部 PNG/JPEG 与 WAV/FLAC/MP3/Ogg Vorbis/Opus 会在整批预检后复制到
 `Source/Imported/Images/` 或 `Source/Imported/Audio/`。ingress 不覆盖既有文件：同名同内容复用，同名异内容追加
-`_2`、`_3` 后缀，批内重复物理文件只复制一次；合并、cook、Catalog commit、取消或 shutdown 失败都会回滚本批新文件与空目录。外部 recipe/glTF
+`_2`、`_3` 后缀，批内重复物理文件只复制一次。外部副本分块写入候选阶段内的 `ingress.part`，完整比对后无覆盖地移入 Source。
+正常回滚只尝试回收本批新建且身份、大小和修改时间仍匹配的文件以及本批创建的空目录。外部 recipe/glTF
 因可能依赖相对文件而拒绝单文件复制，必须先把完整依赖集置于 `Source/`。
 普通媒体一步导入：Texture importer 把一张图片 cook 成一个 path-derived Texture2D；Sprite2D 节点可直接引用该
 Texture2D，不再额外生成全幅默认 Sprite wrapper。显式 recipe authoring 的 Sprite 资产及其 required Texture2D dependency
 继续支持。Audio importer 把 WAV/FLAC/MP3/Ogg Vorbis/Opus cook 成 AudioClip v2：缺省 MemoryPcm，`--import-audio-stream` /
 recipe `stream` / CMake `AUDIO_STREAMS` 为 EncodedStream（发行格式为 48 kHz Ogg Opus）。media 输出 AssetId 默认由 canonical source-root 相对路径经两轮
 FNV-1a 派生，但 Editor 对单输出 Texture2D/AudioClip 的真实文件重命名会把原 AssetId 作为 stable override 写入
-import settings，避免 rename 造成引用断裂。重命名事务先物理 rename，只有完整 Catalog/Browser/preview/import-state commit
-后确认；失败、取消或 shutdown 自动 rollback。recipe、glTF 与多输出 unit 不开放 Source rename。Catalog/output ownership 仍负责检测任何重复 ID 并原子拒绝候选。后台
+import settings，避免 rename 造成引用断裂。改名前写入项目日志及候选归属记录，按磁盘来源指针确定提交或恢复，原名被占用时不覆盖。
+重开时按媒体导入设置哈希还原显式 ID 和音频存储模式，即使改回原名后显式 ID 和路径推导值相同也保留原设置。
+recipe、glTF 与多输出 unit 不开放 Source rename。Catalog/output ownership 仍负责检测任何重复 ID 并原子拒绝候选。后台
 `EditorSourceImportService` 接收 dialog-owned path batch，在同一 `jthread` 中完成物理路径预检、外部文件复制与分块内容校验、
-intended-set merge，再调用共享 `executeSourceImportPipeline()`；UI thread 不再执行文件 IO 或 importer，worker 也不触碰
+intended-set merge，再调用共享 `executeSourceImportPipeline()`。主线程负责事务记录、发布前复核和指针切换。worker 不触碰
 UI/Render/AssetSystem。服务公开 `Preparing` / `Copying` / `Cooking` / `ReadyToCommit` / `Failed` 批级 phase；单批最多
 4096 unit，协作取消在文件循环、每个 64 KiB 比较块以及 Asset pipeline 阶段之间检查，不为每个文件创建无界线程。dirty/added unit
 生成此前不存在且 fully validated 的 fresh stage，clean unit 复用 baseline，removed unit 不进入候选；pipeline 同时返回
-与该 stage 精确对应的 owning、完整验证 `CatalogSnapshot`。主线程对 Ready stage 先执行 dirty Catalog document gate，
-再携带 Sprite/Mesh participant 调用 `reloadPreparedCatalog()`，不重新打开或验证 package；`CatalogReloadBusy` 及其他
-commit 前失败保留同一 snapshot/Ready stage 在后续安全帧重试。fresh stage 在进入 Ready 前已经拥有 sibling
-`import-state.tmeta`；Catalog/Browser/documents/preview
-全部成功后只原子发布项目 `.tina/cache/source-import/active-catalog.path` 这一处 commit marker，再原子交换 Editor intended set
-并确认 ingress；Ready 在此之前持续持有 rollback transaction。Project reopen 通过 pointer
+与该来源阶段精确对应的 owning、完整验证 `CatalogSnapshot`。后台按 AssetId 将 Prefab2D 和 NavigationGrid2D 的已保存改动
+合入新编辑快照。新来源与编辑对象相同则复用来源条目，同一 ID 的不同修改或删除、编辑依赖失效均拒绝更新。
+`CleanReuse` 沿用当前快照。所有 Ready 批次均按每帧最多 64 项复核外部媒体项目副本。切换快照前先检查是否有未保存的 Catalog 文档，
+再复核候选包与状态文件身份，携带 Sprite/Mesh/Shader participant 调用 `reloadPreparedCatalog()`，无需重新解码包。`CatalogReloadBusy` 保留同一
+snapshot/Ready stage 在后续安全帧重试。其他提交前错误进入失败恢复或上报。fresh stage 已拥有同级 `import-state.tmeta`。
+来源状态只绑定来源包。私有来源阶段先写好可选的编辑指针，切换 live 快照后原子替换 `.tina/cache/source-import/active-catalog.path`，
+一次发布两者。确认 ingress、重命名及 intended set 后才回收旧阶段。
+指针写入失败时保留 Ready 的回滚事务，自动或手动重试复核媒体副本和候选后重新保存。可恢复的文档和预览重建错误独立处理。
+来源导入、编辑发布、临时项目另存和中断恢复共用来源项目的 `source-import/import.lock`。重开时核对 `pending-import`、候选 `pending-owner`
+及有效来源和编辑指针。归属冲突时停止恢复。进程中断时已完成的媒体副本保留，临时文件随未发布阶段的已知产物一起回收。
+无来源阶段时，Prefab 和导航发布使用 `.tina/cache/authoring/active-catalog.path`。有来源阶段时只使用当前来源阶段内的
+`authoring-catalog.path`，无全局编辑指针回退。两种编辑路径共用 4096 个条目、16384 条依赖、每资产 4096 条依赖的上限。Project reopen 通过 pointer
 定位 immutable stage，并同时验证 stage state、Catalog revision/output binding 与 physical containment 后恢复完整 intended unit 集。
 post-commit preview rebuild 退休旧 Sprite/Mesh registry 时，首次失败会 drain Render/Asset GPU retirement 后重试一次；仍未
 释放的 registry 保持 engaged，后续 prepare 以 `CatalogReloadBusy` 失败，不覆盖仍拥有 live binding 的对象。
@@ -269,8 +278,8 @@ glTF Cooker 只允许显式指定首 mesh/material/prefab ID，其他输出及�
 canonical root-relative path。glTF、recipe 和多输出 unit 当前没有 rename map：重命名表现为旧 unit Removed + 新 unit
 Added；使用 Source Import root 时移动工程根不会改变默认 output ID。
 
-默认 output identity 当前为 derivation version 2；glTF importer contract 为3，recipe 为4（包含 Font、Fx2D v2 与
-Shader v4），Texture 为2，Audio 为3。旧 metadata 会被判定为 Reimport/full recook，
+默认 output identity 为 derivation version 2。导入器契约版本为 glTF 3、Catalog recipe 5、Texture 2、Audio 5。
+Cooked payload 版本独立于导入器版本。旧 metadata 会被判定为 Reimport/full recook，
 即使 source 字节未变也不能复用旧 payload；既有 output identity 不因此改变。role tag 只用于稳定命名空间和 Material texture
 dependency 排序，不代表数学上的无碰撞保证；重复 output owner 仍由 Catalog/source-import transaction fail closed。
 
@@ -412,7 +421,7 @@ RenderDevice 必须覆盖有 live GPU pin 的 AssetSystem 生命周期。`AssetS
 
 | 领域 | 已有 schema/parser/writer |
 | --- | --- |
-| 2D | `Texture2D`、`Font` v1、`Sprite`、`SpriteAnimationClip`、`Tileset`、`TileMap` v3 root、`TileMapChunk` v1、`NavigationGrid2D` v1、`Fx2D` v2、`Prefab2D` v1 |
+| 2D | `Texture2D`、`Font` v1、`Sprite`、`SpriteAnimationClip`、`Tileset`、`TileMap` v3 root、`TileMapChunk` v1、`NavigationGrid2D` v1、`Fx2D` v3、`Prefab2D` v1 |
 | 3D | `StaticMesh`、`SkinnedMesh`、`AnimationClip3D`、`Material`、`Prefab`、`EnvironmentMap` |
 | Audio | `AudioClip` v2 MemoryPcm float32 或 EncodedStream Ogg Opus |
 
@@ -503,19 +512,19 @@ locale 应授权空值，它会成功解析为空串而非 `MissingText`。
 recipe 动词 `prefab2d <id> <snapshotPath>` 校验并收集依赖。World2D 用 `PrefabInstance2D` 引用它，
 `instantiateWorld2DSnapshot` 展开实例。详见 [ADR 0068](adr/0068-prefab2d-catalog-instances.md)。
 
-`Fx2D` v2 固定268 bytes并要求恰好一个 required Sprite dependency。recipe `fx2d` 的39个 authored values
+`Fx2D` v3 固定 268 bytes并要求恰好一个 required Sprite dependency。recipe `fx2d` 的39个 authored values
 完整描述 Particle capacity/count/seed/stable-key、位置/速度/寿命/尺寸/颜色/旋转/排序，以及 Trail
 capacity/lifetime/width/stable-key/UV/颜色/排序；parser 校验 finite range、capacity、reserved 字段与 dependency
 对账。`Fx2DAuthoringDocument` 保存 canonical payload并提供 bounded replace/Undo/Redo；Scene factory 将解析结果
 创建 ParticleSystem、initial burst 与 Trail，不取得 Sprite Lease。三份颜色分别是 start/end/trail 的
 `ColorTransform`，每份32 bytes；recipe 对应三个 token 都是 `mR,mG,mB,mA,aR,aG,aB,aA` 八个逗号分隔
-float（无空格），不接受旧 packed integer。v1 文件直接拒绝，现存 recipe 必须一起重写。
+float（无空格），不接受旧 packed integer。Runtime 拒绝旧 payload 版本。
 
-`AssetKind::Shader` 已有公开 typed payload（`include/tina/asset_format/ShaderPayload.hpp` schema v4）、
+`AssetKind::Shader` 已有公开 typed payload（`include/tina/asset_format/ShaderPayload.hpp` schema v5）、
 `tina_assetc --shader-source` cooker，以及 Sprite2D 产品消费闭环：`Asset::uploadShaderFromCooked` 把
 cooked 词汇映射到 `IRenderDevice::createShader`，`Scene::SpriteRenderer2D::shader` 经成对的
 shader/uniform resolver 被 extraction intern 成 `FrameResourceKind::Shader` / `ShaderUniforms`
-（当前 World2D snapshot schema v8 持久化该 `AssetId`，uniform 值属 registry binding 不落盘），bgfx 在 submit 前 fail closed（缺 program / 缺 uniform binding / 未声明的 author
+（World2D snapshot v9 持久化该 `AssetId`，uniform 值属 registry binding 不落盘），bgfx 在 submit 前 fail closed（缺 program / 缺 uniform binding / 未声明的 author
 uniform 一律 `InvalidFrameResource` 或 `ShaderNotFound`，不再静默回落到引擎 fragment）。作者
 uniform 上限 16；反射表仍是 64，因为引擎 `tina_mesh3d.sh` 自己声明了 32 个。可交付消费者是
 `samples/2d_custom_shader`（两相 `u_pulse` 像素差 + 引擎对照精灵的 2×2 象限采样）与
@@ -525,7 +534,7 @@ uniform 上限 16；反射表仍是 64，因为引擎 `tina_mesh3d.sh` 自己声
 `RenderMesh3DItem`/`RenderMesh3DBatch`/`RenderSkinnedMesh3DItem` 都携带该 ref 对（蒙皮 item 不
 batch，故 ref 挂在 item 上）。一份 cooked Mesh3D fragment binary 同时链接刚性与蒙皮 vertex
 stage，因此没有独立的 SkinnedMesh3D kind，作者也只 cook 一次。绘制契约见 [Render](rendering.md)
-的「Mesh3D 自定义 fragment」。Sprite 的 v4 varying 增加第二个 float4 加色通道，所有自定义 shader 必须重新 cook。
+的「Mesh3D 自定义 fragment」。Sprite varying 包含乘色与加色两组 float4。旧 Shader payload 须使用当前 Cooker 重建。
 
 `AssetKind::Font` 现在是手绘 bitmap font 的 typed schema v1：`BitmapFontPayload.hpp` 保存 glyph/kerning/page metrics，
 page 顺序与 required Texture2D dependency 的 AssetId 升序一致。`bitmapfont <id> <source.json>` 一次 cook
@@ -561,7 +570,7 @@ Texture2D dependency 标志（baseColor / metallicRoughness / normal / emissive�
 
 上述 wire、glTF、typed validation、registry、主绘制、三类灯光 static/skinned 阴影，以及 Editor/独立产品
 的 alpha/四路依赖消费已接通。MASK recipe 支持 `[alpha] [alphaCutoff] [textureId]`，cutoff 仅用于 Mask，
-末尾 canonical texture ID 先于数字识别。当前 Shader schema v4 的引擎 Mesh3D 入口负责 MASK/emissive/输出变换，
+末尾 canonical texture ID 先于数字识别。Shader v5 的引擎 Mesh3D 入口负责 MASK/emissive/输出变换，
 旧二进制需重新 cook。编译/测试证据与真实 GPU 或 Editor 导入视觉验收分别记录，不互相替代。
 
 Prefab v5 在每个 node payload 中直接保存 Mesh/Material `AssetId`、Camera/Light、可选 Physics3D 和 Animation3D
@@ -629,7 +638,7 @@ Opaque3D→Transparent3D→Sprite2D→UI 的确定性 pass scheduler 已完成�
 - Navigation2D 的 runtime-derived/Cooked immutable weighted grid、动态 blocker、确定性四向/对角 A*、Editor bake
   与 fresh authoring overlay 已闭环；`Asset::PhysicsNavigationSync2D` 提供显式 Physics2D→Navigation2D 动态 blocker
   同步，Cooked 数据只包含静态 Tile solid，Navigation 不反向生成 Physics collider；
-- 密码学包签名和通用跨平台 Cooker 的扩展仍需独立设计与验收。Font typed v1 与 Shader v4 的源码消费面
+- 密码学包签名和通用跨平台 Cooker 的扩展仍需独立设计与验收。Font typed v1 与 Shader v5 的源码消费面
   见上节；位图字的实际像素/交互效果仍应独立验证，不以 CPU 契约或编译成功冒充视觉证据；
 - Linux 当前 tip GCC13/Clang22（含 sanitizer）复验已由 `TEST-001` 关闭；可选 Wayland/真显示器是独立扩展。
 

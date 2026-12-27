@@ -74,6 +74,24 @@ TEST(BgfxRenderDeviceFactoryTest, RejectsMissingInitialSurfaceOrLeaseBeforeBgfxI
     EXPECT_EQ(noLease.error().code, RenderErrorCode::InvalidNativeWindowBinding);
 }
 
+TEST(BgfxRenderDeviceFactoryTest, RejectsInitialSurfaceRevisionMismatchBeforeBgfxInitialization)
+{
+    auto pool = createSurfacePool();
+    auto surface = pool.tryEmplace();
+    ASSERT_TRUE(surface.has_value());
+    auto lease = Integration::Detail::NativeWindowSurfaceLeaseAccess::Create(
+        createLeaseControl(), *surface, validWin32Binding());
+    ASSERT_TRUE(lease.has_value());
+
+    auto initial = activeSurface(*surface);
+    initial.nativeBindingRevision = 2;
+    auto result = createBgfxRenderDevice(
+        RenderDeviceCreateParams{.initialPrimaryWindowSurface = initial}, std::move(*lease));
+
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code, RenderErrorCode::InvalidNativeWindowBinding);
+}
+
 TEST(BgfxRenderDeviceFactoryTest, RejectsInvalidTransientBudgetsBeforeBgfxInitialization)
 {
     for (const u32 bytes : {0U, 1U, 15U, 17U, 0xfffffff0U})

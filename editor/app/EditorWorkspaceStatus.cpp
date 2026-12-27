@@ -1,6 +1,7 @@
 ﻿#include "EditorWorkspaceState.hpp"
 
 #include <format>
+#include <numeric>
 
 namespace Tina::EditorApp::WorkspaceInternal {
 namespace {
@@ -642,7 +643,9 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
     using ImportState = Tina::EditorApp::Detail::EditorSourceImportServiceState;
     using ImportPhase = Tina::EditorApp::Detail::EditorSourceImportPhase;
     std::string taskText = "Tasks: idle";
-    if (sourceImportService_.state() == ImportState::Running) {
+    if (temporaryProjectCopy_.valid()) {
+        taskText = "Project: saving";
+    } else if (sourceImportService_.state() == ImportState::Running) {
         switch (sourceImportService_.phase()) {
         case ImportPhase::Preparing:
             taskText = "Import: preparing";
@@ -659,12 +662,14 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
             taskText = "Import: running";
             break;
         }
+    } else if (sourceImportPublishPending_) {
+        taskText = "Import: retrying save";
     } else if (sourceImportService_.state() == ImportState::Ready) {
-        taskText = "Import: ready to commit";
+        taskText = sourceImportDirtyGateReported_ ? "Import waiting for unsaved edits" : "Import: ready to commit";
     } else if (sourceImportLastFailed_) {
         taskText = "Import: failed";
     } else if (sourceImportStartPending_ || retrySourceImportPending_ ||
-               !pendingSourceImportPathsUtf8_.empty()) {
+               !pendingSourceImportFiles_.pathsUtf8.empty()) {
         taskText = "Import: queued";
     }
     if (auto status = tree.setText(statusTask_, taskText); !status) {
@@ -696,10 +701,10 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
         }
     }
     std::string catalogText;
-    if (catalogRefreshPending_) {
+    if (sourceImportPublishPending_) {
+        catalogText = "Catalog: live, unsaved";
+    } else if (catalogRefreshPending_) {
         catalogText = "Catalog: updating";
-    } else if (sourceImportCatalogCommitted_) {
-        catalogText = "Catalog: staged";
     } else if (sourceImportLastFailed_) {
         catalogText = "Catalog: previous preserved";
     } else if (assetResources_.projectCatalogConfigured) {
@@ -722,13 +727,14 @@ try {
     const auto render = device_ ? device_->statistics() : Tina::Render::RenderStatistics{};
     const auto& scene = render.lastPrimaryScene;
     const auto backend = render.backend.value_or(Tina::Render::RenderBackendSample{});
-    const auto mib = [](std::optional<u64> bytes) {
-        return bytes ? std::format("{:.2f} MiB", static_cast<double>(*bytes) / 1048576.0) : std::string{"n/a"};
+    const auto toMib = [](u64 bytes) { return static_cast<double>(bytes) / 1048576.0; };
+    const auto mib = [&](std::optional<u64> bytes) {
+        return bytes ? std::format("{:.2f} MiB", toMib(*bytes)) : std::string{"n/a"};
     };
     const auto ms = [](std::optional<double> value) {
         return value ? std::format("{:.2f} ms", *value) : std::string{"n/a"};
     };
-    std::array<std::string, 14> lines{
+    std::array<std::string, PerformanceReadoutCount> lines{
         statusFrameMetricValid_ ? std::format("{:.0f} FPS   {:.2f} ms/frame", statusFrameMetricFps_,
                                                statusFrameMetricMilliseconds_) : "Waiting for frames",
         std::format("CPU submit {}   GPU {}", ms(backend.cpuSubmitMilliseconds), ms(backend.gpuMilliseconds)),
@@ -744,7 +750,7 @@ try {
                                      mib(memory.privateBytes)) : "Process memory n/a",
         std::format("GPU {}   Reusable {}", mib(backend.gpuBytes), mib(backend.reusableBytes)),
         std::format("Textures {}   Targets {}", mib(backend.textureBytes), mib(backend.renderTargetBytes)),
-        std::format("Mesh data {}   Transient {}", mib(render.liveMeshBytes), mib(backend.transientBufferBytes)),
+        std::format("Mesh data {}", mib(render.liveMeshBytes)),
         std::format("Uploads {}   Scene {} (+{})", mib(render.uploadedTextureBytes),
                     mib(scene.reservedItemBytes), scene.itemStorageGrowths),
         std::format("UI {} nodes   Text {:.1f} KiB", ui->liveNodeCount, static_cast<double>(ui->textByteUsed) / 1024.0),
@@ -760,8 +766,88 @@ try {
         lines[13] = std::format("Assets {} pending   {} in flight   GPU {} retiring",
             assets->pendingCount(), assets->inFlightCount(), render.pendingGpuRetirements);
     }
+    using Tina::Core::usize;
+    constexpr double referenceMilliseconds = 1000.0 / 60.0;
+    constexpr usize maxBars = 60;
+    std::array<UI::UICanvasCommand, maxBars + 1> commands{};
+    usize commandCount = 0;
+    lines[14] = "Frame average n/a   P95 n/a";
+    lines[15] = "P99 n/a   Max n/a";
+    lines[16] = "Frames over 16.67 ms n/a";
+    if (const auto count = performanceFrameCount_; count != 0) {
+        const auto first = (performanceFrameWriteIndex_ + PerformanceHistoryCapacity - count) %
+            PerformanceHistoryCapacity;
+        const auto frame = [&](usize offset) {
+            return performanceFrameMilliseconds_[(first + offset) % PerformanceHistoryCapacity];
+        };
+        std::array<double, PerformanceHistoryCapacity> sorted{};
+        for (usize index = 0; index < count; ++index) { sorted[index] = frame(index); }
+        const auto end = sorted.begin() + static_cast<std::ptrdiff_t>(count);
+        std::sort(sorted.begin(), end);
+        const auto percentile = [&](usize percent) { return sorted[(count * percent + 99U) / 100U - 1U]; };
+        const auto average = std::accumulate(sorted.begin(), end, 0.0) / static_cast<double>(count);
+        const auto p99 = percentile(99U);
+        const auto slow = end - std::upper_bound(sorted.begin(), end, referenceMilliseconds);
+        lines[14] = std::format("Frame average {}   P95 {}", ms(average), ms(percentile(95U)));
+        lines[15] = std::format("P99 {}   Max {}", ms(p99), ms(sorted[count - 1U]));
+        lines[16] = std::format("Frames over 16.67 ms {}/{}", slow, count);
+
+        const auto scale = std::max(2.0 * referenceMilliseconds, p99);
+        const auto heightFor = [&](double milliseconds) {
+            return static_cast<float>(std::min(milliseconds / scale, 1.0)) * PerformanceGraphHeight;
+        };
+        constexpr float barPitch = PerformanceGraphWidth / static_cast<float>(maxBars);
+        const auto bars = std::min(count, maxBars);
+        for (usize bar = 0; bar < bars; ++bar) {
+            double peak = 0.0;
+            for (usize index = bar * count / bars; index < (bar + 1U) * count / bars; ++index) {
+                peak = std::max(peak, frame(index));
+            }
+            const float height = std::max(1.0F, heightFor(peak));
+            commands[commandCount++] = UI::UICanvasCommand{
+                .bounds = {static_cast<float>(bar + maxBars - bars) * barPitch,
+                           PerformanceGraphHeight - height, barPitch - 1.0F, height},
+                .color = peak > referenceMilliseconds ? UI::UIStraightSrgba8Color{235, 156, 85, 255}
+                    : UI::UIStraightSrgba8Color{86, 173, 226, 255},
+            };
+        }
+        commands[commandCount++] = UI::UICanvasCommand{
+            .bounds = {0.0F, PerformanceGraphHeight - heightFor(referenceMilliseconds), PerformanceGraphWidth, 1.0F},
+            .color = {200, 210, 220, 180},
+        };
+    }
+    lines[17] = "Geometry check n/a";
+    lines[18] = "VB req n/a";
+    lines[19] = "IB req n/a";
+    lines[20] = "VB peak n/a";
+    lines[21] = "IB peak n/a";
+    lines[22] = "Limit rejects n/a";
+    lines[23] = "Backend rejects n/a";
+    lines[24] = std::format("VB used {}", mib(backend.transientVertexUsedBytes));
+    lines[25] = std::format("IB used {}", mib(backend.transientIndexUsedBytes));
+    const auto drawPeak = backend.peakRequestedDrawComputeCalls;
+    const auto drawLimit = backend.drawComputeCallLimit;
+    lines[26] = drawPeak ? std::format("Draw+compute peak {}", *drawPeak) : "Draw+compute peak n/a";
+    lines[27] = drawLimit ? std::format("Submit limit {}{}", *drawLimit,
+        drawPeak && *drawPeak > *drawLimit ? " (exceeded)" : "") : "Submit limit n/a";
+    if (const auto& budget = render.geometryBudget) {
+        lines[17] = std::format("Geometry check #{}", budget->lastCheckedFrameIndex);
+        lines[18] = std::format("VB req {:.2f}/{:.2f} MiB", toMib(budget->requestedVertexBytes),
+                                toMib(budget->vertexLimitBytes));
+        lines[19] = std::format("IB req {:.2f}/{:.2f} MiB", toMib(budget->requestedIndexBytes),
+                                toMib(budget->indexLimitBytes));
+        lines[20] = std::format("VB peak {}", mib(budget->peakRequestedVertexBytes));
+        lines[21] = std::format("IB peak {}", mib(budget->peakRequestedIndexBytes));
+        lines[22] = std::format("Limit rejects {}", budget->rejectedByLimit);
+        lines[23] = std::format("Backend rejects {}", budget->rejectedByBackend);
+    }
+    if (auto status = tree.setCanvasCommands(performanceGraph_, {commands.data(), commandCount}); !status) {
+        return status;
+    }
     for (Tina::Core::usize index = 0; index < lines.size(); ++index) {
+        if (lines[index] == performancePublishedText_[index]) { continue; }
         if (auto status = tree.setText(performanceReadouts_[index], lines[index]); !status) { return status; }
+        performancePublishedText_[index] = std::move(lines[index]);
     }
     performanceRefreshPending_ = false;
     return Tina::Core::success();
@@ -1579,17 +1665,13 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
         projectAssets_.inspectorSnapshot(projectAssetContextAssetId_);
     const bool projectAssetContextAvailable =
         contextAsset != nullptr && projectAssetContextAssetId_;
-    const bool contextSourceImportIdle =
-        sourceImportService_.state() ==
-        Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle;
+    const bool contextSourceImportIdle = !projectCatalogOperationPending();
     const bool mappedSourceAsset =
         projectAssetContextAvailable &&
         sourceImportUnitForAsset(projectAssetContextAssetId_) != nullptr;
     const bool projectAssetMutationAvailable =
         projectAssetContextAvailable && activeProjectWorkspace_.has_value() &&
-        contextSourceImportIdle && !pendingProjectSwitch_.has_value() &&
-        pendingSourceImportPathsUtf8_.empty() && !sourceImportStartPending_ &&
-        !retrySourceImportPending_;
+        contextSourceImportIdle;
     if (auto status = tree.setEnabled(
             projectAssetContextMenu_, projectAssetContextAvailable); !status) {
         return status;
@@ -1605,8 +1687,7 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     }
     if (auto status = tree.setEnabled(
             projectAssetContextNewFolderItem_,
-            activeProjectWorkspace_.has_value() && contextSourceImportIdle &&
-                !pendingProjectSwitch_.has_value()); !status) {
+            activeProjectWorkspace_.has_value() && contextSourceImportIdle); !status) {
         return status;
     }
     if (auto status = tree.setEnabled(
@@ -1685,7 +1766,7 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     const bool documentCanSave = activeDocumentSession() != nullptr;
     const bool temporaryProjectCanSave =
         temporaryProjectActive() && !pendingProjectSwitch_.has_value() &&
-        pendingSourceImportPathsUtf8_.empty() &&
+        pendingSourceImportFiles_.pathsUtf8.empty() &&
         sourceImportService_.state() ==
             Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle;
     if (auto status = tree.setEnabled(

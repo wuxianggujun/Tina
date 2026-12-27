@@ -139,42 +139,12 @@ UIPanel 的“纹理持有”是 UI-safe 的 `UIImageSource` 身份/元数据组
 - C/C++ 继续全 target MSVC `/utf-8`；新增源码/文档 UTF-8。
 - Python 显式 `utf-8-sig` 读 manifest、`utf-8` 写入和 subprocess 解码；去重整行而非拆散 shaping context。
 - Windows cooker 从 UTF-16 command line 转 UTF-8；文件经 Core UTF-8/binary IO，不依赖 ACP。
-- 验证按 maintainer 最新要求：全部代码/文档完成后，**主会话直接**集中编译、运行 GoogleTest；不再创建或复用卡住的 gate 智能体。
+- 构建和验证分别遵守[测试与验证](testing.md)的授权与执行规则。
 
 统一门禁必须覆盖：真实 font shaping 的 glyph index/cluster/RTL/mark offsets；fallback / missing glyph；MSDF RGB、cache 字号复用与预算；color alpha；cook→seed roundtrip/损坏拒绝；exact glyph vertices、DPI baseline、shader 编译；父约束/百分比/深树/事务；UIPanel 自适应 NineSlice、无交互变化及槽位回滚。
 
-**2026-09-07 主会话验证：** 复用 `out/build/windows-msvc-vnext-bgfx-product-2d`，MSVC 19.50 / Debug；HarfBuzz 14.2.0、FriBidi 1.0.16、msdfgen 1.13、FreeType 2.14.3。首次依赖下载中断后重下并核对 SHA-512；没有 clean-first。结果如下，原始日志/XML/截图位于 `artifacts/ui-msdf-20260907`（不提交生成物）。
-
-| 验证 | 结果 |
-| --- | --- |
-| UI | 全套 846 项，首次 845 通过；旧的分段 selection paint 顺序断言迁移后，相关 emitter 10/10 通过，未重复运行整套 |
-| UIFreetype / TextShaper | 最终 12/12，无 skip；真实 CJK、Arabic 数字前缀 BiDi、Devanagari/Thai 标记、Latin ligature、Emoji ZWJ/color、fallback、cache、seed 和轮廓内外符号 |
-| UI-Render integration / bgfx | 33/33、143/143；exact float glyph edges、DPI shared baseline、RGBA upload、bgfx shader 编译 |
-| Runtime UI | 全套 151 项，首次 150 通过；Enter 已是 submit 消费事件，补回调 exactly-once 断言后失败项复测通过 |
-| Core/Runtime/Render | 全套 654 项，首次 651 通过；修正 JSON 正整数安全 signed 读取，迁移已公开的 binding-key 回收断言，相关 24/24 通过（含新增 JSON 边界用例） |
-| Asset | 397/397，最终复测 397/397；旧交接列出的 retirement/GPU-owner 失败没有在当前工作区复现 |
-| Editor / EditorApp | 146/146、25/25；TinaEditor 2D/3D 各 70 帧 auto-demo 退出 0 |
-| Scene / RenderScene / UIA | 193/193、95/95、14/14 |
-| Gameplay / Gameplay2D / AI | 129/129、1/1、3/3；不把基础 AI 单测称为产品消费闭环 |
-| Navigation2D / Navigation3D / Localization | 39/39、38/38、20/20；Navigation3D 仍是 voxel A*，不是 navmesh |
-| 字体 cook | 实际字符串产生 114 个唯一 glyph、missing=0、imageBytes=590724，输出 PNG/JSON/TMSDF；未枚举 charmap |
-| 产品与截图 | 2D 300 帧、3D 30 帧均退出 0。2D 的 70 帧试跑未到完整玩法验收条件，之后使用正式 300 帧。Windows 1920×1080 截图两帧连续非空，首帧白屏被 gate 排除 |
-
-真实截图发现并修复了一项新管线缺陷：CFF 与 TrueType 的 winding 相反，未经统一时 MSDF 符号颠倒、形成反色矩形。按 msdfgen exterior-distance 判据统一轮廓方向，补 CFF/TTF 的外部透明、内部有墨迹像素测试，最终截图确认反色底块消失。另按上游 PNG writer 语义饱和无对应边通道的 infinity sentinel，仍拒绝 NaN。不能用“单测通过/画面非空”替代这一检查。
-
-SDK 已完成 Debug 构建/安装、341 个安装头的第三方边界扫描、独立 DesktopBootstrap consumer configure/build。仅安装 Debug，因此 consumer 明确 `CMAKE_CONFIGURATION_TYPES=Debug`；未声称 Release SDK 验证。字体工具的实际 PE DLL 闭包随 SDK 安装，脚本一并发布，安装版工具已实际烘焙成功。
-
-COLRv1 paint graph、OpenType-SVG、Thai 词典断行、完整 Unicode 编辑、真机 IME、多显示器混合 DPI、跨 GPU 像素金标、Linux/Android/iOS 和 Physics3D 本轮未验证。没有实测性能提升倍数。字体链缺少字符/序列时仍会缺字，不能凭算法生成不存在的字形。
+Windows 历史执行结果及其范围见 [2026-09-07 验证记录](evidence/ui-msdf-windows-2026-09-07.md)。
 
 ## 7. 容量政策修订
 
-[ADR 0052](adr/0052-demand-driven-memory-policy.md) 已接受按需增长、热路径复用与字节预算策略，固定容量不再是全引擎不变量。本次单页 atlas / bounded scratch 是已验证的当前实现，不是最终多页/弹性存储架构；后续迁移必须保持借用 span、已提交 UV 和 GPU 寿命，不能只把默认数字调大。
-
-## 8. 资源收尾
-
-- 常驻 buildTree：`out/build/windows-msvc-vnext-bgfx-product-2d`，前 16,016,843,508 bytes，后 16,368,967,101 bytes，按维护规则保留供增量编译。
-- 临时 SDK：`artifacts/ui-msdf-20260907/sdk`，326,107,548 bytes；consumer buildTree：同目录 `sdk-consumer`，123,206,674 bytes。递归删除被执行策略拒绝，均仍保留，未声称释放；后续允许清理时应只删这两个明确目录。
-- process：收尾核验本仓库 CMake/MSBuild/compiler/test/sample 进程为 0；其他项目的构建没有干预。
-- agent：`ui_msdf_gate` 保持 interrupted，未复用/未新建，无后台验证工作；记录未删除。
-- container/volume/image：本轮未创建；cache：使用现有 vcpkg 下载/二进制缓存并新增字体依赖，不执行全局清理，缓存占用未单独核验。
-- 字体 cooker 临时 `tina-font-*` 目录已由 TemporaryDirectory 回收，定向检查未残留；日志/XML/PNG 作为验证证据保留，不纳入提交。
+[ADR 0052](adr/0052-demand-driven-memory-policy.md) 已接受按需增长、热路径复用与字节预算策略，固定容量不再是全引擎不变量。字体存储变更须保持借用 span、已提交 UV 与 GPU 资源寿命。

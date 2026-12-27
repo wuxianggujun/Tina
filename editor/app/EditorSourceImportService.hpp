@@ -47,8 +47,12 @@ struct EditorSourceImportRequest final {
     AssetFormat::TargetPlatform targetPlatform = AssetFormat::TargetPlatform::Invalid;
     std::vector<EditorSourceImportUnit> units{};
     std::vector<std::string> selectedPathsUtf8{};
-    AssetFormat::AudioClipStorage selectedAudioStorage =
-        AssetFormat::AudioClipStorage::MemoryPcm;
+    // Ingress preserves selection order. Empty means ordinary PCM import.
+    std::vector<AssetFormat::AudioClipStorage> selectedAudioStorage{};
+    // Only populated for a project with a published editing snapshot. The
+    // importer state stays bound to the separate, source-only package.
+    std::string previousAuthoringRootUtf8{};
+    std::string freshAuthoringRootUtf8{};
 };
 
 enum class EditorSourceImportMode : Core::u8 {
@@ -67,6 +71,13 @@ struct EditorSourceImportStatistics final {
     Core::u64 cookedPayloadBytes = 0;
     Core::u64 transientMemoryPeakBytes = 0;
     Core::u64 transientMemoryBytesAfterRelease = 0;
+    Core::u32 authoredObjectsPreserved = 0;
+};
+
+struct EditorImportStageFiles final {
+    EditorSourceFileStamp sourcePackage{};
+    EditorSourceFileStamp state{};
+    EditorSourceFileStamp editingPackage{};
 };
 
 // A successful worker result means the requested fresh stage and state file have completed
@@ -83,6 +94,7 @@ struct EditorSourceImportWorkResult final {
     Core::u32 copiedFileCount = 0;
     Core::u32 reusedFileCount = 0;
     std::vector<Asset::SourceImportPipelineUnitOutput> unitOutputs{};
+    EditorImportStageFiles files{};
 };
 
 struct EditorSourceImportReadyStage final {
@@ -99,6 +111,7 @@ struct EditorSourceImportReadyStage final {
     Core::u32 copiedFileCount = 0;
     Core::u32 reusedFileCount = 0;
     std::vector<Asset::SourceImportPipelineUnitOutput> unitOutputs{};
+    EditorImportStageFiles files{};
 };
 
 struct EditorSourceImportServiceConfig final {

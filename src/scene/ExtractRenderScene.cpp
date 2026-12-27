@@ -236,7 +236,7 @@ struct ShadowOccluder2DCandidate final {
     std::pmr::vector<PointLight2DCandidate> candidates{&scratch};
     bool hasPointLight = false;
 
-    for (const EntityId entity : world.liveEntities()) {
+    for (const EntityId entity : world.view<PointLight2D>()) {
         const PointLight2D* component = world.pointLight2D(entity);
         if (component == nullptr) {
             continue;
@@ -297,7 +297,7 @@ struct ShadowOccluder2DCandidate final {
     }
 
     std::pmr::vector<ShadowOccluder2DCandidate> occluderCandidates{&scratch};
-    for (const EntityId entity : world.liveEntities()) {
+    for (const EntityId entity : world.view<ShadowOccluder2D>()) {
         const ShadowOccluder2D* component = world.shadowOccluder2D(entity);
         if (component == nullptr || !component->active) {
             continue;
@@ -418,7 +418,7 @@ struct ShadowCoverage final {
     std::pmr::vector<DirectionalLightCandidate> candidates{&scratch};
     bool hasDirectionalLight = false;
 
-    for (const EntityId entity : world.liveEntities()) {
+    for (const EntityId entity : world.view<DirectionalLight3D>()) {
         const DirectionalLight3D* component = world.directionalLight3D(entity);
         if (component == nullptr) {
             continue;
@@ -493,7 +493,7 @@ struct ShadowCoverage final {
 
     std::pmr::vector<PointLight3DCandidate> pointCandidates{&scratch};
     bool hasPointLight = false;
-    for (const EntityId entity : world.liveEntities()) {
+    for (const EntityId entity : world.view<PointLight3D>()) {
         const PointLight3D* component = world.pointLight3D(entity);
         if (component == nullptr) {
             continue;
@@ -543,7 +543,7 @@ struct ShadowCoverage final {
 
     std::pmr::vector<SpotLight3DCandidate> spotCandidates{&scratch};
     bool hasSpotLight = false;
-    for (const EntityId entity : world.liveEntities()) {
+    for (const EntityId entity : world.view<SpotLight3D>()) {
         const SpotLight3D* component = world.spotLight3D(entity);
         if (component == nullptr) {
             continue;
@@ -771,7 +771,7 @@ try
     EntityId activeCameraEntity{};
     usize activeCameraCount = 0;
     std::optional<Render::RenderCamera2D> resolvedCamera2D;
-    for (const EntityId entity : world.liveEntities()) {
+    for (const EntityId entity : world.view<Camera2D>()) {
         const Camera2D* camera = world.camera2D(entity);
         if (camera == nullptr || !camera->active) {
             continue;
@@ -812,7 +812,7 @@ try
     }
     const Render::Sprite2DProjection projection{
         resolvedCamera2D ? resolvedCamera2D->isometricProjection : std::nullopt};
-    for (const EntityId entity : world.liveEntities()) {
+    for (const EntityId entity : world.view<SpriteRenderer2D>()) {
         const SpriteRenderer2D* sprite = world.spriteRenderer2D(entity);
         if (sprite == nullptr) {
             continue;
@@ -936,7 +936,7 @@ try
     EntityId activePerspectiveEntity{};
     usize activePerspectiveCount = 0;
     std::optional<Render::RenderPerspectiveCamera> resolvedPerspectiveCamera;
-    for (const EntityId entity : world.liveEntities()) {
+    for (const EntityId entity : world.view<PerspectiveCamera3D>()) {
         const PerspectiveCamera3D* camera = world.perspectiveCamera3D(entity);
         if (camera == nullptr || !camera->active) {
             continue;
@@ -1040,7 +1040,7 @@ try
         return status;
     }
 
-    for (const EntityId entity : world.liveEntities()) {
+    for (const EntityId entity : world.view<MeshRenderer3D>()) {
         const MeshRenderer3D* mesh = world.meshRenderer3D(entity);
         if (mesh == nullptr) {
             continue;
@@ -1134,7 +1134,7 @@ try
         }
     }
 
-    for (const EntityId entity : world.liveEntities()) {
+    for (const EntityId entity : world.view<SkinnedMeshRenderer3D>()) {
         const SkinnedMeshRenderer3D* mesh = world.skinnedMeshRenderer3D(entity);
         if (mesh == nullptr) {
             continue;

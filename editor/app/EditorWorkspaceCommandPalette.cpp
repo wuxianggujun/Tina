@@ -303,14 +303,19 @@ auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) con
                    : CommandPaletteAvailability{
                          .enabled = false, .reason = "Requires an open Fx2D document"};
     case EditorCommand::AudioPreviewPlay:
-        return resolveAudioPreviewTarget().has_value() && authoringEnabled() &&
-                       !playSessionActive()
+        if (const auto reason = audioPreviewBlockReason(); !reason.empty()) {
+            return {.enabled = false, .reason = reason};
+        }
+        if (pendingAudioPreviewStop_ || audioPreviewStopQueued_ || pendingAudioPreviewPlay_) {
+            return {.enabled = false, .reason = "Audio preview is changing"};
+        }
+        return resolveAudioPreviewTarget().has_value()
                    ? CommandPaletteAvailability{.enabled = true}
                    : CommandPaletteAvailability{
                          .enabled = false,
                          .reason = "Select an AudioClip or AudioPlayer2D"};
     case EditorCommand::AudioPreviewStop:
-        return audioPreviewPlaying_
+        return canStopAudioPreview()
                    ? CommandPaletteAvailability{.enabled = true}
                    : CommandPaletteAvailability{
                          .enabled = false, .reason = "Audio preview is not playing"};

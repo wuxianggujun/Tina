@@ -284,36 +284,7 @@ out\build\windows-msvc-vnext-bgfx\bin\Debug\tina_sample_ui_showcase.exe `
 微软拼音候选窗跟随、提交、取消、失焦仍需人工矩阵，不能由单元或 Xvfb 结果替代。Linux 原生 XIM/Wayland
 preedit/candidate placement 是独立后置平台项。
 
-### 2026-08-16 当前主工作树定向复验
-
-在 `codex/tina-vnext-runtime` 的常驻 `windows-msvc-vnext-bgfx` Debug build tree 上，对未提交的
-`TEXT-001`、`UI-MOTION-002`、`ASSET-SEC-002` 与 SDK package 相关改动执行了增量构建。`tina_tests`、
-`tina_ui_tests`、`tina_runtime_ui_tests`、`tina_platform_glfw_tests`、`tina_asset_format_tests`、
-`tina_asset_tests`、`tina_bench_tests`、`tina_sample_ui_showcase`、`tina_sample_2d` 与
-`tina_sample_3d` 全部 build exit 0。随后直接运行的定向 GoogleTest 结果为：
-
-- TextEdit/grapheme/IME/Motion：95/95；
-- Runtime TextInput/TextEdit/timeline：7/7；
-- GLFW TextInputPlacement/IMM32：8/8；
-- typed malformed corpus/EnvironmentMap：23/23，其中 `TypedPayloadMalformedCorpusTests.*` 为 17/17；
-- Asset/Catalog/typed EnvironmentMap：124/124；
-- Motion/timeline benchmark assertions：6/6。
-
-同轮 `tina_sample_ui_showcase --auto-demo --frames=120 --frame-delay-ms=0`、
-`tina_sample_2d --frames=300 --frame-delay-ms=0` 与
-`tina_sample_3d --frames=30 --frame-delay-ms=0` 都输出 `status=ok`。这些结果只重新确认当前工作树的
-编译、自动行为和产品生命周期接线；不替代 TEXT-001 的 Windows 真机 IME 人工矩阵、Linux 原生 XIM/Wayland
-或 BiDi/复杂 shaping 后置项，也不替代跨 GPU/DPI 视觉门禁或 `PERF-002` 固定机 hard gate。
-
-### 2026-08-17 TextEdit horizontal soft-wrap 复验
-
-在上述常驻 Debug build tree 上，针对 soft-wrap 共享 scalar 边界的水平导航补充增量构建并直接运行受影响
-executable。`tina_ui_tests` 为 667/667，`tina_runtime_ui_tests` 为 130/130，`tina_ui_uia_tests` 为
-12/12，`tina_platform_glfw_tests` 为 39/39；`tina_tests` 的定向 Headless gate 为 1/1。新增
-`SoftWrapHorizontalNavigationVisitsBothBoundarySides` 与
-`SoftWrapHorizontalNavigationPublishesBothBoundarySides` 均通过，确认 Left/Right 会访问共享 scalar
-边界的上下游 visual caret affinity，而不会跳过其中一侧。`tina_sample_ui_showcase --auto-demo --frames=120
---frame-delay-ms=0` 返回 `status=ok`、`exit=GameRequestedExitAfterCurrentFrame`。
+2026 年 8 月的定向复验见 [TextEdit Windows 验证记录](evidence/textedit-windows-2026-08.md)。
 
 ## 测试 target 拓扑
 
@@ -362,7 +333,7 @@ executable。`tina_ui_tests` 为 667/667，`tina_runtime_ui_tests` 为 130/130�
   bitmap tint 与 Emoji opacity 区分；Sprite 顶点 RGBA 浮点乘加，不增加 batch key。
 - `tina_serialization_tests`：DTO 与全宽整数、UTF-8、archive 深度/节点/字节预算、stable type ID、
   virtual-base factory、未知类型/错误 factory、detached 对象图与 SaveStore 字节往返。
-- World2D/FX fixture 随唯一现行 schema 迁移至 v8/512-byte entity、v2/268-byte payload；Shader payload 为 v4。
+- 按当前 wire 契约构建 fixture。World2D v9 的 entity record 为 512 bytes，Fx2D v3 的 payload 为 268 bytes，Shader payload 为 v5。
 
 这些是测试覆盖入口，不是运行通过记录。当前实施按 compile-only 收口；未授权时不运行 GoogleTest、
 Editor 或 sample。像素正确性、实际导入和交互仍需单独运行验收。
@@ -823,15 +794,68 @@ out\build\windows-msvc-vnext\bin\Debug\tina_tests.exe --gtest_color=yes `
 
 access violation、purecall 与 invalid parameter 现由受控子进程触发真实故障，但这些仍不等于 stack overflow、
 GPU driver fault 或损坏堆下的产品证据 —— 后三者不在自动 gate 范围内，因为报告本身在那些状态下也可能不完整。
-`TinaEditor.exe` 人工故障排查先检查 `%TEMP%/tina_editor_crash.txt`：正常启动至少有 armed marker（现已是全
-平台行为，且每次启动截断，故内容必定属于本次运行）；handler crash 应以 `status=crash` 结束，顶层可表示
-`Core::Error` 应以 `status=fatal` 结束并含 origin/context。系统临时目录查询失败时应改查当前工作目录的同名
-文件。若该文件**完全不存在**，先看 stderr 是否有 `status=warning` 的 report-path 提示——Editor 现在会在
-report file 打不开时明确说明，此前这种情况与「进程还没来得及写」无法区分。
+`TinaEditor.exe` 的每个进程使用系统临时目录下独立的 `tina_editor_diagnostics_*/crash.txt`。先查错误弹窗或
+JSON 的 `diagnosticLog` 字段。进程直接崩溃且没有 JSON 时，按最近创建时间定位目录，再检查日志内容。
+正常启动应有 armed marker，崩溃处理器记录 `status=crash`，顶层可表示的 `Core::Error` 记录 `status=fatal`
+并保留 origin/context。重定向 stderr 时，应收到 `status=error`、`severity=fatal` 以及同一组结构化来源和上下文。
+Windows 启动入口需验证含中文和空格的有效参数完整进入应用参数解析。用受控启动器传入无法严格转换成 UTF-8 的
+UTF-16 参数时，应在创建引擎前退出，返回 `2`，并记录 `phase=decode-command-line`、参数下标和 Win32 错误码。
+带参数失败时不应弹窗。无参数启动失败时应显示诊断日志路径，路径不可用时应显示固定提示。
+统一验收时，可在 Windows 参数缓存分配及应用启动阶段分别注入 `std::bad_alloc`。确认进入对应异常处理时返回 `1`，
+可写的输出保留 `OutOfMemory` 与正确阶段，JSON 分配失败时尽力保留纯文本摘要。另注入普通标准异常，确认
+`exceptionDetail` 包含原始异常描述。此项只覆盖 C++ 异常处理，系统级崩溃仍由 Core CrashHandler 处理。
+传入未知参数时，应返回 `2`，两处日志均应标记 `phase=parse-options`。给 `--report-output` 传入目录时，应返回 `2`
+并标记 `phase=resolve-report-output`。报告目标通过启动前检查但最终写入失败时，应返回 `1` 并标记 `phase=write-report`。
+在临时项目中使用 `--project-root`，分别把报告目标指向 `Source`、`Catalog` 和 `.tina` 下的探针文件。
+另用隔离的配置目录验证 Editor 设置文件的冲突。确认返回 `2`、标记 `phase=resolve-report-output`，并核对已有文件内容未变。
+在支持创建符号链接的环境，再验证目录内的链接指向目录外，以及目录外的链接指向受保护文件，两种情况都应拒绝。
+用 `--auto-demo` 和单独的 `--rgba-output` 重复上述冲突检查，另验证现有目录和显式场景文件。预期返回 `2`，
+日志标记 `phase=resolve-rgba-output`，原文件内容保持不变。两种输出配置为同一路径时，预期返回 `2`，
+日志标记 `phase=resolve-report-output`，启动前不会创建任何输出文件。
+将报告目标改为项目下独立的 `Diagnostics/session.json` 后，分别用普通模式和 `--profile-ui` 正常退出，
+确认两者都能生成成功报告。采样模式另核对 `afterEngineDestroy`。
+不传 `--project-root`，用指向测试项目 `Catalog` 中探针文件的 `--report-output` 启动，然后从界面打开该项目。
+确认界面显示路径冲突，当前工作区保留。再从最近项目打开，确认冲突只阻止本次操作，最近项目记录仍保留。
+验证新建项目和临时项目另存为时，向空测试目录配置一个位于其 `Source` 下的输出路径，确认操作停止且未创建项目目录结构。
+让冲突用例正常退出，确认退出码为 `1`，原探针文件没有被报告替换。用独立的 `Diagnostics/session.json` 重试成功路径，并确认报告正常写入。
+分别让设置文件单独冲突和两种输出同时冲突，确认设置文件保持原内容。随后从最近项目打开其他安全项目，
+反复打开同一项目，确认列表只移动已有记录，计数不增加且不出现空项。
+打开一个已保存文档并修改内容，分别尝试保存到 `--report-output` 与 `--rgba-output` 指定的路径。确认两次保存都被拒绝、文档仍为 dirty，
+并检查目标文件在 Editor 退出前保持原内容。再将文档保存到独立路径，关闭 Editor 后确认报告写到预留目标。
+再把 Scene Subtree Template 导出目标分别设为两种输出路径，确认导出被拒绝且原目标内容未变。
+启动时把报告路径设为一个现存外部资源文件，进入 Editor 后通过 `Import Files...` 再选择同一文件，
+确认导入在复制或 cook 前被拒绝，源文件内容保持不变，本次退出码为 `1`，且目标文件没有被报告覆盖。
+从没有打开项目的 Start Center 重复一次，确认冲突在临时项目创建前拒绝，工作区仍停留在 Start Center。
+将报告路径设为一个模板输入文件，再使用 `Paste Template...` 选择该文件，确认模板读取被拒绝、退出码为 `1`，且报告没有覆盖输入文件。
+在隔离的 `APPDATA`/`XDG_CONFIG_HOME`/`HOME` 目录启动，再把 `TinaEditor/settings` 选作导入输入，
+确认选择被拒绝，关闭 Editor 后设置文件字节保持不变，独立报告路径仍正常生成报告。
+使用隔离设置目录，将文档 Save As 和 Scene Subtree Template 导出目标分别指向 `TinaEditor/settings`，
+确认两种写入均被拒绝，设置文件字节在整个退出流程中保持不变。
+打开测试项目后，将文档 Save As 和 Scene Subtree Template 导出目标分别指向 `Catalog` 与 `.tina` 内的已有探针文件，
+确认操作在写入前被拒绝，探针字节和原 Catalog 状态保持不变；保存到 `Source` 下的独立 authoring 文件仍成功。
+再将隔离 `APPDATA`/`XDG_CONFIG_HOME`/`HOME` 指向一个测试项目的 `Source` 目录，使 `TinaEditor/settings` 位于 `Source` 内。
+分别从启动参数打开该项目和通过项目对话框打开，确认路径冲突在 Catalog 准备或项目切换前被拒绝，已有设置文件字节不变。
+复现 Play 动画推进失败时，确认文件与 stderr 均记录 `status=warning`、`severity=recoverable` 和 `phase=play-animation`。恢复成功时编辑器留在
+预览，只有恢复本身也失败时才额外记录致命错误。并行启动的两个实例应对应两个文件，第二次启动不得截断第一个文件。
+文件不可用时检查 stderr 中的 `status=warning` 和 `reportPath`，Editor 不会另写当前工作目录。
 
 backtrace 段按平台断言：Windows 要求解析出符号名，其他平台要求出现 `unavailable on this platform`。
 非 ASCII Windows 路径验收与 Windows fatal SEH 矩阵仍由 `CORE-DIAG-001` 收口；Linux 真机 terminate/abort
 artifact 复跑亦由该项跟踪（本轮只在 Windows 验证，Linux 分支按平台条件编写）。
+
+## Editor 试听与资源切换（待统一验收）
+
+1. 分别试听 MemoryPcm 和 EncodedStream，覆盖资产单次播放、AudioPlayer2D 循环、自然结束和播放期间改选其他节点。
+   确认 Inspector 自动更新，命令面板和 Inspector 的 Stop 都能结束原声音。无设备构建和设备初始化失败时应禁用 Play。
+2. 在试听中切换项目、手动 Refresh、提交导入。先用 dirty Catalog 文档阻止发布，确认原声音仍在播放。
+   解除阻塞后观察停止入队、voice 回收、Lease 释放和 Catalog 发布顺序。快速点击 Play、Stop 并切换选择，不应在新项目播放旧请求。
+3. 让混音器命令队列暂满，确认等待期间 UI 仍有响应，命令获接收后不重复入队。模拟不可重试的停止错误，确认错误可见且没有逐帧重发。
+   在流式循环试听时退出，确认设备解绑、解码线程退出，音频载荷在 voice 退役前有效。
+4. 分别让 Browser、固定文档和运行时预览在 Catalog 发布后首次重建失败，确认重试恢复时 Catalog 只发布一次。
+   让 Prefab 发布失败，核对场景未被替换、已有文档仍为 dirty、自动保存副本未清除。导航烘焙失败时发布计数不得增加。
+5. 用命令行、普通导入与 Stream Audio 导入组成混合项目，再依次执行 Retry、Reimport、临时项目另存、重开项目和重命名后改回原名。
+   逐条检查 Source Imports 类型及音频载荷的 storage。拒绝流式输入后再走普通导入应得到 MemoryPcm。
+   目标项目加载失败时旧项目 Source 不应收到这批文件，重命名后的路径预检失败时要还原原文件名。
 
 ## ASSET-HANDLE-SCENE（A1-A6 与 N16.1-N16.4 全部 Done）
 
@@ -903,7 +927,7 @@ out\build\windows-msvc-vnext-bgfx-product-2d\bin\Debug\tina_scene_tests.exe `
   --gtest_filter=World2DSnapshotSceneTests.*
 ```
 
-当前 wire 是 schema v5（464-byte entity record）。改 sprite 区偏移时必须同时跑
+当前 wire 是 schema v9（32-byte header、512-byte entity record）。修改 sprite 区偏移时，同时检查
 `tests/asset_format/header_isolation/World2DSnapshotHeader.cpp` 的 `SchemaVersion` static_assert 与
 `TypedPayloadMalformedCorpusTests`，因为后者按 `HeaderBytes + EntityBytes` 定位第二条记录。
 
@@ -988,7 +1012,7 @@ Scene Add/Duplicate/To Root/Reparent/Delete 固定为 `1/1/1/1/2`，自动创建
 指定 `--rgba-output` 时必须同时指定 `--auto-demo`，可选的
 `--rgba-stage=workspace|color-picker|delete-dialog` 默认为 `workspace`；单独传 stage 或非法 stage 都拒绝启动。
 结果必须满足 `rgbaCaptureAttempted=true`、`rgbaCaptureOk=true`、`rgbaCaptureOutputWritten=true`，尺寸非零且
-`rgbaCaptureBytes=width*height*4`；raw 文件来自 Tina RenderDevice 内部 capture，不是桌面窗口抓取。
+`rgbaCaptureBytes=width*height*4`，`rgbaOutput` 为实际写入的绝对路径。raw 文件来自 Tina RenderDevice 内部 capture。
 像素检查至少拒绝全零/单色帧；workspace 检查工作台主要 band，color-picker 检查 Color Field/preview/RGB slider，
 delete-dialog 检查中央 Dialog surface、全屏 scrim、title/body 与 Delete/Cancel action 所在区域。
 Play Start/Pause/Step/Resume/Stop 固定为 `1/1/1/1/1`；即使 `--frame-delay-ms=0`，paused Step 仍必须令
@@ -1069,8 +1093,8 @@ clean reuse，以及 glTF cooker 把显式 Linux target 写入 request/package�
 intended/total unit=`2/2`、`sourceImportStateCommitted=true`、Running/Ready=false，并检查 fresh stage 成为
 `activeCatalogRoot`、Browser/documents/2D/3D/Animation preview 从已提交 snapshot 重建。先制造 dirty Catalog document 时 stage
 必须保持 Ready 且旧 Catalog 不变；保存/丢弃后下一安全帧提交。`CatalogReloadBusy` 必须增加 busy retry、保持同一 stage，
-直到后续安全帧成功。state 必须是 immutable stage 的 sibling 文件，项目 tool cache 只以
-`.tina/cache/source-import/active-catalog.path` 作为唯一原子 commit marker；结束后以同一 `--project-root` 无
+直到后续安全帧成功。state 必须是来源 Catalog 的 sibling 文件。来源切换以
+`.tina/cache/source-import/active-catalog.path` 作为原子 commit marker。结束后以同一 `--project-root` 无
 `--import-on-start` reopen，要求恢复该 stage 及完整 intended unit 集，而不是退回固定 `Catalog/`。这是一轮大功能定向验收，
 不要求同时运行全量 UI、Runtime 或 product-2d gate。ingress unit 需覆盖外部媒体分类复制、未 commit 回滚、整批预检零写入、
 同名同内容复用、同名异内容后缀和重复物理选择单次复制；另需覆盖外部 recipe/glTF、缺失物理文件和 cooker 首错，确认均保留旧
@@ -1080,10 +1104,34 @@ Catalog，且有限帧 JSON 返回真实错误而不是 lifecycle 通用失败�
 Texture2D AssetId 直接用于 Sprite2D 文档预览；关闭后第二次打开 `Import Files...`，确认 Windows dialog 仍能解析
 项目初始目录（workspace 的 canonical `C:/.../Source` 必须先转换为 Windows native path，Shell 不得返回
 `E_INVALIDARG`）。再把 `.gltf`/`.glb` 及其相对依赖完整放入项目 `Source/` 后选择，确认 Mesh/Material/Prefab 出现在 Browser
-且 3D 文档能解析并绘制对应资源。导入失败时旧 Catalog、
+且 3D 文档能解析并绘制对应资源。live 切换前导入失败时旧 Catalog、
 Browser 和 preview 必须保持不变，且不能显示 test fixture 的纹理或 Cube 作为回退。
 Core 的目录替换失败回归保留在 `WriteFileTests.FailedAtomicReplacePreservesExistingTargetDirectory`；当前
 `tina_tests` 是 Core + Runtime monolithic target，小型 Editor 切片不为单个 filter 重编全部对象，留到大功能统一 gate。
+
+### Editor 项目持久化与异常恢复验收
+
+以下用例留给 Editor 里程碑统一验收。每个用例使用独立测试目录。
+
+1. 在固定 Catalog 和已导入项目中分别发布 Prefab2D、导航。重开核对编辑指针分别在 `authoring/active-catalog.path` 和来源阶段的 `authoring-catalog.path`。来源阶段下不得回退到旧全局编辑指针。检查 4096 字节路径、4096 个条目、16384 条总依赖、每资产 4096 条依赖及各自超限一项的行为。
+2. 首次和覆盖导入分别模拟磁盘指针替换失败。确认 live 快照只切换一次，旧磁盘指针保持原值，界面显示 Unsaved，Retry 和 Open Output 可用。连续失败时自动重试至少间隔一秒，历史记录不在 Ready 和 Error 间闪烁。恢复写入并点击 Retry 后只完成一次，`sourceImportPublishFailures` 记录失败次数，Starts、Reloads 不增加。
+3. 分别在写入恢复后和仍失败时关闭。前者最后一次发布成功，后者 `sourceImportPublishAborted=true` 且返回失败，旧来源与编辑阶段保留。占用原文件名使 rename 回滚失败时检查 `sourceRenameRollbackFailed`。外部替换来源或编辑指针、放入目录或链接时不得覆盖该路径。编辑 reload 和回滚均失败时保留新阶段。
+4. 临时项目分别覆盖零导入单元但有编辑快照、混合音频模式、改名后稳定 ID、相对依赖及自动保存。另存后重开，核对来源与编辑指针均落在新根。复制中取消、退出、目标指针缺失或目标是原项目子目录时保留原项目。失败后普通导入不得清理原目录，再次另存成功才可回收。未完成迁移退出需报告 `recoveryProject`。
+5. 修改面板比例和最近项目后重启，检查 settings 读取。分别重开固定 Catalog 与已导入项目，检查资源元数据。接受自动保存恢复提示并确认文档内容恢复，核对三个读取入口均传入有效的 PMR 资源。
+6. 删除最后一个导入单元，模拟创建阶段失败，恢复后点 Retry，确认发布零条目的 Catalog。另在落盘前移走新阶段的 catalog 目录，确认磁盘指针保持原值。
+7. 在固定 Catalog 中创建独立 Prefab2D 和 NavigationGrid2D，再执行首次导入、连续两次有变化的重导入和一次 `CleanReuse`。重开确认两项编辑仍按各自的 AssetId 和依赖可用。核对新来源的 `import-state.tmeta` 只记录来源输出，`sourceImportAuthoredObjectsPreserved` 只统计本批带入的差异。
+8. 从来源 recipe 导入 Prefab2D 后在 Editor 中发布修改。分别保留来源旧值、使来源产生与编辑相同的结果、使来源产生不同的结果、删除该来源 Prefab2D、删除或改变编辑所引用资源的类型。前两种结果应保留修改，且相同结果无需额外编辑对象。其余情况应报告关联 AssetId，依赖错误还应指出依赖 ID。失败后重开应仍可访问原来源和编辑快照。
+9. 让带合并快照的导入等待 dirty 文档。在 Ready 时取消，确认磁盘指针、原 Catalog 和未保存文档保持原状。再次导入并模拟合并指针写入失败或 live 切换后的来源指针写入失败，分别核对旧快照保持可用、Retry 复用已切换的快照。成功重开应恢复同一批来源和编辑。
+10. 导入一个产出多项资源的 recipe 或 glTF，再用长路径与 Windows 8.3 形式打开同一项目。核对所有输出共享正确的来源文件名与相对目录，已有编辑元数据还能为没有来源路径的对象提供名称和目录。
+11. 用两个 Editor 打开同一测试项目。在第一进程等待 Ready、重试落盘和另存复制时，由第二进程分别尝试导入及发布 Prefab2D 或导航。核对第二进程无法覆盖活动指针，首个进程退出后锁可重获，旧基线不能覆盖已更新的指针。
+12. 在改名前、改名后、来源指针替换前后分别强制结束进程。重开时旧指针应恢复原名，新指针应保留新名。恢复原名后、移除项目日志前再次中断，重开仍应完成，检查 `sourceImportRecoveries`。模拟已提交但清理失败，检查 `sourceImportCleanupFailures` 与下次重开结果。
+13. 分别移除或替换 `pending-owner`、篡改 `pending-import` 的阶段名、替换有效编辑指针、将阶段父目录或指针改成链接或 Windows 重解析点。恢复应拒绝冲突，保留现场。用其他文件占住原名时核对两份文件均保留，退出报告 `sourceImportRollbackFailed` 和 `sourceRenameRollbackFailed`。解除占用后检查恢复，再验证正常失败后的 Retry 会重复原改名请求，保持 AssetId。另覆盖 Windows 只改大小写的成功和回滚。
+14. 在分块复制中和完整副本移入 Source 后分别强制结束，重开检查前者没有半份目标媒体，后者保留完整副本且再次导入可复用。分别替换候选包、状态文件、本批新建副本和复用副本，确认不会发布被替换的候选，回滚不删除替换文件。
+15. 导入超过 64 份外部媒体，覆盖新阶段、`CleanReuse` 和落盘 Retry。确认分帧复核完成前不报告完成。阻塞 Ready 超过一秒后再修改副本，恢复时应重新检查。等待 `CatalogReloadBusy` 时改变搜索、类型和选中项，确认最终 Browser 保持最新选择。
+16. 分别向空 Project Assets、已有资源列表和视口释放文件，排队时移动面板并进入 Play 或打开模态窗口。确认按释放时的落点处理，空白区不选择隐藏资源行。检查第 33 批、单条超过 4096 字节、单批超过 4096 条、累计超过 4 MiB 时整批拒绝。切换中拒绝新拖放，切换成功后旧队列不得导入新项目。
+17. 在临时项目另存期间，分别修改已复制的来源文件、增删早先复制的目录中的文件、替换目标文件并取消。检查保存被中止，原项目仍可重试，替换后的目标文件保留。目标阶段不应带入原项目的归属记录或半份媒体副本。
+18. 另存复制期间从第二个 Editor 打开目标目录，应拒绝打开。复制中强制结束第一进程，根据目标 `.tina/pending-save` 中的路径手动打开原项目，核对来源和编辑快照。另存成功后检查目标标记已移除，第二个 Editor 可正常打开。
+19. 对 Texture2D、MemoryPcm 和 EncodedStream 各执行一次改名再改回原名，重开项目并重新导入未修改的来源。核对 ID、音频存储模式和已保存的显式 ID 设置一致，预期 `CleanReuse`，无多余的 cook。
 
 ## 2D-LIGHT N1-N5（Done，跨 GPU exact golden 除外）
 
@@ -1122,7 +1170,7 @@ Null/bgfx resource/batch 定向 filter，闭环后再跑产品视觉差分与完
 | `tina_sample_asset` | Catalog→Task→AssetSystem→ReadyGpu/Lease | 可见纹理/mesh |
 | `tina_sample_2d_infrastructure` | CPU/Null Camera2D/Sprite extraction | Catalog/产品 UI/GPU |
 | `tina_sample_2d_infrastructure_bgfx` | fixture Sprite2D（含 Additive glow）、位图标题、Canvas 指南针、mixer loop BGM、Action `pauseAll`/`resumeAll` | 正式 Catalog TileMap 产品；人工看/听请加 `--interactive --frame-delay-ms=16` |
-| `tina_sample_2d` | Catalog TileMap v3 root + deferred TileMapChunk、NavigationGrid2D v1 与 Fx2D v2；每帧 visual=10/collision=20 demand→pump→commit；Navigation live derive 与 Cooked data bit-exact，并验证 weighted A*、dynamic blocker、分步取消与 revision；PhysicsNavigationSync2D 将显式注册 crate body 的 transform/AABB 同步为 dynamic blocker；SpriteAnimation notify 被产品消费；Fx2D factory 驱动 fixed-capacity Particle/Trail；Physics 含 Box/Circle/Capsule/ConvexPolygon/Chain、sensor enter/exit 与 Distance/Revolute/Prismatic joint；Sprite2D 使用 packet-local `FrameResourceRef`；schema 29 保留既有证据并新增 navigation physics sync counters | Registry transaction/PMR/owner-thread 压力、跨 GPU lighting golden、可见 FX effect graph/GPU simulation、更多高级约束、Linux |
+| `tina_sample_2d` | Catalog TileMap v3 root + deferred TileMapChunk、NavigationGrid2D v1 与 Fx2D v3；每帧 visual=10/collision=20 demand→pump→commit；Navigation live derive 与 Cooked data bit-exact，并验证 weighted A*、dynamic blocker、分步取消与 revision；PhysicsNavigationSync2D 将显式注册 crate body 的 transform/AABB 同步为 dynamic blocker；SpriteAnimation notify 被产品消费；Fx2D factory 驱动 fixed-capacity Particle/Trail；Physics 含 Box/Circle/Capsule/ConvexPolygon/Chain、sensor enter/exit 与 Distance/Revolute/Prismatic joint；Sprite2D 使用 packet-local `FrameResourceRef`；schema 29 保留既有证据并新增 navigation physics sync counters | Registry transaction/PMR/owner-thread 压力、跨 GPU lighting golden、可见 FX effect graph/GPU simulation、更多高级约束、Linux |
 | `tina_sample_2d_custom_shader` | Sprite2D 自定义 fragment 端到端：`tina_assetc --shader-source` cook 出带 profile 表的 payload、`uploadShaderFromCooked`、packet-local Shader/ShaderUniforms ref；两相 pinned `u_pulse.x` 上 custom 区域 RGB 均值差 `>= 8` 而引擎对照区域差 `== 0`，并在对照精灵四象限上断言 2×2 棋盘（红/绿/蓝/白）证明 UV/采样正确 | 自定义 fragment 消费引擎 lighting（见 `tina_sample_2d_shader_lighting`）；Mesh3D 自定义 draw 路径 |
 | `tina_sample_2d_shader_materials` | 同一 program 三套独立 uniform binding：`minimumMaterialSeparation` 断言三种 material 之间的像素差有下界，`maximumSameMaterialDelta == 0` 断言同 material 的两个精灵逐字节相同，`flatMaterialSpread == 0` 排除「整帧变亮」这类伪证据。**value 表按名匹配**：第三个 material 故意把两个 value 倒序发布，`flatMaterialTexelDistance == 0` 断言它落在自己 UV 指向的那个纹素上（左上象限色）——按位取值会让 UV 出界钳到别的边缘色，**同样平坦**，所以 `flatMaterialSpread` 对这类缺陷失明。负对照实测：强制设备按位取值 → spread 仍 0、distance 110、exit 1 | 逐 material 纹理切换；author 侧 material authoring UI |
 | `tina_sample_2d_shader_lighting` | 自定义 fragment **读**引擎契约而非替换它：`s_normalTex`、`u_spriteLightParams`、`u_spriteLightPosRadius`、`u_spriteLightColors`、`u_spriteShadowSegments`。六个精灵交错排布使相邻 draw 不共享 (shader, normal) 组合，证据是帧内差分——`normalVsFlatSeparation`、`normalLeftVsRight`、`shadowedVsLit`、`engineControlSpread`，整帧亮度变化无法满足 | 跨 GPU lighting exact golden；多光源/多遮挡的组合爆炸 |

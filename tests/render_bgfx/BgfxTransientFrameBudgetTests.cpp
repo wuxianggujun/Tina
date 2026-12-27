@@ -4,126 +4,69 @@
 
 #include <array>
 #include <limits>
-#include <span>
 
 namespace Tina::Render::Bgfx {
 namespace {
 
-TEST(BgfxTransientFrameBudgetTest, EmptyAndZeroCountRequestsReturnZeroBudget)
+TEST(BgfxTransientFrameBudgetTest, EmptyAndZeroCountRequestsCostNoBytes)
 {
-    auto empty = checkedTransientVertexBudget(std::span<const BgfxTransientVertexRequest>{});
+    const auto empty = measureTransientGeometry({}, {});
     ASSERT_TRUE(empty.has_value());
-    EXPECT_EQ(*empty, 0U);
+    EXPECT_EQ(empty->vertex, 0U);
+    EXPECT_EQ(empty->index, 0U);
 
-    constexpr std::array<BgfxTransientVertexRequest, 3> zeroCountRequests{{
-        {.count = 0U, .stride = 0U},
-        {.count = 0U, .stride = 12U},
-        {.count = 0U, .stride = 80U},
-    }};
-    auto zeroCount = checkedTransientVertexBudget(zeroCountRequests);
-    ASSERT_TRUE(zeroCount.has_value());
-    EXPECT_EQ(*zeroCount, 0U);
+    constexpr std::array vertices{BgfxTransientVertexRequest{0U, 0U},
+                                  BgfxTransientVertexRequest{0U, 12U}};
+    constexpr std::array<u32, 1> indices{0U};
+    const auto zero = measureTransientGeometry(vertices, indices);
+    ASSERT_TRUE(zero.has_value());
+    EXPECT_EQ(zero->vertex, 0U);
+    EXPECT_EQ(zero->index, 0U);
 }
 
-TEST(BgfxTransientFrameBudgetTest, SingleRequestIncludesAlignmentSlack)
+TEST(BgfxTransientFrameBudgetTest, CombinesSceneGeometryWithVertexAlignmentSlack)
 {
-    constexpr std::array<BgfxTransientVertexRequest, 1> requests{{
-        {.count = 1U, .stride = 80U},
-    }};
-
-    auto budget = checkedTransientVertexBudget(requests);
-    ASSERT_TRUE(budget.has_value());
-    EXPECT_EQ(*budget, 159U);
+    constexpr std::array vertices{BgfxTransientVertexRequest{3U, 80U},
+                                  BgfxTransientVertexRequest{8U, 20U},
+                                  BgfxTransientVertexRequest{16U, 12U}};
+    constexpr std::array<u32, 2> indices{12U, 18U};
+    const auto measured = measureTransientGeometry(vertices, indices);
+    ASSERT_TRUE(measured.has_value());
+    EXPECT_EQ(measured->vertex, 701U);
+    EXPECT_EQ(measured->index, 120U);
 }
 
-TEST(BgfxTransientFrameBudgetTest, Combined3DAndUIRequestsReturnExpectedBudget)
+TEST(BgfxTransientFrameBudgetTest, NonEmptyVertexRequestRequiresStride)
 {
-    constexpr std::array<BgfxTransientVertexRequest, 2> requests{{
-        {.count = 3U, .stride = 80U},
-        {.count = 16U, .stride = 12U},
-    }};
-
-    auto budget = checkedTransientVertexBudget(requests);
-    ASSERT_TRUE(budget.has_value());
-    EXPECT_EQ(*budget, 522U);
+    constexpr std::array vertices{BgfxTransientVertexRequest{1U, 0U}};
+    const auto measured = measureTransientGeometry(vertices, {});
+    ASSERT_FALSE(measured.has_value());
+    EXPECT_EQ(measured.error().code, Core::CoreErrorCode::InvalidArgument);
 }
 
-TEST(BgfxTransientFrameBudgetTest, Combined3DSpriteAndUIRequestsReturnExpectedBudget)
+TEST(BgfxTransientFrameBudgetTest, RetainsLargeRequestsAndPeaksAfterLimitRejection)
 {
-    constexpr std::array<BgfxTransientVertexRequest, 3> requests{{
-        {.count = 3U, .stride = 80U},
-        {.count = 8U, .stride = 20U},
-        {.count = 16U, .stride = 12U},
-    }};
+    constexpr u32 MaximumCount = (std::numeric_limits<u32>::max)();
+    constexpr std::array vertices{BgfxTransientVertexRequest{MaximumCount, 2U}};
+    constexpr std::array<u32, 2> indices{MaximumCount, 1U};
+    const auto measured = measureTransientGeometry(vertices, indices);
+    ASSERT_TRUE(measured.has_value());
+    EXPECT_EQ(measured->vertex, 2ULL * MaximumCount + 1U);
+    EXPECT_EQ(measured->index, 4ULL * (1ULL + MaximumCount));
 
-    auto budget = checkedTransientVertexBudget(requests);
-    ASSERT_TRUE(budget.has_value());
-    EXPECT_EQ(*budget, 701U);
-}
-
-TEST(BgfxTransientFrameBudgetTest, NonZeroCountWithZeroStrideIsInvalidArgument)
-{
-    constexpr std::array<BgfxTransientVertexRequest, 1> requests{{
-        {.count = 1U, .stride = 0U},
-    }};
-
-    auto budget = checkedTransientVertexBudget(requests);
-    ASSERT_FALSE(budget.has_value());
-    EXPECT_EQ(budget.error().code, Core::CoreErrorCode::InvalidArgument);
-}
-
-TEST(BgfxTransientFrameBudgetTest, OverflowingProductIsCapacityExceeded)
-{
-    constexpr std::array<BgfxTransientVertexRequest, 1> requests{{
-        {.count = (std::numeric_limits<u32>::max)(), .stride = 2U},
-    }};
-
-    auto budget = checkedTransientVertexBudget(requests);
-    ASSERT_FALSE(budget.has_value());
-    EXPECT_EQ(budget.error().code, Core::CoreErrorCode::CapacityExceeded);
-}
-
-TEST(BgfxTransientFrameBudgetTest, SummedRequestsOverflowIsCapacityExceeded)
-{
-    constexpr u32 HalfMaxCount = ((std::numeric_limits<u32>::max)() - 1U) / 2U;
-    constexpr std::array<BgfxTransientVertexRequest, 2> requests{{
-        {.count = HalfMaxCount, .stride = 2U},
-        {.count = HalfMaxCount, .stride = 2U},
-    }};
-
-    auto budget = checkedTransientVertexBudget(requests);
-    ASSERT_FALSE(budget.has_value());
-    EXPECT_EQ(budget.error().code, Core::CoreErrorCode::CapacityExceeded);
-}
-
-TEST(BgfxTransientFrameBudgetTest, EmptyAndZeroTransientIndexCountsReturnZeroBudget)
-{
-    auto empty = checkedTransientIndexBudget(std::span<const u32>{});
-    ASSERT_TRUE(empty.has_value());
-    EXPECT_EQ(*empty, 0U);
-
-    constexpr std::array<u32, 3> zeroCounts{0U, 0U, 0U};
-    auto zeroBudget = checkedTransientIndexBudget(zeroCounts);
-    ASSERT_TRUE(zeroBudget.has_value());
-    EXPECT_EQ(*zeroBudget, 0U);
-}
-
-TEST(BgfxTransientFrameBudgetTest, CombinedSpriteAndUITransientIndexCountsAreSummed)
-{
-    constexpr std::array<u32, 2> indexCounts{12U, 18U};
-
-    auto budget = checkedTransientIndexBudget(indexCounts);
-    ASSERT_TRUE(budget.has_value());
-    EXPECT_EQ(*budget, 30U);
-}
-
-TEST(BgfxTransientFrameBudgetTest, SummedTransientIndexCountsOverflowIsCapacityExceeded)
-{
-    constexpr std::array<u32, 2> indexCounts{(std::numeric_limits<u32>::max)(), 1U};
-
-    auto budget = checkedTransientIndexBudget(indexCounts);
-    ASSERT_FALSE(budget.has_value());
-    EXPECT_EQ(budget.error().code, Core::CoreErrorCode::CapacityExceeded);
+    RenderGeometryBudget budget{.vertexLimitBytes = 32U, .indexLimitBytes = 16U};
+    EXPECT_FALSE(recordTransientGeometryCheck(budget, 2U, *measured));
+    EXPECT_EQ(budget.requestedVertexBytes, measured->vertex);
+    EXPECT_EQ(budget.requestedIndexBytes, measured->index);
+    EXPECT_TRUE(recordTransientGeometryCheck(budget, 3U, {32U, 16U}));
+    EXPECT_FALSE(recordTransientGeometryCheck(budget, 4U, {0U, 20U}));
+    EXPECT_EQ(budget.lastCheckedFrameIndex, 4U);
+    EXPECT_EQ(budget.requestedVertexBytes, 0U);
+    EXPECT_EQ(budget.requestedIndexBytes, 20U);
+    EXPECT_EQ(budget.peakRequestedVertexBytes, measured->vertex);
+    EXPECT_EQ(budget.peakRequestedIndexBytes, measured->index);
+    EXPECT_EQ(budget.rejectedByLimit, 2U);
+    EXPECT_EQ(budget.rejectedByBackend, 0U);
 }
 
 } // namespace

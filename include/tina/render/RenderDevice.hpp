@@ -104,12 +104,12 @@ struct RenderDeviceCreateParams final {
     // Requested graphics API. Automatic resolves through preferredRendererApi(); an
     // explicit value the backend cannot create fails device creation.
     RendererApi rendererApi = RendererApi::Automatic;
-    // Maximum draw/compute submissions retained per frame. Capacities use
-    // bgfx's 1024-entry blocks, except for the exact 65535 native maximum.
+    // Initial per-frame draw/compute storage reservation. A backend with
+    // dynamic storage can grow to its own hard limit. Valid reservations use
+    // 1024-entry blocks, except for the exact native maximum of 65535.
     u32 drawCallCapacity = DefaultDrawCallCapacity;
-    // Startup-only byte budgets, shared by Mesh3D instances, Sprite2D and UI.
-    // Not a vertex/object count. Backends may retain multiple CPU/GPU frame copies.
-    // No per-frame growth; a device may reject a budget it cannot allocate.
+    // Device-lifetime per-frame byte limits shared across primary/offscreen
+    // instances, sprites, particles and UI. Backend allocations can differ.
     u32 transientVertexBufferBytes = DefaultTransientVertexBufferBytes;
     u32 transientIndexBufferBytes = DefaultTransientIndexBufferBytes;
     // Backbuffer multisampling: 0 disables MSAA; 2/4/8/16 request that sample
@@ -131,8 +131,29 @@ struct RenderBackendSample final {
     std::optional<u64> renderTargetBytes{};
     std::optional<u64> bufferBytes{};
     std::optional<u64> reusableBytes{};
-    std::optional<u64> transientBufferBytes{};
+    // Allocated transient payload bytes in the sampled backend frame. The
+    // backend sample can lag presentation and excludes buffer slack.
+    std::optional<u64> transientVertexUsedBytes{};
+    std::optional<u64> transientIndexUsedBytes{};
+    // Draws reported by the sampled backend frame. Excludes compute dispatches.
     u32 drawCalls = 0;
+    // Largest single-frame draw/compute request count observed since device
+    // creation, including requests the backend did not retain.
+    std::optional<u32> peakRequestedDrawComputeCalls{};
+    // Maximum draw/compute submissions the backend can retain in one frame.
+    std::optional<u32> drawComputeCallLimit{};
+};
+
+struct RenderGeometryBudget final {
+    u64 lastCheckedFrameIndex = 0;
+    u64 requestedVertexBytes = 0;
+    u64 requestedIndexBytes = 0;
+    u64 peakRequestedVertexBytes = 0;
+    u64 peakRequestedIndexBytes = 0;
+    u64 vertexLimitBytes = 0;
+    u64 indexLimitBytes = 0;
+    u64 rejectedByLimit = 0;
+    u64 rejectedByBackend = 0;
 };
 
 struct RenderStatistics final {
@@ -185,6 +206,10 @@ struct RenderStatistics final {
     // handles, driver overhead and transient geometry.
     u64 liveMeshBytes = 0;
     std::optional<RenderBackendSample> backend{};
+    // Present after the first complete geometry preflight on a supporting device.
+    // Includes rejected requests. Peaks and rejection counts are device-lifetime.
+    // Vertex requests include alignment slack. These values do not measure GPU memory.
+    std::optional<RenderGeometryBudget> geometryBudget{};
 };
 
 // Backend-owned GPU texture handle. Owner rejects cross-device use, generation
