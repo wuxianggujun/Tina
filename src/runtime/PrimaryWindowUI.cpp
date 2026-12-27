@@ -391,6 +391,18 @@ PrimaryWindowUITreeUpdater::buildFormField(
     return m_state->buildFormField(m_epoch, m_phase, m_updater, parent, config);
 }
 
+Core::Result<UI::UISearchFieldParts>
+PrimaryWindowUITreeUpdater::buildSearchField(
+    UI::UINodeId parent, const UI::UISearchFieldConfig& config)
+{
+    if (m_state == nullptr)
+    {
+        return expiredFacade<UI::UISearchFieldParts>(
+            "PrimaryWindowUITreeUpdater::buildSearchField");
+    }
+    return m_state->buildSearchField(m_epoch, m_phase, m_updater, parent, config);
+}
+
 Core::Result<UI::UIDialogParts>
 PrimaryWindowUITreeUpdater::buildDialog(
     UI::UINodeId parent, const UI::UIDialogConfig& config)

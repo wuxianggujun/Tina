@@ -129,6 +129,9 @@ class PrimaryWindowUICapabilityState final {
     [[nodiscard]] Core::Result<UI::UIFormFieldParts>
     buildFormField(u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
                    UI::UINodeId parent, const UI::UIFormFieldConfig& config);
+    [[nodiscard]] Core::Result<UI::UISearchFieldParts>
+    buildSearchField(u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
+                     UI::UINodeId parent, const UI::UISearchFieldConfig& config);
     [[nodiscard]] Core::Result<UI::UIDialogParts>
     buildDialog(u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
                 UI::UINodeId parent, const UI::UIDialogConfig& config);

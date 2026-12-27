@@ -815,6 +815,31 @@ PrimaryWindowUICapabilityState::buildFormField(
     return *parts;
 }
 
+Core::Result<UI::UISearchFieldParts>
+PrimaryWindowUICapabilityState::buildSearchField(
+    u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
+    UI::UINodeId parent, const UI::UISearchFieldConfig& config)
+{
+    constexpr std::string_view Operation = "PrimaryWindowUITreeUpdater::buildSearchField";
+    if (Core::Status status = validate(epoch, phase, true, Operation); !status)
+    {
+        return Core::failure(std::move(status.error()));
+    }
+    if (buildTransaction_.has_value())
+    {
+        return Core::failure(rememberFirstError(
+            Core::Error{UI::UIErrorCode::BuildTransactionInProgress,
+                        "A primary-window UI build transaction is already active"},
+            Operation));
+    }
+    auto parts = updater.buildSearchField(parent, config);
+    if (!parts)
+    {
+        return Core::failure(rememberFirstError(std::move(parts.error()), Operation));
+    }
+    return *parts;
+}
+
 Core::Result<UI::UIDialogParts>
 PrimaryWindowUICapabilityState::buildDialog(
     u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,

@@ -830,6 +830,12 @@ Plain/Filled/Elevated，Divider 提供 Horizontal/Vertical、Subtle/Strong/Accen
 Neutral/Accent/Danger。它们是普通 Panel/Label 的强类型 StyleRole/Layout/Semantics profile，不增加 retained
 状态或 Render 类型；Surface/Divider 固定 Ignore hit，Divider Exclude semantics，Badge 发布只读 Label name。
 
+`UISearchFieldConfig` 由 `requiredSearchFieldBuildBudget()` 计算节点、文本和行为预算。
+`UITreeUpdater` 和 `PrimaryWindowUITreeUpdater` 的 `buildSearchField()` 事务式创建单行 TextEdit、
+可选前置图标、清空按钮及关联 Tooltip。输入框名称与清空标签必须为非空 strict UTF-8，缺省清空图标显示 ×。
+`UISearchFieldParts` 返回实际节点与清空按钮的初始布局。调用者通过 `setButtonAction` 注册清空请求，
+在 Update 中清空文本、恢复输入焦点，并按查询是否为空切换 `clearLayout.visibility`。
+
 `UIIconButtonConfig`、`UIFormFieldConfig`、`UIDialogConfig` 与 `UISnackbarHostConfig` 是第一方多节点 composition
 profile；对应 `UIIconButtonParts`、`UIFormFieldParts`、`UIDialogParts`、`UISnackbarHostParts` 返回实际 retained node id，供调用者注册既有 Button
 action 或更新 TextEdit。`requiredIconButtonBuildBudget()`、`requiredFormFieldBuildBudget()`、

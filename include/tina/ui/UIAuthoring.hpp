@@ -29,6 +29,7 @@
 #include <tina/ui/UIRangeInput.hpp>
 #include <tina/ui/UIRoutedPointerListenerToken.hpp>
 #include <tina/ui/UIScrollView.hpp>
+#include <tina/ui/UISearchField.hpp>
 #include <tina/ui/UISlider.hpp>
 #include <tina/ui/UISnackbar.hpp>
 #include <tina/ui/UISplitView.hpp>
@@ -163,6 +164,8 @@ class UITreeUpdater final {
     buildIconButton(UINodeId parent, const UIIconButtonConfig& config);
     [[nodiscard]] Core::Result<UIFormFieldParts>
     buildFormField(UINodeId parent, const UIFormFieldConfig& config);
+    [[nodiscard]] Core::Result<UISearchFieldParts>
+    buildSearchField(UINodeId parent, const UISearchFieldConfig& config);
     [[nodiscard]] Core::Result<UIDialogParts>
     buildDialog(UINodeId parent, const UIDialogConfig& config);
     // Dialog presentation is retained separately from authored visibility.

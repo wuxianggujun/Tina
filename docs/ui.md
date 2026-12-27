@@ -231,6 +231,13 @@ dirty transaction 与 UIA TogglePattern，只通过 `UIStyleRoleId::Switch`、
 
 ### 桌面多节点 composition profile
 
+`buildSearchField(parent, config)` 接受 `UISearchFieldConfig`，使用同一构建事务创建搜索框。
+单行输入框保留主题的焦点样式，前置图标在窄容器收起。清空按钮支持图标或 × 字符，名称同时用于 Tooltip。
+`requiredSearchFieldBuildBudget` 预留 4 个节点，有前置图标时为 5 个，另需 1 个 TextInput 和 1 个 Activate。
+按钮初始显隐取决于初值。调用方保存 `UISearchFieldParts`，按需绑定结果、清空按钮与过滤逻辑。
+例如在按钮回调中排队，Update 中执行 `setText(parts.textEdit, {})` 和 `requestFocus(parts.textEdit)`，
+再根据文本切换 `parts.clearLayout.visibility` 并调用 `setLayoutStyle(parts.clearButton, parts.clearLayout)`。
+
 `UIIconButtonConfig`、`UIFormFieldConfig`、`UIDialogConfig`、`UISnackbarHostConfig` 及对应 `Parts` 返回值提供第一方桌面组合入口。
 `requiredIconButtonBuildBudget()/requiredFormFieldBuildBudget()/requiredDialogBuildBudget()/requiredSnackbarHostBuildBudget()` 在 mutation 前计算精确
 node/text/Behavior 预算，root-scoped `UITreeUpdater` 与 `PrimaryWindowUITreeUpdater` 均提供

@@ -25,6 +25,7 @@
 #include <tina/ui/UIPopup.hpp>
 #include <tina/ui/UIRadioButton.hpp>
 #include <tina/ui/UIScrollView.hpp>
+#include <tina/ui/UISearchField.hpp>
 #include <tina/ui/UISemantics.hpp>
 #include <tina/ui/UISlider.hpp>
 #include <tina/ui/UISnackbar.hpp>
@@ -161,6 +162,8 @@ class PrimaryWindowUITreeUpdater final {
     buildIconButton(UI::UINodeId parent, const UI::UIIconButtonConfig& config);
     [[nodiscard]] Core::Result<UI::UIFormFieldParts>
     buildFormField(UI::UINodeId parent, const UI::UIFormFieldConfig& config);
+    [[nodiscard]] Core::Result<UI::UISearchFieldParts>
+    buildSearchField(UI::UINodeId parent, const UI::UISearchFieldConfig& config);
     [[nodiscard]] Core::Result<UI::UIDialogParts>
     buildDialog(UI::UINodeId parent, const UI::UIDialogConfig& config);
     [[nodiscard]] Core::Result<UI::UISnackbarHostParts>
