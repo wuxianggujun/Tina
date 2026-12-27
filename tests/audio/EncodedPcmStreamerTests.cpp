@@ -34,7 +34,7 @@ TEST(EncodedPcmStreamerTests, VorbisStreamMatchesFullDecodeFrameCount)
     }
     std::vector<float> output(static_cast<Core::usize>(whole->frameCount() + 64U) * 2U);
     engine->mixRealtime(output.data(), static_cast<Core::u32>(whole->frameCount() + 64U), 2, 48000);
-    EXPECT_TRUE(std::any_of(output.begin(), output.begin() + static_cast<std::ptrdiff_t>(whole->frameCount() * 2),
+    EXPECT_TRUE(std::any_of(output.begin(), output.begin() + static_cast<Tina::Core::isize>(whole->frameCount() * 2),
                             [](float sample) { return sample != 0.0F; }));
     std::array<AudioCompletionEvent, 8> events{};
     auto count = engine->pumpCompletions(events, 8);

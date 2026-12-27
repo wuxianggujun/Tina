@@ -312,7 +312,7 @@ bool parseStamp(std::string_view text, EditorSourceFileStamp& stamp)
         if (error != std::errc{}) return false;
         if (field == &stamp.modified) return next == end;
         if (next == end || *next != ' ') return false;
-        text.remove_prefix(static_cast<std::size_t>(next - text.data()) + 1U);
+        text.remove_prefix(static_cast<Tina::Core::usize>(next - text.data()) + 1U);
     }
     return false;
 }

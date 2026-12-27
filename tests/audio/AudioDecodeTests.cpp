@@ -85,8 +85,8 @@ TEST_P(AudioSourceDecodeTest, IncrementalDecoderMatchesWholeFilePcmAndSeek)
         ASSERT_TRUE(frames) << frames.error().message;
         if (*frames == 0) { break; }
         const auto samples = static_cast<Core::usize>(*frames) * decoder->channels();
-        std::copy(block.begin(), block.begin() + static_cast<std::ptrdiff_t>(samples),
-                  incremental.begin() + static_cast<std::ptrdiff_t>(cursor * decoder->channels()));
+        std::copy(block.begin(), block.begin() + static_cast<Tina::Core::isize>(samples),
+                  incremental.begin() + static_cast<Tina::Core::isize>(cursor * decoder->channels()));
         cursor += *frames;
     }
     EXPECT_EQ(cursor, whole->frameCount());

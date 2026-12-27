@@ -25,8 +25,7 @@ void appendLittleEndian(std::vector<std::byte>& bytes, Value value)
 {
     for (Core::usize index = 0; index < sizeof(Value); ++index)
     {
-        bytes.push_back(static_cast<std::byte>(value & static_cast<Value>(0xFFU)));
-        value >>= 8U;
+        bytes.push_back(static_cast<std::byte>((value >> (index * 8U)) & 0xFFU));
     }
 }
 

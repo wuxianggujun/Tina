@@ -320,7 +320,7 @@ try
             const auto growth = pcm.capacity() > maxSamples / 2 ? maxSamples : pcm.capacity() * 2;
             pcm.reserve((std::max)(required, growth));
         }
-        pcm.insert(pcm.end(), block.begin(), block.begin() + static_cast<std::ptrdiff_t>(samplesRead));
+        pcm.insert(pcm.end(), block.begin(), block.begin() + static_cast<Tina::Core::isize>(samplesRead));
         if (*frames < DecodeBlockFrames) { break; }
     }
     if (pcm.empty() || (expectedFrames != 0 && pcm.size() / channels != expectedFrames))

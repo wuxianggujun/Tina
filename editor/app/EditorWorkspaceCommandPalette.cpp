@@ -415,7 +415,7 @@ auto EditorWorkspaceState::rebuildCommandPaletteResults(
         ranked[matchCount++] = RankedMatch{.rank = rank, .catalogIndex = index};
     }
     std::sort(
-        ranked.begin(), ranked.begin() + static_cast<std::ptrdiff_t>(matchCount),
+        ranked.begin(), ranked.begin() + static_cast<Tina::Core::isize>(matchCount),
         [](const RankedMatch& left, const RankedMatch& right) {
             if (left.rank != right.rank) {
                 return left.rank < right.rank;

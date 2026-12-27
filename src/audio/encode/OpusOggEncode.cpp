@@ -167,14 +167,14 @@ encodeFrames(OpusEncoder& encoder, Core::u32 channels, Core::u16 preSkip, ReadPc
         if (framesRead > 0)
         {
             remainder.insert(remainder.end(), frame.begin(),
-                             frame.begin() + static_cast<std::ptrdiff_t>(framesRead * channels));
+                             frame.begin() + static_cast<Tina::Core::isize>(framesRead * channels));
         }
         while (remainder.size() >= frame.size() || (framesRead == 0 && !remainder.empty()))
         {
             std::vector<float> opusFrame(frame.size(), 0.0F);
             const auto take = (std::min)(remainder.size(), frame.size());
-            std::copy(remainder.begin(), remainder.begin() + static_cast<std::ptrdiff_t>(take), opusFrame.begin());
-            remainder.erase(remainder.begin(), remainder.begin() + static_cast<std::ptrdiff_t>(take));
+            std::copy(remainder.begin(), remainder.begin() + static_cast<Tina::Core::isize>(take), opusFrame.begin());
+            remainder.erase(remainder.begin(), remainder.begin() + static_cast<Tina::Core::isize>(take));
             const int packetBytes = opus_encode_float(&encoder, opusFrame.data(), OpusFrameSamples,
                                                       packet.data(), static_cast<int>(packet.size()));
             if (packetBytes < 0)
@@ -296,8 +296,8 @@ Core::Result<std::vector<std::byte>> encodeOpusOgg(std::span<const float> interl
                             const Core::u64 take = (std::min)(want, left);
                             if (take == 0) { return Core::u64{0}; }
                             const auto samples = take * channels;
-                            std::copy(interleavedPcm.begin() + static_cast<std::ptrdiff_t>(cursor * channels),
-                                      interleavedPcm.begin() + static_cast<std::ptrdiff_t>(cursor * channels + samples),
+                            std::copy(interleavedPcm.begin() + static_cast<Tina::Core::isize>(cursor * channels),
+                                      interleavedPcm.begin() + static_cast<Tina::Core::isize>(cursor * channels + samples),
                                       out.begin());
                             cursor += take;
                             return take;

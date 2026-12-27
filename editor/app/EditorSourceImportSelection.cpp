@@ -298,7 +298,7 @@ mergeEditorSourceImportSelection(
         intendedUnits->reserve((std::min)(static_cast<Core::usize>(maxUnits),
                                           intendedUnits->size() + selectedPathsUtf8.size()));
         Core::u32 addedUnitCount = 0;
-        for (std::size_t index = 0; index < selectedPathsUtf8.size(); ++index) {
+        for (Tina::Core::usize index = 0; index < selectedPathsUtf8.size(); ++index) {
             const auto storage = selectedAudioStorage.empty()
                                      ? AssetFormat::AudioClipStorage::MemoryPcm
                                      : selectedAudioStorage[index];
