@@ -3726,6 +3726,23 @@ PrimaryWindowUICapabilityState::treeViewSelection(u64 epoch, PrimaryWindowUIPhas
     return *selection;
 }
 
+Core::Result<UI::UITreeViewSelection>
+PrimaryWindowUICapabilityState::takeTreeViewActivation(
+    u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater, UI::UINodeId treeView)
+{
+    constexpr std::string_view Operation = "PrimaryWindowUITreeUpdater::takeTreeViewActivation";
+    if (Core::Status status = validate(epoch, phase, true, Operation); !status)
+    {
+        return Core::failure(std::move(status.error()));
+    }
+    auto selection = updater.takeTreeViewActivation(treeView);
+    if (!selection)
+    {
+        return Core::failure(rememberFirstError(std::move(selection.error()), Operation));
+    }
+    return *selection;
+}
+
 Core::Status PrimaryWindowUICapabilityState::setTreeViewItemExpanded(u64 epoch, PrimaryWindowUIPhase phase,
                                                                      UI::UITreeUpdater& updater,
                                                                      UI::UINodeId treeView, u64 logicalIndex,

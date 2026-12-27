@@ -94,6 +94,7 @@ struct TreeViewState final {
     UITreeViewPaint paint{};
     UITreeViewDataSource dataSource{};
     UITreeViewSelection selection{};
+    UITreeViewSelection pendingActivation{};
     UITreeViewMetrics committedMetrics{};
     UILogicalRect committedViewportRect{};
     float requestedScrollOffset = 0.0F;

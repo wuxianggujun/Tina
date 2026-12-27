@@ -224,7 +224,7 @@ Command Bar、Document Tab strip、Dock、Inspector、Timeline 与 Status Bar �
 `UISurface` 的 Filled/Elevated profile authoring，纯布局容器仍保持普通 Panel；Command Bar 与 Viewport toolbar
 使用无行为、从 Semantics 排除的竖向 `UIDivider` 区分 workspace/context、transform/snap/marquee/frame 命令组。
 EditorApp 另以私有固定预算 recipe 实现 `EditorToolbarGroup`、`EditorPanelHeader`、`EditorSectionHeader`、
-`EditorPropertyRow` 与 `EditorSearchField`：`EditorPanelHeader` 使用无圆角、无描边的扁平 surface band，并把 badge、
+`EditorPropertyRow`、`EditorBreadcrumb` 与 `EditorEmptyState`。`EditorPanelHeader` 使用无圆角、无描边的扁平 surface band，并把 badge、
 状态和命令统一末端对齐；`EditorSectionHeader` 以 3 个节点组合标题和可伸缩的 subtle horizontal divider，明确区分
 Inspector 的内容段而不再制造嵌套 card。Undo/Redo、Save/Save As、Play/Pause/Step/Stop、transform、scene、viewport、timeline 等熟悉命令
 使用 Lucide 1.33.0 SVG 离线 cook 的单色私有 atlas 与 IconButton/Tooltip：cooker 以 4x coverage 栅格化后 Lanczos
@@ -236,6 +236,9 @@ Inspector 的内容段而不再制造嵌套 card。Undo/Redo、Save/Save As、Pl
 column 和 Search icon/TextEdit 统一密集工作台的对齐；SearchField 内层 TextEdit 使用明确的水平 content inset，
 空值 caret 也按当前文字行高在输入区域内垂直居中。Hierarchy filter 按 ASCII 大小写不敏感匹配 label，发布匹配项
 及其祖先，搜索期间不受 collapsed 分支遮挡，并按 stable ID 保留可见选择。
+选中单个场景节点时，Inspector 的 Identity 说明行显示 `Scene / … / 父节点 / 当前节点`。
+点击 Scene 或父节点会选中并滚动到对应的 Hierarchy 行。一级节点只显示 Scene 与当前节点。
+切换文档、重设父节点或改变选择后，旧路径操作会失效。多选、资源和其他文档沿用普通说明行。
 Inspector 节点属性折叠 Header 使用同一私有 atlas 中的 ChevronRight/ChevronDown Icon node，并按 retained expanded state
 切换 visibility，不再显示文本伪箭头。
 Transform 使用 Position、Rotation、Scale 三行第一方 Grid：每行以52 logical px label track + `Fr` value track
@@ -328,19 +331,19 @@ Editor 不再设置独立的 128 个 entity/node 上限；document 数量由当�
 搜索保留命中节点及其祖先，计数只包含直接命中的节点。清空搜索恢复此前的折叠状态，切换项目后清除原项目的折叠状态。
 64 项 materialized window 只是可滚动的 UI 呈现窗口，不限制文档节点数。schema、history 预算或分配失败
 只拒绝当前创建事务并保留已发布的 document/hierarchy。
-`Add` 先打开第一方 Create Node picker `UIDialog`，列出当前 workspace 的 node template：World2D 为
-registry 中的全部 17 种 kind，World3D 为 `Node3D`、`Mesh3D`、
-`SkinnedMesh3D` 与 `Camera3D`；
+`Add` 打开 Create Node 对话框，从当前工作区的注册表读取 17 种 World2D 或 8 种 World3D 模板。
+`EditorSearchPicker` 按名称、分类和描述筛选模板，使用最多三列的虚拟网格。没有匹配项时显示搜索提示并禁用 Create。
+缺少必需资源、CollisionShape2D 的父节点不合适或 Prefab2D 中嵌套实例时，说明区提示原因，回车也无法创建。
 选中 template 后 Confirm 以一次 canonical revision 直接创建完整类型节点，因此选择节点类型只消耗一次 Undo，也不存在
 先建空节点再追加组件的转换路径。新 Node 默认成为打开 picker 时当前选中 Node 的子节点；选择 document root 时创建在
 场景根。picker 固定 active document key、workspace、parent stable ID 与 document
-revision，Confirm 前任一项变化即事务安全取消；Cancel/Escape 不修改 canonical document 或 selection，关闭后 focus
-恢复到 Hierarchy。`Sprite2D` / `AnimatedSprite2D` / `Mesh3D` 所需 AssetId 优先读取 Project Assets 当前对应 kind 的选择，
-否则使用内建 preview asset，因此没有不可达 template。node template registry 同时是 Hierarchy 标签与 Inspector Kind 的
+revision，Confirm 前任一项变化即取消。Cancel/Escape 保留文档和选择，关闭后恢复打开前仍有效的焦点。
+`Sprite2D` / `AnimatedSprite2D` / `Mesh3D` 所需 AssetId 优先读取 Project Assets 当前对应 kind 的选择，
+否则尝试使用内建 preview asset。node template registry 同时是 Hierarchy 标签与 Inspector Kind 的
 唯一词表，创建为 `AnimatedSprite2D` 的节点在两处也读回 `AnimatedSprite2D`。`Delete` 先打开第一方 `UIDialog`，并固定 active document key、workspace、stable ID 与 document
 revision；只有 Confirm 执行原有 subtree 删除，Cancel/Escape/关闭不修改 canonical document 或 selection。Confirm 前目标、
-document/session 或 revision 已变化时事务安全取消，重复 Delete/Confirm 不会建立第二条删除流程；Dialog 关闭提交后 focus
-恢复到 Hierarchy。Auto-demo 可通过 `--rgba-output=<path>` 与
+document/session 或 revision 已变化时事务安全取消，重复 Delete/Confirm 不会建立第二条删除流程。Dialog 关闭后由模态焦点机制恢复焦点。
+Auto-demo 可通过 `--rgba-output=<path>` 与
 `--rgba-stage=workspace|color-picker|delete-dialog` 调用
 `IRenderDevice::capturePrimaryFrameRgba8()` 写出指定产品阶段的完整 top-left RGBA8 帧；`delete-dialog` 用于确认
 scrim、surface、文案与 action，`color-picker` 用于确认 Inspector 的真实 Color Field、preview 和 RGB sliders，
@@ -373,7 +376,16 @@ Editor 快捷键使用 frame action mapping：`Ctrl+S` Save、`Ctrl+Shift+S` Sav
 `Ctrl+P` 打开 Command Palette、`F6` Play/Resume、`F7` Step、`F8` Stop。`Escape` 优先关闭 Command Palette 或
 Create Node picker，其次关闭 scene Delete confirmation，再关闭 dirty-close Dialog，之后才取消 gizmo、marquee、
 navigation 或停止 Play。Command Palette 列出用户可调用命令的名称、快捷键和可用态；不可用命令附原因，
-Enter 执行选中项。它不是 Inspector 字段提交的第二入口。
+Enter 执行选中项。查询变化才重排命令，移动选择只更新摘要与 Run 状态，可用性原因变化才刷新行内容。
+命令打开新对话框时由模态焦点机制交接，关闭后恢复先前仍有效的焦点。
+
+Hierarchy、Project Assets、Create Node、资源选择器与 Command Palette 共用 `UISearchField`。
+非空时显示清空按钮，清空后回到输入框。窄侧栏把资源搜索独占一行，类型和 Grid/List 排在下方。
+空项目提供 Import Files，筛选无结果提供 Reset filters，同时恢复 All 和空查询。
+五个搜索框都支持 ↑↓ 逐项移动、PageUp/PageDown 翻页。左右、Home/End 仍移动光标，Tab 进入网格后上下按行、左右按项移动。
+IME 组合期间暂停转发。Hierarchy 中 Enter 定位并聚焦当前树节点，筛选后仍选中场景根时定位到首个直接匹配项。
+Project Assets 中 Enter 按稳定 AssetId 打开选中资源。三个搜索对话框中 Enter 确认当前结果，重新打开时清空查询。
+资源选择器优先定位当前绑定。筛选隐藏它后需重新选择。确认前复核文档键、修订、目标节点以及 Catalog 中的资源 ID 和类型。
 `S` / `D` 各自只注册一个共享 frame action：编辑态按 Ctrl 分派 Save / Duplicate，3D Playing 态分别作为
 后退 / 右移；按住 Ctrl / Alt、输入取消或非 Playing 状态时清空玩家输入。绑定表使用编译期唯一性检查，
 不放宽 EngineConfig 的同一 physical control 只能绑定一次的校验。

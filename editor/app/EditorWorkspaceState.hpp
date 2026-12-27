@@ -135,6 +135,7 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <memory_resource>
 #include <numbers>
@@ -336,8 +337,6 @@ inline constexpr Tina::InputActionId PlayerJump{20};
 inline constexpr Tina::InputActionId PlayerBackward{21};
 inline constexpr Tina::InputActionId PlayerRight{22};
 inline constexpr Tina::InputActionId CommandPalette{25};
-inline constexpr Tina::InputActionId PalettePrevious{26};
-inline constexpr Tina::InputActionId PaletteNext{27};
 
 }
 // namespace EditorShortcutActions
@@ -2993,23 +2992,6 @@ parseInspectorTransformValue(std::string_view text, std::string_view fieldName)
     style.overlay.offset.y = UI::UILayoutLength::Px(offsetY);
     return style;
 }
-// One row per node template. Sized for the widest registry (World2D).
-// Three columns keep 17 World2D kinds inside the 8-row Grid track limit.
-inline constexpr Tina::Core::usize SceneAddTemplateColumns = 3;
-inline constexpr Tina::Core::usize SceneAddTemplateSlotCount =
-    Tina::Editor::World2DNodeTemplateCount;
-[[nodiscard]] inline UI::UILayoutStyle sceneAddTemplateRowLayout(
-    UI::UIVisibility visibility, Tina::Core::usize visibleIndex = 0U) noexcept
-{
-    constexpr UI::UITheme theme =
-        UI::makeModernDesktopTheme(UI::UIColorScheme::Dark, UI::UIDensity::Compact);
-    UI::UILayoutStyle style = fillWidth(theme.controls.buttonHeight);
-    style.visibility = visibility;
-    style.gridItem.row = static_cast<u8>(visibleIndex / SceneAddTemplateColumns);
-    style.gridItem.column = static_cast<u8>(visibleIndex % SceneAddTemplateColumns);
-    style.gridItem.alignSelf = UI::UIAlignSelf::Stretch;
-    return style;
-}
 [[nodiscard]] inline UI::UILayoutStyle editorDialogOverlayLayout() noexcept
 {
     UI::UILayoutStyle style = percentSize(100.0F, 100.0F);
@@ -3052,6 +3034,11 @@ struct EditorHierarchyRow final {
     // Node template display name, shared with the creation picker so the
     // hierarchy and the Inspector report the same kind vocabulary.
     std::string_view kindName{};
+};
+struct InspectorNavigation final {
+    Tina::Editor::EditorDocumentKey documentKey{};
+    u32 sourceStableId = 0;
+    u32 targetStableId = 0;
 };
 struct SceneDeleteConfirmation final {
     Tina::Editor::EditorDocumentKey documentKey{};
@@ -4286,10 +4273,17 @@ class EditorWorkspaceState final : public Tina::IGameState {
         const Tina::FrameActionSnapshot& actions);
     [[nodiscard]] Tina::Core::Status processPendingInspectorSectionUpdates(
         Tina::PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Tina::Core::Status processPendingSearchClear(
+        Tina::PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Tina::Core::Status synchronizeSearchClearButtons(
+        Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status updateHierarchySearch(
         Tina::PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Tina::Core::Status selectAndRevealHierarchyItem(
+        Tina::PrimaryWindowUITreeUpdater& tree, u64 index);
     [[nodiscard]] Tina::Core::Status updateProjectAssetSearch(
         Tina::PrimaryWindowUITreeUpdater& tree);
+    void resetProjectAssetInteraction() noexcept;
     [[nodiscard]] Tina::Core::Status updateSceneAddSearch(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status processPendingHierarchyRename(
@@ -4351,6 +4345,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
         Tina::UIUpdateContext& context,
         Tina::PrimaryWindowUITreeUpdater& tree);
     bool queueEditorCommand(EditorCommand command) noexcept;
+    void updateSearchConfirmation(EditorCommand command, EditorPickerUpdate update) noexcept;
     void queueViewportToolMode(ViewportToolMode mode) noexcept;
     [[nodiscard]] bool tileMapEditingContext() const noexcept;
     [[nodiscard]] bool playSessionActive() const noexcept;
@@ -4757,15 +4752,17 @@ class EditorWorkspaceState final : public Tina::IGameState {
     };
     [[nodiscard]] CommandPaletteAvailability commandPaletteAvailability(
         EditorCommand command) const noexcept;
+    [[nodiscard]] std::string_view commandPaletteRowLabel(
+        Tina::Core::usize catalogIndex, std::string_view reason);
     [[nodiscard]] Tina::Core::Status showCommandPalette(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status hideCommandPalette(
         Tina::PrimaryWindowUITreeUpdater& tree);
-    [[nodiscard]] Tina::Core::Status refreshCommandPaletteUi(
+    [[nodiscard]] Tina::Core::Status rebuildCommandPaletteResults(
+        Tina::PrimaryWindowUITreeUpdater& tree, std::string_view filter);
+    [[nodiscard]] Tina::Core::Status updateCommandPaletteUi(
         Tina::PrimaryWindowUITreeUpdater& tree);
-    [[nodiscard]] Tina::Core::Status updateCommandPaletteSearch(
-        Tina::PrimaryWindowUITreeUpdater& tree);
-    [[nodiscard]] Tina::Core::Status processCommandPaletteListSelection(
+    [[nodiscard]] Tina::Core::Status updateCommandPaletteSummary(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status executeCommandPaletteSelection(
         Tina::PrimaryWindowUITreeUpdater& tree);
@@ -4793,8 +4790,6 @@ class EditorWorkspaceState final : public Tina::IGameState {
     static bool resolveCommandPaletteItem(
         const void* state, u64 logicalIndex,
         UI::UIListViewItemDescriptor& output) noexcept;
-    [[nodiscard]] Tina::Core::Status processPendingSceneAddTemplate(
-        Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::usize sceneAddTemplateCount() const noexcept;
     // Sprite resource picker. Only one Dialog may be open per window, so this
     // refuses to open while another modal owns the window.
@@ -4802,24 +4797,14 @@ class EditorWorkspaceState final : public Tina::IGameState {
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status hideSpriteAssetPicker(
         Tina::PrimaryWindowUITreeUpdater& tree);
-    [[nodiscard]] Tina::Core::Status refreshSpriteAssetPickerUi(
+    [[nodiscard]] Tina::Core::Status openSpriteAssetPickerResults(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status refreshSpriteAssetPickerStatus(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status updateSpriteAssetPickerSearch(
         Tina::PrimaryWindowUITreeUpdater& tree);
-    [[nodiscard]] Tina::Core::Status synchronizeSpriteAssetPickerSelection(
-        Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status confirmSpriteAssetPicker(
         Tina::PrimaryWindowUITreeUpdater& tree);
-    void rebuildSpriteAssetPickerRows() noexcept;
-    [[nodiscard]] UI::UIVirtualGridViewDataSource
-    spriteAssetPickerDataSource() const noexcept;
-    [[nodiscard]] static u64 spriteAssetPickerItemCount(
-        const void* state) noexcept;
-    [[nodiscard]] static bool spriteAssetPickerResolveItem(
-        const void* state, u64 logicalIndex,
-        UI::UIVirtualGridViewItemDescriptor& output) noexcept;
     [[nodiscard]] Tina::Core::Status createNodeFromSceneAddRequest(
         Tina::PrimaryWindowUITreeUpdater& tree,
         std::optional<u32>& hierarchyRefreshStableId,
@@ -5039,6 +5024,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     inspectorMixedTransformFlags(u32 primaryStableId) const;
     [[nodiscard]] Tina::Core::Status publishInspector(Tina::PrimaryWindowUITreeUpdater& tree,
                                                       UI::UITreeViewItemKey key);
+    [[nodiscard]] Tina::Core::Status processInspectorNavigation(
+        Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] UI::UIListViewDataSource inspectorDependencyDataSource() const noexcept;
     [[nodiscard]] static u64 inspectorDependencyItemCount(const void* state) noexcept;
     static bool resolveInspectorDependencyItem(
@@ -5245,6 +5232,17 @@ class EditorWorkspaceState final : public Tina::IGameState {
     EditorCompositeImageResolver imageResolver_{};
     Tina::PrimaryWindowUIImageResolverRegistration imageResolverRegistration_{};
     Tina::UI::UIRootOwner uiRoot_{};
+    enum SearchFieldIndex : Tina::Core::usize {
+        HierarchySearchField,
+        ProjectAssetSearchField,
+        SceneAddSearchField,
+        SpriteAssetPickerSearchField,
+        CommandPaletteSearchField,
+        SearchFieldCount,
+    };
+    std::array<UI::UISearchFieldParts, SearchFieldCount> searchFields_{};
+    UI::UINodeId pendingSearchClear_{};
+    bool pendingProjectAssetFilterReset_ = false;
     UI::UINodeId hierarchyTree_{};
     UI::UINodeId hierarchyCount_{};
     UI::UINodeId hierarchySearchInput_{};
@@ -5268,7 +5266,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UILayoutStyle projectAssetEmptyStateLayout_{};
     UI::UINodeId projectAssetEmptyStateTitle_{};
     UI::UINodeId projectAssetEmptyStateText_{};
-    UI::UINodeId projectAssetEmptyStateImportButton_{};
+    UI::UINodeId projectAssetEmptyStateAction_{};
     UI::UINodeId projectAssetStartCenter_{};
     UI::UILayoutStyle projectAssetStartCenterLayout_{};
     UI::UINodeId projectAssetStartCenterTitle_{};
@@ -5315,14 +5313,14 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UILayoutStyle inspectorContentLayout_{};
     UI::UINodeId inspectorEmptyState_{};
     UI::UILayoutStyle inspectorEmptyStateLayout_{};
-    UI::UINodeId inspectorEmptyStateTitle_{};
-    UI::UINodeId inspectorEmptyStateText_{};
     UI::UINodeId inspectorMode_{};
     UI::UINodeId inspectorDirtyBadge_{};
     UI::UILayoutStyle inspectorDirtyBadgeLayout_{};
     UI::UINodeId inspectorName_{};
     UI::UINodeId inspectorKind_{};
-    UI::UINodeId inspectorNote_{};
+    EditorBreadcrumb inspectorPath_{};
+    std::optional<InspectorNavigation> inspectorParentTarget_{};
+    std::optional<InspectorNavigation> pendingInspectorNavigation_{};
     UI::UINodeId inspectorAssetRow_{};
     UI::UILayoutStyle inspectorAssetRowLayout_{};
     UI::UINodeId inspectorAssetPath_{};
@@ -5539,9 +5537,9 @@ class EditorWorkspaceState final : public Tina::IGameState {
     double audioPreviewIdleSeconds_ = 0.0;
     double audioDeviceRetrySeconds_ = 0.0;
 #endif
-    UI::UINodeId sceneAddSearchInput_{};
+    EditorSearchPicker sceneAddPicker_{};
+    bool sceneAddCanCreate_ = false;
     UI::UINodeId sceneAddDescription_{};
-    std::array<UI::UINodeId, SceneAddTemplateSlotCount> sceneAddTemplateButtons_{};
     UI::UINodeId sceneAddCreateButton_{};
     UI::UINodeId sceneAddCancelButton_{};
     // Clicking the Inspector resource slot opens this picker. Drag-and-drop from
@@ -5549,21 +5547,15 @@ class EditorWorkspaceState final : public Tina::IGameState {
     // reachable without discovering the drag gesture. It reuses the same
     // ProjectAssetBrowserModel rows filtered to Sprite/Texture2D.
     UI::UIDialogParts spriteAssetPickerDialog_{};
-    UI::UINodeId spriteAssetPickerSearchInput_{};
-    UI::UINodeId spriteAssetPickerList_{};
+    EditorSearchPicker spriteAssetPicker_{};
     UI::UINodeId spriteAssetPickerStatus_{};
     UI::UINodeId spriteAssetPickerConfirmButton_{};
     UI::UINodeId spriteAssetPickerCancelButton_{};
-    UI::UIVirtualGridViewStyle spriteAssetPickerListStyle_{};
-    std::string spriteAssetPickerFilterUtf8_{};
     std::string spriteAssetPickerStatusUtf8_{};
-    // Visible rows for the picker, rebuilt whenever it opens or its filter
-    // changes. Indices address projectAssets_.items(), which owns the strings the
-    // data source hands to the UI.
-    std::vector<Tina::Core::usize> spriteAssetPickerRows_{};
-    std::optional<u64> spriteAssetPickerObservedSelection_{};
-    std::optional<u64> spriteAssetPickerPendingSelection_{};
+    std::vector<Tina::Core::AssetId> spriteAssetPickerIds_{};
     Tina::Core::AssetId spriteAssetPickerSelectedAssetId_{};
+    Tina::Editor::EditorDocumentKey spriteAssetPickerDocument_{};
+    u64 spriteAssetPickerRevision_ = 0;
     u32 spriteAssetPickerTargetStableId_ = 0;
     bool spriteAssetPickerWorld3D_ = false;
     bool spriteAssetPickerFx2D_ = false;
@@ -5594,7 +5586,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UIDialogParts aboutDialog_{};
     UI::UIDialogParts commandPaletteDialog_{};
     UI::UINodeId commandPaletteSearchInput_{};
-    UI::UINodeId commandPaletteList_{};
+    EditorSearchResults commandPaletteResults_{};
     UI::UINodeId commandPaletteSummary_{};
     UI::UISnackbarHostParts snackbarParts_{};
     UI::UILayoutStyle snackbarRootLayout_{};
@@ -5818,20 +5810,21 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::vector<u32> visibleHierarchyRows_{};
     std::optional<Tina::Editor::EditorDocumentKey> hierarchyOwner_{};
     u32 hierarchyMatchCount_ = 0;
+    u32 hierarchyFirstMatchStableId_ = 0;
     std::string hierarchyFilterUtf8_{};
     ProjectAssetViewMode projectAssetViewMode_ = ProjectAssetViewMode::Grid;
     std::optional<ProjectAssetViewMode> pendingProjectAssetViewMode_{};
-    std::string sceneAddFilterUtf8_{};
     bool commandPaletteOpen_ = false;
     bool pendingCommandPaletteFocus_ = false;
-    bool pendingCommandPaletteFocusRestore_ = false;
-    bool pendingCommandPaletteKeyboardSelection_ = false;
     std::string commandPaletteFilterUtf8_{};
     struct CommandPaletteRow final {
-        EditorCommand command = EditorCommand::ShowAbout;
-        bool enabled = false;
-        std::string label{};
+        Tina::Core::usize catalogIndex = 0U;
+        CommandPaletteAvailability availability{};
+        std::string_view label{};
     };
+    // Both catalog entries and availability reasons are literals. Keep every
+    // borrowed ListView label stable across searches and availability changes.
+    std::map<std::pair<Tina::Core::usize, std::string_view>, std::string> commandPaletteLabels_{};
     std::vector<CommandPaletteRow> commandPaletteRows_{};
     std::optional<u64> observedCommandPaletteSelectionIndex_{};
     std::optional<EditorCommand> pendingCommandPaletteRun_{};
@@ -6154,13 +6147,9 @@ class EditorWorkspaceState final : public Tina::IGameState {
     bool pendingSceneDeleteDialogFocus_ = false;
     std::optional<SceneAddRequest> pendingSceneAddRequest_{};
     bool pendingSceneAddDialogFocus_ = false;
-    // Highlighted template row; applied from a button callback next frame so
-    // selection follows the same deferred pattern as the main menu toggle.
+    // Registry index, independent of filtering or the grid's column count.
     u32 sceneAddTemplateIndex_ = 0;
-    std::optional<u32> pendingSceneAddTemplateIndex_{};
-    bool pendingHierarchyFocusRestore_ = false;
     bool pendingAboutDialogFocus_ = false;
-    bool pendingAboutDialogFocusRestore_ = false;
     std::optional<ViewportToolMode> pendingViewportToolMode_{};
     std::optional<Tina::Editor::EditorMarqueeSelectionMode>
         pendingMarqueeSelectionMode_{};

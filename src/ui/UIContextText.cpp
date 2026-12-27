@@ -1269,9 +1269,11 @@ Core::Status UIContext::Impl::setTextEditNavigationTargetFromUpdater(
         }
         const NodeRecord* record = nodes.tryGet(target.storageId());
         if (record == nullptr || (record->kind != BuiltinElementKind::ListView &&
+                                  record->kind != BuiltinElementKind::TreeView &&
                                   record->kind != BuiltinElementKind::VirtualGridView))
         {
-            return fail(UIErrorCode::InvalidControlValue, "UI search results require a ListView or VirtualGridView");
+            return fail(UIErrorCode::InvalidControlValue,
+                        "UI search results require a ListView, TreeView or VirtualGridView");
         }
     }
     state->navigationTarget = target;

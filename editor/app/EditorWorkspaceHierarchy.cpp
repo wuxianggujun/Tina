@@ -228,11 +228,17 @@ void EditorWorkspaceState::updateHierarchyVisibility() noexcept
     // The model reserves one slot per row. TreeView callbacks never grow this vector.
     visibleHierarchyRows_.clear();
     hierarchyMatchCount_ = 0;
+    hierarchyFirstMatchStableId_ = 0U;
     const bool filtered = !hierarchyFilterUtf8_.empty();
     if (filtered) {
         for (auto& row : hierarchyRows_) {
             row.filterVisible = row.stableId != 0U && hierarchyLabelContains(row.label, hierarchyFilterUtf8_);
-            if (row.filterVisible) ++hierarchyMatchCount_;
+            if (row.filterVisible) {
+                if (hierarchyMatchCount_ == 0U) {
+                    hierarchyFirstMatchStableId_ = row.stableId;
+                }
+                ++hierarchyMatchCount_;
+            }
         }
         // Preorder puts every parent before its descendants. Traverse backwards once
         // to include the path to a direct match, without counting its ancestors again.
@@ -537,6 +543,61 @@ auto EditorWorkspaceState::refreshHierarchyTree(
     synchronizeViewportSelectionFromHierarchy();
     counters_.hierarchyLogicalItems = hierarchyItemCount(this);
     return Tina::Core::success();
+}
+
+auto EditorWorkspaceState::processInspectorNavigation(
+    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+{
+    if (!pendingInspectorNavigation_) {
+        return Tina::Core::success();
+    }
+    const auto request = *pendingInspectorNavigation_;
+    pendingInspectorNavigation_.reset();
+    const auto* tab = documentTabs_.activeTab();
+    if (!tab || tab->key != request.documentKey || hierarchyOwner_ != request.documentKey ||
+        !sceneDocumentActive() || assetInspectorActive_ || viewportSelectedEntityCount_ > 1U ||
+        pendingSelectionStableId_ || hierarchyRefreshPending_ ||
+        stableEntityIdForHierarchyItem(selectionKey_) != request.sourceStableId) {
+        return Tina::Core::success();
+    }
+    const auto* source = hierarchyRow(request.sourceStableId);
+    const auto* target = hierarchyRow(request.targetStableId);
+    if (!source || !target || (target->stableId != 0U && target->stableId != source->parentStableId)) {
+        return Tina::Core::success();
+    }
+    auto selection = tree.treeViewSelection(hierarchyTree_);
+    if (!selection) {
+        return Tina::Core::failure(std::move(selection.error()));
+    }
+    if (selection->key != source->key) {
+        return Tina::Core::success();
+    }
+    // A search already includes every ancestor of a match. Keep the query and
+    // its saved collapse state intact. Outside search only open the target path.
+    if (!target->visibleIndex && hierarchyFilterUtf8_.empty()) {
+        for (const auto* row = target; row->stableId != 0U;) {
+            auto& ancestor = hierarchyRows_[row->parentRow];
+            ancestor.collapsed = false;
+            row = &ancestor;
+        }
+        updateHierarchyVisibility();
+        if (auto status = tree.invalidateTreeViewItems(hierarchyTree_); !status) {
+            return status;
+        }
+    }
+    if (!target->visibleIndex) {
+        return Tina::Core::success();
+    }
+    return selectAndRevealHierarchyItem(tree, *target->visibleIndex);
+}
+
+auto EditorWorkspaceState::selectAndRevealHierarchyItem(
+    Tina::PrimaryWindowUITreeUpdater& tree, u64 index) -> Tina::Core::Status
+{
+    if (auto status = tree.setTreeViewSelectedIndex(hierarchyTree_, index); !status) {
+        return status;
+    }
+    return tree.scrollTreeViewToIndex(hierarchyTree_, index, UI::UITreeViewScrollAlignment::Nearest);
 }
 
 auto EditorWorkspaceState::hierarchyDataSource() noexcept -> UI::UITreeViewDataSource{

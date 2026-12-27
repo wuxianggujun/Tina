@@ -279,7 +279,7 @@ class UITreeUpdater final {
     [[nodiscard]] Core::Status setTextChangedCallback(
         UINodeId textEdit, UITextChangedCallback callback);
     [[nodiscard]] Core::Status clearTextChangedCallback(UINodeId textEdit);
-    // Link a single-line edit to a ListView or VirtualGridView in the same root.
+    // Link a single-line edit to a ListView, TreeView or VirtualGridView in the same root.
     // Vertical, page and Activate collection commands can then operate on the
     // results without moving focus. Pass an unset target to remove the link.
     [[nodiscard]] Core::Status setTextEditNavigationTarget(UINodeId textEdit, UINodeId target);
@@ -461,6 +461,8 @@ class UITreeUpdater final {
     [[nodiscard]] Core::Status setTreeViewSelectedIndex(UINodeId treeView, u64 logicalIndex);
     [[nodiscard]] Core::Status clearTreeViewSelection(UINodeId treeView);
     [[nodiscard]] Core::Result<UITreeViewSelection> treeViewSelection(UINodeId treeView) const;
+    // Consumes the most recent enabled item activation, independent of later selection changes.
+    [[nodiscard]] Core::Result<UITreeViewSelection> takeTreeViewActivation(UINodeId treeView);
     [[nodiscard]] Core::Status setTreeViewItemExpanded(UINodeId treeView, u64 logicalIndex, bool expanded);
     [[nodiscard]] Core::Status
     scrollTreeViewToIndex(UINodeId treeView, u64 logicalIndex,

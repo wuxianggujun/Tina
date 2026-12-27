@@ -59,7 +59,7 @@ ListView、TreeView、VirtualGridView 和 DataGrid。
 当前最重要的资源面事实是：
 
 - Project Assets 使用 `UIVirtualGridView`；每项现在同时发布稳定 key、主文本、kind secondary label、status label/status，以及 preview/icon image metadata。Texture/Sprite 会解析真实 cooked 缩略图，其他资源使用稳定类型 icon fallback；resolve 失败只把本项标为 `Missing`，不修改 authoring bytes。
-- Project Assets 已提供 ASCII case-insensitive 搜索、All/2D/3D/Media 组合过滤、stable item key，以及固定 metrics 的 Grid/List 两档（Grid 约 132x72 logical px，List 280x30 logical px）。Breadcrumb、Start Center、无资源 EmptyState、导入 Activity 文本和失败 InlineCallout 已接入；导入 status 现在按稳定 AssetId 记录 `Queued/Preparing/Copying/Cooking/ReadyToCommit/Committed/Error`，只更新当前批次映射到的资源，不把未受影响资源误标为导入中。
+- Project Assets 已提供 ASCII case-insensitive 搜索、All/2D/3D/Media 组合过滤、stable item key，以及 Grid/List 两档（Grid 按最小宽度 116 和高度 84 自适应分列，List 固定单列、高度 60，单位为逻辑像素）。Breadcrumb、Start Center、无资源 EmptyState、导入 Activity 文本和失败 InlineCallout 已接入；导入 status 现在按稳定 AssetId 记录 `Queued/Preparing/Copying/Cooking/ReadyToCommit/Committed/Error`，只更新当前批次映射到的资源，不把未受影响资源误标为导入中。
 - Project Assets 标题栏已有 Import、计数、Open、Refresh；Source Imports 使用三列 DataGrid（`Kind | Source | Status`）显示 intended set，其中 Source 列当前约 190 logical px。
 - Source Import service 已拥有 Preparing、Copying、Cooking、Ready、Commit、Failure 等事务状态，失败时保留旧 Catalog。
 - Project Assets 的导入 Activity 会显示 queued/Preparing/Copying/Cooking/Committing 等阶段；失败 Callout 提供 Retry 与 Open Output，并保持上一份 Catalog 可用。
@@ -348,10 +348,21 @@ Output DataGrid 使用 bounded history 的稳定 sequence 作为 row key，过�
 ### History、资源列表与底栏的刷新规则
 
 - History 按文档键、修订号、记录数和撤销位置判断是否需要检查标签。缓存按存储顺序排列，列表倒序读取。撤销、重做也会推进修订号，因此会核对标签，只有变化的行才重写字符串。同一文档的无关选择变化保留滚动位置，切换文档时定位到当前修订。
-- Project Assets、Tile Palette 和资源选择器在创建时绑定数据源。一次 UI 更新内的搜索、导入进度、Catalog 和选择变化合并到布局提交前，Project Assets 最多刷新一次面板、一次网格内容。资源选择器切换选中项只更新摘要和确认按钮。Output 定位资源时同时清空搜索框和模型筛选，待网格布局就绪后滚动到目标。
+- Project Assets 和 Tile Palette 在创建时绑定数据源。一次 UI 更新内的搜索、导入进度、Catalog 和选择变化合并到布局提交前，Project Assets 最多刷新一次面板、一次网格内容。资源选择器在打开时绑定本次会话的资源快照，关闭时先解绑再释放标签。Output 定位资源时同时清空搜索框和模型筛选，待网格布局就绪后滚动到目标。
 - 底栏以父容器内容宽度（逻辑像素）决定显示项。小于 1480 时收起选中项徽标，小于 1260 时再收起 Catalog，随后依次收起任务（1040）、帧率（780）和预览（660）。保留文档状态和面板按钮。帧率和帧耗时按显示精度变化时才重新格式化。Snackbar 底部额外留出状态栏高度和滑动距离。
 
 手动验收时，滚动 History 后切换场景节点，再撤销一次并创建不同名称的编辑，检查原重做分支已消失。用搜索隐藏某个资源，再从 Output 定位该资源，检查下一帧仍可见。播放后停止，检查 Grid/List 能再次切换。缩放窗口并触发带 Undo 的提示，检查状态栏按钮可点击、提示进出时无遮挡。
+
+### 搜索与结果选择的人工验收
+
+- 在 Hierarchy、Project Assets、Create Node、资源选择器、Command Palette 输入并清空文字。检查清空按钮随内容显隐、键盘焦点回到输入框。拖窄左侧栏，检查类型选择和 Grid/List 仍可用。
+- Hierarchy 按子节点名称筛选，从场景根按 Enter，检查聚焦首个直接匹配项。检查输入空格不会折叠树。选中深层节点后点 Inspector 路径中的父节点和 Scene，检查树滚动、视口选择、筛选文本和属性面板同步。切换资源、混合多选和无选择时检查旧路径链接不可聚焦。
+- Project Assets 搜索时逐项走到第二列，切换 Grid/List 或拖动分栏后按 Enter，检查打开同一 AssetId。搜索变化与回车、双击同时发生时不能打开替换行。宽侧栏下 List 保持单列。
+- 用类型和关键词制造空结果，点击 Reset filters，检查查询和类型一并复位。空项目应显示 Import Files。未选中节点时检查 Inspector 的空状态。
+- 在命令面板用 ↑↓ 和翻页键浏览，检查 Home/End 仍操作光标，中文输入法选词不会运行命令。输入无匹配内容或选择不可用项，回车应留在面板。分别执行 Add Node、About、Delete，检查焦点进入新窗口，Esc 关闭后可以继续操作。
+- 在 Create Node 输入模板名、分类与描述片段，检查无匹配、缺资源和错误父节点都不能创建。保持搜索焦点按上下键，检查可逐项访问三列。清空后 Tab 到网格，左右移动并回车，只创建一个可撤销节点。关闭再开应显示完整列表。
+- 把焦点移到 Cancel 后按 Enter，检查只取消。快速改变查询并点击 Run、Create 或 Assign 时，检查不会确认替换后的结果。
+- 资源选择器中筛掉已绑定的资源，检查 Assign 禁用。选择另一项后回车，检查绑定与所选 AssetId 一致。筛选和确认发生在同一帧时不得确认旧结果。
 
 ## 8. 公共 UI 与 Editor 私有组件边界
 

@@ -1351,6 +1351,24 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     if (auto status = captureRequestedRgbaFrame(*tree); !status) {
         return status;
     }
+    if (auto status = processPendingSearchClear(*tree); !status) {
+        return status;
+    }
+    if (std::exchange(pendingProjectAssetFilterReset_, false)) {
+        if (auto status = tree->setText(projectAssetSearchInput_, {}); !status) {
+            return status;
+        }
+        if (auto status = projectAssets_.setSearchQuery({}); !status) {
+            return status;
+        }
+        if (auto status = applyProjectAssetTypeFilter(
+                *tree, Tina::Editor::ProjectAssetTypeFilter::All); !status) {
+            return status;
+        }
+        if (auto status = tree->requestFocus(projectAssetSearchInput_); !status) {
+            return status;
+        }
+    }
     if (auto status = updateHierarchySearch(*tree); !status) {
         return status;
     }
@@ -1367,21 +1385,10 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     if (auto status = updateSceneAddSearch(*tree); !status) {
         return status;
     }
-    if (auto status = updateCommandPaletteSearch(*tree); !status) {
+    if (auto status = updateCommandPaletteUi(*tree); !status) {
         return status;
-    }
-    if (commandPaletteOpen_) {
-        if (auto status = processCommandPaletteListSelection(*tree); !status) {
-            return status;
-        }
-        if (auto status = refreshCommandPaletteUi(*tree); !status) {
-            return status;
-        }
     }
     if (auto status = updateSpriteAssetPickerSearch(*tree); !status) {
-        return status;
-    }
-    if (auto status = synchronizeSpriteAssetPickerSelection(*tree); !status) {
         return status;
     }
     if (auto status = processInspectorFieldCommit(*tree); !status) {
@@ -1397,9 +1404,6 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
         if (auto status = synchronizePendingProjectAssetSelection(*tree); !status) {
             return status;
         }
-    }
-    if (auto status = processPendingSceneAddTemplate(*tree); !status) {
-        return status;
     }
     if (auto status = processPendingHierarchyRename(*tree); !status) {
         return status;
@@ -1432,20 +1436,13 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
             return status;
         }
         pendingCommandPaletteFocus_ = false;
-    } else if (pendingCommandPaletteFocusRestore_) {
-        if (auto status = tree->requestFocus(
-                mainMenuAnchors_[HelpMainMenuIndex]);
-            !status) {
-            return status;
-        }
-        pendingCommandPaletteFocusRestore_ = false;
     } else if (pendingSceneAddDialogFocus_) {
-        if (auto status = tree->requestFocus(sceneAddSearchInput_); !status) {
+        if (auto status = tree->requestFocus(searchFields_[SceneAddSearchField].textEdit); !status) {
             return status;
         }
         pendingSceneAddDialogFocus_ = false;
     } else if (spriteAssetPickerFocusPending_) {
-        if (auto status = tree->requestFocus(spriteAssetPickerSearchInput_);
+        if (auto status = tree->requestFocus(searchFields_[SpriteAssetPickerSearchField].textEdit);
             !status) {
             return status;
         }
@@ -1481,18 +1478,6 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
             return status;
         }
         pendingAboutDialogFocus_ = false;
-    } else if (pendingAboutDialogFocusRestore_) {
-        if (auto status = tree->requestFocus(
-                mainMenuAnchors_[HelpMainMenuIndex]);
-            !status) {
-            return status;
-        }
-        pendingAboutDialogFocusRestore_ = false;
-    } else if (pendingHierarchyFocusRestore_) {
-        if (auto status = tree->requestFocus(hierarchyTree_); !status) {
-            return status;
-        }
-        pendingHierarchyFocusRestore_ = false;
     } else if (pendingHierarchyRenameFocus_) {
         if (hierarchyRenameFocusDeferralFrames_ != 0U) {
             --hierarchyRenameFocusDeferralFrames_;
@@ -1613,6 +1598,9 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
         return status;
     }
     if (auto status = processPendingOutputLocate(*tree); !status) {
+        return status;
+    }
+    if (auto status = processInspectorNavigation(*tree); !status) {
         return status;
     }
     if (pendingSelectionStableId_.has_value()) {
@@ -1963,6 +1951,9 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     if (auto status = refreshFileDropFeedbackUi(*tree); !status) {
         return status;
     }
+    if (auto status = synchronizeSearchClearButtons(*tree); !status) {
+        return status;
+    }
     if (options_.profileUi) {
         auto statistics = context.primaryWindowUIStatistics();
         if (!statistics) {
@@ -2003,6 +1994,42 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
         counters_.processLastUiFrame = processMemory;
         recordEditorProcessMemory(counters_, processMemory);
         ++counters_.uiStatisticsSamples;
+    }
+    return Tina::Core::success();
+}
+
+auto EditorWorkspaceState::processPendingSearchClear(
+    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+{
+    const UI::UINodeId input = std::exchange(pendingSearchClear_, UI::UINodeId{});
+    if (!input.hasValue()) {
+        return Tina::Core::success();
+    }
+    if (auto status = tree.setText(input, {}); !status) {
+        return status;
+    }
+    return tree.requestFocus(input);
+}
+
+auto EditorWorkspaceState::synchronizeSearchClearButtons(
+    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+{
+    for (auto& field : searchFields_) {
+        auto query = tree.text(field.textEdit);
+        if (!query) {
+            return Tina::Core::failure(std::move(query.error()));
+        }
+        const UI::UIVisibility visibility = query->empty()
+            ? UI::UIVisibility::Collapsed : UI::UIVisibility::Visible;
+        if (field.clearLayout.visibility == visibility) {
+            continue;
+        }
+        UI::UILayoutStyle layout = field.clearLayout;
+        layout.visibility = visibility;
+        if (auto status = tree.setLayoutStyle(field.clearButton, layout); !status) {
+            return status;
+        }
+        field.clearLayout = layout;
     }
     return Tina::Core::success();
 }
@@ -2208,8 +2235,10 @@ auto EditorWorkspaceState::synchronizePendingProjectAssetSelection(
     }
     const u64 visibleItemCount =
         static_cast<u64>(projectAssets_.visibleItemCount());
+    // Selection uses a live logical index. Only an explicit reveal needs the
+    // new layout's actual row count and scroll extent.
     if (metrics->logicalColumnCount == 0U ||
-        metrics->logicalItemCount != visibleItemCount) {
+        (projectAssetRevealTarget_ && metrics->logicalItemCount != visibleItemCount)) {
         return Tina::Core::success();
     }
     if (*selectedIndex >= visibleItemCount) {
@@ -2246,27 +2275,11 @@ auto EditorWorkspaceState::processEditorShortcuts(
         queueEditorCommand(command);
     };
 
+    // Enter belongs to the focused result, linked search edit or dialog button.
+    // A global confirm would also run on IME submission or a focused Cancel.
     if (commandPaletteOpen_) {
         if (editorShortcutStarted(actions, EditorShortcutActions::Escape)) {
             queue(EditorCommand::HideCommandPalette);
-        } else if (editorShortcutStarted(actions,
-                                         EditorShortcutActions::ConfirmRename)) {
-            queue(EditorCommand::CommandPaletteExecute);
-        } else if (editorShortcutStarted(actions,
-                                         EditorShortcutActions::PalettePrevious) &&
-                   observedCommandPaletteSelectionIndex_.has_value() &&
-                   *observedCommandPaletteSelectionIndex_ > 0U) {
-            observedCommandPaletteSelectionIndex_ =
-                *observedCommandPaletteSelectionIndex_ - 1U;
-            pendingCommandPaletteKeyboardSelection_ = true;
-        } else if (editorShortcutStarted(actions,
-                                         EditorShortcutActions::PaletteNext) &&
-                   observedCommandPaletteSelectionIndex_.has_value() &&
-                   *observedCommandPaletteSelectionIndex_ + 1U <
-                       commandPaletteRows_.size()) {
-            observedCommandPaletteSelectionIndex_ =
-                *observedCommandPaletteSelectionIndex_ + 1U;
-            pendingCommandPaletteKeyboardSelection_ = true;
         }
         return Tina::Core::success();
     }
@@ -2279,9 +2292,6 @@ auto EditorWorkspaceState::processEditorShortcuts(
     if (spriteAssetPickerVisible_) {
         if (editorShortcutStarted(actions, EditorShortcutActions::Escape)) {
             queue(EditorCommand::SpriteAssetPickerCancel);
-        } else if (editorShortcutStarted(actions,
-                                         EditorShortcutActions::ConfirmRename)) {
-            queue(EditorCommand::SpriteAssetPickerConfirm);
         }
         return Tina::Core::success();
     }
@@ -2398,6 +2408,18 @@ auto EditorWorkspaceState::processEditorShortcuts(
     return Tina::Core::success();
 }
 
+void EditorWorkspaceState::updateSearchConfirmation(EditorCommand command, EditorPickerUpdate update) noexcept
+{
+    // A button callback saw the last published result. If the query or the
+    // selection changed this frame, only a matching activation can confirm it.
+    if (update.changed && pendingEditorCommand_ == command) {
+        pendingEditorCommand_.reset();
+    }
+    if (update.activated) {
+        queueEditorCommand(command);
+    }
+}
+
 auto EditorWorkspaceState::queueEditorCommand(EditorCommand command) noexcept -> bool{
     if (pendingEditorCommand_.has_value()) {
         return false;
@@ -2486,12 +2508,40 @@ auto EditorWorkspaceState::processPendingInspectorSectionUpdates(
 auto EditorWorkspaceState::updateHierarchySearch(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
+    auto activation = tree.takeTreeViewActivation(hierarchyTree_);
+    if (!activation) {
+        return Tina::Core::failure(std::move(activation.error()));
+    }
     auto text = tree.text(hierarchySearchInput_);
     if (!text) {
         return Tina::Core::failure(std::move(text.error()));
     }
     if (*text == hierarchyFilterUtf8_) {
-        return Tina::Core::success();
+        if (!activation->hasValue() || hierarchyRefreshPending_ || pendingDocumentTabActivation_) {
+            return Tina::Core::success();
+        }
+        auto selection = tree.treeViewSelection(hierarchyTree_);
+        if (!selection) {
+            return Tina::Core::failure(std::move(selection.error()));
+        }
+        if (selection->key != activation->key) {
+            return Tina::Core::success();
+        }
+        // A filter keeps the synthetic document root visible. Enter on that
+        // root goes to a direct match, skipping ancestors included for context.
+        const bool findFirst = activation->key == HierarchyDocumentRootKey && !text->empty();
+        if (findFirst && hierarchyMatchCount_ == 0U) {
+            return Tina::Core::success();
+        }
+        const auto index = visibleHierarchyIndex(findFirst ? hierarchyFirstMatchStableId_
+            : stableEntityIdForHierarchyItem(activation->key));
+        if (!index || (!findFirst && *index != activation->logicalIndex)) {
+            return Tina::Core::success();
+        }
+        if (auto status = selectAndRevealHierarchyItem(tree, *index); !status) {
+            return status;
+        }
+        return tree.requestFocus(hierarchyTree_);
     }
 
     const u32 selectedStableId = stableEntityIdForHierarchyItem(selectionKey_);

@@ -105,31 +105,6 @@ inline constexpr std::array kCommandPaletteCatalog{
                : value;
 }
 
-[[nodiscard]] bool asciiContainsInsensitive(std::string_view text,
-                                            std::string_view needle) noexcept
-{
-    if (needle.empty()) {
-        return true;
-    }
-    if (needle.size() > text.size()) {
-        return false;
-    }
-    for (Tina::Core::usize offset = 0;
-         offset + needle.size() <= text.size(); ++offset) {
-        bool matches = true;
-        for (Tina::Core::usize index = 0; index < needle.size(); ++index) {
-            if (asciiLower(text[offset + index]) != asciiLower(needle[index])) {
-                matches = false;
-                break;
-            }
-        }
-        if (matches) {
-            return true;
-        }
-    }
-    return false;
-}
-
 [[nodiscard]] bool asciiSubsequenceInsensitive(std::string_view text,
                                                std::string_view needle) noexcept
 {
@@ -160,10 +135,10 @@ inline constexpr std::array kCommandPaletteCatalog{
     if (filter.empty()) {
         return 1U;
     }
-    if (asciiContainsInsensitive(name, filter)) {
+    if (editorSearchContains(name, filter)) {
         return 2U;
     }
-    if (!shortcut.empty() && asciiContainsInsensitive(shortcut, filter)) {
+    if (!shortcut.empty() && editorSearchContains(shortcut, filter)) {
         return 3U;
     }
     if (asciiSubsequenceInsensitive(name, filter)) {
@@ -203,9 +178,6 @@ auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) con
     if (playSessionActive() && !commandAllowedDuringPlay(command)) {
         return {.enabled = false, .reason = "Play session is active"};
     }
-    const bool hasSelection =
-        stableEntityIdForHierarchyItem(selectionKey_) != 0U;
-    const bool hasProjectSelection = observedProjectAssetSelectionIndex_.has_value();
     switch (command) {
     case EditorCommand::Undo:
         return activeCanUndo()
@@ -231,7 +203,7 @@ auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) con
             return {.enabled = false,
                     .reason = "Requires a World2D or World3D document"};
         }
-        if (!hasSelection) {
+        if (stableEntityIdForHierarchyItem(selectionKey_) == 0U) {
             return {.enabled = false, .reason = "Select a scene node"};
         }
         return {.enabled = true};
@@ -324,7 +296,7 @@ auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) con
     case EditorCommand::RenameSelectedProjectAsset:
     case EditorCommand::RemoveSelectedProjectAsset:
     case EditorCommand::LocateProjectAssetSource:
-        if (!hasProjectSelection) {
+        if (!observedProjectAssetSelectionIndex_.has_value()) {
             return {.enabled = false, .reason = "Select a Project Asset"};
         }
         if (command == EditorCommand::LocateProjectAssetSource &&
@@ -360,8 +332,20 @@ auto EditorWorkspaceState::showCommandPalette(Tina::PrimaryWindowUITreeUpdater& 
         pendingAutosaveRestoreKey_.has_value() || hierarchyRenameVisible_) {
         return Tina::Core::success();
     }
-    commandPaletteFilterUtf8_.clear();
-    if (auto status = refreshCommandPaletteUi(tree); !status) {
+    for (const auto modal : {projectAssetRenameDialog_.modal, projectAssetFolderDialog_.modal,
+                             aboutDialog_.modal}) {
+        auto open = tree.isDialogOpen(modal);
+        if (!open) {
+            return Tina::Core::failure(std::move(open.error()));
+        }
+        if (*open) {
+            return Tina::Core::success();
+        }
+    }
+    if (auto status = tree.setText(commandPaletteSearchInput_, {}); !status) {
+        return status;
+    }
+    if (auto status = rebuildCommandPaletteResults(tree, {}); !status) {
         return status;
     }
     if (auto status = tree.openDialog(commandPaletteDialog_.modal); !status) {
@@ -369,7 +353,6 @@ auto EditorWorkspaceState::showCommandPalette(Tina::PrimaryWindowUITreeUpdater& 
     }
     commandPaletteOpen_ = true;
     pendingCommandPaletteFocus_ = true;
-    pendingCommandPaletteFocusRestore_ = false;
     authoringFeedback_ = "Command palette: type to filter, Enter to run";
     return Tina::Core::success();
 }
@@ -385,15 +368,32 @@ auto EditorWorkspaceState::hideCommandPalette(Tina::PrimaryWindowUITreeUpdater& 
     }
     commandPaletteOpen_ = false;
     pendingCommandPaletteFocus_ = false;
-    pendingCommandPaletteFocusRestore_ = true;
-    commandPaletteFilterUtf8_.clear();
-    commandPaletteRows_.clear();
-    observedCommandPaletteSelectionIndex_.reset();
+    // Modal publication restores the opener or passes it to the next dialog.
     return Tina::Core::success();
 }
 
-auto EditorWorkspaceState::refreshCommandPaletteUi(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+auto EditorWorkspaceState::commandPaletteRowLabel(
+    Tina::Core::usize catalogIndex, std::string_view reason) -> std::string_view
+{
+    const auto key = std::pair{catalogIndex, reason};
+    if (const auto found = commandPaletteLabels_.find(key); found != commandPaletteLabels_.end()) {
+        return found->second;
+    }
+    const auto& entry = kCommandPaletteCatalog[catalogIndex];
+    std::string label{entry.name};
+    if (!entry.shortcut.empty()) {
+        label += "  ";
+        label += entry.shortcut;
+    }
+    if (!reason.empty()) {
+        label += "  — ";
+        label += reason;
+    }
+    return commandPaletteLabels_.emplace(key, std::move(label)).first->second;
+}
+
+auto EditorWorkspaceState::rebuildCommandPaletteResults(
+    Tina::PrimaryWindowUITreeUpdater& tree, std::string_view filter) -> Tina::Core::Status
 {
     struct RankedMatch final {
         u32 rank = 0;
@@ -405,13 +405,13 @@ auto EditorWorkspaceState::refreshCommandPaletteUi(
          ++index) {
         const auto& entry = kCommandPaletteCatalog[index];
         const u32 rank = commandPaletteMatchRank(
-            entry.name, entry.shortcut, commandPaletteFilterUtf8_);
+            entry.name, entry.shortcut, filter);
         if (rank == 0U) {
             continue;
         }
         ranked[matchCount++] = RankedMatch{.rank = rank, .catalogIndex = index};
     }
-    std::stable_sort(
+    std::sort(
         ranked.begin(), ranked.begin() + static_cast<std::ptrdiff_t>(matchCount),
         [](const RankedMatch& left, const RankedMatch& right) {
             if (left.rank != right.rank) {
@@ -420,41 +420,65 @@ auto EditorWorkspaceState::refreshCommandPaletteUi(
             return left.catalogIndex < right.catalogIndex;
         });
     try {
-        commandPaletteRows_.clear();
-        commandPaletteRows_.reserve(matchCount);
+        std::vector<CommandPaletteRow> rows;
+        rows.reserve(matchCount);
         for (Tina::Core::usize index = 0; index < matchCount; ++index) {
-            const auto& entry = kCommandPaletteCatalog[ranked[index].catalogIndex];
+            const auto catalogIndex = ranked[index].catalogIndex;
+            const auto& entry = kCommandPaletteCatalog[catalogIndex];
             const auto availability = commandPaletteAvailability(entry.command);
-            std::string label{entry.name};
-            if (!entry.shortcut.empty()) {
-                label += "  ";
-                label += entry.shortcut;
-            }
-            if (!availability.enabled && !availability.reason.empty()) {
-                label += "  — ";
-                label += availability.reason;
-            }
-            commandPaletteRows_.push_back(CommandPaletteRow{
-                .command = entry.command,
-                .enabled = availability.enabled,
-                .label = std::move(label),
+            rows.push_back(CommandPaletteRow{
+                .catalogIndex = catalogIndex,
+                .availability = availability,
+                .label = commandPaletteRowLabel(catalogIndex, availability.reason),
             });
         }
+        commandPaletteFilterUtf8_ = filter;
+        commandPaletteRows_.swap(rows);
     } catch (const std::bad_alloc&) {
         return Tina::Core::failure(
             Tina::Core::CoreErrorCode::OutOfMemory,
             "Command palette list allocation failed");
     }
+    if (auto status = commandPaletteResults_.showEmpty(tree, commandPaletteRows_.empty()); !status) {
+        return status;
+    }
+    if (auto status = tree.invalidateListViewItems(commandPaletteResults_.collection); !status) {
+        return status;
+    }
+    if (commandPaletteRows_.empty()) {
+        if (auto status = tree.clearListViewSelection(commandPaletteResults_.collection); !status) {
+            return status;
+        }
+        observedCommandPaletteSelectionIndex_.reset();
+    } else {
+        if (auto status = tree.setListViewSelectedIndex(commandPaletteResults_.collection, 0U); !status) {
+            return status;
+        }
+        if (auto status = tree.scrollListViewToIndex(
+                commandPaletteResults_.collection, 0U, UI::UIListViewScrollAlignment::Start); !status) {
+            return status;
+        }
+        observedCommandPaletteSelectionIndex_ = 0U;
+    }
+    return updateCommandPaletteSummary(tree);
+}
+
+auto EditorWorkspaceState::updateCommandPaletteSummary(
+    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+{
+    const auto selected = observedCommandPaletteSelectionIndex_;
+    const bool selectedEnabled = selected && *selected < commandPaletteRows_.size() &&
+        commandPaletteRows_[static_cast<Tina::Core::usize>(*selected)].availability.enabled;
     std::string summary;
     try {
         if (commandPaletteRows_.empty()) {
-            summary = "No matching commands";
+            summary = "0 commands";
         } else {
             summary = std::to_string(commandPaletteRows_.size());
             summary += commandPaletteRows_.size() == 1U ? " command" : " commands";
-            const auto selected = observedCommandPaletteSelectionIndex_.value_or(0U);
-            if (selected < commandPaletteRows_.size() &&
-                !commandPaletteRows_[static_cast<Tina::Core::usize>(selected)].enabled) {
+            if (!selected) {
+                summary += " · select a command";
+            } else if (!selectedEnabled) {
                 summary += " · selected command is unavailable";
             } else {
                 summary += " · Enter runs the selected command";
@@ -468,47 +492,11 @@ auto EditorWorkspaceState::refreshCommandPaletteUi(
     if (auto status = tree.setText(commandPaletteSummary_, summary); !status) {
         return status;
     }
-    if (auto status =
-            tree.setListViewDataSource(commandPaletteList_, commandPaletteDataSource());
-        !status) {
-        return status;
-    }
-    if (auto status = tree.invalidateListViewItems(commandPaletteList_); !status) {
-        return status;
-    }
-    if (!commandPaletteRows_.empty()) {
-        u64 selected = observedCommandPaletteSelectionIndex_.value_or(0U);
-        if (selected >= commandPaletteRows_.size()) {
-            selected = 0U;
-        }
-        if (auto status = tree.setListViewSelectedIndex(commandPaletteList_, selected);
-            !status) {
-            return status;
-        }
-        observedCommandPaletteSelectionIndex_ = selected;
-        const bool selectedEnabled =
-            commandPaletteRows_[static_cast<Tina::Core::usize>(selected)].enabled;
-        if (auto status = tree.setEnabled(
-                commandPaletteDialog_.actions[CommandPaletteRunActionIndex],
-                selectedEnabled);
-            !status) {
-            return status;
-        }
-    } else {
-        observedCommandPaletteSelectionIndex_.reset();
-        if (auto status = tree.clearListViewSelection(commandPaletteList_); !status) {
-            return status;
-        }
-        if (auto status = tree.setEnabled(
-                commandPaletteDialog_.actions[CommandPaletteRunActionIndex], false);
-            !status) {
-            return status;
-        }
-    }
-    return Tina::Core::success();
+    return tree.setEnabled(commandPaletteDialog_.actions[CommandPaletteRunActionIndex],
+                           selectedEnabled);
 }
 
-auto EditorWorkspaceState::updateCommandPaletteSearch(
+auto EditorWorkspaceState::updateCommandPaletteUi(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
     if (!commandPaletteOpen_) {
@@ -518,61 +506,74 @@ auto EditorWorkspaceState::updateCommandPaletteSearch(
     if (!text) {
         return Tina::Core::failure(std::move(text.error()));
     }
-    if (*text == commandPaletteFilterUtf8_) {
-        return Tina::Core::success();
+    auto activation = tree.takeListViewActivation(commandPaletteResults_.collection);
+    if (!activation) {
+        return Tina::Core::failure(std::move(activation.error()));
     }
-    try {
-        commandPaletteFilterUtf8_.assign(text->data(), text->size());
-    } catch (const std::bad_alloc&) {
-        return Tina::Core::failure(
-            Tina::Core::CoreErrorCode::OutOfMemory,
-            "Command palette search filter allocation failed");
+    if (*text != commandPaletteFilterUtf8_) {
+        // Discard commands from the previous result set, even if its first
+        // row and the newly filtered first row happen to share an index.
+        updateSearchConfirmation(EditorCommand::CommandPaletteExecute, {.changed = true});
+        return rebuildCommandPaletteResults(tree, *text);
     }
-    observedCommandPaletteSelectionIndex_ = 0U;
-    return refreshCommandPaletteUi(tree);
-}
 
-auto EditorWorkspaceState::processCommandPaletteListSelection(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
-{
-    if (!commandPaletteOpen_) {
-        return Tina::Core::success();
-    }
-    if (pendingCommandPaletteKeyboardSelection_) {
-        pendingCommandPaletteKeyboardSelection_ = false;
-        return Tina::Core::success();
-    }
-    auto selection = tree.listViewSelection(commandPaletteList_);
+    auto selection = tree.listViewSelection(commandPaletteResults_.collection);
     if (!selection) {
         return Tina::Core::failure(std::move(selection.error()));
     }
-    if (!selection->hasValue()) {
-        return Tina::Core::success();
+    std::optional<u64> selected;
+    if (selection->hasValue() && selection->logicalIndex < commandPaletteRows_.size() &&
+        commandPaletteRows_[static_cast<Tina::Core::usize>(selection->logicalIndex)].catalogIndex + 1U ==
+            selection->key) {
+        selected = selection->logicalIndex;
     }
-    if (observedCommandPaletteSelectionIndex_ == selection->logicalIndex) {
-        return Tina::Core::success();
+    bool summaryChanged = selected != observedCommandPaletteSelectionIndex_;
+    updateSearchConfirmation(EditorCommand::CommandPaletteExecute,
+        {.changed = summaryChanged, .activated = selected && *activation == *selection});
+    bool itemsChanged = false;
+    try {
+        for (Tina::Core::usize index = 0U; index < commandPaletteRows_.size(); ++index) {
+            auto& row = commandPaletteRows_[index];
+            const auto& entry = kCommandPaletteCatalog[row.catalogIndex];
+            const auto availability = commandPaletteAvailability(entry.command);
+            if (row.availability.reason != availability.reason) {
+                row.label = commandPaletteRowLabel(row.catalogIndex, availability.reason);
+                itemsChanged = true;
+            }
+            if (selected && *selected == index &&
+                row.availability.enabled != availability.enabled) {
+                summaryChanged = true;
+            }
+            row.availability = availability;
+        }
+    } catch (const std::bad_alloc&) {
+        return Tina::Core::failure(
+            Tina::Core::CoreErrorCode::OutOfMemory,
+            "Command palette row allocation failed");
     }
-    observedCommandPaletteSelectionIndex_ = selection->logicalIndex;
-    return refreshCommandPaletteUi(tree);
+    if (itemsChanged) {
+        if (auto status = tree.invalidateListViewItems(commandPaletteResults_.collection); !status) {
+            return status;
+        }
+    }
+    observedCommandPaletteSelectionIndex_ = selected;
+    return summaryChanged ? updateCommandPaletteSummary(tree) : Tina::Core::success();
 }
 
 auto EditorWorkspaceState::executeCommandPaletteSelection(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
-    if (!commandPaletteOpen_ || commandPaletteRows_.empty()) {
-        return hideCommandPalette(tree);
-    }
-    const u64 selected = observedCommandPaletteSelectionIndex_.value_or(0U);
-    if (selected >= commandPaletteRows_.size()) {
-        return hideCommandPalette(tree);
+    const auto selected = observedCommandPaletteSelectionIndex_;
+    if (!commandPaletteOpen_ || !selected || *selected >= commandPaletteRows_.size()) {
+        return Tina::Core::success();
     }
     const CommandPaletteRow& row =
-        commandPaletteRows_[static_cast<Tina::Core::usize>(selected)];
-    if (!row.enabled) {
+        commandPaletteRows_[static_cast<Tina::Core::usize>(*selected)];
+    const EditorCommand command = kCommandPaletteCatalog[row.catalogIndex].command;
+    if (!commandPaletteAvailability(command).enabled) {
         authoringFeedback_ = "Command palette: the selected command is unavailable";
         return Tina::Core::success();
     }
-    const EditorCommand command = row.command;
     if (auto status = hideCommandPalette(tree); !status) {
         return status;
     }
@@ -607,7 +608,7 @@ auto EditorWorkspaceState::resolveCommandPaletteItem(
     const auto& row =
         self->commandPaletteRows_[static_cast<Tina::Core::usize>(logicalIndex)];
     output = UI::UIListViewItemDescriptor{
-        .key = logicalIndex + 1U,
+        .key = static_cast<u64>(row.catalogIndex) + 1U,
         .label = row.label,
         .enabled = true,
     };

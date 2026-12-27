@@ -2029,6 +2029,15 @@ Core::Result<UITreeViewSelection> UITreeUpdater::treeViewSelection(UINodeId tree
     return m_context->m_impl->treeViewSelectionFromUpdater(m_root, treeView);
 }
 
+Core::Result<UITreeViewSelection> UITreeUpdater::takeTreeViewActivation(UINodeId treeView)
+{
+    if (m_context == nullptr)
+    {
+        return fail(UIErrorCode::WrongContext, "UI tree updater is not bound to a context");
+    }
+    return m_context->m_impl->takeTreeViewActivationFromUpdater(m_root, treeView);
+}
+
 Core::Status UITreeUpdater::setTreeViewItemExpanded(UINodeId treeView, u64 logicalIndex, bool expanded)
 {
     return m_context != nullptr

@@ -1325,7 +1325,7 @@ UIContext::Impl::routeDefaultActionRelease(Platform::PlatformFrameId platformFra
     };
 }
 
-UINodeId UIContext::Impl::collectionNavigationFocus() const noexcept
+UINodeId UIContext::Impl::collectionNavigationFocus(BuiltinElementKind kind) const noexcept
 {
     if (!textInputFocus.hasValue() || defaultActionFocusButton != textInputFocus ||
         imeComposition.active())
@@ -1333,7 +1333,11 @@ UINodeId UIContext::Impl::collectionNavigationFocus() const noexcept
         return defaultActionFocusButton;
     }
     const auto* state = behaviorStateStorage.tryTextInputState(textInputFocus.index());
-    if (state == nullptr || !contains(state->navigationTarget) ||
+    // A single key is offered to every collection router. Only the linked
+    // control needs to validate both nodes against the committed focus scope.
+    const auto* target = state && contains(state->navigationTarget)
+                             ? nodes.tryGet(state->navigationTarget.storageId()) : nullptr;
+    if (target == nullptr || target->kind != kind ||
         !isCommittedTextEditFocusCandidate(textInputFocus) ||
         !isCommittedKeyboardFocusCandidate(state->navigationTarget))
     {
@@ -1374,7 +1378,7 @@ UINodeId UIContext::Impl::collectionNavigationFocus() const noexcept
     // movement and activation can be delegated to the linked results.
     UINodeId listView = (command == UIListViewCommand::FirstItem ||
                          command == UIListViewCommand::LastItem)
-                            ? defaultActionFocusButton : collectionNavigationFocus();
+                            ? defaultActionFocusButton : collectionNavigationFocus(BuiltinElementKind::ListView);
     const NodeRecord* focusRecord =
         contains(listView) ? nodes.tryGet(listView.storageId()) : nullptr;
     if (focusRecord != nullptr && focusRecord->kind == BuiltinElementKind::ListViewItem)
@@ -1559,7 +1563,23 @@ UIContext::Impl::routeVirtualGridViewCommand(UIVirtualGridViewCommand command, b
                                     command == UIVirtualGridViewCommand::PreviousPage ||
                                     command == UIVirtualGridViewCommand::NextPage ||
                                     command == UIVirtualGridViewCommand::Activate;
-    UINodeId virtualGridView = verticalOrActivate ? collectionNavigationFocus() : defaultActionFocusButton;
+    UINodeId virtualGridView = verticalOrActivate
+        ? collectionNavigationFocus(BuiltinElementKind::VirtualGridView) : defaultActionFocusButton;
+    // A linked edit keeps Left/Right for the caret. Walk its results in
+    // reading order so every column is reachable without leaving the edit.
+    // Keep the physical command for the press/release latch.
+    auto navigation = command;
+    if (virtualGridView != defaultActionFocusButton)
+    {
+        if (command == UIVirtualGridViewCommand::PreviousRow)
+        {
+            navigation = UIVirtualGridViewCommand::PreviousItem;
+        }
+        else if (command == UIVirtualGridViewCommand::NextRow)
+        {
+            navigation = UIVirtualGridViewCommand::NextItem;
+        }
+    }
     const NodeRecord* focusRecord =
         contains(virtualGridView) ? nodes.tryGet(virtualGridView.storageId()) : nullptr;
     if (focusRecord != nullptr &&
@@ -1589,7 +1609,7 @@ UIContext::Impl::routeVirtualGridViewCommand(UIVirtualGridViewCommand command, b
                               ? state.dataSource.itemCount(state.dataSource.state)
                               : 0;
     const auto plan = resolveVirtualGridViewCommandNavigation(
-        command, state, itemCount);
+        navigation, state, itemCount);
     if (!plan)
     {
         return fail(UIErrorCode::InvalidControlValue,
@@ -1630,15 +1650,15 @@ UIContext::Impl::routeVirtualGridViewCommand(UIVirtualGridViewCommand command, b
     }
 
     const bool searchByRow =
-        command == UIVirtualGridViewCommand::PreviousRow ||
-        command == UIVirtualGridViewCommand::NextRow ||
-        command == UIVirtualGridViewCommand::PreviousPage ||
-        command == UIVirtualGridViewCommand::NextPage;
+        navigation == UIVirtualGridViewCommand::PreviousRow ||
+        navigation == UIVirtualGridViewCommand::NextRow ||
+        navigation == UIVirtualGridViewCommand::PreviousPage ||
+        navigation == UIVirtualGridViewCommand::NextPage;
     const bool searchBackward =
-        command == UIVirtualGridViewCommand::PreviousItem ||
-        command == UIVirtualGridViewCommand::PreviousRow ||
-        command == UIVirtualGridViewCommand::PreviousPage ||
-        command == UIVirtualGridViewCommand::LastItem;
+        navigation == UIVirtualGridViewCommand::PreviousItem ||
+        navigation == UIVirtualGridViewCommand::PreviousRow ||
+        navigation == UIVirtualGridViewCommand::PreviousPage ||
+        navigation == UIVirtualGridViewCommand::LastItem;
     u32 logicalColumnCount = state.committedMetrics.logicalColumnCount;
     if (itemCount < logicalColumnCount)
     {
@@ -2115,7 +2135,14 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
         return UITreeViewCommandResult{.consumed = true};
     }
 
-    UINodeId treeView = defaultActionFocusButton;
+    // Space, Left/Right and Home/End must keep their text editing meaning.
+    const bool verticalOrActivate = command == UITreeViewCommand::PreviousItem ||
+                                    command == UITreeViewCommand::NextItem ||
+                                    command == UITreeViewCommand::PreviousPage ||
+                                    command == UITreeViewCommand::NextPage ||
+                                    command == UITreeViewCommand::Activate;
+    UINodeId treeView = verticalOrActivate
+        ? collectionNavigationFocus(BuiltinElementKind::TreeView) : defaultActionFocusButton;
     const NodeRecord* focusRecord = contains(treeView) ? nodes.tryGet(treeView.storageId()) : nullptr;
     if (focusRecord != nullptr && focusRecord->kind == BuiltinElementKind::TreeViewItem)
     {
@@ -2181,11 +2208,16 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
         {
             return consumeWithoutChange();
         }
+        // A tree expansion can move the selected key to another logical row.
+        // Use the freshly resolved row and level for the activation snapshot.
+        state.pendingActivation = {.key = selectedDescriptor.key,
+                                   .logicalIndex = selectedIndex,
+                                   .level = selectedDescriptor.level};
         treeViewCommandPressLatch.latch(command);
         return UITreeViewCommandResult{
             .consumed = true,
             .activated = true,
-            .selection = state.selection,
+            .selection = state.pendingActivation,
         };
     }
     if (itemCount == 0)

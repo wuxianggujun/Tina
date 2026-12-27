@@ -267,7 +267,7 @@ class PrimaryWindowUITreeUpdater final {
         UI::UINodeId textEdit, UI::UITextChangedCallback callback);
     [[nodiscard]] Core::Status clearTextChangedCallback(UI::UINodeId textEdit);
     // Forward vertical, page and Activate commands from a single-line search
-    // field to a ListView or VirtualGridView. An unset target removes the link.
+    // field to a ListView, TreeView or VirtualGridView. An unset target removes the link.
     [[nodiscard]] Core::Status setTextEditNavigationTarget(UI::UINodeId textEdit, UI::UINodeId target);
     [[nodiscard]] Core::Status setTextSubmitCallback(
         UI::UINodeId textEdit, UI::UITextSubmitCallback callback);
@@ -412,6 +412,7 @@ class PrimaryWindowUITreeUpdater final {
     [[nodiscard]] Core::Status setTreeViewSelectedIndex(UI::UINodeId treeView, u64 logicalIndex);
     [[nodiscard]] Core::Status clearTreeViewSelection(UI::UINodeId treeView);
     [[nodiscard]] Core::Result<UI::UITreeViewSelection> treeViewSelection(UI::UINodeId treeView) const;
+    [[nodiscard]] Core::Result<UI::UITreeViewSelection> takeTreeViewActivation(UI::UINodeId treeView);
     [[nodiscard]] Core::Status setTreeViewItemExpanded(UI::UINodeId treeView, u64 logicalIndex, bool expanded);
     [[nodiscard]] Core::Status
     scrollTreeViewToIndex(UI::UINodeId treeView, u64 logicalIndex,

@@ -1641,7 +1641,7 @@ struct UIContext::Impl final {
 
     [[nodiscard]] Core::Status setTextEditNavigationTargetFromUpdater(
         UINodeId updaterRoot, UINodeId textEdit, UINodeId target);
-    [[nodiscard]] UINodeId collectionNavigationFocus() const noexcept;
+    [[nodiscard]] UINodeId collectionNavigationFocus(BuiltinElementKind kind) const noexcept;
 
     [[nodiscard]] Core::Status setTextSubmitCallbackFromUpdater(
         UINodeId updaterRoot, UINodeId textEdit,
@@ -2742,6 +2742,8 @@ struct UIContext::Impl final {
 
     [[nodiscard]] Core::Result<UITreeViewSelection> treeViewSelectionFromUpdater(UINodeId updaterRoot,
                                                                                  UINodeId treeView) const;
+    [[nodiscard]] Core::Result<UITreeViewSelection>
+    takeTreeViewActivationFromUpdater(UINodeId updaterRoot, UINodeId treeView);
 
 
     [[nodiscard]] Core::Status setTreeViewItemExpandedFromUpdater(UINodeId updaterRoot, UINodeId treeView,

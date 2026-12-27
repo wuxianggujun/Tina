@@ -568,6 +568,9 @@ class PrimaryWindowUICapabilityState final {
     [[nodiscard]] Core::Result<UI::UITreeViewSelection>
     treeViewSelection(u64 epoch, PrimaryWindowUIPhase phase, const UI::UITreeUpdater& updater,
                       UI::UINodeId treeView);
+    [[nodiscard]] Core::Result<UI::UITreeViewSelection>
+    takeTreeViewActivation(u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
+                           UI::UINodeId treeView);
     [[nodiscard]] Core::Status setTreeViewItemExpanded(u64 epoch, PrimaryWindowUIPhase phase,
                                                        UI::UITreeUpdater& updater, UI::UINodeId treeView,
                                                        u64 logicalIndex, bool expanded);

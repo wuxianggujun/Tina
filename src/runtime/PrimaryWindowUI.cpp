@@ -1986,6 +1986,15 @@ Core::Result<UI::UITreeViewSelection> PrimaryWindowUITreeUpdater::treeViewSelect
     return m_state->treeViewSelection(m_epoch, m_phase, m_updater, treeView);
 }
 
+Core::Result<UI::UITreeViewSelection> PrimaryWindowUITreeUpdater::takeTreeViewActivation(UI::UINodeId treeView)
+{
+    if (m_state == nullptr)
+    {
+        return expiredFacade<UI::UITreeViewSelection>("PrimaryWindowUITreeUpdater::takeTreeViewActivation");
+    }
+    return m_state->takeTreeViewActivation(m_epoch, m_phase, m_updater, treeView);
+}
+
 Core::Status PrimaryWindowUITreeUpdater::setTreeViewItemExpanded(UI::UINodeId treeView, u64 logicalIndex,
                                                                  bool expanded)
 {

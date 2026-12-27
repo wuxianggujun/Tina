@@ -538,10 +538,11 @@ callback 副作用。
 - ProgressBar：非交互 determinate range/value，hit policy 为 Ignore。
 
 搜索结果可以用 `setTextEditNavigationTarget(input, results)` 关联单行 TextEdit 与同一 root 的
-ListView / VirtualGridView。输入时用 ↑↓、PageUp/PageDown 浏览，Enter 或小键盘 Enter 确认，
+ListView / TreeView / VirtualGridView。输入时用 ↑↓ 逐项浏览（多列网格从左到右逐行遍历），PageUp/PageDown 翻页，Enter 或小键盘 Enter 确认，
 输入焦点和光标留在原位。手柄也沿用相应的集合命令。左右和 Home/End 保留给输入框。
 IME 组合期间、目标未提交、被模态层阻挡或失效时暂停转发。解除关联用空节点 ID。
-在 Update 中用 `takeListViewActivation` 或 `takeVirtualGridViewActivation` 取走最后一次激活快照。
+在 Update 中用 `takeListViewActivation`、`takeTreeViewActivation` 或 `takeVirtualGridViewActivation` 取走最后一次激活快照。
+TreeView 激活时重新定位选中键，返回当前可见行的索引和层级。空格仍可输入到搜索框，焦点移到树上后才用于展开或折叠。
 查询和确认落在同一帧时先消费旧快照，再重建结果，避免按旧索引执行新的条目。
 
 RangeInput 调值在 Dropdown/ListView/TreeView/TextEdit 等复合方向控件之后、通用空间焦点之前路由。

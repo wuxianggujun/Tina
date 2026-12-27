@@ -2307,6 +2307,7 @@ UIContext::Impl::dataGridSelectionFromUpdater(
     TreeViewState& state = treeViewStatesByNodeIndex[treeView.index()];
     state.dataSource = source;
     state.selection = {};
+    state.pendingActivation = {};
     state.requestedScrollOffset = 0.0F;
     return Core::success();
 }
@@ -2333,6 +2334,7 @@ UIContext::Impl::dataGridSelectionFromUpdater(
     }
     state.dataSource = {};
     state.selection = {};
+    state.pendingActivation = {};
     state.requestedScrollOffset = 0.0F;
     return Core::success();
 }
@@ -2584,6 +2586,22 @@ UIContext::Impl::dataGridSelectionFromUpdater(
         return Core::failure(valid.error());
     }
     return treeViewStatesByNodeIndex[treeView.index()].selection;
+}
+
+Core::Result<UITreeViewSelection> UIContext::Impl::takeTreeViewActivationFromUpdater(
+    UINodeId updaterRoot, UINodeId treeView)
+{
+    if (Core::Status ownerThread = ensureOwnerThread(); !ownerThread)
+    {
+        return Core::failure(ownerThread.error());
+    }
+    drainDeferredRootDestroys();
+    if (Core::Status valid = validateTreeViewUpdater(updaterRoot, treeView); !valid)
+    {
+        return Core::failure(valid.error());
+    }
+    return std::exchange(treeViewStatesByNodeIndex[treeView.index()].pendingActivation,
+                         UITreeViewSelection{});
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::setTreeViewItemExpandedFromUpdater(UINodeId updaterRoot, UINodeId treeView,

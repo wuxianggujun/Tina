@@ -756,11 +756,13 @@ paint/text setter 只将对应属性转为局部覆盖，其余属性继续跟�
 错误或 dirty queue 容量不足均零发布。
 
 `UITreeUpdater` 与 `PrimaryWindowUITreeUpdater` 的 `setTextEditNavigationTarget(textEdit, target)`
-将单行输入框关联到同一 root 的 ListView 或 VirtualGridView，传空 `UINodeId{}` 解除。
+将单行输入框关联到同一 root 的 ListView、TreeView 或 VirtualGridView，传空 `UINodeId{}` 解除。
 输入框持有焦点、没有 IME 组合且两端均在当前模态范围内可聚焦时，目标接收上下、翻页和 Activate。
-左右、Home/End 仍编辑文本。目标销毁或失去资格后恢复普通输入路由，节点槽复用不会继承关联。
+左右、Home/End 仍编辑文本。输入框焦点下，网格用上下键按逻辑索引逐项浏览，网格自身聚焦时上下键仍按行移动。
+布局提交时按新列数重算有效选中项的行列坐标，已生成的激活快照保留触发时的坐标。
+目标销毁或失去资格后恢复普通输入路由，节点槽复用不会继承关联。
 
-`takeListViewActivation(view)` 和 `takeVirtualGridViewActivation(view)` 消费最近一次成功 Activate
+`takeListViewActivation(view)`、`takeTreeViewActivation(view)` 和 `takeVirtualGridViewActivation(view)` 消费最近一次成功 Activate
 的 selection 值快照。未激活时返回成功且 `hasValue() == false` 的 selection。每个集合只保留最后一次，
 读取、替换或清除数据源会清空快照。单击、程序选择和滚动不产生 Activate。导航器在激活时校验索引、
 enabled 和稳定键。原地改变数据或筛选条件时，调用方应丢弃旧结果或在执行前重新核对键和当前选择。
