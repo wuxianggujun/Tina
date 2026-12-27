@@ -65,10 +65,8 @@ enum class RendererApi : u8 {
 // driver investment behind it, while bgfx's own scoring would pick OpenGLES. The ESSL
 // shader variants stay as the fallback for devices whose Vulkan driver is unusable.
 //
-// Desktop stays Automatic on purpose. Every product pixel fingerprint and visual-gate
-// baseline in this repo was frozen under the backend bgfx picks on Windows (D3D11);
-// forcing Vulkan here would invalidate all of them, which is a deliberate re-baseline
-// rather than a default change. Games can still ask for Vulkan explicitly.
+// Desktop leaves the choice to the available backends. A visual baseline that
+// depends on a particular API should select it explicitly.
 [[nodiscard]] constexpr RendererApi preferredRendererApi() noexcept
 {
 #if defined(__ANDROID__)

@@ -99,7 +99,7 @@ option(TINA_BUILD_TOOLS "Build Tina host tools (tina_assetc, tina_catalog_valida
     ${TINA_BUILD_TOOLS_DEFAULT})
 option(TINA_BUILD_BENCHMARKS "Build Tina benchmark executables" OFF)
 option(TINA_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
-option(TINA_AUTOUPDATE_SUBMODULE "Auto Update Github Submodules" OFF)
+option(TINA_AUTOUPDATE_SUBMODULE "Check out the pinned Git submodules during configure" OFF)
 option(TINA_BUILD_WAYLAND "Build Wayland" OFF)
 
 # Emscripten keeps CMAKE_SYSTEM_PROCESSOR=x86 for compatibility. The bundled
@@ -186,17 +186,6 @@ endif ()
 
 list(APPEND CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake)
 
-if (TINA_AUTOUPDATE_SUBMODULE)
-    find_package(Git)
-    if (NOT GIT_FOUND)
-        message(FATAL_ERROR "Git needs to be installed to pull the dependencies")
-    else ()
-        string(REGEX MATCH "^[0-9]+[.][0-9]+" GIT_VERSION "${GIT_VERSION_STRING}")
-        if ("${GIT_VERSION}" LESS "2.35")
-            message(FATAL_ERROR "Git version of 2.35 is needed for patch application")
-        endif ()
-    endif ()
-endif ()
 # ##############################################################################
 #
 # project settings
@@ -252,10 +241,14 @@ if (BUILD_SHARED_LIBS)
 endif ()
 
 
-# Automatically update submodule versions
-if (TINA_AUTOUPDATE_SUBMODULE)
-    include(UpdateSubmodules)
-endif ()
+if(TINA_AUTOUPDATE_SUBMODULE)
+    find_package(Git REQUIRED)
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" submodule update --init --recursive
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+        COMMAND_ERROR_IS_FATAL ANY
+    )
+endif()
 
 # TINA_BUILD_LEGACY is a permanent reject switch; the product graph is gone.
 # vNext samples stage cooked assets themselves; do not scan/copy source resources/.
@@ -302,8 +295,7 @@ if(TINA_BUILD_RENDER_BGFX OR TINA_BUILD_SHADERS)
     if(TINA_BGFX_D3D11_ONLY AND (NOT WIN32 OR TINA_RENDER_BGFX_MOBILE_SHADERS))
         message(FATAL_ERROR "TINA_BGFX_D3D11_ONLY requires Windows and desktop-only shaders")
     endif()
-    # Pin the sources in Tina's gitlinks so the SDK, shaderc and Android
-    # patch all use the same tree, including during an offline configure.
+    # Use the same pinned sources for the SDK and shaderc, including offline.
     foreach(dep IN ITEMS bgfx bx bimg)
         string(TOUPPER "${dep}" dep_upper)
         set("${dep_upper}_DIR" "${PROJECT_SOURCE_DIR}/thirdparty/${dep}")

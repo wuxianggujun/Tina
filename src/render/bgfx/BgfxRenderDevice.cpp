@@ -320,11 +320,8 @@ struct BgfxSceneViews final {
     }
 };
 // Reset flags for the device. Vsync can change, MSAA belongs to the swap chain.
-// Android Vulkan present can leave the SurfaceView black while the CPU loop
-// keeps running unless the GPU is flushed after each submit (Adreno 730 /
-// 120 Hz LTPO is the measured case). bgfx's Vulkan backend only honours this
-// flag when submit() passes it to CommandQueueVK::kick(true). FLIP_AFTER_RENDER
-// is a no-op while bgfx is multithreaded.
+// Android GLES uses glFlush after submission. Vulkan uses the swap chain's
+// frame latency setting and does not consume this GL flag.
 constexpr u32 kDefaultResetFlags = BGFX_RESET_MAXANISOTROPY
 #if defined(__ANDROID__)
                                    | BGFX_RESET_FLUSH_AFTER_RENDER
@@ -1276,15 +1273,14 @@ class BgfxRenderDevice final : public IRenderDevice {
   public:
     BgfxRenderDevice(Detail::RenderSurfaceStateTracker surfaceStateTracker, Integration::NativeWindowSurfaceLease lease,
                      const RenderDeviceCreateParams& params,
-                     u32 resetFlags,
-                     bgfx::RendererType::Enum requestedRenderer) noexcept
+                     u32 resetFlags) noexcept
         : surfaceStateTracker_(std::move(surfaceStateTracker)), lease_(std::move(lease)),
           ownerThread_(std::this_thread::get_id()), sceneViews_{},
           retirementMarkerView_(SceneViewCount),
           shadowMapExtents_(params.shadowMapExtents), drawCallCapacity_(params.drawCallCapacity),
           transientVertexBufferBytes_(params.transientVertexBufferBytes),
           transientIndexBufferBytes_(params.transientIndexBufferBytes),
-          requestedRenderer_(requestedRenderer), resetFlags_(resetFlags)
+          resetFlags_(resetFlags)
     {
     }
 
@@ -1296,7 +1292,8 @@ class BgfxRenderDevice final : public IRenderDevice {
     BgfxRenderDevice(const BgfxRenderDevice&) = delete;
     BgfxRenderDevice& operator=(const BgfxRenderDevice&) = delete;
 
-    [[nodiscard]] Core::Status initialize(const DecodedNativeWindowBinding& binding, u32 surfaceFlags)
+    [[nodiscard]] Core::Status initialize(const DecodedNativeWindowBinding& binding, u32 surfaceFlags,
+                                          bgfx::RendererType::Enum renderer, bool automatic)
     {
         const RenderSurfaceExtent initialBackbuffer =
             BgfxSurfaceFramePlanner::bootstrapBackbufferExtent(*surfaceStateTracker_.committedState());
@@ -1306,7 +1303,8 @@ class BgfxRenderDevice final : public IRenderDevice {
         // asked for Automatic *and* has no platform preference; otherwise the resolved
         // renderer is named explicitly, because bgfx's own scoring never selects Vulkan
         // on Android even though it is compiled in there.
-        init.type = requestedRenderer_;
+        init.type = renderer;
+        init.fallback = automatic;
         init.platformData = binding.platformData;
         swapChain_ = binding.swapChain;
         swapChain_.width = initialBackbuffer.width;
@@ -1314,10 +1312,16 @@ class BgfxRenderDevice final : public IRenderDevice {
         swapChain_.flags |= surfaceFlags;
         init.reset = resetFlags_;
 #if defined(__ANDROID__)
-        // Match ANativeWindow RGBX_8888. bgfx's BGRA8 default presents as a
-        // black SurfaceView on Adreno (Ace 2 PHK110) and then fights reset()
-        // every frame if createSwapChain silently switches format.
+        // Match the opaque RGBX_8888 native window, including after a rebind.
         swapChain_.formatColor = bgfx::TextureFormat::RGBA8;
+        if (renderer == bgfx::RendererType::Vulkan)
+        {
+            // Give the Android compositor a third image where supported. Keep
+            // one submission in flight for the Adreno 730 presentation workaround.
+            // The pinned Vulkan backend waits on the slot fence before reuse.
+            swapChain_.numBackBuffers = 3;
+            swapChain_.maxFrameLatency = 1;
+        }
 #endif
         init.swapChain = swapChain_;
         // Tina uses only the owner-thread encoder. Seed bgfx's frame storage
@@ -1336,44 +1340,28 @@ class BgfxRenderDevice final : public IRenderDevice {
 
         if (!bgfx::init(init))
         {
-#if defined(__ANDROID__)
-            // Vulkan requested, but the driver could not create a device. Retry
-            // GLES on the same ANativeWindow rather than leaving a black Surface.
-            if (requestedRenderer_ == bgfx::RendererType::Vulkan)
-            {
-                init.type = bgfx::RendererType::OpenGLES;
-                if (bgfx::init(init))
-                {
-                    requestedRenderer_ = bgfx::RendererType::OpenGLES;
-                    __android_log_print(ANDROID_LOG_WARN, "Tina",
-                                        "Vulkan init failed; fell back to OpenGLES");
-                }
-                else
-                {
-                    return bgfxInitFailed();
-                }
-            }
-            else
-#endif
-            {
-                return bgfxInitFailed();
-            }
+            return bgfxInitFailed();
         }
 
         bgfxInitialized_ = true;
         appliedBackbuffer_ = initialBackbuffer;
+        const auto selected = bgfx::getRendererType();
+        bool accepted = renderer == bgfx::RendererType::Count || selected == renderer;
 #if defined(__ANDROID__)
+        // bgfx can select GLES within the same init call if Vulkan creation fails.
+        if (automatic && renderer == bgfx::RendererType::Vulkan && selected == bgfx::RendererType::OpenGLES)
+        {
+            accepted = true;
+            __android_log_print(ANDROID_LOG_WARN, "Tina", "Vulkan unavailable; using OpenGLES");
+        }
         __android_log_print(ANDROID_LOG_INFO, "Tina", "bgfx renderer=%s %ux%u",
-                            bgfx::getRendererName(bgfx::getRendererType()),
+                            bgfx::getRendererName(selected),
                             initialBackbuffer.width, initialBackbuffer.height);
 #endif
 
-        // bgfx accepts an explicit type and may still fall back to another renderer
-        // when creation fails. A game that asked for Vulkan and silently got GL would
-        // ship with the wrong performance characteristics and no way to tell, so an
-        // unhonoured request fails device creation instead.
-        if (requestedRenderer_ != bgfx::RendererType::Count &&
-            bgfx::getRendererType() != requestedRenderer_)
+        // Even with fallback disabled, a renderer absent from the compiled
+        // backend list cannot participate in bgfx's renderer scoring.
+        if (!accepted)
         {
             return Core::failure(RenderErrorCode::DeviceInitializationFailed,
                                  "bgfx created a different renderer than the requested graphics API");
@@ -7099,8 +7087,6 @@ class BgfxRenderDevice final : public IRenderDevice {
     u32 drawCallCapacity_ = RenderDeviceCreateParams::DefaultDrawCallCapacity;
     u32 transientVertexBufferBytes_ = RenderDeviceCreateParams::DefaultTransientVertexBufferBytes;
     u32 transientIndexBufferBytes_ = RenderDeviceCreateParams::DefaultTransientIndexBufferBytes;
-    // Resolved at creation; Count means "let bgfx score it".
-    bgfx::RendererType::Enum requestedRenderer_ = bgfx::RendererType::Count;
     u32 resetFlags_ = kDefaultResetFlags;
     bgfx::SwapChain swapChain_{};
     u32 maximumViews_ = 0;
@@ -7490,11 +7476,10 @@ Core::Result<std::unique_ptr<IRenderDevice>> createBgfxRenderDevice(const Render
     try
     {
         auto renderDevice = std::unique_ptr<BgfxRenderDevice>(
-            new BgfxRenderDevice(std::move(*surfaceStateTracker), std::move(lease),
-                                 params,
-                                 resetFlags, *rendererType));
+            new BgfxRenderDevice(std::move(*surfaceStateTracker), std::move(lease), params, resetFlags));
 
-        if (auto status = renderDevice->initialize(*nativeBinding, surfaceFlags); !status)
+        if (auto status = renderDevice->initialize(*nativeBinding, surfaceFlags, *rendererType,
+                                                   params.rendererApi == RendererApi::Automatic); !status)
         {
             return Core::failure(std::move(status.error()));
         }

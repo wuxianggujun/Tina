@@ -197,15 +197,12 @@ function(tina_finalize_runtime_library)
             tina_dependency_revision("${dependency}" revision)
             string(APPEND renderer_inputs "\n${dependency}=${revision}")
         endforeach()
-        # These exact inputs also cover archives without Git metadata and the
-        # patched Vulkan source that differs from the pinned bgfx revision.
+        # These exact inputs also cover source archives without Git metadata.
         list(APPEND fingerprint_files
             "${PROJECT_SOURCE_DIR}/thirdparty/CMakeLists.txt"
             "${PROJECT_SOURCE_DIR}/thirdparty/bgfx.cmake/CMakeLists.txt"
             "${BGFX_DIR}/include/bgfx/bgfx.h" "${BX_DIR}/include/bx/bx.h" "${BIMG_DIR}/include/bimg/bimg.h"
             "${BGFX_DIR}/src/renderer_vk.cpp")
-        file(GLOB patches CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/thirdparty/patches/bgfx-*.patch")
-        list(APPEND fingerprint_files ${patches})
         if(TINA_BGFX_SHADERC_EXECUTABLE AND EXISTS "${TINA_BGFX_SHADERC_EXECUTABLE}")
             file(SHA256 "${TINA_BGFX_SHADERC_EXECUTABLE}" shaderc_digest)
             string(APPEND renderer_inputs "\nshaderc=${shaderc_digest}")

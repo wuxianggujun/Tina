@@ -1,9 +1,5 @@
 *.sh text eol=lf
-# git apply reads the patch against LF sources. With core.autocrlf=true and no
-# rule here, a fresh clone checks the patch out as CRLF and it stops applying.
 *.patch text eol=lf
-# A context line starts with a literal space, including before tabs and on blank lines.
-thirdparty/patches/*.patch whitespace=-space-before-tab,-blank-at-eol
 *.cpp text eol=lf
 *.hpp text eol=lf
 *.c text eol=lf

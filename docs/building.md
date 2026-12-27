@@ -15,7 +15,8 @@
 项目不使用 C++ Modules；CMake 显式关闭 Modules dependency scan。依赖由 vcpkg manifest/baseline
 管理。基础音频需要 miniaudio/Vorbis/Opus。`thirdparty/` 下的 bgfx.cmake、bgfx、bx、bimg 是并列子模块。
 执行 `git submodule update --init --recursive` 即可取得锁定的四个版本。更新 bgfx.cmake 时同步其三个 FetchContent
-修订并重新检查 Android Vulkan 补丁。当前 bgfx API 为 178，交换链独立保存窗口、尺寸、格式和 MSAA。
+修订。当前 bgfx API 为 178，交换链独立保存窗口、尺寸、格式和 MSAA。各平台直接编译上游源码，
+Android 的交换链设置见 [Android Vulkan 呈现](rendering.md#android-vulkan-呈现)。
 Null preset 也能离线解码五种音频格式，但不需要窗口、声卡或图形后端。
 Windows 单后端发行可选 `-DTINA_BGFX_D3D11_ONLY=ON -DTINA_RENDER_BGFX_MOBILE_SHADERS=OFF`。
 此时只启用 D3D11，内置 shader 只生成 DXBC，显式请求其他图形 API 会报错。默认构建保留多后端。
@@ -636,6 +637,10 @@ cmake --build out/build/tmp-android-arm64 --target tina_game_sdk
   浮点 `from_chars` 与 `stop_token`，引擎用 `Core::parseStrictFloat` 与 `Core::CancellationToken` 绕开
   （理由见 [Core](core.md)）；不要改用 `_LIBCPP_ENABLE_EXPERIMENTAL`，它会一次打开全部未完成 libc++ 特性。
 - **`TINA_BUILD_RENDER_BGFX=ON` 需要额外给一个宿主 shaderc**，见下节；不给会在 configure 阶段报错。
+- Android 的最低 API 保持 24。低于 API 31 时，仅对 bgfx 的 `video_mediacodec.cpp` 启用 NDK 弱符号声明并关闭
+  `-Wunguarded-availability` 诊断。该文件使用 `decltype` 引用较新的声明，运行时用 `dlsym` 逐一加载。
+  缺少必需函数时 MediaCodec 解码不可用，渲染可继续。升级 bgfx 时用 NDK 的 `llvm-nm -u` 检查该对象文件，
+  确保没有直接导入 `AHardwareBuffer_getId` 等高版本函数。
 - 该 build tree 属临时资源，取得结论后按 `AGENTS.md` 回收；常驻树不受影响。
 
 ### Android APK（gradle，可安装可运行）

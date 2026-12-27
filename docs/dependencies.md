@@ -53,6 +53,11 @@ bgfx.cmake、bgfx、bx、bimg 的源码 revision 由并列 submodule commit 锁�
 submodule，版本、来源和许可证分别由 `thirdparty/cgltf/NOTICE.json`、`LICENSE`、`thirdparty/stb/NOTICE.txt`、
 `thirdparty/xxhash/NOTICE.json`、`LICENSE` 与 `thirdparty/mikktspace/NOTICE.json` 记录。
 
+bgfx 的平台配置由 `src/render/bgfx/BgfxRenderDevice.cpp` 持有。配置和编译均不对依赖源码执行 `git apply`。
+升级后可用 `git status --short --ignore-submodules=none -- thirdparty` 检查四个子模块。
+从旧版本升级时，若 `thirdparty/bgfx.cmake` 下还留有嵌套的 bgfx、bimg、bx，先核对各自的提交和本地差异。
+当前构建仅使用同级子模块。旧目录里的独立修改需要先保存，不能靠忽略子模块状态来消除提示。
+
 xxHash 与 MikkTSpace 是 vendored 而非 vcpkg package，理由和 cgltf/stb_image 相同，但代价更直接：它们以
 `PRIVATE` 链接到静态库上，即使 consumer 代码从不提及，也会作为 `$<LINK_ONLY:xxHash::xxhash>` /
 `$<LINK_ONLY:mikktspace::mikktspace>` 出现在安装后的 `TinaTargets.cmake` 里。于是 `find_package(Tina)` 会在

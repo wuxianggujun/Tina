@@ -305,31 +305,41 @@ depth bucket、stable entity key、insertion order 确定顺序。排序必须�
 `Direct3D12`、`Metal`、`OpenGL`、`OpenGLES`。非法枚举值在 `EngineConfig::validate()` 就拒绝——若放到
 device 创建才报，读起来像驱动问题而不是配置错误。
 
-**显式请求不被满足时 fail closed。** bgfx 接受显式 `init.type` 后仍可能回退到别的 renderer；因此
-device 在 `bgfx::init()` 之后比对 `bgfx::getRendererType()`，不一致即失败。实测在 Windows 上
-`--renderer=metal` 返回「bgfx created a different renderer than the requested graphics API」而**不是**
-静默跑 D3D11。理由很直接：要求 Vulkan 却拿到 GL 的游戏会带着错误的性能假设发布，且无从察觉。
+显式指定 API 时，Tina 关闭 `Init::fallback`。未编入的 API 不会进入 bgfx 候选列表，
+因此初始化成功后仍要核对 `bgfx::getRendererType()`，不一致即拒绝创建设备。
 Null device 同理只接受 `Automatic`——它不实现任何图形 API，接受显式请求就等于假称满足了「我需要 Vulkan」。
 
 `Automatic` **不等于**"无意见"：它先过 `Render::preferredRendererApi()`。**Android 上偏好 Vulkan**，
-因为 bgfx 自己的评分（`bgfx/src/bgfx.cpp:3269-3276`）在 Android 分支只给 `OpenGLES` 加 20 分、
-**给 Vulkan 加 0 分**，而 Vulkan 自 Android 7.0 起可用、且在 bgfx 里本就为 `BX_PLATFORM_ANDROID`
-编译进去（`bgfx/src/config.h:105`）。也就是说拦住 Vulkan 的只有自动挑选的评分，不是能力缺失；ESSL
-变体退居 Vulkan 驱动不可用时的回退路径。
+因为 bgfx 的 `rendererCreate()` 在 Android 分支只给 `OpenGLES` 加 20 分、
+**给 Vulkan 加 0 分**。Android 的 `Automatic` 由 Tina 优先请求 Vulkan，允许 bgfx 在同一次初始化中回退至
+OpenGLES。
 
-**桌面保持 `Automatic`（即 bgfx 选 D3D11）是刻意的**：本仓库全部产品像素指纹与视觉 gate baseline 都在
-该 renderer 下固化，改默认等于一次刻意的 re-baseline，而不是配置调整。游戏仍可显式要求 Vulkan。
+桌面的 `Automatic` 由 bgfx 对已编入的后端评分。当前 Windows 多后端构建优先尝试 D3D12，其次是 D3D11。
+`TINA_BGFX_D3D11_ONLY=ON` 的发行包固定使用 D3D11。复查历史 D3D11 像素基线时应核实实际后端。
 
 **已知限制（本机实测）：** Windows 上显式 Vulkan 可正常初始化并提交帧（124 帧、3 张贴图 upload/bind/
 retire 齐全），但 `capturePrimaryFrameRgba8()` 失败、`pixelCaptureOk=false`。原因在 bgfx：
 `renderer_vk.cpp:4450` 的 `isSwapChainReadable()` 要求 `m_supportsReadback`，本机 Vulkan swapchain 不满足，
-`requestScreenShot` 直接返回。**因此像素证据 gate 必须留在默认 renderer 上**，不能用 `--renderer=vulkan`
-跑视觉门禁。这是 bgfx/驱动的能力边界，不是 Tina 的缺陷。
+`requestScreenShot` 直接返回。该设备的视觉门禁需要使用支持交换链回读的后端。
 
 `EngineConfig::renderMsaaSamples` 同样是 device-lifetime 启动配置：`0`（默认，关闭）或 `2/4/8/16`，
 其余值在 EngineConfig 校验与 bgfx factory 双双 fail closed。它映射为 backbuffer 的
 `BGFX_SWAP_CHAIN_MSAA_X*` swap-chain flag，随 `bgfx::Init::swapChain` 和 resize reset 共用。samples 与所有像素证据 gate 保持 `0`
 以免破坏已冻结的视觉金标；`TinaEditor` 同样使用默认 `0`，不为整个 authoring backbuffer 常驻多采样资源。
+
+### Android Vulkan 呈现
+
+JNI 为原生窗口请求 `RGBX_8888`，Tina 为交换链请求 `RGBA8`。Vulkan 使用 `numBackBuffers = 3`，
+实际图像数量由表面能力约束。`maxFrameLatency = 1` 限制在途提交，保留高刷新率 Adreno 设备所需的保守等待策略。
+当前 bgfx 在复用命令槽之前等待对应 fence。这会限制 CPU 与 GPU 并行度，与交换链图像数量是两个独立设置。
+窗口重绑与尺寸变化沿用同一份交换链描述。OpenGLES 继续使用 `BGFX_RESET_FLUSH_AFTER_RENDER`。
+
+上游 [bgfx #4068](https://github.com/bkaradzic/bgfx/pull/4068) 已处理 Android 获取和呈现图像时的
+`VK_SUBOPTIMAL_KHR`。Tina 不再改写上游的 `renderer_vk.cpp`，也不覆盖 `clipped`。
+升级后应在高刷新率 Adreno 真机上核对首帧、连续呈现、旋转和前后台恢复，并确认日志中的实际后端。
+交叉编译只能验证接口与构建，无法确认设备上的画面和帧时间。
+
+### 垂直同步与设备访问
 
 垂直同步是**唯一可热改**的设备设置：`IRenderDevice::setVsyncEnabled()` / `vsyncEnabled()` 带默认实现
 （默认报告开启并吸收写入），所以既有 backend 与测试替身无需改动。`EngineConfig::renderVsync`（默认
@@ -352,6 +362,8 @@ Action rebinding 一样是 **top-state 权限**：只有栈顶 State 拿到有�
 host-lifetime，可记下地址给非相位 helper）或 `FrameUpdateContext::renderDevice()`（`IRenderDevice*`，
 仅栈顶，非栈顶为 `nullptr`）借用引擎拥有的那一个实例，不自己组合 device
 （[ADR 0046](adr/0046-render-device-borrow-in-phase-contexts.md)）。
+
+### Sprite2D 光照
 
 Sprite2D lighting（`2D-LIGHT-N5`）只使用 frame-scoped `Sprite2DLightingDesc`：0..8个 committed world-space point
 light、0..32个 world-space shadow segment、正 influence radius、0..influence radius 的 source radius、

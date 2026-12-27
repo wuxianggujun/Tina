@@ -29,11 +29,21 @@ if(TINA_BUILD_RENDER_BGFX OR TINA_BUILD_SHADERS)
     # dependency; Apple platforms pull in VideoToolbox/CoreMedia/CoreVideo.
     set(BGFX_CONFIG_VIDEO ON CACHE BOOL "" FORCE)
     set(BGFX_WITH_WAYLAND ${TINA_BUILD_WAYLAND} CACHE BOOL "" FORCE)
-    # Before add_subdirectory, because the patched sources are what gets compiled.
-    # Also after UpdateSubmodules ran at the top level, so a `submodule update`
-    # cannot revert what this just applied.
-    include(TinaBgfxPatches)
+    if(ANDROID AND CMAKE_SYSTEM_VERSION VERSION_LESS 31)
+        # Keep the NDK availability settings below local to the decoder.
+        set(BGFX_AMALGAMATED OFF CACHE BOOL "" FORCE)
+    endif()
     add_subdirectory(bgfx.cmake)
+    if(ANDROID AND CMAKE_SYSTEM_VERSION VERSION_LESS 31)
+        # loadMediaNdk uses decltype for APIs through AHardwareBuffer_getId
+        # (API 31), resolves them with dlsym and checks every required pointer.
+        # Clang also diagnoses the unevaluated decltype expressions. Only
+        # this source needs newer declarations for dynamic loading.
+        set_property(SOURCE "${BGFX_DIR}/src/video_mediacodec.cpp" TARGET_DIRECTORY bgfx
+            APPEND PROPERTY COMPILE_DEFINITIONS __ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__)
+        set_property(SOURCE "${BGFX_DIR}/src/video_mediacodec.cpp" TARGET_DIRECTORY bgfx
+            APPEND PROPERTY COMPILE_OPTIONS -Wno-unguarded-availability)
+    endif()
     if(TINA_BGFX_D3D11_ONLY)
         # Defining any renderer explicitly disables upstream auto-selection.
         target_compile_definitions(bgfx PRIVATE BGFX_CONFIG_RENDERER_DIRECT3D11=1)
