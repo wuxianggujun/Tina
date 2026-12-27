@@ -428,6 +428,7 @@ auto EditorWorkspaceState::publishInspector(Tina::PrimaryWindowUITreeUpdater& tr
             return status;
         }
         const auto* asset = inspectedProjectAsset();
+        if (auto status = refreshAssetTools(tree, asset); !status) return status;
         if (asset == nullptr) {
             if (auto status = tree.setText(inspectorName_, "Asset unavailable"); !status) {
                 return status;
@@ -454,10 +455,6 @@ auto EditorWorkspaceState::publishInspector(Tina::PrimaryWindowUITreeUpdater& tr
             }
             if (auto status = tree.setText(inspectorDependencySummary_, "Dependencies 0");
                 !status) {
-                return status;
-            }
-            inspectorDependencyLabels_.clear();
-            if (auto status = tree.invalidateListViewItems(inspectorDependencyList_); !status) {
                 return status;
             }
             for (const UI::UINodeId field : {
@@ -529,39 +526,6 @@ auto EditorWorkspaceState::publishInspector(Tina::PrimaryWindowUITreeUpdater& tr
         if (auto status = tree.setText(inspectorAssetPath_, path); !status) {
             return status;
         }
-        std::string dependencySummary = "Dependencies ";
-        dependencySummary += std::to_string(asset->dependencies.size());
-        if (auto status = tree.setText(inspectorDependencySummary_, dependencySummary);
-            !status) {
-            return status;
-        }
-        try {
-            std::vector<std::string> dependencyLabels;
-            dependencyLabels.reserve(asset->dependencies.size());
-            for (const Tina::AssetFormat::AssetDependency& dependency :
-                 asset->dependencies) {
-                const auto dependencyId = dependency.assetId.canonicalText();
-                std::string label{
-                    Tina::Editor::projectAssetKindLabel(dependency.expectedKind)};
-                label += "  ";
-                label.append(dependencyId.data(), 8U);
-                label += "  | Required";
-                if (Tina::AssetFormat::hasDependencyFlag(
-                        dependency.flags,
-                        Tina::AssetFormat::DependencyFlags::Deferred)) {
-                    label += ", deferred load";
-                }
-                dependencyLabels.push_back(std::move(label));
-            }
-            inspectorDependencyLabels_ = std::move(dependencyLabels);
-        } catch (const std::bad_alloc&) {
-            return Tina::Core::failure(
-                Tina::Core::CoreErrorCode::OutOfMemory,
-                "Project Asset Inspector dependency label allocation failed");
-        }
-        if (auto status = tree.invalidateListViewItems(inspectorDependencyList_); !status) {
-            return status;
-        }
         for (const UI::UINodeId field : {
                  inspectorParentStableId_,
                  inspectorPositionX_, inspectorPositionY_, inspectorPositionZ_,
@@ -577,14 +541,11 @@ auto EditorWorkspaceState::publishInspector(Tina::PrimaryWindowUITreeUpdater& tr
         !status) {
         return status;
     }
-    inspectorDependencyLabels_.clear();
+    if (auto status = refreshAssetTools(tree, nullptr); !status) return status;
     if (auto status = tree.setText(inspectorAssetPath_, {}); !status) {
         return status;
     }
     if (auto status = tree.setText(inspectorDependencySummary_, {}); !status) {
-        return status;
-    }
-    if (auto status = tree.invalidateListViewItems(inspectorDependencyList_); !status) {
         return status;
     }
     if (fxEditingContext()) {
@@ -764,6 +725,9 @@ auto EditorWorkspaceState::publishInspector(Tina::PrimaryWindowUITreeUpdater& tr
     const auto setTransformField = [&](UI::UINodeId node,
                                        InspectorTransformField field,
                                        float value) -> Tina::Core::Status {
+        const auto index = inspectorTransformFieldIndex(field);
+        inspectorTools_.values[index] = hasEntity && !mixed[index]
+            ? std::optional<float>{value} : std::nullopt;
         // Never overwrite the field the user is typing in. A gizmo commit or
         // selection sync refreshes every field, and without this the in-flight
         // text would be silently replaced by the canonical value.
@@ -850,21 +814,21 @@ auto EditorWorkspaceState::inspectorDependencyDataSource() const noexcept -> UI:
 
 auto EditorWorkspaceState::inspectorDependencyItemCount(const void* state) noexcept -> u64{
     const auto* self = static_cast<const EditorWorkspaceState*>(state);
-    return self != nullptr ? self->inspectorDependencyLabels_.size() : 0U;
+    return self != nullptr ? self->inspectorTools_.assets.rows.size() : 0U;
 }
 
 auto EditorWorkspaceState::resolveInspectorDependencyItem(
     const void* state, u64 logicalIndex,
     UI::UIListViewItemDescriptor& output) noexcept -> bool{
     const auto* self = static_cast<const EditorWorkspaceState*>(state);
-    if (self == nullptr || logicalIndex >= self->inspectorDependencyLabels_.size()) {
+    if (self == nullptr || logicalIndex >= self->inspectorTools_.assets.rows.size()) {
         return false;
     }
+    const auto& row = self->inspectorTools_.assets.rows[static_cast<Core::usize>(logicalIndex)];
     output = UI::UIListViewItemDescriptor{
-        .key = 20'000U + logicalIndex,
-        .label = self->inspectorDependencyLabels_[
-            static_cast<Tina::Core::usize>(logicalIndex)],
-        .enabled = false,
+        .key = row.key,
+        .label = row.label,
+        .enabled = row.entity != 0U || static_cast<bool>(row.asset),
     };
     return true;
 }

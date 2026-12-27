@@ -297,6 +297,12 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
     for (auto& listener : viewportOrientationCompassPointerBarrierListeners_) {
         listener.reset();
     }
+    for (auto& listeners : inspectorTools_.listeners) {
+        for (auto& listener : listeners) listener.reset();
+    }
+    inspectorTools_.gesture.reset();
+    inspectorTools_.request.reset();
+    committedPlacement_.reset();
     viewportNormalized_.reset();
     previewBindings_.clear();
     if (auto status = releasePlayWorld3D(); !status) {
@@ -1939,7 +1945,12 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     if (auto status = processHistoryListSelection(*tree); !status) {
         return status;
     }
+    if (auto status = processInspectorTools(*tree); !status) return status;
     if (pendingEditorCommand_.has_value()) {
+        auto clearInspectorInput = Core::makeScopeExit([this]() noexcept {
+            inspectorDragInput_.reset();
+            inspectorRegionInput_.reset();
+        });
         if (auto status = executeEditorCommand(*tree); !status) {
             return status;
         }
@@ -2389,6 +2400,10 @@ auto EditorWorkspaceState::processEditorShortcuts(
         } else if (editorShortcutStarted(actions, EditorShortcutActions::ConfirmRename)) {
             pendingHierarchyRenameCommit_ = true;
         }
+        return Tina::Core::success();
+    }
+    if (inspectorTools_.gesture && editorShortcutStarted(actions, EditorShortcutActions::Escape)) {
+        inspectorTools_.gesture->cancelled = true;
         return Tina::Core::success();
     }
     // Enter confirms the focused Inspector field in place, the same intent
@@ -2863,6 +2878,14 @@ void EditorWorkspaceState::enqueueFileDrop(const Tina::Platform::FileDropEvent& 
         return;
     }
     PendingFileDrop request;
+    if (drop.paths.size() == 1U && logicalPointInRect(viewportLogicalRect_, drop.logicalX, drop.logicalY) &&
+        authoringEnabled() && sceneDocumentActive() && !tileMapEditingContext() &&
+        workspaceMode_ == WorkspaceMode::World2D && documentTabs_.activeTab()) {
+        if (const auto point = unprojectViewportPoint2D(
+                {static_cast<float>(drop.logicalX), static_cast<float>(drop.logicalY)})) {
+            request.placement = ViewportImagePlacement{inspectorTarget(), *point};
+        }
+    }
     for (const std::string_view path : drop.paths) {
         if (path.empty() || path.size() > limits.maxPathBytes ||
             path.size() > limits.maxAggregatePathBytes - queuedFileDropBytes_ - request.pathBytes ||
@@ -2900,7 +2923,7 @@ auto EditorWorkspaceState::processPendingFileDrops(
         fileDropRejection_ = {};
         return Tina::Core::success();
     }
-    if (pendingFileDrops_.empty() || projectCatalogOperationPending() || !authoringEnabled() ||
+    if ((!committedPlacement_ && pendingFileDrops_.empty()) || projectCatalogOperationPending() || !authoringEnabled() ||
         projectBrowserUiRefreshPending_ || previewAssetBindingsRefreshPending_ ||
         pendingSceneAddRequest_ || pendingDirtyCloseKey_ || pendingSceneDeleteConfirmation_) {
         return Tina::Core::success();
@@ -2914,6 +2937,23 @@ auto EditorWorkspaceState::processPendingFileDrops(
         if (!open) return Tina::Core::failure(std::move(open.error()));
         if (*open) return Tina::Core::success();
     }
+    if (committedPlacement_) {
+        if (pendingProjectAssetDrop_ || pendingEditorCommand_) return Core::success();
+        const auto placement = *committedPlacement_;
+        committedPlacement_.reset();
+        const auto target = inspectorTarget();
+        if (placement.target.document != target.document || placement.target.project != target.project ||
+            placement.target.revision != target.revision || placement.target.tabSwitches != target.tabSwitches ||
+            placement.catalog != inspectorTools_.catalog || hierarchyOwner_ != target.document ||
+            !sceneDocumentActive() || tileMapEditingContext() || workspaceMode_ != WorkspaceMode::World2D) {
+            authoringFeedback_ = "Image imported. Scene changed before placement.";
+            return Core::success();
+        }
+        pendingProjectAssetDrop_ = ProjectAssetDropRequest{
+            .assetId = placement.texture, .target = ProjectAssetDropTarget::Viewport,
+            .worldPoint = placement.point};
+        return Core::success();
+    }
     PendingFileDrop request = std::move(pendingFileDrops_.front());
     pendingFileDrops_.erase(pendingFileDrops_.begin());
     queuedFileDropBytes_ -= request.pathBytes;
@@ -2925,6 +2965,7 @@ auto EditorWorkspaceState::processPendingFileDrops(
         return reportAuthoringFailure("File drop rejected: ", status.error());
     }
     if (sourceImportService_.state() == Tina::EditorApp::Detail::EditorSourceImportServiceState::Running) {
+        importingPlacement_ = request.placement;
         authoringFeedback_ = "Dropped files are importing into Project Assets";
         setFileDropFeedback(
             FileDropFeedbackState::Processing,

@@ -642,7 +642,7 @@ auto EditorWorkspaceState::processPendingProjectAssetDrop(
                 "Resource drop rejected: Camera2D preview is unavailable";
             return Tina::Core::success();
         }
-        const auto worldPoint = unprojectViewportPoint2D(request.viewportPosition);
+        const auto worldPoint = request.worldPoint ? request.worldPoint : unprojectViewportPoint2D(request.viewportPosition);
         if (!worldPoint) {
             authoringFeedback_ =
                 "Resource drop rejected: the viewport world position is invalid";
@@ -658,8 +658,11 @@ auto EditorWorkspaceState::processPendingProjectAssetDrop(
         } else {
             assets.spriteId = request.assetId;
         }
-        if (auto status = projectAssets_.selectAsset(request.assetId); !status) {
-            return reportAuthoringFailure("Resource drop rejected: ", status.error());
+        // An imported image may be hidden by a Project Assets filter. Keep that
+        // filter and its selection, and still place the validated texture.
+        const auto selection = projectAssets_.selectAsset(request.assetId);
+        if (!selection && !request.worldPoint) {
+            return reportAuthoringFailure("Resource drop rejected: ", selection.error());
         }
         const auto added = Tina::Editor::addWorld2DNode(
             document_, nodeTemplate, 0U, assets,
@@ -672,10 +675,10 @@ auto EditorWorkspaceState::processPendingProjectAssetDrop(
                 "Resource drop rejected; scene hierarchy preserved: ",
                 added.error());
         }
-        projectAssetSelectionSyncPending_ = true;
-        preserveNodeInspectorOnProjectAssetSelection_ = true;
+        projectAssetSelectionSyncPending_ = selection.has_value() || projectAssetSelectionSyncPending_;
+        preserveNodeInspectorOnProjectAssetSelection_ = projectAssetSelectionSyncPending_;
         assetInspectorActive_ = false;
-        pendingSelectionStableId_ = added->primaryStableId;
+        pendingSelectionStableId_.reset();
         queueViewportToolMode(ViewportToolMode::Translate);
         ++counters_.authoringEdits;
         ++counters_.sceneAddCommands;
@@ -686,7 +689,7 @@ auto EditorWorkspaceState::processPendingProjectAssetDrop(
         if (auto refresh = refreshHierarchyTree(tree, added->primaryStableId); !refresh) {
             return refresh;
         }
-        return refreshAuthoringUi(tree);
+        return revealInspectorNode(tree, added->primaryStableId);
     }
     if (request.target != ProjectAssetDropTarget::HierarchyNode &&
         request.target != ProjectAssetDropTarget::InspectorResourceSlot) {
@@ -1284,7 +1287,9 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
             return refreshAuthoringUi(tree);
         };
 
-        if (resetTransform) {
+        if (inspectorDragInput_ && !resetTransform) {
+            input = *inspectorDragInput_;
+        } else if (resetTransform) {
             input.positionX = 0.0F;
             input.positionY = 0.0F;
             input.rotationZ = 0.0F;
@@ -2822,34 +2827,7 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
         status = hideProjectAssetFolderDialog(tree);
         break;
     case EditorCommand::ReimportSelectedProjectAsset:
-        if (!activeProjectWorkspace_.has_value() ||
-            sourceImportService_.state() !=
-                Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle) {
-            authoringFeedback_ = "Reimport unavailable while source import is busy";
-            break;
-        }
-        if (const auto* sourceUnit =
-                sourceImportUnitForAsset(projectAssetContextAssetId_);
-            sourceUnit == nullptr) {
-            authoringFeedback_ =
-                "Reimport unavailable: the Catalog asset has no source-import mapping";
-            break;
-        } else {
-            try {
-                status = startSourceImport(sourceImportUnits_, {
-                    .pathsUtf8 = {sourceUnit->sourcePathUtf8},
-                    .audioStorage = {sourceUnit->audioStorage},
-                });
-            } catch (const std::bad_alloc&) {
-                status = Tina::Core::failure(
-                    Tina::Core::CoreErrorCode::OutOfMemory,
-                    "Editor could not stage the selected Project Asset for reimport");
-            }
-            if (status && sourceImportService_.state() ==
-                              Tina::EditorApp::Detail::EditorSourceImportServiceState::Running) {
-                authoringFeedback_ = "Reimporting the selected Project Asset";
-            }
-        }
+        status = reimportProjectAsset(projectAssetContextAssetId_, false);
         break;
     case EditorCommand::LocateProjectAssetSource: {
         if (shellReveal_ == nullptr) {
@@ -2910,6 +2888,8 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
         break;
     }
     case EditorCommand::RevealProjectAssetDependencies: {
+        inspectorTools_.assets.reverse = false;
+        inspectorTools_.assets.dirty = true;
         const Tina::Core::AssetId requestedAssetId = projectAssetContextAssetId_;
         const auto* asset = projectAssets_.inspectorSnapshot(requestedAssetId);
         if (asset == nullptr) {

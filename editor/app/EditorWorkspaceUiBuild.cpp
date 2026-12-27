@@ -2267,6 +2267,7 @@ auto EditorWorkspaceState::buildInspectorUi(
         !status) {
         return status;
     }
+    if (auto status = buildAssetTools(ui, inspectorContent); !status) return status;
     UI::UILayoutStyle dependencySummaryStyle = fillWidth(22.0F);
     dependencySummaryStyle.flexItem.shrink = 0.0F;
     dependencySummaryStyle.visibility = assetRowStyle.visibility;
@@ -2281,7 +2282,7 @@ auto EditorWorkspaceState::buildInspectorUi(
     auto inspectorDependencies = ui.tree.createElement(
         inspectorContent,
         UI::makeListViewElement(
-            {.materializedItemCapacity = 6}, dependencyListStyle));
+            {.materializedItemCapacity = 12}, dependencyListStyle));
     if (!inspectorDependencies) {
         return Tina::Core::failure(std::move(inspectorDependencies.error()));
     }
@@ -2309,7 +2310,7 @@ auto EditorWorkspaceState::buildInspectorUi(
     }
 
     if (auto status = appendInspectorSectionHeader(
-            "Transform", &inspectorTransformHeader_,
+            "Transform   ·   Drag axis labels", &inspectorTransformHeader_,
             &inspectorTransformHeaderLayout_);
         !status) {
         return status;
@@ -2420,7 +2421,8 @@ auto EditorWorkspaceState::buildInspectorUi(
             axisLabel.textStyle = ui.compactText;
             axisLabel.contentAlignment.horizontal = UI::UIAxisAlignment::Center;
             axisLabel.contentAlignment.vertical = UI::UIAxisAlignment::Center;
-            axisLabel.pointerHitPolicy = UI::UIPointerHitPolicy::Ignore;
+            axisLabel.pointerHitPolicy = UI::UIPointerHitPolicy::Targetable;
+            axisLabel.textStyle->color = ui.productTheme.colors.primary;
             axisLabel.semantics.mode = UI::UISemanticsMode::Exclude;
             auto axisLabelNode = ui.tree.createElement(*group, axisLabel);
             if (!axisLabelNode) {
@@ -2444,6 +2446,9 @@ auto EditorWorkspaceState::buildInspectorUi(
                 return Tina::Core::failure(std::move(inputNode.error()));
             }
             *valueNodes[axisIndex] = *inputNode;
+            const auto index = inspectorTransformFieldIndex(field);
+            inspectorTools_.fields[index] = *inputNode;
+            if (auto status = bindInspectorDrag(ui, *axisLabelNode, index); !status) return status;
         }
         return Tina::Core::success();
     };
@@ -2674,6 +2679,7 @@ auto EditorWorkspaceState::buildInspectorUi(
             }
         }
         if (withSpriteExtras) {
+            if (auto status = buildSpriteRegion(ui, section.collapsible.content); !status) return status;
             const std::array blendLabels{std::string_view{"Premultiplied"},
                                          std::string_view{"Additive"}};
             if (auto status = createPropertyDropdown(

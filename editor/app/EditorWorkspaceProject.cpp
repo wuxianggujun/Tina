@@ -1220,6 +1220,7 @@ auto EditorWorkspaceState::commitAuthoringCatalog(
     assetResources_.catalogEntryCount = static_cast<u32>(browser->itemCount());
     counters_.catalogEntryCount = assetResources_.catalogEntryCount;
     projectAssets_ = std::move(*browser);
+    ++inspectorTools_.catalog;
     observedProjectAssetSelectionIndex_.reset();
     projectBrowserUiRefreshPending_ = true;
     previewAssetBindingsRefreshPending_ = true;
@@ -1437,6 +1438,7 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     }
 
     projectAssets_ = std::move(*candidateBrowser);
+    ++inspectorTools_.catalog;
     projectAssetRevealTarget_ = {};
     resetProjectAssetInteraction();
     projectAssetContextAssetId_ = {};
@@ -1447,6 +1449,7 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     projectAssetDragOverSpriteResource_ = false;
     projectAssetDragOverViewport_ = false;
     pendingProjectAssetDrop_.reset();
+    committedPlacement_.reset();
     commitProjectSwitchDocumentTabs(std::move(*candidateTabs));
     publishedHistory_.reset();
     const bool migratedTemporaryProject = temporaryProjectMigration_ && temporaryProjectActive() &&
@@ -1964,6 +1967,7 @@ auto EditorWorkspaceState::refreshProjectCatalog() -> Tina::Core::Status{
     }
 
     projectAssets_ = std::move(*refreshedBrowser);
+    ++inspectorTools_.catalog;
     pruneAssetImportHistoryToCatalog();
     resetProjectAssetInteraction();
     projectAssetDragAssetId_ = {};

@@ -862,6 +862,12 @@ auto EditorWorkspaceState::runNodePropertyCommand(
         break;
     }
     case EditorCommand::NodeApplySprite: {
+        if (inspectorRegionInput_) {
+            result = Tina::Editor::applyWorld2DSpriteNodeProperties(document_, ids, *inspectorRegionInput_);
+            successVerb = "applied";
+            propertyGroupName = "Sprite region";
+            break;
+        }
         const auto& section = nodePropertySections_[0];
         Tina::Editor::World2DSpriteNodeProperties input{};
         auto sizeX = parseFloatField(section.fields[0], "Size X");
@@ -1215,6 +1221,9 @@ auto EditorWorkspaceState::refreshNodePropertySectionsUi(
             }
         }
         if (&section == &nodePropertySections_[0]) {
+            if (inspectorTools_.sprite.available) {
+                if (auto s = refreshSpriteRegion(tree, {}, false, false); !s) return s;
+            }
             for (const UI::UINodeId flip : {spriteFlipXSwitch_,
                                             spriteFlipYSwitch_}) {
                 if (auto status = tree.setChecked(flip, false); !status) {
@@ -1526,6 +1535,8 @@ auto EditorWorkspaceState::refreshNodePropertySectionsUi(
             switch (group) {
             case World2DNodePropertyGroup::Rendering: {
                 const auto& sprite = *primary->sprite;
+                if (auto refreshed = refreshSpriteRegion(tree, sprite, selected.size() == 1U,
+                                                         fieldsEditable); !refreshed) return refreshed;
                 std::string resourceText;
                 try {
                     const bool mixedSpriteId = std::any_of(

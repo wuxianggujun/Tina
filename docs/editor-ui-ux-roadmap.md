@@ -77,7 +77,7 @@ Output 只在初始化、消息追加、清空或切换过滤器时重建行索�
 已落地并进入统一验证范围：
 
 - GLFW 3.4 `glfwSetDropCallback` release/drop 主链已接入 `FileDropEvent`、固定容量 UTF-8 path arena、Runtime primary-window forwarding、Editor 有界队列和目标命中；GLFW 在 Windows HDROP、X11 XDND、Wayland `wl_data_device` 上提供同一 ingress 能力。
-- 释放到 Project Assets 或任意 active viewport 都复用 `EditorSourceImportService`；资源导入只更新 Project Assets/Catalog，不自动创建或修改场景节点。
+- 释放到 Project Assets 或活动视口都复用 `EditorSourceImportService`。仅在可编辑的 2D 场景视口放下单张图片时，导入提交后会尝试放置 Sprite2D。
 - Project Assets 的真实 Texture/Sprite 缩略图、类型 icon、secondary/status、Breadcrumb、Start Center、EmptyState、Activity 文本、失败 InlineCallout、Retry/Open Output 已接线；导入失败保留旧 Catalog，搜索、组合过滤、stable selection owner 和 Grid/List metrics 已接线。
 - Source Import Retry 已保留完整 request snapshot；Running Cancel 已接线并在停止 worker 后清理 fresh stage、drop intent、retry snapshot 和未提交资源历史，旧 Catalog/selection 继续可用。资源导入与场景 authoring 保持独立。
 - Inspector 已接线无选择 EmptyState、对象摘要、Mixed、真实 document dirty 驱动的 Modified Badge、2D/3D Transform Reset 和绑定 stable ID 的行内校验错误；Timeline 已接线固定 frame slot、刻度、playhead、hover time、event marker 和 selected frame summary；Output 已切换为有界结构化 DataGrid，并支持稳定目标详情与定位。
@@ -278,9 +278,8 @@ GLFW 3.4 已在 Windows HDROP、X11 XDND、Wayland `wl_data_device` 内部统一
 | `Committed` | Snackbar + selection refresh | 显示成功数量和可撤销/定位动作 |
 | `Failed` | InlineCallout | Retry、Open Output、保留上一 Catalog |
 
-Drop target 不应无差别覆盖整个窗口。Project Assets 与 active viewport 接受同一套 Source Import 支持集；成功后只把资源
-导入 Project Assets/Catalog，不创建或修改任何场景节点。拖入 Hierarchy、Inspector 或窗口其他区域时，必须显示明确拒绝反馈，
-不得静默吞掉 OS drop。
+Project Assets 与活动视口接受同一套 Source Import 支持集。2D 场景视口单图放置使用提交后返回的 Texture2D 标识及释放时的世界坐标，
+并在放置前检查目标文档和修订。其余批次只导入。拖入 Hierarchy、Inspector 或窗口其他区域时显示明确的拒绝反馈。
 
 ### 6.3 复用现有导入安全规则
 

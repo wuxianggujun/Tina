@@ -319,8 +319,8 @@ DropOverlay、Hierarchy/Inspector/Viewport/Timeline/Output 对象语言等，多
    与 palette 选中态共用 selection 色。
 5. **多选摘要的动作入口**：多选时 Status Bar 已显示 `N selected | Group pivot`，但对齐/分布类批量
    操作缺失；可先只加 `Align X/Y`（对齐到 group pivot），作为 gizmo 群体事务的低成本延伸。
-6. **Inspector 数值输入手感**：TextEdit + 显式 Apply 正确但偏重；建议评估“按住 label 左右拖动改值”
-   （drag-to-scrub，提交时机与 gizmo 相同：释放时一次 replace），保持显式 Apply 作为键盘路径。
+6. **Inspector 数值输入手感**。Transform 轴标签已支持左右拖动改值。释放时一次提交，Esc 取消，
+   键盘输入用 Enter 或失焦提交。其他属性继续使用原有控件。
 7. **Output 面板入口状态**：有新 Error/Warning 而面板收起时，Status Bar 的 `Output` 按钮应带计数
    Badge（复用 `UIBadge`），否则失败反馈依赖用户主动打开面板。
 8. **文档 Tab 的 dirty 标识一致性**：pinned session 折叠后，dirty 状态只能从 Save 按钮 enabled 态

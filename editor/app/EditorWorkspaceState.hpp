@@ -11,6 +11,7 @@
 #include "EditorDoubleClick.hpp"
 #include "EditorFileDialog.hpp"
 #include "EditorIconResources.hpp"
+#include "EditorInspectorTools.hpp"
 #include "EditorSettingsText.hpp"
 #include "EditorSourceImportLaunchOptions.hpp"
 #include "EditorSourceImportTransaction.hpp"
@@ -3113,6 +3114,9 @@ struct ProjectAssetDropRequest final {
     ProjectAssetDropTarget target = ProjectAssetDropTarget::Invalid;
     u32 targetStableId = 0;
     UI::UILogicalPoint viewportPosition{};
+    // OS file drops finish asynchronously. A world point keeps the original
+    // placement even if the user pans or zooms while the import runs.
+    std::optional<Tina::Math::Vec3> worldPoint{};
 };
 
 struct ProjectAssetRemoveConfirmation final {
@@ -3150,9 +3154,17 @@ struct EditorAssetImportHistoryEntry final {
     bool active = false;
 };
 
+struct ViewportImagePlacement final {
+    InspectorTarget target{};
+    Tina::Math::Vec3 point{};
+    Core::AssetId texture{};
+    u64 catalog{};
+};
+
 struct PendingFileDrop final {
     std::vector<std::string> pathsUtf8{};
     Tina::Core::usize pathBytes = 0;
+    std::optional<ViewportImagePlacement> placement{};
 };
 
 struct SavedTileMapChunkBaseline final {
@@ -4261,6 +4273,29 @@ class EditorWorkspaceState final : public Tina::IGameState {
         UiBuildContext& ui, UI::UINodeId parent, UI::UINodeId& viewport);
     [[nodiscard]] Tina::Core::Status buildInspectorUi(
         UiBuildContext& ui, UI::UINodeId parent, UI::UINodeId& inspector);
+    [[nodiscard]] Core::Status buildAssetTools(UiBuildContext& ui, UI::UINodeId parent);
+    [[nodiscard]] Core::Status buildSpriteRegion(UiBuildContext& ui, UI::UINodeId parent);
+    [[nodiscard]] Core::Status bindInspectorTool(UiBuildContext& ui, UI::UINodeId parent,
+        UI::UINodeId& button, std::string_view text, InspectorToolAction action);
+    [[nodiscard]] Core::Status bindInspectorDrag(UiBuildContext& ui, UI::UINodeId node, Core::usize index);
+    [[nodiscard]] InspectorTarget inspectorTarget() const noexcept;
+    [[nodiscard]] InspectorTarget inspectorReferenceTarget() const noexcept;
+    [[nodiscard]] Core::Status revealInspectorNode(PrimaryWindowUITreeUpdater& tree, u32 stableId);
+    [[nodiscard]] Core::Status reimportProjectAsset(Core::AssetId asset, bool changeStorage);
+    void routeInspectorDrag(UI::UIRoutedPointerEvent& event, Core::usize index) noexcept;
+    [[nodiscard]] Core::Status processInspectorTools(PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Core::Status refreshAssetTools(PrimaryWindowUITreeUpdater& tree,
+        const Editor::ProjectAssetDescriptor* asset);
+    [[nodiscard]] Core::Status processAssetTool(PrimaryWindowUITreeUpdater& tree,
+        InspectorToolRequest request, std::optional<Core::u64> activatedKey);
+    [[nodiscard]] Core::Status revealProjectAsset(PrimaryWindowUITreeUpdater& tree,
+        Core::AssetId id, std::string_view feedback);
+    [[nodiscard]] Core::Status refreshSpriteRegion(PrimaryWindowUITreeUpdater& tree,
+        const AssetFormat::World2DSpriteDesc& sprite, bool single, bool editable);
+    [[nodiscard]] Core::Status paintSpriteRegion(PrimaryWindowUITreeUpdater& tree, SpriteRegion region);
+    [[nodiscard]] Core::Status processInspectorDrag(PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Core::Status commitSpriteRegion(PrimaryWindowUITreeUpdater& tree,
+        SpriteRegion value, bool pivot);
     [[nodiscard]] Tina::Core::Status buildTimelineUi(
         UiBuildContext& ui, UI::UINodeId parent, UI::UINodeId& timeline);
     [[nodiscard]] Tina::Core::Status buildOutputPanelUi(
@@ -5272,6 +5307,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     Tina::EditorApp::Detail::EditorSourceImportService sourceImportService_;
     std::optional<Tina::PlatformEventSubscription> platformEventSubscription_{};
     std::vector<PendingFileDrop> pendingFileDrops_{};
+    std::optional<ViewportImagePlacement> importingPlacement_{};
+    std::optional<ViewportImagePlacement> committedPlacement_{};
     Tina::Core::usize queuedFileDropBytes_ = 0;
     std::string_view fileDropRejection_{};
     bool fileDropFeedbackDirty_ = false;
@@ -6156,7 +6193,9 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::optional<u32> pendingSelectionStableId_{};
     std::optional<u64> observedProjectAssetSelectionIndex_{};
     std::optional<u64> observedSourceImportSelectionIndex_{};
-    std::vector<std::string> inspectorDependencyLabels_{};
+    EditorInspectorTools inspectorTools_{};
+    std::optional<InspectorTransformInput> inspectorDragInput_{};
+    std::optional<Editor::World2DSpriteNodeProperties> inspectorRegionInput_{};
     std::optional<u32> pendingDocumentTabActivation_{};
     std::optional<u32> pendingMainMenuToggle_{};
     std::optional<WorkspacePanelKind> pendingWorkspacePanelToggle_{};

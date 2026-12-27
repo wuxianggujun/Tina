@@ -370,26 +370,7 @@ auto EditorWorkspaceState::processPendingOutputLocate(
         return Tina::Core::success();
     }
     if (target->targetKind == EditorOutputTargetKind::Asset) {
-        if (auto status = projectAssets_.setTypeFilter(
-                Tina::Editor::ProjectAssetTypeFilter::All);
-            !status) {
-            return status;
-        }
-        if (auto status = projectAssets_.setSearchQuery({}); !status) {
-            return status;
-        }
-        // updateProjectAssetSearch reads the edit on the next frame. Keep it
-        // aligned with the model so it cannot immediately hide the target.
-        if (auto status = tree.setText(projectAssetSearchInput_, {}); !status) {
-            return status;
-        }
-        if (auto status = projectAssets_.selectAsset(target->targetAssetId);
-            !status) {
-            return status;
-        }
-        projectAssetRevealTarget_ = target->targetAssetId;
-        assetInspectorActive_ = true;
-        return refreshProjectAssetCollection(tree, "Output target located in Project Assets");
+        return revealProjectAsset(tree, target->targetAssetId, "Output target located in Project Assets");
     }
 
     const auto tabIndex = documentTabs_.find(target->targetDocumentKey);

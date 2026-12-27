@@ -490,6 +490,7 @@ auto EditorWorkspaceState::cleanupOwnedAuthoringStage(std::string_view catalogRo
 
 void EditorWorkspaceState::clearSourceImportCandidate() noexcept
 {
+    importingPlacement_.reset();
     sourceImportPendingAuthoringRootUtf8_.clear();
     sourceImportOverlayPrepared_ = false;
     sourceImportDirtyGateReported_ = false;
@@ -901,10 +902,17 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
         authoringFeedback_ += " The Editor remains usable; preview will retry.";
     }
     projectAssets_ = std::move(*browser);
+    ++inspectorTools_.catalog;
     browser.reset();
     sourceImportUnitOutputs_ = std::move(ready.unitOutputs);
     setAssetImportHistory(sourceImportUnitOutputs_, EditorAssetImportStatus::ReadyToCommit);
+    const bool keepAssetInspector = assetInspectorActive_ && previousSelection &&
+                                    projectAssets_.selectedAssetId() == previousSelection;
     commitProjectSwitchDocumentTabs(std::move(*candidateTabs));
+    if (keepAssetInspector) {
+        assetInspectorActive_ = true;
+        synchronizeViewportSelectionFromHierarchy();
+    }
     observedProjectAssetSelectionIndex_.reset();
     projectBrowserUiRefreshPending_ = true;
     if (counters_.runtimePreviewValid) {
@@ -930,6 +938,25 @@ auto EditorWorkspaceState::finalizeSourceImport(
     // A live reload already transferred these mappings to the Browser. Clean
     // reuse is the only case in which Ready still owns them.
     if (!stageCreated) sourceImportUnitOutputs_ = std::move(ready.unitOutputs);
+    // Ingress owns the actual project destination, including collision suffixes.
+    // Resolve it before commitReady releases that owner. Never guess by basename.
+    std::optional<ViewportImagePlacement> placement;
+    if (importingPlacement_ && ready.ingress && ready.ingress->projectPathsUtf8().size() == 1U) {
+        const auto& path = ready.ingress->projectPathsUtf8().front();
+        for (const auto& mapping : sourceImportUnitOutputs_) {
+            if (mapping.sourceUtf8Path != path || mapping.outputs.size() != 1U ||
+                mapping.outputs.front().assetKind != AssetFormat::AssetKind::Texture2D) continue;
+            const auto& output = mapping.outputs.front();
+            const auto unit = std::find_if(ready.intendedUnits.begin(), ready.intendedUnits.end(),
+                [&](const auto& item) { return item.sourcePathUtf8 == path; });
+            if (unit != ready.intendedUnits.end() && unit->kind == Detail::EditorSourceImportUnitKind::Texture) {
+                placement = importingPlacement_;
+                placement->texture = output.assetId;
+                placement->catalog = inspectorTools_.catalog;
+            }
+            break;
+        }
+    }
     sourceImportPublishPending_ = false;
     if (sourceImportTransaction_) {
         if (auto cleanup = sourceImportTransaction_->commit(
@@ -948,6 +975,7 @@ auto EditorWorkspaceState::finalizeSourceImport(
         return Tina::Core::failure(std::move(committedUnits.error()));
     }
     sourceImportUnits_.swap(*committedUnits);
+    committedPlacement_ = placement;
     if (stageCreated) retireSupersededImportStages();
     sourceImportTransaction_.reset();
     sourceImportRetry_ = {};

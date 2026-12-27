@@ -20,6 +20,10 @@ add_library(tina_editor_app STATIC
     EditorWorkspaceGizmo.cpp
     EditorWorkspaceHierarchy.cpp
     EditorWorkspaceInspector.cpp
+    EditorInspectorTools.hpp
+    EditorWorkspaceAssetTools.cpp
+    EditorWorkspaceInspectorDrag.cpp
+    EditorWorkspaceSpriteRegion.cpp
     EditorWorkspaceLayoutDebugger.cpp
     EditorWorkspaceLifecycle.cpp
     EditorWorkspacePreview.cpp

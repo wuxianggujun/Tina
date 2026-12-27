@@ -120,10 +120,23 @@ Rendering 区的 `Texture` resource slot 显示当前 Sprite AssetId 对应的 P
 因此绑定资源不再依赖用户先发现拖拽手势。slot 内的 `Assign selected Project Asset` 图标仍然把 Project Assets 的当前
 选择通过 `NodeAssignSprite` 赋给节点；Project Assets 中的 Sprite/Texture2D 也仍可直接拖到该 resource slot、拖到
 Hierarchy 中的目标 Sprite 节点或拖到 viewport；拖放期间 slot 使用 primary container 高亮，释放后保持节点 Inspector 上下文。
-在场景节点已选中时点击 Project Assets 属于赋值输入而不是上下文切换：node Inspector 保持发布，只读 Asset Inspector
-仍由双击/Open 显式进入，否则 resource slot 会在用户准备赋值的一瞬间消失。
+选中场景节点后，单击 Project Assets 保留节点 Inspector。要检查资源，可用右键菜单的 `Open in Inspector`。
 Sprite 资源是节点的必需 payload，因此不提供伪造的 Clear 操作。Play active 时全部节点属性控件
 与其它 authoring 控件一同锁定；成功编辑后 runtime preview 从新的 canonical bytes 重建。
+
+**Inspector 操作**
+
+- 在 Transform 中左右拖动 X、Y、Z 轴标签，预览位置、旋转角度或缩放数值。2D 只显示适用的轴。
+  多选时相同值可一起拖动，`Mixed` 轴保留键盘输入。松开只提交当前轴，键盘输入仍以 Enter 或失焦提交。
+- 单选有可用纹理的 Sprite 节点，在 Rendering 的原图上框选区域。边界吸附到像素，`Full image` 恢复整图。
+  点击 `Edit pivot` 后在选区内点按或拖动锚点，`Center pivot` 居中，`Edit region` 返回框选。
+  预览显示原图方向，已考虑节点翻转以及 UV 和 Pivot 的纵轴差异。编辑仅写入所选节点的 UV 或 Pivot。
+  两类拖动均可用 Esc 取消，切换选择或文档也会取消。松开后有变化才记一条可撤销编辑。
+- 资源 Inspector 显示已载入纹理的尺寸、色彩空间和 mip 层数。有源文件映射的资源可用 `Reimport` 重新导入。
+  独立音频源可切换内存 PCM 和流式 Opus，按钮触发后台重新导入，提交成功后更新当前设置。
+- `Dependencies` 显示直接依赖，`Used by` 检查整个 Catalog 的直接引用和当前层级所属场景的节点引用。
+  选择结果后用 `Locate selected` 或 Enter 定位。目标被筛选隐藏时会清除相应筛选并展开必要的父节点。
+  未打开的场景文件不参与节点扫描，缺失的依赖不能跳转。
 
 World3D 的 `Physics 3D` Inspector 选择 Static/Kinematic/Dynamic/Character 与 Box/Sphere/Capsule，编辑形状、
 材质、Character slope/step/floor-snap 和可选 Player Input；`Animation 3D` 只为 SkinnedMesh3D 选择当前
@@ -554,7 +567,10 @@ Prefab2D 和导航烘焙写入 `.tina/cache/authoring/stages/<stage>/catalog`。
 `sourceImportRecoveries` 统计成功恢复，`sourceImportCleanupFailures` 统计完成导入后事务收尾失败。退出时用 `sourceImportRollbackFailed` 和
 `sourceRenameRollbackFailed` 标记未完成的回滚及其是否涉及改名。有限帧自动导入保留 parser/path/cooker 的首错。
 
-GLFW 文件释放时按已提交布局确定落点。Project Assets 的列表、空白区和活动视口都只导入资源，不修改场景节点。
+GLFW 文件释放时按已提交布局确定落点。拖入 Project Assets、3D 视口或一次拖入多个文件时只导入资源。
+在可编辑的 World2D 视口放下一张图片，会记下放下时的世界坐标。后台导入提交后，若该源只产生一个 Texture2D，
+且项目、文档和场景修订仍匹配，编辑器会在原位置创建并选中 Sprite2D。导入期间平移、缩放视口不影响该位置。
+撤销创建节点会保留已导入资源。导入失败、取消或目标已变化时不会创建节点。重试只重试导入。
 队列最多 32 批，每批最多 4096 条路径，每条最多 4096 字节，排队路径的 UTF-8 文本累计最多 4 MiB。超限时拒绝整批。
 Play、模态窗口或另一批导入期间保留队列。未打开项目或切换中拒绝新拖放，成功切换后取消旧项目的待处理批次。
 GLFW 3.4 已通过统一的 `glfwSetDropCallback` ingress 覆盖 Windows
