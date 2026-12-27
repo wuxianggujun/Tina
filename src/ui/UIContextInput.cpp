@@ -1325,6 +1325,23 @@ UIContext::Impl::routeDefaultActionRelease(Platform::PlatformFrameId platformFra
     };
 }
 
+UINodeId UIContext::Impl::collectionNavigationFocus() const noexcept
+{
+    if (!textInputFocus.hasValue() || defaultActionFocusButton != textInputFocus ||
+        imeComposition.active())
+    {
+        return defaultActionFocusButton;
+    }
+    const auto* state = behaviorStateStorage.tryTextInputState(textInputFocus.index());
+    if (state == nullptr || !contains(state->navigationTarget) ||
+        !isCommittedTextEditFocusCandidate(textInputFocus) ||
+        !isCommittedKeyboardFocusCandidate(state->navigationTarget))
+    {
+        return defaultActionFocusButton;
+    }
+    return state->navigationTarget;
+}
+
 [[nodiscard]] Core::Result<UIListViewCommandResult> UIContext::Impl::routeListViewCommand(UIListViewCommand command,
                                                                          bool pressed)
 {
@@ -1353,7 +1370,11 @@ UIContext::Impl::routeDefaultActionRelease(Platform::PlatformFrameId platformFra
         return UIListViewCommandResult{.consumed = true};
     }
 
-    UINodeId listView = defaultActionFocusButton;
+    // Leave Home/End with the edit's caret. Only vertical navigation, page
+    // movement and activation can be delegated to the linked results.
+    UINodeId listView = (command == UIListViewCommand::FirstItem ||
+                         command == UIListViewCommand::LastItem)
+                            ? defaultActionFocusButton : collectionNavigationFocus();
     const NodeRecord* focusRecord =
         contains(listView) ? nodes.tryGet(listView.storageId()) : nullptr;
     if (focusRecord != nullptr && focusRecord->kind == BuiltinElementKind::ListViewItem)
@@ -1377,11 +1398,25 @@ UIContext::Impl::routeDefaultActionRelease(Platform::PlatformFrameId platformFra
     };
     if (command == UIListViewCommand::Activate)
     {
+        if (!state.selection.hasValue() || state.selection.logicalIndex >= itemCount)
+        {
+            return consumeWithoutChange();
+        }
+        auto resolved = resolveListViewLogicalItem(listView, state.selection.logicalIndex);
+        if (!resolved)
+        {
+            return Core::failure(resolved.error());
+        }
+        if (!resolved->enabled || resolved->key != state.selection.key)
+        {
+            return consumeWithoutChange();
+        }
+        state.pendingActivation = state.selection;
         listViewCommandPressLatch.latch(command);
         return UIListViewCommandResult{
             .consumed = true,
             .changed = false,
-            .activated = state.selection.hasValue(),
+            .activated = true,
             .selection = state.selection,
         };
     }
@@ -1519,7 +1554,12 @@ UIContext::Impl::routeVirtualGridViewCommand(UIVirtualGridViewCommand command, b
         return UIVirtualGridViewCommandResult{.consumed = true};
     }
 
-    UINodeId virtualGridView = defaultActionFocusButton;
+    const bool verticalOrActivate = command == UIVirtualGridViewCommand::PreviousRow ||
+                                    command == UIVirtualGridViewCommand::NextRow ||
+                                    command == UIVirtualGridViewCommand::PreviousPage ||
+                                    command == UIVirtualGridViewCommand::NextPage ||
+                                    command == UIVirtualGridViewCommand::Activate;
+    UINodeId virtualGridView = verticalOrActivate ? collectionNavigationFocus() : defaultActionFocusButton;
     const NodeRecord* focusRecord =
         contains(virtualGridView) ? nodes.tryGet(virtualGridView.storageId()) : nullptr;
     if (focusRecord != nullptr &&
@@ -1558,7 +1598,7 @@ UIContext::Impl::routeVirtualGridViewCommand(UIVirtualGridViewCommand command, b
     if (plan->activateCurrentSelection)
     {
         bool activated = false;
-        if (state.selection.hasValue())
+        if (state.selection.hasValue() && state.selection.logicalIndex < itemCount)
         {
             auto resolved = resolveVirtualGridViewLogicalItem(
                 virtualGridView, state.selection.logicalIndex);
@@ -1568,6 +1608,10 @@ UIContext::Impl::routeVirtualGridViewCommand(UIVirtualGridViewCommand command, b
             }
             activated = resolved->enabled &&
                         resolved->key == state.selection.key;
+            if (activated)
+            {
+                state.pendingActivation = state.selection;
+            }
         }
         virtualGridViewCommandPressLatch.latch(command);
         return UIVirtualGridViewCommandResult{

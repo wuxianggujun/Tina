@@ -1238,6 +1238,46 @@ UIContext::Impl::textLineClampFromUpdater(
     return Core::success();
 }
 
+Core::Status UIContext::Impl::setTextEditNavigationTargetFromUpdater(
+    UINodeId updaterRoot, UINodeId textEdit, UINodeId target)
+{
+    if (Core::Status ownerThread = ensureOwnerThread(); !ownerThread)
+    {
+        return ownerThread;
+    }
+    drainDeferredRootDestroys();
+    if (!contains(updaterRoot))
+    {
+        return fail(UIErrorCode::RootRequired, "UI tree updater requires a live root owner");
+    }
+    if (!contains(textEdit) || !isNodeWithinRoot(updaterRoot, textEdit))
+    {
+        return fail(UIErrorCode::InvalidNode, "UI search field is not owned by the updater root");
+    }
+    auto* state = behaviorStateStorage.tryTextInputState(textEdit.index());
+    if (!isLiveTextEdit(textEdit) || state == nullptr ||
+        (textEdit.index() < textEditMultilineByNodeIndex.size() &&
+         textEditMultilineByNodeIndex[textEdit.index()].enabled))
+    {
+        return fail(UIErrorCode::InvalidText, "UI search navigation requires a single-line TextEdit");
+    }
+    if (target.hasValue())
+    {
+        if (!contains(target) || !isNodeWithinRoot(updaterRoot, target))
+        {
+            return fail(UIErrorCode::InvalidNode, "UI search results are not owned by the updater root");
+        }
+        const NodeRecord* record = nodes.tryGet(target.storageId());
+        if (record == nullptr || (record->kind != BuiltinElementKind::ListView &&
+                                  record->kind != BuiltinElementKind::VirtualGridView))
+        {
+            return fail(UIErrorCode::InvalidControlValue, "UI search results require a ListView or VirtualGridView");
+        }
+    }
+    state->navigationTarget = target;
+    return Core::success();
+}
+
 [[nodiscard]] Core::Status UIContext::Impl::setTextSubmitCallbackFromUpdater(
     UINodeId updaterRoot, UINodeId textEdit, UITextSubmitCallback&& callback)
 {

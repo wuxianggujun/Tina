@@ -755,6 +755,16 @@ DataGrid/SplitView/TabView phase-scoped mutation/query，包括集合 DataSource
 paint/text setter 只将对应属性转为局部覆盖，其余属性继续跟随 Theme。Theme metric 非法、owner-thread
 错误或 dirty queue 容量不足均零发布。
 
+`UITreeUpdater` 与 `PrimaryWindowUITreeUpdater` 的 `setTextEditNavigationTarget(textEdit, target)`
+将单行输入框关联到同一 root 的 ListView 或 VirtualGridView，传空 `UINodeId{}` 解除。
+输入框持有焦点、没有 IME 组合且两端均在当前模态范围内可聚焦时，目标接收上下、翻页和 Activate。
+左右、Home/End 仍编辑文本。目标销毁或失去资格后恢复普通输入路由，节点槽复用不会继承关联。
+
+`takeListViewActivation(view)` 和 `takeVirtualGridViewActivation(view)` 消费最近一次成功 Activate
+的 selection 值快照。未激活时返回成功且 `hasValue() == false` 的 selection。每个集合只保留最后一次，
+读取、替换或清除数据源会清空快照。单击、程序选择和滚动不产生 Activate。导航器在激活时校验索引、
+enabled 和稳定键。原地改变数据或筛选条件时，调用方应丢弃旧结果或在执行前重新核对键和当前选择。
+
 `UITreeUpdater::committedLayoutRect(node)` 与 phase-scoped
 `PrimaryWindowUITreeUpdater::committedLayoutRect(node)` 复制上一轮成功 layout publication 的 `worldRect`。
 查询只接受当前 updater root 内仍存活且存在于 committed snapshot 的节点；返回值不借用 snapshot，节点未提交、

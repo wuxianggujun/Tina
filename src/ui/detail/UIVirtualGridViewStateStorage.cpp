@@ -295,6 +295,7 @@ void UIVirtualGridViewStateStorage::setDataSource(
     }
     view->dataSource = dataSource;
     view->selection = {};
+    view->pendingActivation = {};
     view->requestedScrollOffset = 0.0F;
     clearItemBindings(virtualGridView);
 }

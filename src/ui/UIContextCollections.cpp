@@ -1,5 +1,7 @@
 #include "detail/UIContextImpl.hpp"
 
+#include <utility>
+
 namespace Tina::UI {
 
 [[nodiscard]] Core::Result<NodeRecord*> UIContext::Impl::resolveDropdown(UINodeId dropdown)
@@ -946,6 +948,7 @@ namespace Tina::UI {
     ListViewState& state = listViewStatesByNodeIndex[listView.index()];
     state.dataSource = source;
     state.selection = {};
+    state.pendingActivation = {};
     state.requestedScrollOffset = 0.0F;
     return Core::success();
 }
@@ -972,6 +975,7 @@ namespace Tina::UI {
     }
     state.dataSource = {};
     state.selection = {};
+    state.pendingActivation = {};
     state.requestedScrollOffset = 0.0F;
     return Core::success();
 }
@@ -1177,6 +1181,22 @@ namespace Tina::UI {
         return Core::failure(valid.error());
     }
     return listViewStatesByNodeIndex[listView.index()].selection;
+}
+
+Core::Result<UIListViewSelection> UIContext::Impl::takeListViewActivationFromUpdater(
+    UINodeId updaterRoot, UINodeId listView)
+{
+    if (Core::Status ownerThread = ensureOwnerThread(); !ownerThread)
+    {
+        return Core::failure(ownerThread.error());
+    }
+    drainDeferredRootDestroys();
+    if (Core::Status valid = validateListViewUpdater(updaterRoot, listView); !valid)
+    {
+        return Core::failure(valid.error());
+    }
+    return std::exchange(listViewStatesByNodeIndex[listView.index()].pendingActivation,
+                         UIListViewSelection{});
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::scrollListViewToIndexFromUpdater(UINodeId updaterRoot, UINodeId listView,
@@ -1658,6 +1678,22 @@ UIContext::Impl::virtualGridViewSelectionFromUpdater(
         return Core::failure(valid.error());
     }
     return virtualGridViewStorage.tryView(virtualGridView)->selection;
+}
+
+Core::Result<UIVirtualGridViewSelection> UIContext::Impl::takeVirtualGridViewActivationFromUpdater(
+    UINodeId updaterRoot, UINodeId virtualGridView)
+{
+    if (Core::Status ownerThread = ensureOwnerThread(); !ownerThread)
+    {
+        return Core::failure(ownerThread.error());
+    }
+    drainDeferredRootDestroys();
+    if (Core::Status valid = validateVirtualGridViewUpdater(updaterRoot, virtualGridView); !valid)
+    {
+        return Core::failure(valid.error());
+    }
+    return std::exchange(virtualGridViewStorage.tryView(virtualGridView)->pendingActivation,
+                         UIVirtualGridViewSelection{});
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::scrollVirtualGridViewToIndexFromUpdater(

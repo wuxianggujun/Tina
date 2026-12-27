@@ -66,6 +66,7 @@ struct ListViewState final {
     UIListViewPaint paint{};
     UIListViewDataSource dataSource{};
     UIListViewSelection selection{};
+    UIListViewSelection pendingActivation{};
     UIListViewMetrics committedMetrics{};
     UILogicalRect committedViewportRect{};
     float requestedScrollOffset = 0.0F;

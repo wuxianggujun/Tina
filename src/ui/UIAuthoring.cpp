@@ -818,6 +818,15 @@ Core::Status UITreeUpdater::clearTextChangedCallback(UINodeId textEdit)
     return m_context->m_impl->clearTextChangedCallbackFromUpdater(m_root, textEdit);
 }
 
+Core::Status UITreeUpdater::setTextEditNavigationTarget(UINodeId textEdit, UINodeId target)
+{
+    if (m_context == nullptr)
+    {
+        return fail(UIErrorCode::WrongContext, "UI tree updater is not bound to a context");
+    }
+    return m_context->m_impl->setTextEditNavigationTargetFromUpdater(m_root, textEdit, target);
+}
+
 Core::Status UITreeUpdater::setTextSubmitCallback(
     UINodeId textEdit, UITextSubmitCallback callback)
 {
@@ -1670,6 +1679,16 @@ Core::Result<UIListViewSelection> UITreeUpdater::listViewSelection(UINodeId list
     return m_context->m_impl->listViewSelectionFromUpdater(m_root, listView);
 }
 
+Core::Result<UIListViewSelection>
+UITreeUpdater::takeListViewActivation(UINodeId listView)
+{
+    if (m_context == nullptr)
+    {
+        return fail(UIErrorCode::WrongContext, "UI tree updater is not bound to a context");
+    }
+    return m_context->m_impl->takeListViewActivationFromUpdater(m_root, listView);
+}
+
 Core::Status UITreeUpdater::scrollListViewToIndex(UINodeId listView, u64 logicalIndex,
                                                  UIListViewScrollAlignment alignment)
 {
@@ -1781,6 +1800,16 @@ UITreeUpdater::virtualGridViewSelection(UINodeId virtualGridView) const
         return fail(UIErrorCode::WrongContext, "UI tree updater is not bound to a context");
     }
     return m_context->m_impl->virtualGridViewSelectionFromUpdater(m_root, virtualGridView);
+}
+
+Core::Result<UIVirtualGridViewSelection>
+UITreeUpdater::takeVirtualGridViewActivation(UINodeId virtualGridView)
+{
+    if (m_context == nullptr)
+    {
+        return fail(UIErrorCode::WrongContext, "UI tree updater is not bound to a context");
+    }
+    return m_context->m_impl->takeVirtualGridViewActivationFromUpdater(m_root, virtualGridView);
 }
 
 Core::Status UITreeUpdater::scrollVirtualGridViewToIndex(

@@ -263,6 +263,9 @@ class PrimaryWindowUITreeUpdater final {
     [[nodiscard]] Core::Status setTextChangedCallback(
         UI::UINodeId textEdit, UI::UITextChangedCallback callback);
     [[nodiscard]] Core::Status clearTextChangedCallback(UI::UINodeId textEdit);
+    // Forward vertical, page and Activate commands from a single-line search
+    // field to a ListView or VirtualGridView. An unset target removes the link.
+    [[nodiscard]] Core::Status setTextEditNavigationTarget(UI::UINodeId textEdit, UI::UINodeId target);
     [[nodiscard]] Core::Status setTextSubmitCallback(
         UI::UINodeId textEdit, UI::UITextSubmitCallback callback);
     [[nodiscard]] Core::Status clearTextSubmitCallback(UI::UINodeId textEdit);
@@ -335,6 +338,9 @@ class PrimaryWindowUITreeUpdater final {
     [[nodiscard]] Core::Status setListViewSelectedIndex(UI::UINodeId listView, u64 logicalIndex);
     [[nodiscard]] Core::Status clearListViewSelection(UI::UINodeId listView);
     [[nodiscard]] Core::Result<UI::UIListViewSelection> listViewSelection(UI::UINodeId listView) const;
+    // Consumes a command activation, independently of the current selection.
+    [[nodiscard]] Core::Result<UI::UIListViewSelection>
+    takeListViewActivation(UI::UINodeId listView);
     [[nodiscard]] Core::Status
     scrollListViewToIndex(UI::UINodeId listView, u64 logicalIndex,
                           UI::UIListViewScrollAlignment alignment = UI::UIListViewScrollAlignment::Nearest);
@@ -360,6 +366,9 @@ class PrimaryWindowUITreeUpdater final {
     [[nodiscard]] Core::Status clearVirtualGridViewSelection(UI::UINodeId virtualGridView);
     [[nodiscard]] Core::Result<UI::UIVirtualGridViewSelection>
     virtualGridViewSelection(UI::UINodeId virtualGridView) const;
+    // Consumes a command activation, independently of the current selection.
+    [[nodiscard]] Core::Result<UI::UIVirtualGridViewSelection>
+    takeVirtualGridViewActivation(UI::UINodeId virtualGridView);
     [[nodiscard]] Core::Status scrollVirtualGridViewToIndex(
         UI::UINodeId virtualGridView, u64 logicalIndex,
         UI::UIVirtualGridViewScrollAlignment alignment =

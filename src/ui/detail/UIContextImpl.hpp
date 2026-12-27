@@ -1639,6 +1639,10 @@ struct UIContext::Impl final {
         UINodeId updaterRoot, UINodeId textEdit);
 
 
+    [[nodiscard]] Core::Status setTextEditNavigationTargetFromUpdater(
+        UINodeId updaterRoot, UINodeId textEdit, UINodeId target);
+    [[nodiscard]] UINodeId collectionNavigationFocus() const noexcept;
+
     [[nodiscard]] Core::Status setTextSubmitCallbackFromUpdater(
         UINodeId updaterRoot, UINodeId textEdit,
         UITextSubmitCallback&& callback);
@@ -2550,6 +2554,9 @@ struct UIContext::Impl final {
                                                                                 UINodeId listView) const;
 
 
+    [[nodiscard]] Core::Result<UIListViewSelection>
+    takeListViewActivationFromUpdater(UINodeId updaterRoot, UINodeId listView);
+
     [[nodiscard]] Core::Status scrollListViewToIndexFromUpdater(UINodeId updaterRoot, UINodeId listView,
                                                                u64 logicalIndex,
                                                                UIListViewScrollAlignment alignment);
@@ -2620,6 +2627,9 @@ struct UIContext::Impl final {
     virtualGridViewSelectionFromUpdater(
         UINodeId updaterRoot, UINodeId virtualGridView) const;
 
+
+    [[nodiscard]] Core::Result<UIVirtualGridViewSelection>
+    takeVirtualGridViewActivationFromUpdater(UINodeId updaterRoot, UINodeId virtualGridView);
 
     [[nodiscard]] Core::Status scrollVirtualGridViewToIndexFromUpdater(
         UINodeId updaterRoot, UINodeId virtualGridView, u64 logicalIndex,

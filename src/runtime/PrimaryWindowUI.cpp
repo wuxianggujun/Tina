@@ -1034,6 +1034,16 @@ Core::Status PrimaryWindowUITreeUpdater::clearTextChangedCallback(UI::UINodeId t
         m_epoch, m_phase, m_updater, textEdit);
 }
 
+Core::Status PrimaryWindowUITreeUpdater::setTextEditNavigationTarget(
+    UI::UINodeId textEdit, UI::UINodeId target)
+{
+    if (m_state == nullptr)
+    {
+        return expiredFacade<void>("PrimaryWindowUITreeUpdater::setTextEditNavigationTarget");
+    }
+    return m_state->setTextEditNavigationTarget(m_epoch, m_phase, m_updater, textEdit, target);
+}
+
 Core::Status PrimaryWindowUITreeUpdater::setTextSubmitCallback(
     UI::UINodeId textEdit, UI::UITextSubmitCallback callback)
 {
@@ -1598,6 +1608,16 @@ Core::Result<UI::UIListViewSelection> PrimaryWindowUITreeUpdater::listViewSelect
     return m_state->listViewSelection(m_epoch, m_phase, m_updater, listView);
 }
 
+Core::Result<UI::UIListViewSelection>
+PrimaryWindowUITreeUpdater::takeListViewActivation(UI::UINodeId listView)
+{
+    if (m_state == nullptr)
+    {
+        return expiredFacade<UI::UIListViewSelection>("PrimaryWindowUITreeUpdater::takeListViewActivation");
+    }
+    return m_state->takeListViewActivation(m_epoch, m_phase, m_updater, listView);
+}
+
 Core::Status PrimaryWindowUITreeUpdater::scrollListViewToIndex(UI::UINodeId listView, u64 logicalIndex,
                                                                UI::UIListViewScrollAlignment alignment)
 {
@@ -1704,6 +1724,16 @@ PrimaryWindowUITreeUpdater::virtualGridViewSelection(UI::UINodeId virtualGridVie
     if (m_state == nullptr)
         return expiredFacade<UI::UIVirtualGridViewSelection>("PrimaryWindowUITreeUpdater::virtualGridViewSelection");
     return m_state->virtualGridViewSelection(m_epoch, m_phase, m_updater, virtualGridView);
+}
+
+Core::Result<UI::UIVirtualGridViewSelection>
+PrimaryWindowUITreeUpdater::takeVirtualGridViewActivation(UI::UINodeId virtualGridView)
+{
+    if (m_state == nullptr)
+    {
+        return expiredFacade<UI::UIVirtualGridViewSelection>("PrimaryWindowUITreeUpdater::takeVirtualGridViewActivation");
+    }
+    return m_state->takeVirtualGridViewActivation(m_epoch, m_phase, m_updater, virtualGridView);
 }
 
 Core::Status PrimaryWindowUITreeUpdater::scrollVirtualGridViewToIndex(

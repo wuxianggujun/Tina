@@ -23,6 +23,7 @@ struct VirtualGridViewState final {
     UIVirtualGridViewPaint paint{};
     UIVirtualGridViewDataSource dataSource{};
     UIVirtualGridViewSelection selection{};
+    UIVirtualGridViewSelection pendingActivation{};
     UIVirtualGridViewMetrics committedMetrics{};
     UILogicalRect committedViewportRect{};
     UINodeId firstMaterializedItem{};
