@@ -12,6 +12,7 @@
 #include "../shadow/PointLightShadowMath.hpp"
 #include "BgfxPointLightShadowResources.hpp"
 #include "BgfxEnvironmentMapResources.hpp"
+#include "BgfxFrameDiagnostics.hpp"
 #include "BgfxOpaque3DGeometry.hpp"
 #include "BgfxOpaque3DShader.hpp"
 #include "BgfxParticle3DGeometry.hpp"
@@ -75,11 +76,11 @@ namespace {
 inline constexpr int PrimaryFrameCaptureDeliveryFrameBudget = 120;
 inline constexpr auto PrimaryFrameCapturePollDelay = std::chrono::milliseconds{1};
 
-template <std::size_t N>
+template <Tina::Core::usize N>
 [[nodiscard]] const char* diagnosticEnvironment(const char* name, [[maybe_unused]] char (&buffer)[N]) noexcept
 {
 #if defined(_MSC_VER)
-    std::size_t length = 0;
+    Tina::Core::usize length = 0;
     return getenv_s(&length, buffer, N, name) == 0 && length > 1 ? buffer : nullptr;
 #else
     const char* value = std::getenv(name);
@@ -105,7 +106,7 @@ template <std::size_t N>
     if (!temp) temp = diagnosticEnvironment("TMPDIR", directory);
     char path[4096];
     const int count = std::snprintf(path, sizeof(path), "%s/%s", temp ? temp : ".", name);
-    if (count <= 0 || static_cast<std::size_t>(count) >= sizeof(path)) return nullptr;
+    if (count <= 0 || static_cast<Tina::Core::usize>(count) >= sizeof(path)) return nullptr;
     return openDiagnostic(path, "wb");
 }
 
@@ -161,7 +162,7 @@ class BgfxCaptureCallback final : public bgfx::CallbackI {
             return;
         }
         // A truncated vsnprintf returns the required size, excluding the terminator.
-        const auto length = (std::min)(static_cast<std::size_t>(written), sizeof(line) - 1U);
+        const auto length = (std::min)(static_cast<Tina::Core::usize>(written), sizeof(line) - 1U);
         std::fwrite(line, 1, length, file);
         std::fclose(file);
     }
@@ -430,15 +431,11 @@ struct PreparedOpaque3D final {
 
 struct PreparedSprite2D final {
     BgfxSprite2DFrameRequirements requirements{};
+    usize firstBatch = 0;
 };
 
 struct PreparedParticle3D final {
     BgfxParticle3DFrameRequirements requirements{};
-};
-
-struct PreparedUIDisplayList final {
-    u32 vertexCount = 0;
-    u32 indexCount = 0;
 };
 
 struct BgfxTransientIndexedGeometry final {
@@ -472,7 +469,7 @@ struct PreparedScene final {
     PreparedOpaque3D opaque{};
     PreparedSprite2D sprite{};
     PreparedParticle3D particle{};
-    PreparedUIDisplayList ui{};
+    BgfxUIFramePlan ui{};
     BgfxSceneTransientGeometry geometry{};
     RenderPassSchedule schedule{};
     BgfxSceneViews views{};
@@ -663,18 +660,6 @@ void encodeSprite2DLighting(const Sprite2DLightingDesc& lighting,
     };
 }
 
-struct BgfxScissorRect final {
-    u16 x = 0;
-    u16 y = 0;
-    u16 width = 0;
-    u16 height = 0;
-
-    [[nodiscard]] constexpr bool empty() const noexcept
-    {
-        return width == 0 || height == 0;
-    }
-};
-
 struct BgfxViewRect final {
     u16 x = 0;
     u16 y = 0;
@@ -842,138 +827,6 @@ decodeNativeWindowBinding(const Integration::NativeWindowSurfaceLease& lease, u6
     return error;
 }
 
-[[nodiscard]] Core::Status validateDisplayListBatches(UIDisplayListView displayList)
-{
-    if (displayList.empty())
-    {
-        if (!displayList.batches().empty())
-        {
-            return Core::failure(RenderErrorCode::InvalidDrawCommand,
-                                 "An empty UI DisplayList must not contain draw batches");
-        }
-        return Core::success();
-    }
-    if (displayList.batches().empty())
-    {
-        return Core::failure(RenderErrorCode::InvalidDrawCommand,
-                             "A non-empty UI DisplayList must contain draw batches");
-    }
-
-    usize nextCommand = 0;
-    for (const UIDrawBatch& batch : displayList.batches())
-    {
-        if (batch.commandCount == 0)
-        {
-            return Core::failure(RenderErrorCode::InvalidDrawCommand,
-                                 "A bgfx UI draw batch is empty");
-        }
-        if (batch.kind != UIDrawCommandKind::SolidQuad &&
-            batch.kind != UIDrawCommandKind::SolidEllipse &&
-            batch.kind != UIDrawCommandKind::Glyph &&
-            batch.kind != UIDrawCommandKind::ImageQuad)
-        {
-            return Core::failure(RenderErrorCode::InvalidDrawCommand,
-                                 "A bgfx UI draw batch has an unsupported command kind");
-        }
-        if (batch.kind == UIDrawCommandKind::Glyph
-            && (batch.atlasPage >= BgfxUIAtlasPageTable::MaxPages ||
-                (batch.sampling != UITextureSampling::Linear && batch.sampling != UITextureSampling::Nearest)))
-        {
-            return Core::failure(RenderErrorCode::InvalidDrawCommand,
-                                 "A bgfx UI Glyph batch has an invalid atlas page or sampling mode");
-        }
-        if (batch.kind == UIDrawCommandKind::ImageQuad &&
-            (!batch.texture.hasValue() ||
-             (batch.sampling != UITextureSampling::Linear && batch.sampling != UITextureSampling::Nearest)))
-        {
-            return Core::failure(RenderErrorCode::InvalidDrawCommand,
-                                 "A bgfx UI ImageQuad batch has an invalid texture or sampling mode");
-        }
-        if (static_cast<usize>(batch.firstCommand) != nextCommand)
-        {
-            return Core::failure(RenderErrorCode::InvalidDrawCommand,
-                                 "UI draw batches must cover commands contiguously in paint order");
-        }
-        if (static_cast<usize>(batch.commandCount) > displayList.commands().size() - nextCommand)
-        {
-            return Core::failure(RenderErrorCode::InvalidDrawCommand,
-                                 "A UI draw batch exceeds the DisplayList command range");
-        }
-        if (batch.clip.hasClip() && displayList.resolveClip(batch.clip) == nullptr)
-        {
-            return Core::failure(RenderErrorCode::InvalidDrawCommand,
-                                 "A UI draw batch references an invalid clip rectangle");
-        }
-
-        const usize batchEnd = nextCommand + static_cast<usize>(batch.commandCount);
-        for (; nextCommand < batchEnd; ++nextCommand)
-        {
-            const UIDrawCommand& command = displayList.commands()[nextCommand];
-            if (command.kind != batch.kind || command.clip != batch.clip ||
-                (batch.kind == UIDrawCommandKind::Glyph &&
-                 (command.atlasPage != batch.atlasPage || command.sampling != batch.sampling)) ||
-                (batch.kind == UIDrawCommandKind::ImageQuad &&
-                 (command.texture != batch.texture || command.sampling != batch.sampling)))
-            {
-                return Core::failure(RenderErrorCode::InvalidDrawCommand,
-                                     "A UI draw batch does not match its command range");
-            }
-        }
-    }
-
-    if (nextCommand != displayList.commands().size())
-    {
-        return Core::failure(RenderErrorCode::InvalidDrawCommand,
-                             "UI draw batches do not cover every DisplayList command");
-    }
-    return Core::success();
-}
-
-[[nodiscard]] Core::Result<PreparedUIDisplayList>
-preflightUIDisplayList(UIDisplayListView displayList)
-{
-    auto requirements = checkedGeometryRequirements(displayList);
-    if (!requirements)
-    {
-        if (requirements.error().code == Core::CoreErrorCode::CapacityExceeded)
-        {
-            return Core::failure(
-                transientBufferCapacityError("UI DisplayList geometry exceeds the bgfx transient buffer count limits"));
-        }
-        return Core::failure(std::move(requirements.error()));
-    }
-    if (auto status = validateDisplayListBatches(displayList); !status)
-    {
-        return Core::failure(std::move(status.error()));
-    }
-    // validateSceneResources already checked every ImageQuad descriptor and live binding.
-
-    constexpr usize MaxBgfxElementCount = static_cast<usize>((std::numeric_limits<u32>::max)());
-    if (requirements->vertexCount > MaxBgfxElementCount || requirements->indexCount > MaxBgfxElementCount)
-    {
-        return Core::failure(
-            transientBufferCapacityError("UI DisplayList geometry exceeds bgfx's u32 transient buffer count API"));
-    }
-
-    const auto vertexCount = static_cast<u32>(requirements->vertexCount);
-    const auto indexCount = static_cast<u32>(requirements->indexCount);
-    if (vertexCount == 0)
-    {
-        return PreparedUIDisplayList{};
-    }
-
-    const bgfx::Caps* const caps = bgfx::getCaps();
-    if (caps == nullptr || (caps->supported & BGFX_CAPS_INDEX32) == 0)
-    {
-        return Core::failure(
-            transientBufferCapacityError("The active bgfx renderer does not support 32-bit UI transient indices"));
-    }
-    return PreparedUIDisplayList{
-        .vertexCount = vertexCount,
-        .indexCount = indexCount,
-    };
-}
-
 [[nodiscard]] Core::Status preflightOpaque3D(RenderSceneView scene, FrameResourceTableView resources,
                                              u16 directionalCascadeTileExtent, PreparedOpaque3D& prepared)
 {
@@ -1101,33 +954,6 @@ preflightUIDisplayList(UIDisplayListView displayList)
     return Core::success();
 }
 
-[[nodiscard]] Core::Result<PreparedSprite2D>
-preflightSprite2D(RenderSceneView scene, FrameResourceTableView resources)
-{
-    auto requirements = checkedSprite2DFrame(scene, resources);
-    if (!requirements)
-    {
-        if (requirements.error().code == Core::CoreErrorCode::CapacityExceeded)
-        {
-            return Core::failure(
-                transientBufferCapacityError("Sprite2D geometry exceeds the bgfx transient buffer count limits"));
-        }
-        return Core::failure(std::move(requirements.error()));
-    }
-    if (requirements->spriteCount == 0)
-    {
-        return PreparedSprite2D{.requirements = *requirements};
-    }
-
-    const bgfx::Caps* const caps = bgfx::getCaps();
-    if (caps == nullptr || (caps->supported & BGFX_CAPS_INDEX32) == 0)
-    {
-        return Core::failure(transientBufferCapacityError(
-            "The active bgfx renderer does not support 32-bit Sprite2D transient indices"));
-    }
-    return PreparedSprite2D{.requirements = *requirements};
-}
-
 [[nodiscard]] Core::Result<PreparedParticle3D>
 preflightParticle3D(RenderSceneView scene, FrameResourceTableView resources)
 {
@@ -1173,27 +999,6 @@ preflightParticle3D(RenderSceneView scene, FrameResourceTableView resources)
     };
 }
 
-[[nodiscard]] BgfxScissorRect clampScissorToSurface(const UIPixelRect& clip, RenderSurfaceExtent surfaceExtent) noexcept
-{
-    const i64 surfaceRight = static_cast<i64>(surfaceExtent.width);
-    const i64 surfaceBottom = static_cast<i64>(surfaceExtent.height);
-    const i64 clipLeft = std::clamp(static_cast<i64>(clip.x), i64{0}, surfaceRight);
-    const i64 clipTop = std::clamp(static_cast<i64>(clip.y), i64{0}, surfaceBottom);
-    const i64 clipRight = std::clamp(static_cast<i64>(clip.x) + static_cast<i64>(clip.width), i64{0}, surfaceRight);
-    const i64 clipBottom = std::clamp(static_cast<i64>(clip.y) + static_cast<i64>(clip.height), i64{0}, surfaceBottom);
-    if (clipRight <= clipLeft || clipBottom <= clipTop)
-    {
-        return {};
-    }
-
-    return BgfxScissorRect{
-        .x = static_cast<u16>(clipLeft),
-        .y = static_cast<u16>(clipTop),
-        .width = static_cast<u16>(clipRight - clipLeft),
-        .height = static_cast<u16>(clipBottom - clipTop),
-    };
-}
-
 class BgfxRenderDevice final : public IRenderDevice {
   public:
     BgfxRenderDevice(Detail::RenderSurfaceStateTracker surfaceStateTracker, Integration::NativeWindowSurfaceLease lease,
@@ -1205,6 +1010,7 @@ class BgfxRenderDevice final : public IRenderDevice {
           shadowMapExtents_(params.shadowMapExtents), drawCallCapacity_(params.drawCallCapacity),
           transientVertexBufferBytes_(params.transientVertexBufferBytes),
           transientIndexBufferBytes_(params.transientIndexBufferBytes),
+          androidVulkanFrameLatency_(params.androidVulkanFrameLatency),
           resetFlags_(resetFlags)
     {
     }
@@ -1242,11 +1048,9 @@ class BgfxRenderDevice final : public IRenderDevice {
         swapChain_.formatColor = bgfx::TextureFormat::RGBA8;
         if (renderer == bgfx::RendererType::Vulkan)
         {
-            // Give the Android compositor a third image where supported. Keep
-            // one submission in flight for the Adreno 730 presentation workaround.
-            // The pinned Vulkan backend waits on the slot fence before reuse.
+            // Three swap images are independent of the submission slot limit.
             swapChain_.numBackBuffers = 3;
-            swapChain_.maxFrameLatency = 1;
+            swapChain_.maxFrameLatency = androidVulkanFrameLatency_;
         }
 #endif
         init.swapChain = swapChain_;
@@ -1254,9 +1058,10 @@ class BgfxRenderDevice final : public IRenderDevice {
         // with the configured reservation and let dynamic builds grow it.
         init.limits.maxEncoders = 1;
         init.limits.numDrawCalls = drawCallCapacity_;
-        // Keep the upstream peak observation window so idle storage can shrink.
-        init.limits.minTransientVbSize = transientVertexBufferBytes_;
-        init.limits.minTransientIbSize = transientIndexBufferBytes_;
+        const auto reservation = BgfxTransientReservation::forLimits(transientVertexBufferBytes_,
+                                                                      transientIndexBufferBytes_);
+        init.limits.minTransientVbSize = reservation.vertex;
+        init.limits.minTransientIbSize = reservation.index;
         // M11-D1: required for requestScreenShot / product pixel evidence.
         init.callback = &captureCallback_;
         // Without this the backend never probes the decoder, so caps->codecs stays zero and
@@ -1280,9 +1085,9 @@ class BgfxRenderDevice final : public IRenderDevice {
             accepted = true;
             __android_log_print(ANDROID_LOG_WARN, "Tina", "Vulkan unavailable; using OpenGLES");
         }
-        __android_log_print(ANDROID_LOG_INFO, "Tina", "bgfx renderer=%s %ux%u",
-                            bgfx::getRendererName(selected),
-                            initialBackbuffer.width, initialBackbuffer.height);
+        __android_log_print(ANDROID_LOG_INFO, "Tina", "bgfx renderer=%s %ux%u vulkanFrameLatency=%u",
+                            bgfx::getRendererName(selected), initialBackbuffer.width, initialBackbuffer.height,
+                            selected == bgfx::RendererType::Vulkan ? static_cast<unsigned>(swapChain_.maxFrameLatency) : 0U);
 #endif
 
         // Even with fallback disabled, a renderer absent from the compiled
@@ -2014,19 +1819,8 @@ class BgfxRenderDevice final : public IRenderDevice {
             return Core::failure(RenderErrorCode::UnexpectedFrameIndex,
                                  "Render frame indices must be contiguous and begin at zero");
         }
-        if (auto status = validateSceneResources(frame.primaryWorldScene,
-                                                 frame.primaryWindowUIDisplayList,
-                                                 frame.resources); !status)
-        {
-            return Core::failure(std::move(status.error()));
-        }
-        for (const RenderOffscreenPassView& pass : frame.postProcess.offscreenPasses)
-        {
-            if (auto status = validateSceneResources(pass.scene, pass.ui, frame.resources); !status)
-            {
-                return Core::failure(std::move(status.error()));
-            }
-        }
+        const auto submitStart = RenderClock::now();
+        imageResolutions_ = 0;
         auto postProcessSchedule = preparePostProcessSchedule(frame);
         if (!postProcessSchedule)
         {
@@ -2082,19 +1876,55 @@ class BgfxRenderDevice final : public IRenderDevice {
             surfaceStateTracker_.commitValidated(frame.primaryWindowSurface);
             ++nextFrameIndex_;
         };
+        const auto discardScenes = Core::makeScopeExit([this]() noexcept {
+            preparedScenes_.clear();
+            spriteBatches_.clear();
+            uiBatches_.clear();
+            uiImageTextures_.clear();
+        });
+        const auto offscreen = frame.postProcess.offscreenPasses;
         if (!framePlan->shouldSubmit())
         {
+            // No draw plans are consumed while suspended, but packet ownership and
+            // live bindings remain part of the device contract.
+            const auto validate = [&](RenderSceneView scene, UIDisplayListView ui) -> Core::Status {
+                PreparedSprite2D sprite{};
+                if (auto status = validateSceneResources(scene, frame.resources, sprite, true); !status)
+                    return status;
+                for (const auto& command : ui.commands())
+                    if (command.kind == UIDrawCommandKind::ImageQuad)
+                        if (auto status = cacheUIImage(command.texture, frame.resources); !status) return status;
+                return Core::success();
+            };
+            if (auto status = validate(frame.primaryWorldScene, frame.primaryWindowUIDisplayList); !status)
+                return Core::failure(std::move(status.error()));
+            for (const auto& pass : offscreen)
+                if (auto status = validate(pass.scene, pass.ui); !status)
+                    return Core::failure(std::move(status.error()));
             commitSurface();
             ++statistics_.skippedSuspendedSurfaceFrames;
             pumpRetirementOnlyFrameIfNeeded();
             return RenderFrameSubmission::SkippedSuspendedSurface();
         }
 
+        // Preflight glyphs against the page that this submit will actually bind.
+        frameAtlas_ = {};
+        if (const auto& atlas = frame.primaryWindowUIGlyphAtlas; atlas && !atlas->pixels.empty())
+        {
+            if (!atlas->width || !atlas->height)
+                return Core::failure(RenderErrorCode::InvalidDrawCommand, "UI atlas has no extent");
+            frameAtlas_.pages[0] = {atlas->width, atlas->height};
+            frameAtlas_.pageCount = 1;
+        }
+        else if (bgfx::isValid(uiGlyphAtlasTexture_))
+        {
+            frameAtlas_.pages[0] = uiGlyphAtlasPageSize_;
+            frameAtlas_.pageCount = 1;
+        }
+
         // The validated offscreen passes precede the primary scene in every
         // allocation and submission walk. Reconstruct only active entries so
         // a failed retry can never clear transient pointers from an older frame.
-        const auto offscreen = frame.postProcess.offscreenPasses;
-        const auto discardScenes = Core::makeScopeExit([this]() noexcept { preparedScenes_.clear(); });
         try
         {
             preparedScenes_.resize(offscreen.size() + 1U);
@@ -2112,14 +1942,15 @@ class BgfxRenderDevice final : public IRenderDevice {
         };
         primary.surface = sceneSurface(frame.postProcess.sceneColorTargetBindingKey, 0);
         if (auto status = prepareScene(primary, frame.primaryWorldScene, frame.resources,
-                                       frame.primaryWindowUIDisplayList, frame.postProcess.enabled()); !status)
+                                       frame.primaryWindowUIDisplayList,
+                                       frame.postProcess.enabled() ? &currentSurface : nullptr); !status)
             return Core::failure(std::move(status.error()));
         for (usize index = 0; index < offscreen.size(); ++index)
         {
             const auto& pass = offscreen[index];
             auto& prepared = preparedScenes_[index];
             prepared.surface = sceneSurface(pass.colorTargetBindingKey, pass.colorMipLevel);
-            if (auto status = prepareScene(prepared, pass.scene, frame.resources, pass.ui, false); !status)
+            if (auto status = prepareScene(prepared, pass.scene, frame.resources, pass.ui, nullptr); !status)
                 return Core::failure(std::move(status.error()));
         }
 
@@ -2194,6 +2025,11 @@ class BgfxRenderDevice final : public IRenderDevice {
         retirementMarkerView_ = static_cast<bgfx::ViewId>(nextView);
         statistics_.lastSpriteBatches = 0;
         statistics_.lastSpriteTextureSwitches = 0;
+        statistics_.lastUIBatches = uiBatches_.size();
+        statistics_.lastUIImageResolutions = imageResolutions_;
+        u64 uiBatchCount = frame.primaryWindowUIDisplayList.batches().size();
+        for (const auto& pass : offscreen) uiBatchCount += pass.ui.batches().size();
+        statistics_.lastCulledUIBatches = uiBatchCount - uiBatches_.size();
         for (usize index = 0; index < offscreen.size(); ++index)
         {
             const auto& pass = offscreen[index];
@@ -2223,8 +2059,7 @@ class BgfxRenderDevice final : public IRenderDevice {
                 sceneViews_.ui = postProcessViews[index];
                 sceneFramebuffer_ = BGFX_INVALID_HANDLE;
                 configureUIView(currentSurface, false, false, 0);
-                submitUI(currentSurface, frame.primaryWindowUIDisplayList,
-                         frame.resources, primary.ui, primary.geometry.ui);
+                submitUI(frame.primaryWindowUIDisplayList, primary.ui, primary.geometry.ui);
                 continue;
             }
             submitPostProcessPass(frame, pass, postProcessViews[index],
@@ -2235,6 +2070,8 @@ class BgfxRenderDevice final : public IRenderDevice {
             ++statistics_.postProcessChainsExecuted;
             statistics_.postProcessPassesPlanned += postProcessSchedule->passes().size();
         }
+        pendingTiming_.frameIndex = frame.frameIndex;
+        pendingTiming_.submitMilliseconds = millisecondsSince(submitStart);
         frameOpen_ = true;
         ++statistics_.submitted;
         return RenderFrameSubmission::Submitted(nextSubmissionIndex_++);
@@ -2267,8 +2104,13 @@ class BgfxRenderDevice final : public IRenderDevice {
         }
 
         submitRetirementMarkerIfNeeded();
+        const auto presentStart = RenderClock::now();
         const u32 currentFrame = bgfx::frame();
+        pendingTiming_.presentMilliseconds = millisecondsSince(presentStart);
+        statistics_.frameTiming = pendingTiming_;
+        pendingTiming_ = {};
         statistics_.backend = readBackendSample();
+        releaseIdleShadows();
         if (statistics_.backend && statistics_.backend->gpuBytes)
         {
             statistics_.peakGpuBytes = (std::max)(statistics_.peakGpuBytes.value_or(0),
@@ -2299,6 +2141,10 @@ class BgfxRenderDevice final : public IRenderDevice {
         };
         RenderBackendSample sample{};
         sample.cpuSubmitMilliseconds = elapsed(stats->cpuTimeBegin, stats->cpuTimeEnd, stats->cpuTimerFreq);
+        if (stats->cpuTimeFrame > 0)
+            sample.cpuFrameMilliseconds = backendMilliseconds(stats->cpuTimeFrame, stats->cpuTimerFreq);
+        sample.waitForRenderMilliseconds = backendMilliseconds(stats->waitRender, stats->cpuTimerFreq);
+        sample.waitForSubmitMilliseconds = backendMilliseconds(stats->waitSubmit, stats->cpuTimerFreq);
         sample.gpuMilliseconds = elapsed(stats->gpuTimeBegin, stats->gpuTimeEnd, stats->gpuTimerFreq);
         if (sample.gpuMilliseconds) { sample.gpuFrame = stats->gpuFrameNum; }
         sample.drawCalls = stats->numDraw;
@@ -2398,6 +2244,9 @@ class BgfxRenderDevice final : public IRenderDevice {
         stopped_ = true;
         frameOpen_ = false;
         std::vector<PreparedScene>{}.swap(preparedScenes_);
+        std::vector<BgfxSprite2DBatch>{}.swap(spriteBatches_);
+        std::vector<BgfxUIBatch>{}.swap(uiBatches_);
+        std::vector<bgfx::TextureHandle>{}.swap(uiImageTextures_);
 
         u64 renderTextureRetirementsAwaitingShutdown = 0;
         if (bgfxInitialized_)
@@ -2466,30 +2315,9 @@ class BgfxRenderDevice final : public IRenderDevice {
                 opaque3DVertexBuffer_ = BGFX_INVALID_HANDLE;
                 accountDestroyedResources();
             }
-            const u64 cascadedDirectionalShadowResourceCount =
-                static_cast<u64>(bgfx::isValid(cascadedDirectionalShadowResources_.frameBuffer)) +
-                static_cast<u64>(bgfx::isValid(cascadedDirectionalShadowResources_.depthAtlas));
-            destroyCascadedDirectionalShadowResources(cascadedDirectionalShadowResources_);
-            accountDestroyedResources(cascadedDirectionalShadowResourceCount);
-            const u64 spotLightShadowResourceCount =
-                static_cast<u64>(bgfx::isValid(spotLightShadowResources_.frameBuffer)) +
-                static_cast<u64>(bgfx::isValid(spotLightShadowResources_.depthMap));
-            destroySpotLightShadowResources(spotLightShadowResources_);
-            accountDestroyedResources(spotLightShadowResourceCount);
-            u64 pointLightShadowResourceCount = 0;
-            for (const bgfx::FrameBufferHandle frameBuffer :
-                 pointLightShadowResources_.frameBuffers)
-            {
-                pointLightShadowResourceCount +=
-                    static_cast<u64>(bgfx::isValid(frameBuffer));
-            }
-            for (const bgfx::TextureHandle depthMap : pointLightShadowResources_.depthMaps)
-            {
-                pointLightShadowResourceCount +=
-                    static_cast<u64>(bgfx::isValid(depthMap));
-            }
-            destroyPointLightShadowResources(pointLightShadowResources_);
-            accountDestroyedResources(pointLightShadowResourceCount);
+            releaseDirectionalShadow();
+            releaseSpotShadow();
+            releasePointShadow();
             if (bgfx::isValid(opaque3DDefaultShadowTexture_))
             {
                 bgfx::destroy(opaque3DDefaultShadowTexture_);
@@ -3042,12 +2870,24 @@ class BgfxRenderDevice final : public IRenderDevice {
         return Core::failure(std::move(error));
     }
 
-    [[nodiscard]] Core::Status validateSceneResources(RenderSceneView scene,
-                                                      UIDisplayListView ui,
-                                                      FrameResourceTableView resources) const noexcept
+    [[nodiscard]] Core::Status validateSceneResources(RenderSceneView scene, FrameResourceTableView resources,
+                                                      PreparedSprite2D& sprite, bool suspended)
     {
-        if (auto status = validateSprite2DFrameResources(scene, resources); !status) return status;
-        if (auto status = validateSprite2DShaderBindings(scene, resources); !status) return status;
+        sprite.firstBatch = spriteBatches_.size();
+        auto requirements = checkedSprite2DFrame(scene, resources, &spriteBatches_, suspended);
+        if (!requirements)
+        {
+            if (requirements.error().code == Core::CoreErrorCode::CapacityExceeded)
+                return Core::failure(transientBufferCapacityError("Sprite2D geometry exceeds backend count limits"));
+            return Core::failure(std::move(requirements.error()));
+        }
+        sprite.requirements = *requirements;
+        for (const auto& batch : std::span{spriteBatches_}.subspan(sprite.firstBatch))
+        {
+            if (scene.sprites2D()[batch.firstSprite].shader &&
+                !resolveShaderSlot(GpuShaderKind::Sprite2D, batch.shaderKey))
+                return Core::failure(RenderErrorCode::ShaderNotFound, "Sprite2D requires a live Sprite2D program");
+        }
         if (scene.sprite2DLighting().has_value())
             if (auto status = Detail::validateBgfxSprite2DLighting(scene.sprite2DLighting()->descriptor()); !status)
                 return status;
@@ -3058,7 +2898,6 @@ class BgfxRenderDevice final : public IRenderDevice {
         if (scene.mesh3DLighting().has_value())
             if (auto status = Detail::validateBgfxMesh3DLighting(scene.mesh3DLighting()->descriptor()); !status)
                 return status;
-        if (auto status = preflightUIImageBindings(ui, resources); !status) return status;
         return Core::success();
     }
 
@@ -3273,6 +3112,61 @@ class BgfxRenderDevice final : public IRenderDevice {
         }
     }
 
+    void releaseDirectionalShadow() noexcept
+    {
+        const u64 cascadedDirectionalShadowResourceCount =
+            static_cast<u64>(bgfx::isValid(cascadedDirectionalShadowResources_.frameBuffer)) +
+            static_cast<u64>(bgfx::isValid(cascadedDirectionalShadowResources_.depthAtlas));
+        destroyCascadedDirectionalShadowResources(cascadedDirectionalShadowResources_);
+        accountDestroyedResources(cascadedDirectionalShadowResourceCount);
+    }
+
+    void releaseSpotShadow() noexcept
+    {
+        const u64 spotLightShadowResourceCount =
+            static_cast<u64>(bgfx::isValid(spotLightShadowResources_.frameBuffer)) +
+            static_cast<u64>(bgfx::isValid(spotLightShadowResources_.depthMap));
+        destroySpotLightShadowResources(spotLightShadowResources_);
+        accountDestroyedResources(spotLightShadowResourceCount);
+    }
+
+    void releasePointShadow() noexcept
+    {
+        u64 pointLightShadowResourceCount = 0;
+        for (const bgfx::FrameBufferHandle frameBuffer :
+             pointLightShadowResources_.frameBuffers)
+        {
+            pointLightShadowResourceCount +=
+                static_cast<u64>(bgfx::isValid(frameBuffer));
+        }
+        for (const bgfx::TextureHandle depthMap : pointLightShadowResources_.depthMaps)
+        {
+            pointLightShadowResourceCount +=
+                static_cast<u64>(bgfx::isValid(depthMap));
+        }
+        destroyPointLightShadowResources(pointLightShadowResources_);
+        accountDestroyedResources(pointLightShadowResourceCount);
+    }
+
+    void releaseIdleShadows() noexcept
+    {
+        if (directionalActivity_.onPresent(bgfx::isValid(cascadedDirectionalShadowResources_.depthAtlas)))
+        {
+            releaseDirectionalShadow();
+            ++statistics_.idleShadowReleases;
+        }
+        if (spotActivity_.onPresent(bgfx::isValid(spotLightShadowResources_.depthMap)))
+        {
+            releaseSpotShadow();
+            ++statistics_.idleShadowReleases;
+        }
+        if (pointActivity_.onPresent(bgfx::isValid(pointLightShadowResources_.depthMaps[0])))
+        {
+            releasePointShadow();
+            ++statistics_.idleShadowReleases;
+        }
+    }
+
     [[nodiscard]] Core::Status ensureShadowResources()
     {
         bool directional = false;
@@ -3284,6 +3178,9 @@ class BgfxRenderDevice final : public IRenderDevice {
             spot |= scene.opaque.spotLightShadow.has_value();
             point |= scene.opaque.pointLightShadow.has_value();
         }
+        directionalActivity_.used = directional;
+        spotActivity_.used = spot;
+        pointActivity_.used = point;
         if (!directional && !spot && !point) return Core::success();
         const bool directionalValid =
             cascadedDirectionalShadowResources_.valid();
@@ -3864,41 +3761,6 @@ class BgfxRenderDevice final : public IRenderDevice {
         }
     }
 
-    // Sprite2D geometry validation already rejects a stale, cross-packet or wrong-kind frame
-    // resource ref, but the device binding table it names is private to this device and therefore
-    // outside that check. A ref that resolves to a key with no live Sprite2D program would
-    // otherwise reach the submit loop, which has no way to report a failure -- and the earlier
-    // behaviour there was to quietly draw the engine's own fragment stage instead. That returns
-    // success with wrong pixels, so it is rejected here, before any surface state advances.
-    [[nodiscard]] Core::Status validateSprite2DShaderBindings(
-        RenderSceneView scene, FrameResourceTableView resources) const noexcept
-    {
-        for (const RenderSprite2DItem& sprite : scene.sprites2D())
-        {
-            if (!sprite.shader)
-            {
-                continue;
-            }
-            const FrameResourceDescriptor* descriptor =
-                resources.resolve(sprite.shader, FrameResourceKind::Shader);
-            if (descriptor == nullptr ||
-                descriptor->deviceBindingKey > static_cast<u64>((std::numeric_limits<u32>::max)()))
-            {
-                return Core::failure(RenderErrorCode::InvalidFrameResource,
-                                     "A Sprite2D shader ref is stale, cross-packet, wrong-kind, or "
-                                     "out of binding range");
-            }
-            if (resolveShaderSlot(GpuShaderKind::Sprite2D, static_cast<u32>(descriptor->deviceBindingKey)) == nullptr)
-            {
-                return Core::failure(
-                    RenderErrorCode::ShaderNotFound,
-                    "A Sprite2D shader ref resolves to a device binding key with no live Sprite2D "
-                    "program: the binding is unset, retired, or was uploaded for another shader kind");
-            }
-        }
-        return Core::success();
-    }
-
     // Mesh3D uses the same shader binding pair for rigid batches and unbatched skinned items. Frame
     // resource shape is checked by the scene's 3D resource validator; this validates the device-local
     // binding table before a submit loop where returning an error is no longer possible.
@@ -4042,29 +3904,46 @@ class BgfxRenderDevice final : public IRenderDevice {
 
     [[nodiscard]] Core::Status prepareScene(PreparedScene& prepared, RenderSceneView scene,
                                              FrameResourceTableView resources, UIDisplayListView ui,
-                                             bool compositeUi) const
+                                             const RenderSurfaceState* uiCompositeTarget)
     {
+        if (auto status = validateSceneResources(scene, resources, prepared.sprite, false); !status)
+            return status;
         if (auto status = preflightOpaque3D(scene, resources, shadowMapExtents_.directionalCascadeTileExtent,
                                              prepared.opaque); !status)
             return status;
         if (auto status = validateSkinnedMesh3DBindings(scene, resources); !status)
             return status;
-        auto sprite = preflightSprite2D(scene, resources);
-        if (!sprite) return Core::failure(std::move(sprite.error()));
-        prepared.sprite = *sprite;
         auto particle = preflightParticle3D(scene, resources);
         if (!particle) return Core::failure(std::move(particle.error()));
         prepared.particle = *particle;
-        auto displayList = preflightUIDisplayList(ui);
-        if (!displayList) return Core::failure(std::move(displayList.error()));
-        prepared.ui = *displayList;
+        // A post-processed scene may use a different resolution from its final UI view.
+        const auto& uiSurface = uiCompositeTarget ? *uiCompositeTarget : prepared.surface;
+        auto plan = prepareUIBatches(ui, uiSurface.framebufferExtent, frameAtlas_, uiBatches_);
+        if (!plan)
+        {
+            if (plan.error().code == Core::CoreErrorCode::CapacityExceeded)
+                return Core::failure(transientBufferCapacityError("UI geometry exceeds backend count limits"));
+            return Core::failure(std::move(plan.error()));
+        }
+        prepared.ui = *plan;
+        // Batch membership (including clipped batches) was checked against every
+        // command, so resolving the packet once per image batch is sufficient.
+        for (const auto& batch : ui.batches())
+            if (batch.kind == UIDrawCommandKind::ImageQuad)
+                if (auto status = cacheUIImage(batch.texture, resources); !status) return status;
+        if (prepared.ui.vertexCount || prepared.sprite.requirements.vertexCount)
+        {
+            const auto* caps = bgfx::getCaps();
+            if (!caps || !(caps->supported & BGFX_CAPS_INDEX32))
+                return Core::failure(transientBufferCapacityError("UI and Sprite2D require 32-bit transient indices"));
+        }
 
         // Composite UI is drawn after post-processing but still needs frame geometry.
         RenderFrame scheduleFrame{};
         scheduleFrame.primaryWindowSurface = prepared.surface;
         scheduleFrame.resources = resources;
         scheduleFrame.primaryWorldScene = scene;
-        if (!compositeUi) scheduleFrame.primaryWindowUIDisplayList = ui;
+        if (!uiCompositeTarget) scheduleFrame.primaryWindowUIDisplayList = ui;
         auto schedule = buildRenderPassSchedule(scheduleFrame);
         if (!schedule) return Core::failure(std::move(schedule.error()));
         prepared.schedule = *schedule;
@@ -4119,8 +3998,14 @@ class BgfxRenderDevice final : public IRenderDevice {
         if (!status) return status;
         auto& budget = statistics_.geometryBudget;
         if (!budget)
+        {
+            const auto reservation = BgfxTransientReservation::forLimits(transientVertexBufferBytes_,
+                                                                          transientIndexBufferBytes_);
             budget.emplace(RenderGeometryBudget{.vertexLimitBytes = transientVertexBufferBytes_,
-                                                .indexLimitBytes = transientIndexBufferBytes_});
+                                                .indexLimitBytes = transientIndexBufferBytes_,
+                                                .vertexReservationBytes = reservation.vertex,
+                                                .indexReservationBytes = reservation.index});
+        }
         if (recordTransientGeometryCheck(*budget, frameIndex, measured)) return Core::success();
         if (measured.vertex > budget->vertexLimitBytes)
             return Core::failure(transientBufferCapacityError(
@@ -4584,11 +4469,11 @@ class BgfxRenderDevice final : public IRenderDevice {
             bgfx::setTexture(1, opaque3DMrSampler_, mrTexture);
             bgfx::setTexture(2, opaque3DNormalSampler_, normalTexture);
             const bgfx::TextureHandle directionalShadowTexture =
-                cascadedDirectionalShadowResources_.valid()
+                prepared.cascadedDirectionalShadow.has_value()
                     ? cascadedDirectionalShadowResources_.depthAtlas
                     : opaque3DDefaultShadowTexture_;
             const bgfx::TextureHandle spotShadowTexture =
-                spotLightShadowResources_.valid()
+                prepared.spotLightShadow.has_value()
                     ? spotLightShadowResources_.depthMap
                     : opaque3DDefaultShadowTexture_;
             bgfx::setTexture(3, opaque3DCsmAtlasSampler_, directionalShadowTexture);
@@ -4600,7 +4485,7 @@ class BgfxRenderDevice final : public IRenderDevice {
                  ++faceIndex)
             {
                 const bgfx::TextureHandle pointShadowTexture =
-                    pointLightShadowResources_.valid()
+                    prepared.pointLightShadow.has_value()
                         ? pointLightShadowResources_.depthMaps[faceIndex]
                         : opaque3DDefaultShadowTexture_;
                 bgfx::setTexture(static_cast<u8>(8U + faceIndex),
@@ -4914,8 +4799,8 @@ class BgfxRenderDevice final : public IRenderDevice {
         statistics_.particle3DDrawsSubmitted += submittedParticleBatches;
     }
 
-    void submitSprite2D(RenderSceneView scene, FrameResourceTableView resources,
-                        PreparedSprite2D prepared, const BgfxTransientIndexedGeometry& geometry) noexcept
+    void submitSprite2D(RenderSceneView scene, const PreparedSprite2D& prepared,
+                        const BgfxTransientIndexedGeometry& geometry) noexcept
     {
         if (prepared.requirements.spriteCount == 0)
         {
@@ -4928,20 +4813,9 @@ class BgfxRenderDevice final : public IRenderDevice {
                                   static_cast<usize>(prepared.requirements.vertexCount)};
         auto indices = std::span{reinterpret_cast<u32*>(transientIndices.data),
                                  static_cast<usize>(prepared.requirements.indexCount)};
-        auto written = writeSprite2DGeometry(scene, resources, vertices, indices);
-        if (!written || written->spriteCount != prepared.requirements.spriteCount ||
-            written->vertexCount != prepared.requirements.vertexCount ||
-            written->indexCount != prepared.requirements.indexCount ||
-            written->batchCount != prepared.requirements.batchCount)
-        {
-            std::terminate();
-        }
-
-        // One submit per contiguous (base texture, normal texture) batch so both
-        // packet-local bindings remain stable for the complete draw.
-        // bgfx::submit() discards draw state by default, so every batch must
-        // publish the complete state required by the following submit.
         const auto sprites = scene.sprites2D();
+        writePreparedSprite2DGeometry(sprites, vertices, indices);
+        // bgfx discards draw state after each submit. Publish it once per validated batch.
         Sprite2DLightUniformStorage lightPositionsAndRadii{};
         Sprite2DLightUniformStorage lightColors{};
         Sprite2DShadowUniformStorage shadowSegments{};
@@ -4952,107 +4826,33 @@ class BgfxRenderDevice final : public IRenderDevice {
                                    lightColors, shadowSegments, lightParams);
         }
         bgfx::TextureHandle previousTexture = BGFX_INVALID_HANDLE;
-        u32 batchBegin = 0;
-        while (batchBegin < prepared.requirements.spriteCount)
+        const auto batches = std::span{spriteBatches_}.subspan(prepared.firstBatch, prepared.requirements.batchCount);
+        const auto lookup = [&](u32 key) -> bgfx::TextureHandle {
+            const auto binding = texture2DBindings_.find(key);
+            if (binding == texture2DBindings_.end()) return BGFX_INVALID_HANDLE;
+            return resolveTextureSlotHandle(binding->second);
+        };
+        for (const auto& batch : batches)
         {
-            const FrameResourceRef batchTexture = sprites[batchBegin].texture;
-            const FrameResourceRef batchNormalTexture = sprites[batchBegin].normalTexture;
-            const FrameResourceRef batchShader = sprites[batchBegin].shader;
-            const FrameResourceDescriptor* descriptor =
-                resources.resolve(batchTexture, FrameResourceKind::Texture2D);
-            if (descriptor == nullptr)
-            {
-                std::terminate();
-            }
-            const u32 batchKey = static_cast<u32>(descriptor->deviceBindingKey);
-            const FrameResourceDescriptor* normalDescriptor = nullptr;
-            if (batchNormalTexture)
-            {
-                normalDescriptor = resources.resolve(batchNormalTexture, FrameResourceKind::Texture2D);
-                if (normalDescriptor == nullptr)
-                {
-                    std::terminate();
-                }
-            }
-            const FrameResourceDescriptor* shaderDescriptor = nullptr;
-            if (batchShader)
-            {
-                shaderDescriptor = resources.resolve(batchShader, FrameResourceKind::Shader);
-                if (shaderDescriptor == nullptr)
-                {
-                    std::terminate();
-                }
-            }
-            const Core::BlendMode batchBlendMode = sprites[batchBegin].blendMode;
-            const FrameResourceRef batchShaderUniforms = sprites[batchBegin].shaderUniforms;
-            const FrameResourceDescriptor* shaderUniformDescriptor = nullptr;
-            if (batchShaderUniforms)
-            {
-                shaderUniformDescriptor =
-                    resources.resolve(batchShaderUniforms, FrameResourceKind::ShaderUniforms);
-                if (shaderUniformDescriptor == nullptr)
-                {
-                    std::terminate();
-                }
-            }
-            u32 batchEnd = batchBegin + 1U;
-            while (batchEnd < prepared.requirements.spriteCount &&
-                   sprites[batchEnd].texture == batchTexture &&
-                   sprites[batchEnd].normalTexture == batchNormalTexture &&
-                   sprites[batchEnd].shader == batchShader &&
-                   sprites[batchEnd].shaderUniforms == batchShaderUniforms &&
-                   sprites[batchEnd].blendMode == batchBlendMode)
-            {
-                ++batchEnd;
-            }
-
-            bgfx::TextureHandle texture = sprite2DDefaultTexture_;
-            if (const auto binding = texture2DBindings_.find(batchKey); binding != texture2DBindings_.end())
-            {
-                const GpuTextureId id = binding->second;
-                if (id.index < textures_.size())
-                {
-                    const TextureSlot& slot = textures_[id.index];
-                    if (slot.live && slot.identity.value() == id.generation && bgfx::isValid(slot.handle))
-                    {
-                        texture = slot.handle;
-                    }
-                }
-            }
-
-            bgfx::TextureHandle normalTexture = sprite2DDefaultNormalTexture_;
+            const auto& first = sprites[batch.firstSprite];
+            const Core::BlendMode batchBlendMode = first.blendMode;
+            auto texture = lookup(batch.textureKey);
+            if (!bgfx::isValid(texture)) texture = sprite2DDefaultTexture_;
+            auto normalTexture = sprite2DDefaultNormalTexture_;
             float normalMapBound = 0.0F;
-            if (normalDescriptor != nullptr)
+            if (first.normalTexture)
             {
-                const u32 normalBatchKey = static_cast<u32>(normalDescriptor->deviceBindingKey);
-                if (const auto binding = texture2DBindings_.find(normalBatchKey);
-                    binding != texture2DBindings_.end())
+                if (auto handle = lookup(batch.normalKey); bgfx::isValid(handle))
                 {
-                    const GpuTextureId id = binding->second;
-                    if (id.index < textures_.size())
-                    {
-                        const TextureSlot& slot = textures_[id.index];
-                        if (slot.live && slot.identity.value() == id.generation && bgfx::isValid(slot.handle))
-                        {
-                            normalTexture = slot.handle;
-                            normalMapBound = 1.0F;
-                        }
-                    }
+                    normalTexture = handle;
+                    normalMapBound = 1.0F;
                 }
             }
-            // The engine program unless this batch named a custom shader. Uniform and sampler
-            // handles stay the engine's own: bgfx dedupes uniforms by name across programs, and the
-            // contract .sh the custom fragment stage must include declares exactly the same set.
-            //
-            // A named shader that does not resolve terminates rather than falling back to the engine
-            // program: submitFrame validated every one of these before committing surface state, so
-            // reaching here means the binding table changed underneath a validated frame.
             bgfx::ProgramHandle batchProgram = sprite2DProgram_;
             const ShaderSlot* batchShaderSlot = nullptr;
-            if (shaderDescriptor != nullptr)
+            if (first.shader)
             {
-                batchShaderSlot =
-                    resolveShaderSlot(GpuShaderKind::Sprite2D, static_cast<u32>(shaderDescriptor->deviceBindingKey));
+                batchShaderSlot = resolveShaderSlot(GpuShaderKind::Sprite2D, batch.shaderKey);
                 if (batchShaderSlot == nullptr)
                 {
                     std::terminate();
@@ -5078,10 +4878,9 @@ class BgfxRenderDevice final : public IRenderDevice {
             if (batchShaderSlot != nullptr)
             {
                 const ShaderUniformBindingTable* values = nullptr;
-                if (shaderUniformDescriptor != nullptr)
+                if (first.shaderUniforms)
                 {
-                    const u32 uniformBatchKey = static_cast<u32>(shaderUniformDescriptor->deviceBindingKey);
-                    if (const auto binding = shaderUniformBindings_.find(uniformBatchKey);
+                    if (const auto binding = shaderUniformBindings_.find(batch.uniformKey);
                         binding != shaderUniformBindings_.end())
                     {
                         values = &binding->second;
@@ -5090,18 +4889,17 @@ class BgfxRenderDevice final : public IRenderDevice {
                 publishAuthorUniforms(*batchShaderSlot, values);
                 publishAuthorTextures(*batchShaderSlot, values, sprite2DDefaultTexture_);
             }
-            const u32 firstIndex = batchBegin * 6U;
-            const u32 indexCount = (batchEnd - batchBegin) * 6U;
+            const u32 firstIndex = batch.firstSprite * 6U;
+            const u32 indexCount = batch.spriteCount * 6U;
             bgfx::setIndexBuffer(&transientIndices, firstIndex, indexCount);
             bgfx::submit(sceneViews_.sprite, batchProgram);
             ++statistics_.sprite2DDrawsSubmitted;
             ++statistics_.lastSpriteBatches;
-            if (batchBegin != 0 && previousTexture.idx != texture.idx)
+            if (batch.firstSprite != 0 && previousTexture.idx != texture.idx)
             {
                 ++statistics_.lastSpriteTextureSwitches;
             }
             previousTexture = texture;
-            batchBegin = batchEnd;
         }
     }
 
@@ -5115,6 +4913,7 @@ class BgfxRenderDevice final : public IRenderDevice {
         {
             return Core::failure(RenderErrorCode::DeviceStopped, "The bgfx render device is stopped");
         }
+        const BgfxUploadTimer uploadTimer{pendingTiming_, uploadActive_};
         if (auto status = validateShaderUploadDesc(desc); !status)
         {
             return Core::failure(std::move(status.error()));
@@ -5523,6 +5322,7 @@ class BgfxRenderDevice final : public IRenderDevice {
         {
             return Core::failure(RenderErrorCode::DeviceStopped, "The bgfx render device is stopped");
         }
+        const BgfxUploadTimer uploadTimer{pendingTiming_, uploadActive_};
         auto created = createTexture2DUpload(desc);
         if (!created)
         {
@@ -5744,6 +5544,7 @@ class BgfxRenderDevice final : public IRenderDevice {
         {
             return Core::failure(RenderErrorCode::DeviceStopped, "The bgfx render device is stopped");
         }
+        const BgfxUploadTimer uploadTimer{pendingTiming_, uploadActive_};
         auto nativeResources = createEnvironmentMapResources(desc);
         if (!nativeResources)
         {
@@ -5878,6 +5679,7 @@ class BgfxRenderDevice final : public IRenderDevice {
             return Core::failure(RenderErrorCode::DeviceStopped, "The bgfx render device is stopped");
         }
 
+        const BgfxUploadTimer uploadTimer{pendingTiming_, uploadActive_};
         constexpr u32 MaxUploadBytes = (std::numeric_limits<u32>::max)();
         constexpr usize FloatsPerVertex = 12U;
         constexpr usize vertexStrideBytes = FloatsPerVertex * sizeof(float);
@@ -5975,6 +5777,7 @@ class BgfxRenderDevice final : public IRenderDevice {
         {
             return Core::failure(RenderErrorCode::DeviceStopped, "The bgfx render device is stopped");
         }
+        const BgfxUploadTimer uploadTimer{pendingTiming_, uploadActive_};
         constexpr u16 MaxJointCount = static_cast<u16>(MaxSkinnedMesh3DPaletteJointCount);
         constexpr u32 InfluencesPerVertex = 4;
         if (desc.jointCount == 0 || desc.jointCount > MaxJointCount ||
@@ -6595,6 +6398,7 @@ class BgfxRenderDevice final : public IRenderDevice {
         }
         if (!bgfx::isValid(uiGlyphAtlasTexture_))
         {
+            const BgfxUploadTimer uploadTimer{pendingTiming_, uploadActive_};
             auto created =
                 createUIGlyphAtlasTexture(atlas->width, atlas->height, atlas->pixels);
             if (!created)
@@ -6616,6 +6420,7 @@ class BgfxRenderDevice final : public IRenderDevice {
         {
             return Core::success();
         }
+        const BgfxUploadTimer uploadTimer{pendingTiming_, uploadActive_};
         if (auto status = updateUIGlyphAtlasTexture(
                 uiGlyphAtlasTexture_, atlas->width, atlas->height, atlas->pixels);
             !status)
@@ -6626,64 +6431,34 @@ class BgfxRenderDevice final : public IRenderDevice {
         return Core::success();
     }
 
-    [[nodiscard]] Core::Status preflightUIImageBindings(
-        UIDisplayListView displayList, FrameResourceTableView resources) const noexcept
+    [[nodiscard]] Core::Status cacheUIImage(FrameResourceRef texture, FrameResourceTableView resources)
     {
-        for (const UIDrawCommand& command : displayList.commands())
+        // Resolve owner, generation and kind even on a cache hit. All scenes in
+        // this call borrow the same packet, so its validated index is sufficient.
+        const auto* descriptor = resources.resolve(texture, FrameResourceKind::Texture2D);
+        if (!descriptor || descriptor->deviceBindingKey > (std::numeric_limits<u32>::max)())
+            return Core::failure(RenderErrorCode::InvalidFrameResource, "Invalid UI ImageQuad texture reference");
+        if (texture.index() >= uiImageTextures_.size())
         {
-            if (command.kind != UIDrawCommandKind::ImageQuad)
-            {
-                continue;
-            }
-            const FrameResourceDescriptor* descriptor =
-                resources.resolve(command.texture, FrameResourceKind::Texture2D);
-            if (descriptor == nullptr ||
-                descriptor->deviceBindingKey > static_cast<u64>((std::numeric_limits<u32>::max)()))
-            {
-                return Core::failure(RenderErrorCode::InvalidFrameResource,
-                                     "A bgfx UI ImageQuad references an invalid Texture2D frame resource");
-            }
-            const auto binding = texture2DBindings_.find(static_cast<u32>(descriptor->deviceBindingKey));
-            if (binding == texture2DBindings_.end() || !binding->second ||
-                binding->second.index >= textures_.size())
-            {
-                return Core::failure(RenderErrorCode::InvalidFrameResource,
-                                     "A bgfx UI ImageQuad Texture2D binding is missing");
-            }
-            const TextureSlot& slot = textures_[binding->second.index];
-            if (!slot.live || slot.identity.value() != binding->second.generation ||
-                !bgfx::isValid(slot.handle))
-            {
-                return Core::failure(RenderErrorCode::InvalidFrameResource,
-                                     "A bgfx UI ImageQuad Texture2D binding is not live");
-            }
+            try { uiImageTextures_.resize(static_cast<usize>(texture.index()) + 1U, bgfx::TextureHandle{bgfx::kInvalidHandle}); }
+            catch (const std::bad_alloc&) { return Core::failure(Core::CoreErrorCode::OutOfMemory); }
         }
+        auto& handle = uiImageTextures_[texture.index()];
+        if (bgfx::isValid(handle)) return Core::success();
+        const auto binding = texture2DBindings_.find(static_cast<u32>(descriptor->deviceBindingKey));
+        if (binding != texture2DBindings_.end()) handle = resolveTextureSlotHandle(binding->second);
+        if (!bgfx::isValid(handle))
+            return Core::failure(RenderErrorCode::InvalidFrameResource, "UI ImageQuad requires a live Texture2D");
+        ++imageResolutions_;
         return Core::success();
     }
 
-    void submitUI(const RenderSurfaceState& surface, UIDisplayListView displayList,
-                  FrameResourceTableView resources, PreparedUIDisplayList prepared,
+    void submitUI(UIDisplayListView displayList, const BgfxUIFramePlan& prepared,
                   const BgfxTransientIndexedGeometry& geometry) noexcept
     {
         if (prepared.vertexCount == 0)
         {
             return;
-        }
-
-        // DisplayList Glyph commands use atlasPage 0 for the context-owned R8
-        // page. Solid quads sample the 1x1 white texture regardless of page.
-        BgfxUIAtlasPageTable atlasPages{};
-        if (bgfx::isValid(uiGlyphAtlasTexture_))
-        {
-            atlasPages.pages[0] = uiGlyphAtlasPageSize_;
-            atlasPages.pageCount = 1;
-        }
-        else
-        {
-            // Solid-only frames: still provide a 1x1 page so accidental Glyph
-            // commands fail cleanly rather than divide by zero.
-            atlasPages.pages[0] = UIAtlasPageSize{.width = 1, .height = 1};
-            atlasPages.pageCount = 1;
         }
 
         const auto& [transientVertices, transientIndices] = geometry;
@@ -6692,34 +6467,16 @@ class BgfxRenderDevice final : public IRenderDevice {
                                   static_cast<usize>(prepared.vertexCount)};
         auto indices =
             std::span{reinterpret_cast<u32*>(transientIndices.data), static_cast<usize>(prepared.indexCount)};
-        auto written = writeGeometry(displayList, vertices, indices, atlasPages);
-        if (!written || written->vertexCount != prepared.vertexCount || written->indexCount != prepared.indexCount)
+        const auto batches = std::span{uiBatches_}.subspan(prepared.firstBatch, prepared.batchCount);
+        writePreparedUIGeometry(displayList, batches, vertices, indices, frameAtlas_);
+        for (const auto& draw : batches)
         {
-            // Preflight validated the same immutable submit-call borrow and exact
-            // output extents before surface commit. A mismatch here is an internal
-            // invariant violation, not a recoverable frame failure.
-            std::terminate();
-        }
-
-        for (const UIDrawBatch& batch : displayList.batches())
-        {
+            const auto& batch = displayList.batches()[draw.sourceBatch];
+            const auto& scissor = draw.scissor;
             if (batch.clip.hasClip())
-            {
-                const UIPixelRect* const clip = displayList.resolveClip(batch.clip);
-                if (clip == nullptr)
-                {
-                    std::terminate();
-                }
-                const BgfxScissorRect scissor = clampScissorToSurface(*clip, surface.framebufferExtent);
-                if (scissor.empty())
-                {
-                    continue;
-                }
                 bgfx::setScissor(scissor.x, scissor.y, scissor.width, scissor.height);
-            } else
-            {
+            else
                 bgfx::setScissor();
-            }
 
             bgfx::TextureHandle texture = uiSolidWhiteTexture_;
             bgfx::ProgramHandle program = uiCoverageProgram_;
@@ -6727,42 +6484,14 @@ class BgfxRenderDevice final : public IRenderDevice {
             if (batch.sampling == UITextureSampling::Nearest)
                 samplerFlags |= BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT;
             if (batch.kind == UIDrawCommandKind::Glyph)
-            {
-                if (batch.atlasPage == 0 && bgfx::isValid(uiGlyphAtlasTexture_))
-                {
-                    texture = uiGlyphAtlasTexture_;
-                }
-                else if (!bgfx::isValid(uiSolidWhiteTexture_))
-                {
-                    continue;
-                }
-            }
+                texture = uiGlyphAtlasTexture_;
             else if (batch.kind == UIDrawCommandKind::ImageQuad)
             {
-                const FrameResourceDescriptor* descriptor =
-                    resources.resolve(batch.texture, FrameResourceKind::Texture2D);
-                if (descriptor == nullptr ||
-                    descriptor->deviceBindingKey > static_cast<u64>((std::numeric_limits<u32>::max)()))
-                {
-                    std::terminate();
-                }
-                const auto binding = texture2DBindings_.find(static_cast<u32>(descriptor->deviceBindingKey));
-                if (binding == texture2DBindings_.end() || !binding->second ||
-                    binding->second.index >= textures_.size())
-                {
-                    std::terminate();
-                }
-                const TextureSlot& slot = textures_[binding->second.index];
-                if (!slot.live || slot.identity.value() != binding->second.generation ||
-                    !bgfx::isValid(slot.handle))
-                {
-                    std::terminate();
-                }
-                texture = slot.handle;
+                texture = uiImageTextures_[batch.texture.index()];
                 program = uiImageQuadProgram_;
             }
 
-            const u32 firstIndex = batch.firstCommand * static_cast<u32>(kIndicesPerSolidQuad);
+            const u32 firstIndex = draw.firstQuad * static_cast<u32>(kIndicesPerSolidQuad);
             const u32 indexCount = batch.commandCount * static_cast<u32>(kIndicesPerSolidQuad);
             bgfx::setState(batch.blendMode == Core::BlendMode::Additive ? kUIAdditiveState
                                                                         : kUIPremultipliedAlphaState);
@@ -6956,13 +6685,13 @@ class BgfxRenderDevice final : public IRenderDevice {
                                       pass.clearColor && clearColorEnabled,
                                       pass.clearDepth && clearDepthEnabled,
                                       clearRgba);
-                submitSprite2D(scene, resources, prepared.sprite, geometry.sprites);
+                submitSprite2D(scene, prepared.sprite, geometry.sprites);
                 break;
             case RenderPassKind::UI:
                 requireResource(RenderPassResource::PrimarySurface);
                 configureUIView(surface, pass.clearColor && clearColorEnabled,
                                 pass.clearDepth && clearDepthEnabled, clearRgba);
-                submitUI(surface, displayList, resources, prepared.ui, geometry.ui);
+                submitUI(displayList, prepared.ui, geometry.ui);
                 break;
             }
         }
@@ -6974,6 +6703,10 @@ class BgfxRenderDevice final : public IRenderDevice {
     // Entries live only during submitFrame. Keep storage across frames and assign
     // views in offscreen, primary, post-process and retirement order.
     std::vector<PreparedScene> preparedScenes_{};
+    std::vector<BgfxSprite2DBatch> spriteBatches_{};
+    std::vector<BgfxUIBatch> uiBatches_{};
+    std::vector<bgfx::TextureHandle> uiImageTextures_{};
+    BgfxUIAtlasPageTable frameAtlas_{};
     BgfxSceneViews sceneViews_{};
     bgfx::FrameBufferHandle sceneFramebuffer_ = BGFX_INVALID_HANDLE;
     bgfx::ViewId retirementMarkerView_ = SceneViewCount;
@@ -6985,6 +6718,7 @@ class BgfxRenderDevice final : public IRenderDevice {
     u32 drawCallCapacity_ = RenderDeviceCreateParams::DefaultDrawCallCapacity;
     u32 transientVertexBufferBytes_ = RenderDeviceCreateParams::DefaultTransientVertexBufferBytes;
     u32 transientIndexBufferBytes_ = RenderDeviceCreateParams::DefaultTransientIndexBufferBytes;
+    [[maybe_unused]] u8 androidVulkanFrameLatency_ = 1;
     u32 resetFlags_ = kDefaultResetFlags;
     bgfx::SwapChain swapChain_{};
     u32 maximumViews_ = 0;
@@ -6993,6 +6727,12 @@ class BgfxRenderDevice final : public IRenderDevice {
     bool resetFlagsDirty_ = false;
     RenderSurfaceExtent appliedBackbuffer_ = BgfxSurfaceFramePlanner::BootstrapBackbufferExtent;
     RenderStatistics statistics_{};
+    RenderFrameTiming pendingTiming_{};
+    bool uploadActive_ = false;
+    u64 imageResolutions_ = 0;
+    BgfxShadowActivity directionalActivity_{};
+    BgfxShadowActivity spotActivity_{};
+    BgfxShadowActivity pointActivity_{};
     u64 nextFrameIndex_ = 0;
     u64 nextSubmissionIndex_ = 0;
     bgfx::VertexLayout opaque3DVertexLayout_{};
@@ -7291,6 +7031,8 @@ Core::Result<std::unique_ptr<IRenderDevice>> createBgfxRenderDevice(const Render
             RenderErrorCode::DeviceInitializationFailed,
             "The bgfx draw-call capacity must be a 1024-entry block within the compiled backend maximum");
     }
+    if (!RenderDeviceCreateParams::isSupportedAndroidVulkanFrameLatency(params.androidVulkanFrameLatency))
+        return Core::failure(RenderErrorCode::DeviceInitializationFailed, "Android Vulkan frame latency must be one or two");
     if (!RenderDeviceCreateParams::isSupportedTransientBufferSize(params.transientVertexBufferBytes) ||
         !RenderDeviceCreateParams::isSupportedTransientBufferSize(params.transientIndexBufferBytes))
     {

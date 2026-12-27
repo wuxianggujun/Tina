@@ -1729,12 +1729,13 @@ Core::Result<std::unique_ptr<IRenderDevice>> createNullRenderDevice(const Render
     {
         return Core::failure(std::move(status.error()));
     }
-    if (!RenderDeviceCreateParams::isSupportedDrawCallCapacity(params.drawCallCapacity) ||
+    if (!RenderDeviceCreateParams::isSupportedAndroidVulkanFrameLatency(params.androidVulkanFrameLatency) ||
+        !RenderDeviceCreateParams::isSupportedDrawCallCapacity(params.drawCallCapacity) ||
         !RenderDeviceCreateParams::isSupportedTransientBufferSize(params.transientVertexBufferBytes) ||
         !RenderDeviceCreateParams::isSupportedTransientBufferSize(params.transientIndexBufferBytes))
     {
         return Core::failure(RenderErrorCode::DeviceInitializationFailed,
-                             "Invalid render draw-call or transient buffer capacity");
+                             "Invalid draw-call capacity, transient budget or Android Vulkan frame latency");
     }
     // The Null device implements no graphics API, so it can only honour Automatic.
     // Accepting an explicit request would make a headless run look like it satisfied

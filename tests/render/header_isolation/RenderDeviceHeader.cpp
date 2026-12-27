@@ -3,6 +3,9 @@
 #include <type_traits>
 
 static_assert(std::has_virtual_destructor_v<Tina::Render::IRenderDevice>);
+static_assert(std::is_trivially_copyable_v<Tina::Render::RenderFrameTiming>);
+static_assert(Tina::Render::RenderDeviceCreateParams::isSupportedAndroidVulkanFrameLatency(2));
+static_assert(!Tina::Render::RenderDeviceCreateParams::isSupportedAndroidVulkanFrameLatency(0));
 static_assert(std::is_trivially_copyable_v<Tina::Render::Mesh3DMaterialBindingDesc>);
 
 constexpr Tina::Render::Mesh3DMaterialBindingDesc DefaultMesh3DMaterialBinding{};

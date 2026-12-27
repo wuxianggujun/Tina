@@ -1,9 +1,13 @@
 #include "BgfxUIDisplayGeometry.hpp"
 
+#include <tina/core/base/ScopeExit.hpp>
+#include <tina/render/RenderErrors.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
+#include <new>
 #include <utility>
 
 namespace Tina::Render::Bgfx {
@@ -133,10 +137,103 @@ geometryCapacityFailure(const char* message)
     return true;
 }
 
-} // namespace
+[[nodiscard]] Core::Status validateCommand(const UIDrawCommand& command, const BgfxUIAtlasPageTable* pages)
+{
+    if (!isSupportedCommandKind(command.kind))
+    {
+        return Core::failure(Core::CoreErrorCode::Unsupported,
+                             "The UI DisplayList contains an unsupported draw command kind");
+    }
+    const float maximumCornerRadius =
+        static_cast<float>((std::min)(command.bounds.width, command.bounds.height)) * 0.5F;
+    if (!validCornerRadii(command.cornerRadii, maximumCornerRadius) ||
+        (command.kind != UIDrawCommandKind::SolidQuad && !command.cornerRadii.empty()))
+    {
+        return Core::failure(Core::CoreErrorCode::InvalidArgument,
+                             "The UI DisplayList contains invalid corner radii");
+    }
+    const float maximumStrokeWidth = maximumCornerRadius;
+    if (!std::isfinite(command.strokeWidth) || command.strokeWidth < 0.0F ||
+        command.strokeWidth > maximumStrokeWidth ||
+        (command.kind != UIDrawCommandKind::SolidEllipse && command.strokeWidth != 0.0F))
+    {
+        return Core::failure(Core::CoreErrorCode::InvalidArgument,
+                             "The UI DisplayList contains an invalid ellipse stroke width");
+    }
+    if (!Core::isSupportedBlendMode(command.blendMode))
+        return Core::failure(RenderErrorCode::InvalidDrawCommand, "Unsupported UI blend mode");
+    if (command.vertices.has_value() &&
+        (command.kind == UIDrawCommandKind::SolidEllipse ||
+         !command.cornerRadii.empty() ||
+         command.strokeWidth != 0.0F ||
+         !validSolidQuadVertices(*command.vertices, command.bounds)))
+    {
+        return Core::failure(Core::CoreErrorCode::InvalidArgument,
+                             "The UI DisplayList contains invalid explicit quad vertices");
+    }
+    if (command.glyphImageKind > UIGlyphImageKind::BitmapColor || !std::isfinite(command.glyphDistanceRange) ||
+        (command.glyphImageKind == UIGlyphImageKind::Msdf ?
+            (command.glyphDistanceRange <= 0.0F || command.glyphDistanceRange > 128.0F) :
+            command.glyphDistanceRange != 0.0F) ||
+        (command.kind != UIDrawCommandKind::Glyph && command.glyphImageKind != UIGlyphImageKind::Coverage) ||
+        (command.kind == UIDrawCommandKind::Glyph && command.sampling !=
+            (command.glyphImageKind >= UIGlyphImageKind::BitmapCoverage ? UITextureSampling::Nearest : UITextureSampling::Linear)))
+    {
+        return Core::failure(Core::CoreErrorCode::InvalidArgument, "Invalid glyph distance-field interpretation");
+    }
+    if (command.kind == UIDrawCommandKind::ImageQuad)
+    {
+        const UINormalizedUvRect uv = command.uv;
+        if (!command.texture.hasValue() || !std::isfinite(uv.u0) || !std::isfinite(uv.v0) ||
+            !std::isfinite(uv.u1) || !std::isfinite(uv.v1) || uv.u0 < 0.0F || uv.v0 < 0.0F ||
+            uv.u1 > 1.0F || uv.v1 > 1.0F || uv.u0 >= uv.u1 || uv.v0 >= uv.v1)
+        {
+            return Core::failure(Core::CoreErrorCode::InvalidArgument,
+                                 "UI ImageQuad command has an invalid texture or normalized UV");
+        }
+    }
+    if (command.kind == UIDrawCommandKind::Glyph && pages)
+    {
+        auto page = resolvePage(*pages, command.atlasPage);
+        if (!page) return Core::failure(std::move(page.error()));
+        const auto& uv = command.atlasUv;
+        if (!uv.width || !uv.height || uv.x < 0 || uv.y < 0 ||
+            static_cast<u64>(uv.x) + uv.width > page->width || static_cast<u64>(uv.y) + uv.height > page->height)
+            return Core::failure(Core::CoreErrorCode::Unsupported, "UI Glyph UV is outside its atlas page");
+    }
+    return Core::success();
+}
+
+[[nodiscard]] BgfxScissorRect clampScissorToSurface(const UIPixelRect& clip, RenderSurfaceExtent surfaceExtent) noexcept
+{
+    const i64 surfaceRight = static_cast<i64>(surfaceExtent.width);
+    const i64 surfaceBottom = static_cast<i64>(surfaceExtent.height);
+    const i64 clipLeft = std::clamp(static_cast<i64>(clip.x), i64{0}, surfaceRight);
+    const i64 clipTop = std::clamp(static_cast<i64>(clip.y), i64{0}, surfaceBottom);
+    const i64 clipRight = std::clamp(static_cast<i64>(clip.x) + static_cast<i64>(clip.width), i64{0}, surfaceRight);
+    const i64 clipBottom = std::clamp(static_cast<i64>(clip.y) + static_cast<i64>(clip.height), i64{0}, surfaceBottom);
+    if (clipRight <= clipLeft || clipBottom <= clipTop)
+    {
+        return {};
+    }
+
+    return BgfxScissorRect{
+        .x = static_cast<u16>(clipLeft),
+        .y = static_cast<u16>(clipTop),
+        .width = static_cast<u16>(clipRight - clipLeft),
+        .height = static_cast<u16>(clipBottom - clipTop),
+    };
+}
+
+[[nodiscard]] bool intersects(const UIPixelRect& rect, const BgfxScissorRect& clip) noexcept
+{
+    return !clip.empty() && rect.width && rect.height &&
+           rect.x < static_cast<i64>(clip.x) + clip.width && rect.y < static_cast<i64>(clip.y) + clip.height &&
+           static_cast<i64>(rect.x) + rect.width > clip.x && static_cast<i64>(rect.y) + rect.height > clip.y;
+}
 
 Core::Result<BgfxUIDisplayGeometryRequirements>
-checkedGeometryRequirements(UIDisplayListView displayList)
+checkedGeometryRequirements(UIDisplayListView displayList, const BgfxUIAtlasPageTable* pages)
 {
     const usize commandCount = displayList.commands().size();
     constexpr usize MaxUsize = (std::numeric_limits<usize>::max)();
@@ -163,50 +260,8 @@ checkedGeometryRequirements(UIDisplayListView displayList)
 
     for (const UIDrawCommand& command : displayList.commands())
     {
-        if (!isSupportedCommandKind(command.kind))
-        {
-            return Core::failure(Core::CoreErrorCode::Unsupported,
-                                 "The UI DisplayList contains an unsupported draw command kind");
-        }
-        const float maximumCornerRadius =
-            static_cast<float>((std::min)(command.bounds.width, command.bounds.height)) * 0.5F;
-        if (!validCornerRadii(command.cornerRadii, maximumCornerRadius) ||
-            (command.kind != UIDrawCommandKind::SolidQuad && !command.cornerRadii.empty()))
-        {
-            return Core::failure(Core::CoreErrorCode::InvalidArgument,
-                                 "The UI DisplayList contains invalid corner radii");
-        }
-        const float maximumStrokeWidth = maximumCornerRadius;
-        if (!std::isfinite(command.strokeWidth) || command.strokeWidth < 0.0F ||
-            command.strokeWidth > maximumStrokeWidth ||
-            (command.kind != UIDrawCommandKind::SolidEllipse && command.strokeWidth != 0.0F))
-        {
-            return Core::failure(Core::CoreErrorCode::InvalidArgument,
-                                 "The UI DisplayList contains an invalid ellipse stroke width");
-        }
-        if (command.vertices.has_value() &&
-            ((command.kind != UIDrawCommandKind::SolidQuad && command.kind != UIDrawCommandKind::Glyph) ||
-             !command.cornerRadii.empty() ||
-             command.strokeWidth != 0.0F ||
-             !validSolidQuadVertices(*command.vertices, command.bounds)))
-        {
-            return Core::failure(Core::CoreErrorCode::InvalidArgument,
-                                 "The UI DisplayList contains invalid explicit SolidQuad vertices");
-        }
-    }
-
-    for (const UIDrawCommand& command : displayList.commands())
-    {
-        if (command.glyphImageKind > UIGlyphImageKind::BitmapColor || !std::isfinite(command.glyphDistanceRange) ||
-            (command.glyphImageKind == UIGlyphImageKind::Msdf ?
-                (command.glyphDistanceRange <= 0.0F || command.glyphDistanceRange > 128.0F) :
-                command.glyphDistanceRange != 0.0F) ||
-            (command.kind != UIDrawCommandKind::Glyph && command.glyphImageKind != UIGlyphImageKind::Coverage) ||
-            (command.kind == UIDrawCommandKind::Glyph && command.sampling !=
-                (command.glyphImageKind >= UIGlyphImageKind::BitmapCoverage ? UITextureSampling::Nearest : UITextureSampling::Linear)))
-        {
-            return Core::failure(Core::CoreErrorCode::InvalidArgument, "Invalid glyph distance-field interpretation");
-        }
+        if (auto status = validateCommand(command, pages); !status)
+            return Core::failure(std::move(status.error()));
     }
     return BgfxUIDisplayGeometryRequirements{
         .vertexCount = vertexCount,
@@ -214,56 +269,13 @@ checkedGeometryRequirements(UIDisplayListView displayList)
     };
 }
 
-Core::Result<BgfxUIDisplayGeometryRequirements>
-writeGeometry(UIDisplayListView displayList, std::span<BgfxUIDisplayVertex> vertices,
-              std::span<u32> indices, BgfxUIAtlasPageTable atlasPages)
+void writeQuads(std::span<const UIDrawCommand> commands, usize firstQuad,
+                std::span<BgfxUIDisplayVertex> vertices, std::span<u32> indices,
+                const BgfxUIAtlasPageTable& atlasPages) noexcept
 {
-    auto requirements = checkedGeometryRequirements(displayList);
-    if (!requirements)
+    usize commandIndex = firstQuad;
+    for (const auto& command : commands)
     {
-        return Core::failure(std::move(requirements.error()));
-    }
-    if (vertices.size() < requirements->vertexCount ||
-        indices.size() < requirements->indexCount)
-    {
-        return geometryCapacityFailure(
-            "UI DisplayList geometry output spans do not have enough capacity");
-    }
-
-    // Preflight Glyph page lookups before writing so failures leave outputs
-    // unmodified (callers may pass sentinel-filled buffers).
-    for (const UIDrawCommand& command : displayList.commands())
-    {
-        if (command.kind != UIDrawCommandKind::Glyph)
-        {
-            if (command.kind == UIDrawCommandKind::ImageQuad)
-            {
-                const UINormalizedUvRect uv = command.uv;
-                if (!command.texture.hasValue() || !std::isfinite(uv.u0) || !std::isfinite(uv.v0) ||
-                    !std::isfinite(uv.u1) || !std::isfinite(uv.v1) || uv.u0 < 0.0F || uv.v0 < 0.0F ||
-                    uv.u1 > 1.0F || uv.v1 > 1.0F || uv.u0 >= uv.u1 || uv.v0 >= uv.v1)
-                {
-                    return Core::failure(Core::CoreErrorCode::InvalidArgument,
-                                         "UI ImageQuad command has an invalid texture or normalized UV");
-                }
-            }
-            continue;
-        }
-        auto page = resolvePage(atlasPages, command.atlasPage);
-        if (!page)
-        {
-            return Core::failure(std::move(page.error()));
-        }
-        if (command.atlasUv.width == 0 || command.atlasUv.height == 0)
-        {
-            return Core::failure(Core::CoreErrorCode::Unsupported,
-                                 "UI Glyph command has empty atlas UV");
-        }
-    }
-
-    for (usize commandIndex = 0; commandIndex < displayList.commands().size(); ++commandIndex)
-    {
-        const UIDrawCommand& command = displayList.commands()[commandIndex];
         const i64 left = static_cast<i64>(command.bounds.x);
         const i64 top = static_cast<i64>(command.bounds.y);
         const i64 right = left + static_cast<i64>(command.bounds.width);
@@ -282,15 +294,14 @@ writeGeometry(UIDisplayListView displayList, std::span<BgfxUIDisplayVertex> vert
         float v1 = 1.0F;
         if (command.kind == UIDrawCommandKind::Glyph)
         {
-            auto page = resolvePage(atlasPages, command.atlasPage);
-            // Preflighted above.
-            const float pageW = static_cast<float>(page->width);
-            const float pageH = static_cast<float>(page->height);
+            const auto& page = atlasPages.pages[command.atlasPage];
+            const float pageW = static_cast<float>(page.width);
+            const float pageH = static_cast<float>(page.height);
             u0 = static_cast<float>(command.atlasUv.x) / pageW;
             v0 = static_cast<float>(command.atlasUv.y) / pageH;
-            u1 = static_cast<float>(command.atlasUv.x + static_cast<i32>(command.atlasUv.width))
+            u1 = static_cast<float>(static_cast<u32>(command.atlasUv.x) + command.atlasUv.width)
                 / pageW;
-            v1 = static_cast<float>(command.atlasUv.y + static_cast<i32>(command.atlasUv.height))
+            v1 = static_cast<float>(static_cast<u32>(command.atlasUv.y) + command.atlasUv.height)
                 / pageH;
         }
         else if (command.kind == UIDrawCommandKind::ImageQuad)
@@ -328,9 +339,9 @@ writeGeometry(UIDisplayListView displayList, std::span<BgfxUIDisplayVertex> vert
 
         if (command.kind == UIDrawCommandKind::Glyph && command.glyphImageKind == UIGlyphImageKind::Msdf)
         {
-            const auto page = resolvePage(atlasPages, command.atlasPage);
-            shapeWidth = command.glyphDistanceRange / static_cast<float>(page->width);
-            shapeHeight = command.glyphDistanceRange / static_cast<float>(page->height);
+            const auto& page = atlasPages.pages[command.atlasPage];
+            shapeWidth = command.glyphDistanceRange / static_cast<float>(page.width);
+            shapeHeight = command.glyphDistanceRange / static_cast<float>(page.height);
         }
         const usize vertexOffset = commandIndex * VerticesPerQuad;
         vertices[vertexOffset + 0U] = {
@@ -402,8 +413,110 @@ writeGeometry(UIDisplayListView displayList, std::span<BgfxUIDisplayVertex> vert
         indices[indexOffset + 3U] = absoluteVertex + 0U;
         indices[indexOffset + 4U] = absoluteVertex + 2U;
         indices[indexOffset + 5U] = absoluteVertex + 3U;
+        ++commandIndex;
     }
+}
 
+} // namespace
+
+Core::Result<BgfxUIFramePlan> prepareUIBatches(
+    UIDisplayListView displayList, RenderSurfaceExtent extent, const BgfxUIAtlasPageTable& atlasPages,
+    std::vector<BgfxUIBatch>& batches)
+{
+    BgfxUIFramePlan plan{.firstBatch = batches.size()};
+    auto rollback = Core::makeScopeExit([&]() noexcept { batches.resize(plan.firstBatch); });
+    constexpr u32 Max = (std::numeric_limits<u32>::max)();
+    if (extent.width > (std::numeric_limits<u16>::max)() || extent.height > (std::numeric_limits<u16>::max)() ||
+        displayList.batches().size() > Max)
+        return Core::failure(Core::CoreErrorCode::CapacityExceeded, "UI surface or batch count exceeds device limits");
+    const BgfxScissorRect surface{0, 0, static_cast<u16>(extent.width), static_cast<u16>(extent.height)};
+    usize nextCommand = 0;
+    for (usize i = 0; i < displayList.batches().size(); ++i)
+    {
+        const auto& batch = displayList.batches()[i];
+        if (!batch.commandCount || batch.firstCommand != nextCommand ||
+            batch.commandCount > displayList.commands().size() - nextCommand)
+            return Core::failure(RenderErrorCode::InvalidDrawCommand, "UI batch range is invalid or out of order");
+        if ((batch.kind == UIDrawCommandKind::ImageQuad || batch.kind == UIDrawCommandKind::Glyph) &&
+            batch.sampling != UITextureSampling::Linear && batch.sampling != UITextureSampling::Nearest)
+            return Core::failure(RenderErrorCode::InvalidDrawCommand, "UI batch has invalid sampling");
+        auto scissor = surface;
+        if (batch.clip.hasClip())
+        {
+            const auto* clip = displayList.resolveClip(batch.clip);
+            if (!clip) return Core::failure(RenderErrorCode::InvalidDrawCommand, "Invalid UI clip");
+            scissor = clampScissorToSurface(*clip, extent);
+        }
+        bool visible = false;
+        const usize batchEnd = nextCommand + static_cast<usize>(batch.commandCount);
+        for (; nextCommand < batchEnd; ++nextCommand)
+        {
+            const UIDrawCommand& command = displayList.commands()[nextCommand];
+            if (command.kind != batch.kind || command.clip != batch.clip || command.blendMode != batch.blendMode ||
+                (batch.kind == UIDrawCommandKind::Glyph &&
+                 (command.atlasPage != batch.atlasPage || command.sampling != batch.sampling)) ||
+                (batch.kind == UIDrawCommandKind::ImageQuad &&
+                 (command.texture != batch.texture || command.sampling != batch.sampling)))
+            {
+                return Core::failure(RenderErrorCode::InvalidDrawCommand,
+                                     "A UI draw batch does not match its command range");
+            }
+            if (auto status = validateCommand(command, &atlasPages); !status)
+                return Core::failure(std::move(status.error()));
+            visible = visible || intersects(command.bounds, scissor);
+        }
+        if (!visible) continue;
+        if (batch.commandCount > (Max - plan.indexCount) / IndicesPerQuad)
+            return Core::failure(Core::CoreErrorCode::CapacityExceeded, "Visible UI geometry exceeds index limits");
+        try
+        {
+            batches.push_back({static_cast<u32>(i), static_cast<u32>(plan.vertexCount / VerticesPerQuad), scissor});
+        }
+        catch (const std::bad_alloc&) { return Core::failure(Core::CoreErrorCode::OutOfMemory); }
+        plan.vertexCount += batch.commandCount * static_cast<u32>(VerticesPerQuad);
+        plan.indexCount += batch.commandCount * static_cast<u32>(IndicesPerQuad);
+        ++plan.batchCount;
+    }
+    if (nextCommand != displayList.commands().size())
+        return Core::failure(RenderErrorCode::InvalidDrawCommand, "UI batches must cover all commands");
+    rollback.release();
+    return plan;
+}
+
+void writePreparedUIGeometry(UIDisplayListView displayList, std::span<const BgfxUIBatch> batches,
+                             std::span<BgfxUIDisplayVertex> vertices, std::span<u32> indices,
+                             const BgfxUIAtlasPageTable& atlasPages) noexcept
+{
+    for (const auto& draw : batches)
+    {
+        const auto& batch = displayList.batches()[draw.sourceBatch];
+        writeQuads(displayList.commands().subspan(batch.firstCommand, batch.commandCount), draw.firstQuad,
+                   vertices, indices, atlasPages);
+    }
+}
+
+Core::Result<BgfxUIDisplayGeometryRequirements>
+checkedGeometryRequirements(UIDisplayListView displayList)
+{
+    return checkedGeometryRequirements(displayList, nullptr);
+}
+
+Core::Result<BgfxUIDisplayGeometryRequirements>
+writeGeometry(UIDisplayListView displayList, std::span<BgfxUIDisplayVertex> vertices,
+              std::span<u32> indices, BgfxUIAtlasPageTable atlasPages)
+{
+    auto requirements = checkedGeometryRequirements(displayList, &atlasPages);
+    if (!requirements)
+    {
+        return Core::failure(std::move(requirements.error()));
+    }
+    if (vertices.size() < requirements->vertexCount ||
+        indices.size() < requirements->indexCount)
+    {
+        return geometryCapacityFailure(
+            "UI DisplayList geometry output spans do not have enough capacity");
+    }
+    writeQuads(displayList.commands(), 0, vertices, indices, atlasPages);
     return *requirements;
 }
 

@@ -74,6 +74,7 @@ android {
 
     defaultConfig {
         applicationId 'dev.tina'
+        testInstrumentationRunner 'dev.tina.TinaRenderInstrumentation'
         // 24 matches the ANativeWindow-era floor the engine's Android backend targets.
         minSdk 24
         targetSdk 36

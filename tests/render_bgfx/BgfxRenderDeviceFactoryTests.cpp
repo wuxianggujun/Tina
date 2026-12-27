@@ -92,6 +92,20 @@ TEST(BgfxRenderDeviceFactoryTest, RejectsInitialSurfaceRevisionMismatchBeforeBgf
     EXPECT_EQ(result.error().code, RenderErrorCode::InvalidNativeWindowBinding);
 }
 
+TEST(BgfxRenderDeviceFactoryTest, RejectsUnsupportedAndroidLatencyBeforeCreatingBackend)
+{
+    RenderDeviceCreateParams params{};
+    EXPECT_EQ(params.androidVulkanFrameLatency, 1U);
+    params.androidVulkanFrameLatency = 3;
+    auto invalid = createBgfxRenderDevice(params, {});
+    ASSERT_FALSE(invalid);
+    EXPECT_EQ(invalid.error().code, RenderErrorCode::DeviceInitializationFailed);
+    params.androidVulkanFrameLatency = 2;
+    auto valid = createBgfxRenderDevice(params, {});
+    ASSERT_FALSE(valid);
+    EXPECT_EQ(valid.error().code, RenderErrorCode::InvalidSurfaceState);
+}
+
 TEST(BgfxRenderDeviceFactoryTest, RejectsInvalidTransientBudgetsBeforeBgfxInitialization)
 {
     for (const u32 bytes : {0U, 1U, 15U, 17U, 0xfffffff0U})

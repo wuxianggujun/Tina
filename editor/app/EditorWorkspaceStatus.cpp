@@ -736,7 +736,7 @@ try {
         };
         std::array<double, PerformanceHistoryCapacity> sorted{};
         for (usize index = 0; index < count; ++index) { sorted[index] = frame(index); }
-        const auto end = sorted.begin() + static_cast<std::ptrdiff_t>(count);
+        const auto end = sorted.begin() + static_cast<Tina::Core::isize>(count);
         std::sort(sorted.begin(), end);
         const auto percentile = [&](usize percent) { return sorted[(count * percent + 99U) / 100U - 1U]; };
         const auto average = std::accumulate(sorted.begin(), end, 0.0) / static_cast<double>(count);
@@ -777,6 +777,12 @@ try {
         statusFrameMetricValid_ ? std::format("{:.0f} FPS   {:.2f} ms/frame", statusFrameMetricFps_,
                                                statusFrameMetricMilliseconds_) : "Waiting for frames",
         std::format("CPU submit {}   GPU {}", ms(backend.cpuSubmitMilliseconds), ms(backend.gpuMilliseconds)),
+        std::format("CPU frame {}   Upload {}", ms(backend.cpuFrameMilliseconds),
+                    render.frameTiming ? ms(render.frameTiming->uploadMilliseconds) : "n/a"),
+        render.frameTiming ? std::format("Submit {:.2f}   Present {:.2f} ms", render.frameTiming->submitMilliseconds,
+                                         render.frameTiming->presentMilliseconds) : "Submit / present n/a",
+        std::format("Wait render {}   submit {}", ms(backend.waitForRenderMilliseconds),
+                    ms(backend.waitForSubmitMilliseconds)),
         std::move(averageLine), std::move(tailLine), std::move(slowLine),
         render.backend ? std::format("Draw {}   Compute {}", backend.drawCalls, backend.computeCalls)
                        : "Draw n/a   Compute n/a",
@@ -808,12 +814,11 @@ try {
                              toMib(budget->vertexLimitBytes)) : "VB req n/a",
         budget ? std::format("IB req {:.2f}/{:.2f} MiB", toMib(budget->requestedIndexBytes),
                              toMib(budget->indexLimitBytes)) : "IB req n/a",
-        budget ? std::format("VB peak {}", mib(budget->peakRequestedVertexBytes)) : "VB peak n/a",
-        budget ? std::format("IB peak {}", mib(budget->peakRequestedIndexBytes)) : "IB peak n/a",
-        budget ? std::format("Limit rejects {}", budget->rejectedByLimit) : "Limit rejects n/a",
-        budget ? std::format("Backend rejects {}", budget->rejectedByBackend) : "Backend rejects n/a",
-        std::format("VB used {}", mib(backend.transientVertexUsedBytes)),
-        std::format("IB used {}", mib(backend.transientIndexUsedBytes))};
+        budget ? std::format("Peak VB/IB {:.2f}/{:.2f} MiB", toMib(budget->peakRequestedVertexBytes),
+                             toMib(budget->peakRequestedIndexBytes)) : "Peak VB/IB n/a",
+        budget ? std::format("Reject limit {}   backend {}", budget->rejectedByLimit, budget->rejectedByBackend)
+               : "Reject limit / backend n/a",
+        std::format("Used VB {}   IB {}", mib(backend.transientVertexUsedBytes), mib(backend.transientIndexUsedBytes))};
     static_assert(lines.size() == PerformanceReadoutCount);
     if (auto status = tree.setCanvasCommands(performanceGraph_, {commands.data(), commandCount}); !status) {
         return status;

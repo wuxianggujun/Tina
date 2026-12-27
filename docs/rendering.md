@@ -15,11 +15,20 @@
 `TransientBufferCapacityExceeded`，保留失败需求和峰值，且不消费该 Tina 帧号。若此前已尝试过分配，设备推进一次不呈现的
 bgfx 内部帧以回收瞬态空间。此时前置创建的图集、阴影资源或 framebuffer 可由后续帧复用。
 
-bgfx 使用同一组配置初始化 `minTransientVbSize` 和 `minTransientIbSize`。两者控制 bgfx 的最小分配口径，
-后端可随需求增加缓冲块。`RenderStatistics::geometryBudget` 表示 Tina 预检的需求与拒绝，Null 不提供此读数。
+Tina 的预算按一个从零开始的连续逻辑字节流计算。后端独立管理物理分块。顶点与索引最低预留量分别取配置上限与
+512 KiB、128 KiB 中的较小值。bgfx 可按峰值增加缓冲块，当前上游默认观察窗口为 60 帧，容量持续低效时可缩回预留量。
+`RenderStatistics::geometryBudget` 中的 `vertexReservationBytes` 和 `indexReservationBytes` 表示最低预留量，Null 不提供预算。
 后端样本分别报告顶点和索引的已分配数据字节数。bgfx 汇总各次分配的数据大小，未计入块间空余和块内对齐间隙。
 多线程渲染下，设备在 present 后从 bgfx 回收的提交槽读取样本，因此统计可能落后于最近一次 Tina 预检。
 单帧请求量、后端样本和配置值都不能用于推算实际显存。
+
+每个 Sprite2D 场景按绘制顺序检查几何和排序，主纹理、法线、着色器、参数和混合方式中任一变化就开始新批次。
+相邻项只有完整的资源引用相等才复用解析结果。写入直接使用已验证的几何，提交使用批次起点、数量和设备绑定键。
+UI 对每个批次先检查全部命令，再用当前目标的像素范围和 scissor 剔除整个不可见批次。保留批次的几何和绝对索引紧密排列。
+同一提交内的 UI 纹理按已验证的包内索引复用，返回时清空。暂停帧继续检查资源有效性。
+
+方向光、聚光和点光源的阴影资源分别计数。主场景或任一离屏场景使用时清零，连续 120 个成功呈现帧未使用时销毁该组，
+下次需要时按原配置重建。暂停、失败、后台 flush 不计入周期。`idleShadowReleases` 记录设备生命周期内的回收组数。
 
 主相机和阴影通道共用帧资源。开启阴影时，屏外 Opaque/Mask 投影物可保留在帧内，点光和聚光按影响球过滤。
 静态批次的 `cameraItemCount` 是主相机可见前缀，深度通道使用完整 `itemCount`。蒙皮项通过 `shadowOnly` 区分。
@@ -335,8 +344,9 @@ retire 齐全），但 `capturePrimaryFrameRgba8()` 失败、`pixelCaptureOk=fal
 ### Android Vulkan 呈现
 
 JNI 为原生窗口请求 `RGBX_8888`，Tina 为交换链请求 `RGBA8`。Vulkan 使用 `numBackBuffers = 3`，
-实际图像数量由表面能力约束。`maxFrameLatency = 1` 限制在途提交，保留高刷新率 Adreno 设备所需的保守等待策略。
-当前 bgfx 在复用命令槽之前等待对应 fence。这会限制 CPU 与 GPU 并行度，与交换链图像数量是两个独立设置。
+实际图像数量由表面能力约束。`EngineConfig::androidVulkanFrameLatency` 控制在途提交数，默认 1，允许显式选择 2。
+当前 bgfx 在复用命令槽前等待对应 fence。提高上限可能增加 CPU 与 GPU 的重叠，也可能增加排队延迟。
+改变此值不会改变交换链图像数。高刷新率 Adreno 设备在取得稳定的真机证据前保持默认值。
 窗口重绑与尺寸变化沿用同一份交换链描述。OpenGLES 继续使用 `BGFX_RESET_FLUSH_AFTER_RENDER`。
 
 上游 [bgfx #4068](https://github.com/bkaradzic/bgfx/pull/4068) 已处理 Android 获取和呈现图像时的

@@ -1,10 +1,12 @@
 #include "BgfxSprite2DGeometry.hpp"
 
+#include <tina/core/base/ScopeExit.hpp>
 #include <tina/render/RenderErrors.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <new>
 #include <type_traits>
 #include <utility>
 
@@ -55,51 +57,6 @@ static_assert(sizeof(BgfxSprite2DVertex) == sizeof(float) * 12U);
     return Core::failure(RenderErrorCode::InvalidRenderSceneInput, message);
 }
 
-[[nodiscard]] Core::Result<BgfxSprite2DFrameRequirements> countRequirements(std::span<const RenderSprite2DItem> sprites)
-{
-    if (sprites.size() > static_cast<usize>((std::numeric_limits<u32>::max)()))
-    {
-        return Core::failure(Core::CoreErrorCode::CapacityExceeded,
-                             "Sprite2D frame exceeds backend sprite count limits");
-    }
-    const auto spriteCount = static_cast<u32>(sprites.size());
-    if (spriteCount > (std::numeric_limits<u32>::max)() / VerticesPerSprite ||
-        spriteCount > (std::numeric_limits<u32>::max)() / IndicesPerSprite)
-    {
-        return Core::failure(Core::CoreErrorCode::CapacityExceeded,
-                             "Sprite2D frame exceeds backend geometry count limits");
-    }
-
-    // Must break on exactly what the submit loop breaks on, including the shader: the device
-    // terminates when the counted batch total disagrees with the submitted one.
-    u32 batchCount = 0;
-    FrameResourceRef previousTexture{};
-    FrameResourceRef previousNormalTexture{};
-    FrameResourceRef previousShader{};
-    FrameResourceRef previousShaderUniforms{};
-    Core::BlendMode previousBlendMode = Core::BlendMode::PremultipliedAlpha;
-    for (const RenderSprite2DItem& sprite : sprites)
-    {
-        if (batchCount == 0 || sprite.texture != previousTexture ||
-            sprite.normalTexture != previousNormalTexture || sprite.shader != previousShader ||
-            sprite.shaderUniforms != previousShaderUniforms || sprite.blendMode != previousBlendMode)
-        {
-            ++batchCount;
-            previousTexture = sprite.texture;
-            previousNormalTexture = sprite.normalTexture;
-            previousShader = sprite.shader;
-            previousShaderUniforms = sprite.shaderUniforms;
-            previousBlendMode = sprite.blendMode;
-        }
-    }
-
-    return BgfxSprite2DFrameRequirements{
-        .spriteCount = spriteCount,
-        .vertexCount = spriteCount * VerticesPerSprite,
-        .indexCount = spriteCount * IndicesPerSprite,
-        .batchCount = batchCount,
-    };
-}
 
 void writeSprite(const RenderSprite2DItem& sprite, std::span<BgfxSprite2DVertex> vertices, std::span<u32> indices,
                  u32 firstVertex) noexcept
@@ -149,101 +106,86 @@ void writeSprite(const RenderSprite2DItem& sprite, std::span<BgfxSprite2DVertex>
     indices[5] = firstVertex + 3U;
 }
 
-} // namespace
-
-Core::Status validateSprite2DFrameResources(
-    RenderSceneView scene, FrameResourceTableView resources) noexcept
+[[nodiscard]] bool sameBatch(const RenderSprite2DItem& a, const RenderSprite2DItem& b) noexcept
 {
-    for (const RenderSprite2DItem& sprite : scene.sprites2D())
-    {
-        const FrameResourceDescriptor* descriptor =
-            resources.resolve(sprite.texture, FrameResourceKind::Texture2D);
-        if (descriptor == nullptr
-            || descriptor->deviceBindingKey > static_cast<u64>((std::numeric_limits<u32>::max)()))
-        {
-            return Core::failure(RenderErrorCode::InvalidFrameResource,
-                                 "Sprite2D texture ref is stale, cross-packet, wrong-kind, or out of binding range");
-        }
-        if (sprite.normalTexture)
-        {
-            const FrameResourceDescriptor* normalDescriptor =
-                resources.resolve(sprite.normalTexture, FrameResourceKind::Texture2D);
-            if (normalDescriptor == nullptr ||
-                normalDescriptor->deviceBindingKey > static_cast<u64>((std::numeric_limits<u32>::max)()))
-            {
-                return Core::failure(
-                    RenderErrorCode::InvalidFrameResource,
-                    "Sprite2D normal texture ref is stale, cross-packet, wrong-kind, or out of binding range");
-            }
-        }
-        // Validated here rather than at submit for the same reason the textures are: the submit loop
-        // has no way to report a failure and terminates instead.
-        if (sprite.shader)
-        {
-            const FrameResourceDescriptor* shaderDescriptor =
-                resources.resolve(sprite.shader, FrameResourceKind::Shader);
-            if (shaderDescriptor == nullptr ||
-                shaderDescriptor->deviceBindingKey > static_cast<u64>((std::numeric_limits<u32>::max)()))
-            {
-                return Core::failure(
-                    RenderErrorCode::InvalidFrameResource,
-                    "Sprite2D shader ref is stale, cross-packet, wrong-kind, or out of binding range");
-            }
-        }
-        if (sprite.shaderUniforms)
-        {
-            // Rejected without a shader because the values would have nothing to publish to, and a
-            // silently ignored material is the kind of defect that only shows up as wrong pixels.
-            if (!sprite.shader)
-            {
-                return Core::failure(RenderErrorCode::InvalidFrameResource,
-                                     "Sprite2D shader uniform values require a custom shader ref");
-            }
-            const FrameResourceDescriptor* uniformDescriptor =
-                resources.resolve(sprite.shaderUniforms, FrameResourceKind::ShaderUniforms);
-            if (uniformDescriptor == nullptr ||
-                uniformDescriptor->deviceBindingKey > static_cast<u64>((std::numeric_limits<u32>::max)()))
-            {
-                return Core::failure(RenderErrorCode::InvalidFrameResource,
-                                     "Sprite2D shader uniform ref is stale, cross-packet, wrong-kind, "
-                                     "or out of binding range");
-            }
-        }
-    }
+    return a.texture == b.texture && a.normalTexture == b.normalTexture && a.shader == b.shader &&
+           a.shaderUniforms == b.shaderUniforms && a.blendMode == b.blendMode;
+}
+
+[[nodiscard]] Core::Status resolveBatch(const RenderSprite2DItem& sprite, FrameResourceTableView resources,
+                                        BgfxSprite2DBatch& batch) noexcept
+{
+    const auto resolve = [resources](FrameResourceRef ref, FrameResourceKind kind, u32& key) {
+        const auto* descriptor = resources.resolve(ref, kind);
+        if (!descriptor || descriptor->deviceBindingKey > (std::numeric_limits<u32>::max)()) return false;
+        key = static_cast<u32>(descriptor->deviceBindingKey);
+        return true;
+    };
+    if (!resolve(sprite.texture, FrameResourceKind::Texture2D, batch.textureKey) ||
+        (sprite.normalTexture && !resolve(sprite.normalTexture, FrameResourceKind::Texture2D, batch.normalKey)))
+        return Core::failure(RenderErrorCode::InvalidFrameResource,
+                             "Sprite2D requires valid packet-local base and normal texture bindings");
+    if ((sprite.shader && !resolve(sprite.shader, FrameResourceKind::Shader, batch.shaderKey)) ||
+        (sprite.shaderUniforms && (!sprite.shader ||
+            !resolve(sprite.shaderUniforms, FrameResourceKind::ShaderUniforms, batch.uniformKey))))
+        return Core::failure(RenderErrorCode::InvalidFrameResource,
+                             "Sprite2D requires a valid shader for its packet-local uniform bindings");
     return Core::success();
 }
 
+} // namespace
+
 Core::Result<BgfxSprite2DFrameRequirements>
-checkedSprite2DFrame(RenderSceneView scene, FrameResourceTableView resources)
+checkedSprite2DFrame(RenderSceneView scene, FrameResourceTableView resources,
+                     std::vector<BgfxSprite2DBatch>* batches, bool suspended)
 {
-    const std::span<const RenderSprite2DItem> sprites = scene.sprites2D();
-    if (sprites.empty())
-    {
-        return BgfxSprite2DFrameRequirements{};
-    }
-    if (!scene.camera2D().has_value() || !finiteCamera(*scene.camera2D()))
-    {
+    const auto sprites = scene.sprites2D();
+    if (sprites.empty()) return BgfxSprite2DFrameRequirements{};
+    if (!suspended && (!scene.camera2D().has_value() || !finiteCamera(*scene.camera2D())))
         return invalidFrame("Sprite2D sprites require a valid Camera2D");
-    }
-    if (auto status = validateSprite2DFrameResources(scene, resources); !status)
-    {
-        return Core::failure(std::move(status.error()));
-    }
+    if (sprites.size() > (std::numeric_limits<u32>::max)() / IndicesPerSprite)
+        return Core::failure(Core::CoreErrorCode::CapacityExceeded, "Sprite2D exceeds geometry count limits");
 
-    for (usize index = 0; index < sprites.size(); ++index)
+    const auto count = static_cast<u32>(sprites.size());
+    const usize start = batches ? batches->size() : 0;
+    auto rollback = Core::makeScopeExit([&]() noexcept {
+        if (batches) batches->resize(start);
+    });
+    u32 batchCount = 0;
+    for (u32 i = 0; i < count; ++i)
     {
-        const RenderSprite2DItem& sprite = sprites[index];
-        if (!finiteSprite(sprite))
+        const auto& sprite = sprites[i];
+        if (!suspended && (!finiteSprite(sprite) || (i && !sortedBeforeOrEquivalent(sprites[i - 1U], sprite))))
+            return invalidFrame("Sprite2D items must have valid geometry and be sorted by RenderScene");
+        if (i && sameBatch(sprites[i - 1U], sprite))
         {
-            return invalidFrame("Sprite2D contains invalid geometry or resource values");
+            if (batches) ++batches->back().spriteCount;
+            continue;
         }
-        if (index != 0 && !sortedBeforeOrEquivalent(sprites[index - 1U], sprite))
+        BgfxSprite2DBatch batch{.firstSprite = i, .spriteCount = 1};
+        if (auto status = resolveBatch(sprite, resources, batch); !status)
+            return Core::failure(std::move(status.error()));
+        if (batches)
         {
-            return invalidFrame("Sprite2D items must be sorted by RenderScene before reaching bgfx");
+            try { batches->push_back(batch); }
+            catch (const std::bad_alloc&) { return Core::failure(Core::CoreErrorCode::OutOfMemory); }
         }
+        ++batchCount;
     }
+    rollback.release();
+    return BgfxSprite2DFrameRequirements{count, count * VerticesPerSprite, count * IndicesPerSprite, batchCount};
+}
 
-    return countRequirements(sprites);
+void writePreparedSprite2DGeometry(std::span<const RenderSprite2DItem> sprites,
+                                   std::span<BgfxSprite2DVertex> vertices, std::span<u32> indices) noexcept
+{
+    for (usize spriteIndex = 0; spriteIndex < sprites.size(); ++spriteIndex)
+    {
+        const usize vertexOffset = spriteIndex * VerticesPerSprite;
+        const usize indexOffset = spriteIndex * IndicesPerSprite;
+        writeSprite(sprites[spriteIndex], vertices.subspan(vertexOffset, VerticesPerSprite),
+                    indices.subspan(indexOffset, IndicesPerSprite), static_cast<u32>(vertexOffset));
+    }
 }
 
 Core::Result<BgfxSprite2DFrameRequirements>
@@ -261,13 +203,7 @@ writeSprite2DGeometry(RenderSceneView scene, FrameResourceTableView resources,
                              "Sprite2D output buffers do not have enough capacity");
     }
 
-    for (usize spriteIndex = 0; spriteIndex < scene.sprites2D().size(); ++spriteIndex)
-    {
-        const usize vertexOffset = spriteIndex * VerticesPerSprite;
-        const usize indexOffset = spriteIndex * IndicesPerSprite;
-        writeSprite(scene.sprites2D()[spriteIndex], vertices.subspan(vertexOffset, VerticesPerSprite),
-                    indices.subspan(indexOffset, IndicesPerSprite), static_cast<u32>(vertexOffset));
-    }
+    writePreparedSprite2DGeometry(scene.sprites2D(), vertices, indices);
     return *requirements;
 }
 

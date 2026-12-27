@@ -7,6 +7,10 @@
 - `Scene::resolveWorldCamera2DInput` 读取已更新的 WorldTransform，`RenderCamera2D::fromInput` 应用像素吸附。地图需求和渲染使用相同坐标。
 - `IRenderDevice::statistics()` 返回最近提交的 `lastPrimaryScene`、2D 批次与纹理切换、上传字节和可选 `RenderBackendSample`。
   `gpuFrame` 标识计时来源帧。缺失计数用空 optional，Null 设备不提供硬件样本。累计值和帧值的区分见 [面板说明](editor-2d.md#performance-面板)。
+- `EngineConfig::androidVulkanFrameLatency` 经两种渲染工厂传递到 `RenderDeviceCreateParams`，仅 Android Vulkan 使用，接受 1（默认）或 2。
+- `RenderStatistics::frameTiming` 记录最近一次成功呈现的帧号、提交、呈现调用和上传的 CPU 耗时以及上传次数。没有读数时为空。
+  `RenderBackendSample` 单独给出后端 CPU 帧间隔、渲染线程提交耗时、GPU 时间和线程间的两个等待方向。
+- `lastUIBatches`、`lastCulledUIBatches` 和 `lastUIImageResolutions` 覆盖最近成功提交的所有场景。`idleShadowReleases` 是累计回收组数。
 - `RenderBackendSample::transientVertexUsedBytes` 和 `transientIndexUsedBytes` 分别报告后端采样帧的瞬态数据用量。
   两项各自可缺失，采样可能落后于预检帧。
 - `RenderBackendSample::peakRequestedDrawComputeCalls` 和 `drawComputeCallLimit` 分别报告设备生命周期内的
@@ -14,6 +18,7 @@
 - `RenderStatistics::geometryBudget` 在 bgfx 首次完成几何需求统计后提供最近预检帧的顶点与索引请求量。
   顶点请求量包含按实际分配顺序计算的对齐填充。索引请求量按 U32 累加。
   配置上限、设备生命周期内的请求峰值和两类拒绝次数也随同返回。Null 保持空 optional。
+  `vertexReservationBytes` 和 `indexReservationBytes` 给出允许自动收缩的下限。
   两项配置默认分别为 6 MiB 与 2 MiB，接受非零且按 16 字节对齐的值。详见 [瞬态几何预算](rendering.md#瞬态几何预算)。
 
 公开结构布局已变化，SDK 和应用需要一起重编。

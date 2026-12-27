@@ -4,6 +4,7 @@
 
 #include <tina/render/FramePin.hpp>
 #include <tina/render/RenderFramePacket.hpp>
+#include <tina/render/RenderErrors.hpp>
 
 #include <algorithm>
 #include <array>
@@ -423,6 +424,112 @@ TEST(BgfxUIDisplayGeometryTest, EncodesFilledAndStrokedEllipsesInShapeParameter)
         EXPECT_FLOAT_EQ(vertices[index].shapeWidth, 12.0F);
         EXPECT_FLOAT_EQ(vertices[index].shapeHeight, 10.0F);
     }
+}
+
+TEST(BgfxUIDisplayGeometryTest, ClipsEntireBatchesBeforeBudgetingAndCompactsAbsoluteIndices)
+{
+    auto builder = UIDisplayListBuilder::Create({.commandCount = 4, .clipCount = 3, .batchCount = 4});
+    ASSERT_TRUE(builder);
+    ASSERT_TRUE(builder->beginFrame());
+    const auto add = [&](u32 ordinal, UIPixelRect bounds, UIPixelRect clip) {
+        return builder->addSolidQuad({.paintOrdinal = ordinal, .bounds = bounds,
+                                      .color = {255, 255, 255, 255}, .effectiveClip = clip});
+    };
+    ASSERT_TRUE(add(1, {1, 2, 6, 4}, {-2, -2, 12, 12}));
+    ASSERT_TRUE(add(2, {33, 2, 8, 8}, {32, 0, 16, 16})); // clip starts at right edge
+    ASSERT_TRUE(add(3, {17, 5, 4, 5}, {16, 0, 32, 20}));
+    auto list = builder->commit();
+    ASSERT_TRUE(list);
+    ASSERT_EQ(list->batches().size(), 3U);
+    std::vector<BgfxUIBatch> draws(1); // prior scene
+    auto plan = prepareUIBatches(*list, {32, 16}, {}, draws);
+    ASSERT_TRUE(plan);
+    EXPECT_EQ(plan->firstBatch, 1U);
+    EXPECT_EQ(plan->batchCount, 2U);
+    EXPECT_EQ(plan->vertexCount, 8U);
+    EXPECT_EQ(plan->indexCount, 12U);
+    ASSERT_EQ(draws.size(), 3U);
+    EXPECT_EQ(draws[1].scissor.width, 10U);
+    EXPECT_EQ(draws[2].sourceBatch, 2U);
+    EXPECT_EQ(draws[2].scissor.width, 16U);
+    EXPECT_EQ(draws[2].scissor.height, 16U);
+    EXPECT_EQ(draws[2].firstQuad, 1U);
+    std::array<BgfxUIDisplayVertex, 8> vertices{};
+    std::array<u32, 12> indices{};
+    writePreparedUIGeometry(*list, std::span{draws}.subspan(plan->firstBatch, plan->batchCount), vertices, indices, {});
+    EXPECT_FLOAT_EQ(vertices[4].x, 17.0F);
+    EXPECT_EQ(indices[6], 4U);
+    EXPECT_EQ(indices[11], 7U);
+
+    const_cast<UIDrawCommand&>(list->commands()[1]).strokeWidth = -1.0F;
+    EXPECT_FALSE(prepareUIBatches(*list, {32, 16}, {}, draws));
+    EXPECT_EQ(draws.size(), 3U); // no partial append after a bad invisible command
+}
+
+TEST(BgfxUIDisplayGeometryTest, FullyOffscreenBatchCostsNothingButPartlyVisibleBatchKeepsPaintOrder)
+{
+    auto builder = createBuilder();
+    auto quads = twoQuads();
+    auto list = buildDisplayList(builder, quads);
+    ASSERT_TRUE(list);
+    ASSERT_EQ(list->batches().size(), 1U);
+    std::vector<BgfxUIBatch> draws;
+    auto hidden = prepareUIBatches(*list, {10, 20}, {}, draws);
+    ASSERT_TRUE(hidden);
+    EXPECT_EQ(hidden->vertexCount, 0U);
+    EXPECT_TRUE(draws.empty());
+    auto visible = prepareUIBatches(*list, {11, 21}, {}, draws);
+    ASSERT_TRUE(visible);
+    EXPECT_EQ(visible->vertexCount, 8U);
+    EXPECT_EQ(visible->batchCount, 1U);
+}
+
+TEST(BgfxUIDisplayGeometryTest, PreflightsGlyphAtlasBeforeAnyWriteEvenOutsideViewport)
+{
+    auto builder = createBuilder(1);
+    ASSERT_TRUE(builder.beginFrame());
+    ASSERT_TRUE(builder.addGlyphQuad({.paintOrdinal = 1, .bounds = {20, 20, 4, 4},
+                                      .color = {255, 255, 255, 255}, .atlasUv = {7, 1, 2, 2}}));
+    auto list = builder.commit();
+    ASSERT_TRUE(list);
+    std::vector<BgfxUIBatch> draws;
+    EXPECT_FALSE(prepareUIBatches(*list, {8, 8}, {}, draws));
+    BgfxUIAtlasPageTable pages{};
+    pages.pageCount = 1;
+    pages.pages[0] = {8, 8};
+    EXPECT_FALSE(prepareUIBatches(*list, {8, 8}, pages, draws));
+    EXPECT_TRUE(draws.empty());
+    pages.pages[0].width = 9;
+    ASSERT_TRUE(prepareUIBatches(*list, {8, 8}, pages, draws));
+    EXPECT_TRUE(draws.empty());
+}
+
+TEST(BgfxUIDisplayGeometryTest, PreservesImageSubpixelEdgesAndValidatesBatchIdentity)
+{
+    RenderFramePacket packet;
+    ASSERT_TRUE(packet.beginFrame(1));
+    const auto image = internTexture(packet, 4);
+    const auto other = internTexture(packet, 5);
+    auto builder = createBuilder(1);
+    ASSERT_TRUE(builder.beginFrame());
+    const UISolidQuadVertices points{{1.25F, 1.5F}, {4.5F, 1.5F}, {4.5F, 4.25F}, {1.25F, 4.25F}};
+    ASSERT_TRUE(builder.addImageQuad({.paintOrdinal = 1, .bounds = {1, 1, 4, 4},
+                                      .color = {255, 255, 255, 255}, .texture = image,
+                                      .uv = {0.0F, 0.0F, 1.0F, 1.0F}, .vertices = points}));
+    auto list = builder.commit();
+    ASSERT_TRUE(list);
+    std::vector<BgfxUIBatch> draws;
+    ASSERT_TRUE(prepareUIBatches(*list, {8, 8}, {}, draws));
+    std::array<BgfxUIDisplayVertex, 4> vertices{};
+    std::array<u32, 6> indices{};
+    writePreparedUIGeometry(*list, draws, vertices, indices, {});
+    EXPECT_FLOAT_EQ(vertices[0].x, 1.25F);
+    EXPECT_FLOAT_EQ(vertices[2].y, 4.25F);
+    const_cast<UIDrawCommand&>(list->commands()[0]).texture = other;
+    auto invalid = prepareUIBatches(*list, {8, 8}, {}, draws);
+    ASSERT_FALSE(invalid);
+    EXPECT_EQ(invalid.error().code, RenderErrorCode::InvalidDrawCommand);
+    EXPECT_EQ(draws.size(), 1U);
 }
 
 TEST(BgfxUIDisplayGeometryTest, ReusesCallerOwnedStorageForThreeHundredWrites)

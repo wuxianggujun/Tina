@@ -12,9 +12,8 @@ Core::Status BgfxTransientGeometryBytes::append(u32 vertexCount, u16 stride, u32
         return Core::failure(Core::CoreErrorCode::InvalidArgument,
                              "Non-empty transient vertex requests require a non-zero stride");
     }
-    // Match bx::strideAlign, including non-power-of-two layouts. Each Tina
-    // frame starts at offset zero and fits in the configured minimum chunk
-    // whenever the resulting byte demand is within the device budget.
+    // Measure one packed stream starting at zero, including non-power-of-two
+    // layouts. Physical chunks may roll over earlier as the allocator resizes.
     const u64 remainder = vertexCount == 0 ? 0 : vertex % stride;
     const u64 padding = remainder == 0 ? 0 : stride - remainder;
     const u64 vertexBytes = static_cast<u64>(vertexCount) * stride + padding;

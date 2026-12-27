@@ -17,18 +17,12 @@
              windowFullscreen=true, which hides the status bar at the theme level and fights the
              runtime window policy: the engine wants the surface to extend *behind* a still-visible,
              transparent status bar, not to have the bar taken away. The bars are configured in
-             TinaActivity instead, where the choice is explicit and per-bar.
-
-             layoutInDisplayCutoutMode=shortEdges lets the surface extend into the cutout area on
-             both short edges. Without it the system letterboxes the window below the notch and the
-             game cannot draw to the physical top of the screen. Attribute is API 27; older
-             platforms ignore an unknown manifest attribute, so no version split is needed. -->
+             TinaActivity instead, along with the short-edge display cutout policy. -->
         <activity
             android:name="dev.tina.TinaActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:theme="@android:style/Theme.NoTitleBar"
-            android:layoutInDisplayCutoutMode="shortEdges"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

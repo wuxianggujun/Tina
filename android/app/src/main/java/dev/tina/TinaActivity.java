@@ -17,15 +17,14 @@ import android.view.inputmethod.InputMethodManager;
 /**
  * Minimal host that drives the engine's frame loop and services soft-keyboard intent.
  *
- * <p>Frames are driven from Choreographer on the UI thread rather than a render thread. That is enough
- * for the current slice -- there is no renderer wired up yet, so this proves the platform bridge and
- * nothing more. ADR 0032's D3 chose external frame driving precisely so this choice stays open: a
- * later renderer can move ticking to its own thread without changing the engine contract.
+ * <p>Choreographer drives the engine on the UI thread. Optional diagnostics sample the
+ * native tick and the SurfaceView that receives the rendered frames.
  */
 public final class TinaActivity extends Activity {
 
     private long session;
     private TinaSurfaceView surfaceView;
+    private TinaFrameProbe frameProbe;
     private TinaGamepadInput gamepadInput;
     private Choreographer choreographer;
     private boolean running;
@@ -57,7 +56,11 @@ public final class TinaActivity extends Activity {
             }
             if (!engineEnded && surfaceView != null && surfaceView.isSurfaceBound()) {
                 gamepadInput.serviceResync();
+                final long tickStart = frameProbe == null ? 0L : System.nanoTime();
                 final int frames = TinaNative.nativePollFrame(session);
+                if (frameProbe != null && frames > 0) {
+                    frameProbe.sample(surfaceView, frameTimeNanos, System.nanoTime() - tickStart);
+                }
                 if (frames < 0) {
                     // Latched: once the engine has ended it will never produce another frame, so
                     // continuing to tick logs the same failure at frame rate. An unlatched version of
@@ -80,6 +83,8 @@ public final class TinaActivity extends Activity {
                     reportSafeInsets();
                     logProgress(frames);
                 }
+            } else if (frameProbe != null) {
+                frameProbe.reset();
             }
             // Re-posted rather than looping: a loop here would block the UI thread and the app would
             // stop delivering the very touches it is polling for.
@@ -141,11 +146,24 @@ public final class TinaActivity extends Activity {
         // `tina.vulkan=true` forces Vulkan even on emulator so that path can
         // be tested. `tina.gles=true` forces GLES on a physical device.
         final boolean forceVulkan = getIntent().getBooleanExtra("tina.vulkan", false);
-        if (!forceVulkan && (isEmulator() || getIntent().getBooleanExtra("tina.gles", false))) {
-            TinaNative.nativeSetPreferOpenGles(session, true);
+        final boolean forceGles = !forceVulkan && (isEmulator() || getIntent().getBooleanExtra("tina.gles", false));
+        final int requested = getIntent().getIntExtra("tina.vulkanFrames", 0);
+        final int frames = requested == 1 || requested == 2 ? requested : 0;
+        final boolean pixels = getIntent().getBooleanExtra("tina.probePixels", false);
+        if (requested != frames) android.util.Log.w("Tina", "Ignoring invalid tina.vulkanFrames");
+        if (frames != 0 || pixels) {
+            frameProbe = new TinaFrameProbe(pixels);
+            final int hz = getIntent().getIntExtra("tina.probeHz", 0);
+            if (hz >= 60 && hz <= 240) {
+                // This hint belongs to this window only. Log the observed rate separately.
+                final android.view.WindowManager.LayoutParams attributes = getWindow().getAttributes();
+                attributes.preferredRefreshRate = hz;
+                getWindow().setAttributes(attributes);
+            }
         }
+        TinaNative.nativeConfigureRenderer(session, forceVulkan, forceGles, frames);
         android.util.Log.i("Tina", "renderer preference forceVulkan=" + forceVulkan
-                + " emulator=" + isEmulator());
+                + " forceGles=" + forceGles + " requestedFrames=" + frames);
         // The browsable gallery, opt-in via `am start --ez tina.gallery true`. Must be set before the
         // first surface binds, because that is when the application is built. The telemetry demo stays
         // the default so the device evidence the counters provide is not traded away.
@@ -172,6 +190,10 @@ public final class TinaActivity extends Activity {
         choreographer = Choreographer.getInstance();
     }
 
+    TinaFrameProbe frameProbe() {
+        return frameProbe;
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -181,6 +203,7 @@ public final class TinaActivity extends Activity {
         applyEdgeToEdgeWindow();
         gamepadInput.start();
         TinaNative.nativeOnResume(session);
+        if (frameProbe != null) frameProbe.reset();
         running = true;
         choreographer.postFrameCallback(frameTick);
     }
@@ -211,6 +234,13 @@ public final class TinaActivity extends Activity {
      */
     private void applyEdgeToEdgeWindow() {
         final android.view.Window window = getWindow();
+        // Short-edge cutouts are a window layout policy available since API 28.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            final android.view.WindowManager.LayoutParams attributes = window.getAttributes();
+            attributes.layoutInDisplayCutoutMode =
+                    android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            window.setAttributes(attributes);
+        }
         // Required for setStatusBarColor to do anything, on every API level that has it.
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         // The deprecated translucent flags force the system's own scrim back on and override the
@@ -257,6 +287,7 @@ public final class TinaActivity extends Activity {
         // own -- docs record cocos2d-x leaving its CADisplayLink running in the background, waking 60
         // times a second for nothing.
         running = false;
+        if (frameProbe != null) frameProbe.reset();
         choreographer.removeFrameCallback(frameTick);
         super.onPause();
     }

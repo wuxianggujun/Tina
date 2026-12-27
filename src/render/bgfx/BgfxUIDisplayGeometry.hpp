@@ -2,17 +2,18 @@
 
 #include <tina/core/base/Types.hpp>
 #include <tina/core/error/Result.hpp>
+#include <tina/render/RenderSurface.hpp>
 #include <tina/render/UIDisplayList.hpp>
 
 #include <span>
+#include <vector>
 
 namespace Tina::Render::Bgfx {
 
 // Unified UI vertex: solid shapes use UV (0,0)-(1,1) with the white page; Glyph
 // uses atlas UV in normalized 0..1 space derived from atlasUv texels / page
-// size; ImageQuad uses its already-normalized command UV directly. SolidQuad
-// commands with explicit subpixel vertices are copied verbatim; textured
-// commands remain axis-aligned.
+// size. ImageQuad uses normalized UVs. Solid, glyph and image quads retain
+// their explicit subpixel vertices when present.
 struct BgfxUIDisplayVertex final {
     float x = 0.0F;
     float y = 0.0F;
@@ -57,6 +58,42 @@ struct BgfxUIAtlasPageTable final {
     UIAtlasPageSize pages[MaxPages]{};
     usize pageCount = 0;
 };
+
+struct BgfxScissorRect final {
+    u16 x = 0;
+    u16 y = 0;
+    u16 width = 0;
+    u16 height = 0;
+
+    [[nodiscard]] constexpr bool empty() const noexcept
+    {
+        return width == 0 || height == 0;
+    }
+};
+
+struct BgfxUIBatch final {
+    u32 sourceBatch = 0;
+    u32 firstQuad = 0;
+    BgfxScissorRect scissor{};
+};
+
+struct BgfxUIFramePlan final {
+    u32 vertexCount = 0;
+    u32 indexCount = 0;
+    usize firstBatch = 0;
+    usize batchCount = 0;
+};
+
+// Append visible batches to reusable frame storage. Even invisible commands must
+// pass validation. A failure leaves previously prepared scenes intact.
+[[nodiscard]] Core::Result<BgfxUIFramePlan> prepareUIBatches(
+    UIDisplayListView displayList, RenderSurfaceExtent extent, const BgfxUIAtlasPageTable& atlasPages,
+    std::vector<BgfxUIBatch>& batches);
+
+// The spans and atlas must match the immutable list validated by prepareUIBatches.
+void writePreparedUIGeometry(UIDisplayListView displayList, std::span<const BgfxUIBatch> batches,
+                             std::span<BgfxUIDisplayVertex> vertices, std::span<u32> indices,
+                             const BgfxUIAtlasPageTable& atlasPages) noexcept;
 
 // Validates every command before reporting the exact fixed-output counts.
 // The returned counts are safe for usize multiplication and absolute u32

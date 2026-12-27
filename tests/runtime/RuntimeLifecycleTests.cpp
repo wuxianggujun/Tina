@@ -2811,6 +2811,18 @@ TEST(EngineConfigTest, DefaultsAreValidAndUseSixtyHertzWithFourCatchUpSteps)
     EXPECT_DOUBLE_EQ(config.gameplayTimeScale, 1.0);
 }
 
+TEST(EngineConfigTest, AndroidVulkanFrameLatencyIsExplicitAndConservative)
+{
+    auto config = EngineConfig::Defaults();
+    EXPECT_EQ(config.androidVulkanFrameLatency, 1U);
+    config.androidVulkanFrameLatency = 2;
+    EXPECT_TRUE(config.validate());
+    config.androidVulkanFrameLatency = 0;
+    EXPECT_FALSE(config.validate());
+    config.androidVulkanFrameLatency = 3;
+    EXPECT_FALSE(config.validate());
+}
+
 TEST(EngineConfigTest, ValidatesTransientBufferBudgetsAndDrawCallCeiling)
 {
     for (const Core::u32 bytes : {0U, 1U, 15U, 17U})
@@ -3210,6 +3222,7 @@ TEST(EngineHostCreationTest, PassesTransientBufferBudgetsToIndependentRenderFact
     auto config = EngineConfig::Defaults();
     config.renderTransientVertexBufferBytes = 32U * 1024U * 1024U;
     config.renderTransientIndexBufferBytes = 8U * 1024U * 1024U;
+    config.androidVulkanFrameLatency = 2;
 
     auto host = createRuntimeHost(runtime, config);
 
@@ -3217,6 +3230,7 @@ TEST(EngineHostCreationTest, PassesTransientBufferBudgetsToIndependentRenderFact
     ASSERT_TRUE(runtime.renderFactoryParams.has_value());
     EXPECT_EQ(runtime.renderFactoryParams->transientVertexBufferBytes, config.renderTransientVertexBufferBytes);
     EXPECT_EQ(runtime.renderFactoryParams->transientIndexBufferBytes, config.renderTransientIndexBufferBytes);
+    EXPECT_EQ(runtime.renderFactoryParams->androidVulkanFrameLatency, 2U);
 }
 
 TEST(EngineHostCreationTest, DestroyingReadyHostWithoutRunShutsModulesDownInReverseOrder)

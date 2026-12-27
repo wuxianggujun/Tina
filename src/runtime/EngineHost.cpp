@@ -2563,6 +2563,7 @@ Core::Result<std::unique_ptr<EngineHost>> EngineHost::Create(const EngineConfig&
                 .transientIndexBufferBytes = ownedConfig.renderTransientIndexBufferBytes,
                 .msaaSamples = ownedConfig.renderMsaaSamples,
                 .vsync = ownedConfig.renderVsync,
+                .androidVulkanFrameLatency = ownedConfig.androidVulkanFrameLatency,
             };
             auto renderResult = invokeResultBoundary("IndependentPlatformRenderFactories::createRenderDevice",
                                                      RuntimeErrorCode::EngineFactoryThrewException,
@@ -2632,6 +2633,7 @@ Core::Result<std::unique_ptr<EngineHost>> EngineHost::Create(const EngineConfig&
                 .transientIndexBufferBytes = ownedConfig.renderTransientIndexBufferBytes,
                 .msaaSamples = ownedConfig.renderMsaaSamples,
                 .vsync = ownedConfig.renderVsync,
+                .androidVulkanFrameLatency = ownedConfig.androidVulkanFrameLatency,
             };
             auto renderResult = invokeResultBoundary(
                 "WindowSurfacePlatformRenderFactories::createWindowSurfaceRenderDevice",

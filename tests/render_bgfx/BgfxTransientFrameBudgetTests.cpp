@@ -1,3 +1,4 @@
+#include "BgfxFrameDiagnostics.hpp"
 #include "BgfxTransientFrameBudget.hpp"
 
 #include <gtest/gtest.h>
@@ -109,6 +110,62 @@ TEST(BgfxTransientFrameBudgetTest, RetainsLargeRequestsAndPeaksAfterLimitRejecti
     EXPECT_EQ(budget.peakRequestedIndexBytes, measured.index);
     EXPECT_EQ(budget.rejectedByLimit, 2U);
     EXPECT_EQ(budget.rejectedByBackend, 0U);
+}
+
+TEST(BgfxFrameDiagnosticsTest, ReservationCanShrinkBelowTheLogicalLimitAndNeverExceedsIt)
+{
+    constexpr auto normal = BgfxTransientReservation::forLimits(6U << 20, 2U << 20);
+    EXPECT_EQ(normal.vertex, 512U * 1024U);
+    EXPECT_EQ(normal.index, 128U * 1024U);
+    constexpr auto mixed = BgfxTransientReservation::forLimits(208U, 8U << 20);
+    EXPECT_EQ(mixed.vertex, 208U);
+    EXPECT_EQ(mixed.index, normal.index);
+    EXPECT_EQ(BgfxTransientReservation::forLimits(16U, 32U).index, 32U);
+}
+
+TEST(BgfxFrameDiagnosticsTest, IdleShadowGraceIsIndependentAndResetsOnUse)
+{
+    BgfxShadowActivity directional{}, point{};
+    for (u32 i = 1; i < BgfxShadowActivity::IdlePresentLimit; ++i)
+    {
+        EXPECT_FALSE(directional.onPresent(true));
+        EXPECT_FALSE(point.onPresent(true));
+    }
+    point.used = true;
+    EXPECT_TRUE(directional.onPresent(true));
+    EXPECT_FALSE(point.onPresent(true));
+    EXPECT_EQ(point.idlePresents, 0U);
+    point.used = false;
+    EXPECT_FALSE(point.onPresent(true));
+    EXPECT_FALSE(directional.onPresent(false));
+    EXPECT_EQ(directional.idlePresents, 0U);
+    EXPECT_EQ(point.idlePresents, 1U);
+}
+
+TEST(BgfxFrameDiagnosticsTest, TimingRetainsZeroWaitButRejectsUnavailableCounters)
+{
+    EXPECT_EQ(backendMilliseconds(0, 1000), 0.0);
+    EXPECT_EQ(backendMilliseconds(75, 10000), 7.5);
+    EXPECT_FALSE(backendMilliseconds(-1, 10000));
+    EXPECT_FALSE(backendMilliseconds(75, 0));
+}
+
+TEST(BgfxFrameDiagnosticsTest, NestedMeshUploadIsCountedOnlyOnce)
+{
+    RenderFrameTiming timing{};
+    bool active = false;
+    {
+        const BgfxUploadTimer skin{timing, active};
+        {
+            const BgfxUploadTimer mesh{timing, active};
+            EXPECT_TRUE(active);
+        }
+        EXPECT_TRUE(active);
+        EXPECT_EQ(timing.uploadCalls, 0U);
+    }
+    EXPECT_FALSE(active);
+    EXPECT_EQ(timing.uploadCalls, 1U);
+    EXPECT_GE(timing.uploadMilliseconds, 0.0);
 }
 
 } // namespace

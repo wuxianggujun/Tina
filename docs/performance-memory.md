@@ -136,6 +136,12 @@ CPU 成本，不代表真实鼠标设备的输入采样或 present/GPU 时间。
   实际硬上限、峰值是否超过上限，以及样本帧的瞬态顶点与索引字节数。后端样本可能滞后于最后一次 Tina 预检。
   `geometryBudget` 包含最近预检帧的请求字节、生命周期峰值、配置上限，以及 Tina 上限和后端分配两类累计拒绝次数。
   顶点预检包含相邻请求之间的对齐填充，后端样本只累计数据字节。比较两者时还需核对采样帧。
+  `frameTiming` 含最近一次成功呈现的 Tina 帧号、`submitMilliseconds`（预检至命令编码）、`presentMilliseconds`（CPU 在呈现调用内的时间）、
+  `uploadMilliseconds` 和 `uploadCalls`（两次成功呈现之间的纹理、网格、着色器、环境贴图和字形上传尝试，含校验和失败开销，嵌套上传只计一次）。
+  `backend.cpuFrameMilliseconds` 是后端帧调用间隔，`cpuSubmitMilliseconds` 是渲染线程提交时间，`gpuMilliseconds` 以 `gpuFrame` 标明来源。
+  `waitForRenderMilliseconds` 表示提交线程等渲染线程，`waitForSubmitMilliseconds` 表示渲染线程等下一份提交。
+  字形上传可与提交计时重叠，等待亦可包含在呈现时间里。各列不能相加。`lastUIBatches` 与 `lastCulledUIBatches` 可用来评估批次剔除，
+  `lastUIImageResolutions` 统计实际查询设备图片绑定的次数。`idleShadowReleases` 记录累计回收组数。
   尚无预算或后端样本时对应项为 `null`。工作区退出回调已取得统计时，运行错误的 JSON 与诊断日志也附带该统计。
 - `configuredVirtualGrid*StateCapacity` 与 `configuredDataGrid*StateCapacity`：按
   `min(nodeCapacity, Default*)` 展开后的六个 bounded sparse pool 实际容量，用于确认可选集合组件不再按全局

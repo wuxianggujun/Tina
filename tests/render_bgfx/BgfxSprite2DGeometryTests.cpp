@@ -563,6 +563,56 @@ TEST(BgfxSprite2DGeometryTest, InsufficientOutputCapacityLeavesBuffersUntouched)
     EXPECT_TRUE(std::ranges::all_of(indices, [](u32 index) { return index == IndexSentinel; }));
 }
 
+TEST(BgfxSprite2DGeometryTest, ReusesResolvedKeysAndSplitsOnShaderUniformChanges)
+{
+    FrameResourceScope resources;
+    const auto texture = resources.texture(77);
+    const auto shader = resources.resource(FrameResourceKind::Shader, 88);
+    const auto values = resources.resource(FrameResourceKind::ShaderUniforms, 99);
+    auto builder = makeBuilder();
+    std::array inputs{sprite(texture, 1, 0.0F), sprite(texture, 2, 1.0F), sprite(texture, 3, 2.0F)};
+    auto scene = commitScene(builder, inputs);
+    ASSERT_TRUE(scene);
+    for (const auto& item : scene->sprites2D())
+        const_cast<RenderSprite2DItem&>(item).shader = shader;
+    auto& last = const_cast<RenderSprite2DItem&>(scene->sprites2D()[2]);
+    last.shaderUniforms = values;
+    std::vector<BgfxSprite2DBatch> batches;
+    const auto plan = checkedSprite2DFrame(*scene, resources.view(), &batches);
+    ASSERT_TRUE(plan);
+    ASSERT_EQ(batches.size(), 2U);
+    EXPECT_EQ(batches[0].textureKey, 77U);
+    EXPECT_EQ(batches[0].shaderKey, 88U);
+    EXPECT_EQ(batches[0].spriteCount, 2U);
+    EXPECT_EQ(batches[1].firstSprite, 2U);
+    EXPECT_EQ(batches[1].uniformKey, 99U);
+    EXPECT_EQ(batches[1].spriteCount, 1U);
+    last.shader = {};
+    EXPECT_FALSE(checkedSprite2DFrame(*scene, resources.view(), &batches));
+    EXPECT_EQ(batches.size(), 2U);
+    EXPECT_EQ(batches[1].spriteCount, 1U);
+}
+
+TEST(BgfxSprite2DGeometryTest, SuspendedFrameStillRejectsCrossPacketRefsAndRollsBack)
+{
+    FrameResourceScope resources;
+    const auto texture = resources.texture(1);
+    auto builder = makeBuilder();
+    const std::array inputs{sprite(texture, 1, 0.0F), sprite(texture, 2, 1.0F)};
+    auto scene = commitScene(builder, inputs);
+    ASSERT_TRUE(scene);
+    const_cast<std::optional<RenderCamera2D>&>(scene->camera2D()).reset();
+    std::vector<BgfxSprite2DBatch> batches;
+    ASSERT_TRUE(checkedSprite2DFrame(*scene, resources.view(), &batches, true));
+    FrameResourceScope other;
+    const_cast<RenderSprite2DItem&>(scene->sprites2D()[1]).texture = other.texture(1);
+    const auto invalid = checkedSprite2DFrame(*scene, resources.view(), &batches, true);
+    ASSERT_FALSE(invalid);
+    EXPECT_EQ(invalid.error().code, RenderErrorCode::InvalidFrameResource);
+    ASSERT_EQ(batches.size(), 1U);
+    EXPECT_EQ(batches[0].spriteCount, 2U);
+}
+
 TEST(BgfxSprite2DGeometryTest, ReusesCallerOwnedStorageForThreeHundredWrites)
 {
     FrameResourceScope resources;

@@ -76,6 +76,7 @@ if(TINA_BUILD_RENDER_BGFX)
         bgfx/BgfxCustomShader.cpp
         bgfx/BgfxCustomShader.hpp
         bgfx/BgfxEmbeddedShader.hpp
+        bgfx/BgfxFrameDiagnostics.hpp
         bgfx/BgfxEnvironmentMapResources.cpp
         bgfx/BgfxEnvironmentMapResources.hpp
         bgfx/BgfxOpaque3DGeometry.cpp

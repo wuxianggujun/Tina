@@ -310,6 +310,7 @@ struct TinaAndroidSession final {
     // segfaults inside SetDebugUtilsObjectNameEXT during swapchain creation, so verifying on an
     // emulator requires asking for OpenGLES explicitly.
     Tina::Render::RendererApi rendererApi = Tina::Render::RendererApi::Automatic;
+    Tina::Core::u8 vulkanFrames = 0; // Zero leaves the game configuration untouched.
 #endif
     // Acquired references, released by this session. Java owns the Surface objects; these keep the
     // native handles alive for as long as bgfx might still touch them.
@@ -401,7 +402,7 @@ makePrimaryWindowUIContextFactory(const std::string& fontPath) noexcept
             if (listBytes && !listBytes->empty())
             {
                 std::string list(reinterpret_cast<const char*>(listBytes->data()), listBytes->size());
-                std::size_t begin = 0;
+                Tina::Core::usize begin = 0;
                 while (begin < list.size())
                 {
                     auto end = list.find_first_of("\r\n", begin);
@@ -546,19 +547,22 @@ JNIEXPORT jlong JNICALL Java_dev_tina_TinaNative_nativeCreateSession(JNIEnv*, jc
 
 // Must be called before the first surfaceCreated, since that is when the device is built. Ignored
 // entirely when the library was built without a renderer.
-JNIEXPORT void JNICALL Java_dev_tina_TinaNative_nativeSetPreferOpenGles(JNIEnv*, jclass, jlong handle,
-                                                                      jboolean preferOpenGles)
+JNIEXPORT void JNICALL Java_dev_tina_TinaNative_nativeConfigureRenderer(
+    JNIEnv*, jclass, jlong handle, jboolean forceVulkan, jboolean forceGles, jint vulkanFrames)
 {
     auto* session = asSession(handle);
-    if (session == nullptr)
-    {
-        return;
-    }
+    if (!session) return;
 #if defined(TINA_ANDROID_WITH_BGFX)
-    session->rendererApi = preferOpenGles == JNI_TRUE ? Tina::Render::RendererApi::OpenGLES
-                                                     : Tina::Render::RendererApi::Automatic;
+    if (session->host || session->androidFacet()) return;
+    session->rendererApi = forceVulkan == JNI_TRUE ? Tina::Render::RendererApi::Vulkan
+                         : forceGles == JNI_TRUE ? Tina::Render::RendererApi::OpenGLES
+                                                 : Tina::Render::RendererApi::Automatic;
+    if (vulkanFrames == 1 || vulkanFrames == 2)
+        session->vulkanFrames = static_cast<Tina::Core::u8>(vulkanFrames);
 #else
-    (void)preferOpenGles;
+    (void)forceVulkan;
+    (void)forceGles;
+    (void)vulkanFrames;
 #endif
 }
 
@@ -941,10 +945,12 @@ JNIEXPORT void JNICALL Java_dev_tina_TinaNative_nativeDestroySession(JNIEnv*, jc
                                   Tina::Integration::NativeWindowSurfaceLease lease)
                         -> Tina::Core::Result<std::unique_ptr<Tina::Render::IRenderDevice>> {
                         Tina::Render::RenderDeviceCreateParams effective = params;
-                        // Overridden rather than passed through EngineConfig: the emulator's Vulkan
-                        // driver is unusable, and the choice belongs to the host that knows it is on an
-                        // emulator, not to engine configuration.
-                        effective.rendererApi = session->rendererApi;
+                        // Explicit host requests (including emulator GLES) take priority. An
+                        // unspecified option leaves the application's EngineConfig intact.
+                        if (session->rendererApi != Tina::Render::RendererApi::Automatic)
+                            effective.rendererApi = session->rendererApi;
+                        if (session->vulkanFrames != 0)
+                            effective.androidVulkanFrameLatency = session->vulkanFrames;
                         return Tina::Render::Bgfx::createBgfxRenderDevice(effective, std::move(lease));
                     },
                 },
@@ -1908,8 +1914,8 @@ constexpr const char* TinaNativeClassName = "dev/tina/TinaNative";
 const JNINativeMethod TinaNativeMethods[]{
     {"nativeCreateSession", "()J", reinterpret_cast<void*>(&Java_dev_tina_TinaNative_nativeCreateSession)},
     {"nativeDestroySession", "(J)V", reinterpret_cast<void*>(&Java_dev_tina_TinaNative_nativeDestroySession)},
-    {"nativeSetPreferOpenGles", "(JZ)V",
-     reinterpret_cast<void*>(&Java_dev_tina_TinaNative_nativeSetPreferOpenGles)},
+    {"nativeConfigureRenderer", "(JZZI)V",
+     reinterpret_cast<void*>(&Java_dev_tina_TinaNative_nativeConfigureRenderer)},
     {"nativeSetUseGallery", "(JZ)V",
      reinterpret_cast<void*>(&Java_dev_tina_TinaNative_nativeSetUseGallery)},
     {"nativeSetUiFontPath", "(JLjava/lang/String;)V",

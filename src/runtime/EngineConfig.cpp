@@ -165,6 +165,9 @@ Core::Status EngineConfig::validate() const
         return Core::failure(ConfigurationErrorCode::InvalidEngineConfig,
                              "Render transient buffer budgets must be positive multiples of 16 bytes");
     }
+    if (!Render::RenderDeviceCreateParams::isSupportedAndroidVulkanFrameLatency(androidVulkanFrameLatency))
+        return Core::failure(ConfigurationErrorCode::InvalidEngineConfig,
+                             "Android Vulkan frame latency must be one or two");
     if (renderMsaaSamples != 0U && renderMsaaSamples != 2U && renderMsaaSamples != 4U &&
         renderMsaaSamples != 8U && renderMsaaSamples != 16U)
     {

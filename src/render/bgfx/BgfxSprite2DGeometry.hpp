@@ -4,6 +4,7 @@
 #include <tina/render/RenderScene.hpp>
 
 #include <span>
+#include <vector>
 
 namespace Tina::Render::Bgfx {
 
@@ -22,17 +23,25 @@ struct BgfxSprite2DFrameRequirements final {
     u32 batchCount = 0;
 };
 
-// Validates every required base texture and non-empty optional normal texture ref
-// without touching geometry output or backend state. This also applies to
-// suspended (non-drawing) frames.
-[[nodiscard]] Core::Status validateSprite2DFrameResources(
-    RenderSceneView scene, FrameResourceTableView resources) noexcept;
+// Packet-local binding keys and contiguous ranges, in original paint order.
+struct BgfxSprite2DBatch final {
+    u32 firstSprite = 0;
+    u32 spriteCount = 0;
+    u32 textureKey = 0;
+    u32 normalKey = 0;
+    u32 shaderKey = 0;
+    u32 uniformKey = 0;
+};
 
-// Validates the Sprite2D contract, including every packet-local texture ref and
-// contiguous (base texture, normal texture) batch identity, before the backend
-// commits surface state or allocates transient geometry.
+// Optionally append the validated batches for the device's submit walk. Suspended
+// frames still validate packet references, even when no camera will be used.
 [[nodiscard]] Core::Result<BgfxSprite2DFrameRequirements>
-checkedSprite2DFrame(RenderSceneView scene, FrameResourceTableView resources);
+checkedSprite2DFrame(RenderSceneView scene, FrameResourceTableView resources,
+                     std::vector<BgfxSprite2DBatch>* batches = nullptr, bool suspended = false);
+
+// Only for the same immutable scene and output sizes checked above.
+void writePreparedSprite2DGeometry(std::span<const RenderSprite2DItem> sprites,
+                                   std::span<BgfxSprite2DVertex> vertices, std::span<u32> indices) noexcept;
 
 // Allocation-free and transactional: the scene and exact output extents are
 // validated before the first write. Indices are always absolute u32 indices.

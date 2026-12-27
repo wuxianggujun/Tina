@@ -84,6 +84,11 @@ struct RenderDeviceCreateParams final {
     static constexpr u32 DefaultTransientVertexBufferBytes = 6U * 1024U * 1024U;
     static constexpr u32 DefaultTransientIndexBufferBytes = 2U * 1024U * 1024U;
 
+    [[nodiscard]] static constexpr bool isSupportedAndroidVulkanFrameLatency(u8 frames) noexcept
+    {
+        return frames == 1U || frames == 2U;
+    }
+
     [[nodiscard]] static constexpr bool isSupportedDrawCallCapacity(
         u32 capacity) noexcept
     {
@@ -116,12 +121,19 @@ struct RenderDeviceCreateParams final {
     // Initial vertical-sync state. Unlike the capacity and MSAA knobs above,
     // this one is not device-lifetime: see IRenderDevice::setVsyncEnabled.
     bool vsync = true;
+    // Android Vulkan submissions in flight. One is the conservative high-refresh
+    // default. Two allows more overlap on devices verified by the application.
+    u8 androidVulkanFrameLatency = 1;
 };
 
 // Most recent backend sample. GPU timings can lag CPU submission. An absent
 // reading means unavailable, including on a device without hardware counters.
 struct RenderBackendSample final {
     std::optional<double> cpuSubmitMilliseconds{};
+    // Backend frame interval and synchronization, measured on the CPU clock.
+    std::optional<double> cpuFrameMilliseconds{};
+    std::optional<double> waitForRenderMilliseconds{};
+    std::optional<double> waitForSubmitMilliseconds{};
     std::optional<double> gpuMilliseconds{};
     std::optional<u32> gpuFrame{};
     // Backend reporting scope varies by graphics API. Texture and target
@@ -156,6 +168,19 @@ struct RenderGeometryBudget final {
     u64 indexLimitBytes = 0;
     u64 rejectedByLimit = 0;
     u64 rejectedByBackend = 0;
+    // Initial allocation floors. The backend can grow and later shrink storage.
+    u32 vertexReservationBytes = 0;
+    u32 indexReservationBytes = 0;
+};
+
+// Latest successful presentation. Host intervals are separate from the
+// asynchronous backend sample and can overlap, especially glyph uploads.
+struct RenderFrameTiming final {
+    u64 frameIndex = 0;
+    double submitMilliseconds = 0.0;
+    double presentMilliseconds = 0.0;
+    double uploadMilliseconds = 0.0;
+    u64 uploadCalls = 0;
 };
 
 struct RenderStatistics final {
@@ -203,6 +228,12 @@ struct RenderStatistics final {
     // actual base texture between consecutive batches in the same pass.
     u64 lastSpriteBatches = 0;
     u64 lastSpriteTextureSwitches = 0;
+    u64 lastUIBatches = 0;
+    u64 lastCulledUIBatches = 0;
+    u64 lastUIImageResolutions = 0;
+    // Device-lifetime number of shadow resource groups retired after inactivity.
+    u64 idleShadowReleases = 0;
+    std::optional<RenderFrameTiming> frameTiming{};
     // Cumulative upload traffic. liveTextureBytes includes all accepted mips
     // of uploaded textures. Decode targets and internal attachments are excluded.
     u64 uploadedTextureBytes = 0;

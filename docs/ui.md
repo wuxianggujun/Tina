@@ -856,6 +856,9 @@ conservative AABB，因此 anisotropic 投影也不会退化为 angle + 单一�
 无 per-command uniform。片元颜色是顶点 premultiplied 颜色乘 coverage，
 backend 对每个 clip batch 设置 bgfx scissor，并使用 `ONE, INV_SRC_ALPHA` 混合。UI 模块本身不依赖
 bgfx；这条依赖只存在于 `tina_ui_render_integration` 和私有 bgfx backend。
+同一帧内每个 ImageQuad 批次仍验证资源包身份及代次，再按索引复用纹理。主窗口、延后合成和离屏目标按各自实际范围裁剪。
+整批不可见时跳过几何预算、写入和绘制。部分可见时保留原批次内顺序和精确顶点，由 scissor 完成像素裁剪。
+字形页范围、图片 UV 和批次一致性在提交前检查，即使该批次最终不可见。
 
 Solid/Glyph shader 继续只读取纹理 `.r` coverage；RGBA Image/Icon 使用独立 `ImageQuad` shader
 mode/program。相邻 image batch key 包含 packet-local Texture2D ref、clip、sampling 和 shader mode；sampled

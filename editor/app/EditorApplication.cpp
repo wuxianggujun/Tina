@@ -419,6 +419,21 @@ static void writeRenderDiagnostics(Tina::Core::JsonWriter& writer,
     writer.member("submittedFrames", statistics->submitted);
     writer.member("presentedFrames", statistics->presented);
     writer.member("skippedSuspendedSurfaceFrames", statistics->skippedSuspendedSurfaceFrames);
+    writer.member("lastUIBatches", statistics->lastUIBatches);
+    writer.member("lastCulledUIBatches", statistics->lastCulledUIBatches);
+    writer.member("lastUIImageResolutions", statistics->lastUIImageResolutions);
+    writer.member("idleShadowReleases", statistics->idleShadowReleases);
+    if (const auto& timing = statistics->frameTiming) {
+        writer.beginObjectMember("frameTiming");
+        writer.member("frameIndex", timing->frameIndex);
+        writer.member("submitMilliseconds", timing->submitMilliseconds);
+        writer.member("presentMilliseconds", timing->presentMilliseconds);
+        writer.member("uploadMilliseconds", timing->uploadMilliseconds);
+        writer.member("uploadCalls", timing->uploadCalls);
+        writer.endObject();
+    } else {
+        writer.rawMember("frameTiming", "null");
+    }
 
     if (const auto& backend = statistics->backend) {
         writer.beginObjectMember("backend");
@@ -427,6 +442,12 @@ static void writeRenderDiagnostics(Tina::Core::JsonWriter& writer,
             else { writer.rawMember(field, "null"); }
         };
         writer.member("drawCalls", backend->drawCalls);
+        writeOptional("cpuFrameMilliseconds", backend->cpuFrameMilliseconds);
+        writeOptional("cpuSubmitMilliseconds", backend->cpuSubmitMilliseconds);
+        writeOptional("gpuMilliseconds", backend->gpuMilliseconds);
+        writeOptional("waitForRenderMilliseconds", backend->waitForRenderMilliseconds);
+        writeOptional("waitForSubmitMilliseconds", backend->waitForSubmitMilliseconds);
+        writeOptional("reusableBytes", backend->reusableBytes);
         writeOptional("gpuFrame", backend->gpuFrame);
         writeOptional("peakRequestedDrawComputeCalls", backend->peakRequestedDrawComputeCalls);
         writeOptional("drawComputeCallLimit", backend->drawComputeCallLimit);
@@ -450,6 +471,8 @@ static void writeRenderDiagnostics(Tina::Core::JsonWriter& writer,
         writer.member("peakRequestedIndexBytes", geometry->peakRequestedIndexBytes);
         writer.member("vertexLimitBytes", geometry->vertexLimitBytes);
         writer.member("indexLimitBytes", geometry->indexLimitBytes);
+        writer.member("vertexReservationBytes", geometry->vertexReservationBytes);
+        writer.member("indexReservationBytes", geometry->indexReservationBytes);
         writer.member("rejectedByLimit", geometry->rejectedByLimit);
         writer.member("rejectedByBackend", geometry->rejectedByBackend);
         writer.endObject();

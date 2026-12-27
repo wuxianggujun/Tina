@@ -69,6 +69,8 @@ struct EngineConfig final {
     // as a display option changes it at runtime through
     // IRenderDevice::setVsyncEnabled rather than by editing this config.
     bool renderVsync = true;
+    // Android Vulkan only. Keep one in flight unless verified on the target device.
+    Core::u8 androidVulkanFrameLatency = 1;
     // Fixed per-frame resource descriptor/pin budget. The packet reserves this
     // storage during host creation and never grows during extraction.
     Core::u32 renderFrameResourceCapacity =

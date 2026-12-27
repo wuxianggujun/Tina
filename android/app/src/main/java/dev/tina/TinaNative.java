@@ -60,15 +60,9 @@ public final class TinaNative {
      */
     public static native long nativeCreateSession();
 
-    /**
-     * Forces the OpenGL ES renderer instead of the default (which prefers Vulkan on Android).
-     *
-     * <p>Must be called before the first surface is bound, since that is when the render device is
-     * created. Needed on emulators: the SDK emulator's Vulkan implementation
-     * ({@code vulkan.ranchu.so}) segfaults during swapchain creation, so GLES is the only way to
-     * verify rendering there. Real devices should keep the default.
-     */
-    public static native void nativeSetPreferOpenGles(long session, boolean preferOpenGles);
+    /** Set startup graphics policy before binding the first surface. Zero keeps the game's latency. */
+    public static native void nativeConfigureRenderer(long session, boolean forceVulkan,
+                                                      boolean forceGles, int vulkanFrames);
 
     /**
      * Runs the browsable sample gallery instead of the telemetry demo.

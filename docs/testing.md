@@ -1742,6 +1742,28 @@ adb shell /data/local/tmp/tina_platform_android_tests --gtest_color=no
 ADR 0034 路径）后计数从 0 重新开始且继续增长 —— 这是**预期**的：manifest 刻意不排除 `configChanges`，
 所以 Android 会重建 activity。判读时看的是「旋转后帧数继续爬升且无 error」，不是「计数保持连续」。
 
+#### Android Vulkan 帧延迟对照
+
+使用同一台高刷新率真机、相同场景、屏幕模式和温度条件。以下命令用于已安装当前调试包的开发设备。
+显式 Vulkan 请求失败时不会回退到 GLES。每次切换参数重新创建进程，检查日志里实际的 renderer 和 vulkanFrameLatency。
+
+```bash
+adb shell am start -S -n dev.tina/.TinaActivity --ez tina.vulkan true --ei tina.vulkanFrames 1
+adb logcat -s Tina:I
+adb shell am start -S -n dev.tina/.TinaActivity --ez tina.vulkan true --ei tina.vulkanFrames 2
+adb shell am start -S -n dev.tina/.TinaActivity --ez tina.vulkan true --ei tina.vulkanFrames 1 --ez tina.probePixels true
+```
+
+可附加 `--ei tina.probeHz 120` 请求当前窗口的刷新率，实际取值以设备日志为准。该选项只对诊断窗口生效。
+两组关闭读回的运行各舍弃首个窗口，再分别比较至少三个连续 120 帧窗口的 `frameProbe`。记录刷新率、Choreographer 帧间隔和
+native tick 墙钟耗时的 P50/P95。两组单独启用 `tina.probePixels` 检查首批画面、连续显示、横竖屏切换、后台恢复。
+`surfaceProbe` 通过 PixelCopy 对 SurfaceView 取 64×64 样本，统计至少一个 RGB 通道达到 8 的像素。
+首帧无数据与读回错误单独记录。非黑测试场景持续 0 个亮点应调查。读回不能证明最终合成屏幕正确，须同步核对实机显示。
+
+安装启用渲染的 debug 和 androidTest 包后，可用 `adb shell am instrument -w -e frames 1 -e hz 120 -e pixels true dev.tina.test/dev.tina.TinaRenderInstrumentation`
+执行非黑画面检查。将 `pixels` 设为 `false` 可改为四个纯计时窗口，两项分别用 `frames 2` 复测。每次独立启动。
+画面检查覆盖初始、返回前台和旋转三段，每段要求有完整的帧窗口及至少两次非黑读回。
+
 **IME 相关的验证边界要说清楚。** 非 ASCII 与组词过程**都无法**从测试工具注入：`adb shell input text` 按
 keycode 合成，既表达不了代理对、也不携带组词区。故 APK 提供两条诊断入口，都走**与真实键盘完全同一条**
 `InputConnection` 路径而非绕过转换伪造结果：
