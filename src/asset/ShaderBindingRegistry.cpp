@@ -221,6 +221,11 @@ Core::Status ShaderBindingRegistry::prepareCatalogReload(
             return Core::failure(AssetErrorCode::AssetNotReady,
                                  "Shader binding is still borrowed by an active frame resource");
         }
+        if (!entry.gpuShader)
+        {
+            return Core::failure(AssetErrorCode::AssetNotReady,
+                                 "Shader binding is still waiting for uniform cleanup");
+        }
         if (migration->kind == CatalogResidentMigrationKind::LoadedDependency ||
             migration->previous != entry.shaderAsset)
         {
@@ -401,11 +406,16 @@ Core::Status ShaderBindingRegistry::drainPendingRetirements() noexcept
     while (m_pendingRetirementCount != 0)
     {
         PendingRetirement& pending = m_pendingRetirements[m_pendingRetirementCount - 1U];
-        if (auto status = m_assets->retireGpuShader(*m_device, pending.lease, pending.gpuShader); !status)
+        if (pending.gpuShader)
         {
-            return Core::failure(std::move(status.error()).withContext(
-                "ShaderBindingRegistry::drainPendingRetirements", "assets"));
+            if (auto status = m_assets->retireGpuShader(*m_device, pending.lease, pending.gpuShader); !status)
+            {
+                return Core::failure(std::move(status.error()).withContext(
+                    "ShaderBindingRegistry::drainPendingRetirements", "assets"));
+            }
         }
+        // Once the GPU owner has transferred, keep only the remaining cleanup
+        // work. A rejected clear can be retried without submitting retirement again.
         if (auto status = clearUniformBinding(pending.uniformBindingKey); !status)
         {
             return Core::failure(std::move(status.error()).withContext(
@@ -537,12 +547,19 @@ Core::Status ShaderBindingRegistry::retireShaderBinding(AssetHandle shaderAsset)
         return Core::failure(AssetErrorCode::AssetNotReady,
                              "shader still has live material instances");
     }
-    if (auto status = m_assets->retireGpuShader(*m_device, entry->lease, entry->gpuShader); !status)
+    if (entry->gpuShader)
     {
-        return Core::failure(
-            std::move(status.error()).withContext("ShaderBindingRegistry::retireShaderBinding", "assets"));
+        if (auto status = m_assets->retireGpuShader(*m_device, entry->lease, entry->gpuShader); !status)
+        {
+            return Core::failure(
+                std::move(status.error()).withContext("ShaderBindingRegistry::retireShaderBinding", "assets"));
+        }
     }
-    (void)clearUniformBinding(entry->uniformBindingKey);
+    if (auto status = clearUniformBinding(entry->uniformBindingKey); !status)
+    {
+        return Core::failure(std::move(status.error()).withContext(
+            "ShaderBindingRegistry::retireShaderBinding", "uniforms"));
+    }
     *entry = Entry{};
     --m_bindingCount;
     return Core::success();
@@ -578,12 +595,19 @@ Core::Status ShaderBindingRegistry::retireAllShaderBindings() noexcept
         {
             continue;
         }
-        if (auto status = m_assets->retireGpuShader(*m_device, entry.lease, entry.gpuShader); !status)
+        if (entry.gpuShader)
         {
-            return Core::failure(
-                std::move(status.error()).withContext("ShaderBindingRegistry::retireAllShaderBindings", "assets"));
+            if (auto status = m_assets->retireGpuShader(*m_device, entry.lease, entry.gpuShader); !status)
+            {
+                return Core::failure(std::move(status.error()).withContext(
+                    "ShaderBindingRegistry::retireAllShaderBindings", "assets"));
+            }
         }
-        (void)clearUniformBinding(entry.uniformBindingKey);
+        if (auto status = clearUniformBinding(entry.uniformBindingKey); !status)
+        {
+            return Core::failure(std::move(status.error()).withContext(
+                "ShaderBindingRegistry::retireAllShaderBindings", "uniforms"));
+        }
         entry = Entry{};
         --m_bindingCount;
     }

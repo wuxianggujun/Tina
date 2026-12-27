@@ -799,11 +799,15 @@ TEST(ShaderBindingRegistryTests, RetirementFailureIsRetryableAndDelayedCompletio
     ASSERT_TRUE(registerShader(*registry, *first, Render::GpuShaderId{1U, 1U}).has_value());
     ASSERT_TRUE(registerShader(*registry, *second, Render::GpuShaderId{2U, 1U}).has_value());
 
+    const auto uniformAttempts = device.uniformBindingAttempts();
+    const auto firstUniformKey = registry->uniformBindingKey(*first);
     device.rejectNextRetirement();
     auto rejected = registry->retireShaderBinding(*first);
     ASSERT_FALSE(rejected.has_value());
     EXPECT_EQ(rejected.error().code, Render::RenderErrorCode::GpuRetirementUnsupported);
     EXPECT_EQ(registry->bindingCount(), 2U);
+    EXPECT_EQ(registry->uniformBindingKey(*first), firstUniformKey);
+    EXPECT_EQ(device.uniformBindingAttempts(), uniformAttempts);
     ASSERT_TRUE(registry->retireShaderBinding(*first).has_value());
     EXPECT_EQ(registry->bindingCount(), 1U);
 
@@ -815,6 +819,43 @@ TEST(ShaderBindingRegistryTests, RetirementFailureIsRetryableAndDelayedCompletio
     device.completeRetirement();
     EXPECT_EQ(assets->store().state(*second), AssetLogicalState::ReadyCpu);
     EXPECT_EQ(assets->store().leaseCount(*second), 0U);
+}
+
+TEST(ShaderBindingRegistryTests, UniformClearFailureRetriesWithoutRetiringTheShaderTwice)
+{
+    TrackingMemoryResource memory;
+    auto assets = makeAssetSystem(memory);
+    ASSERT_TRUE(assets.has_value());
+    auto shader = assets->publishCooked(makeShader(memory, 1U));
+    ASSERT_TRUE(shader.has_value());
+    ShaderBindingRenderDevice device;
+    auto registry = makeRegistry(*assets, device);
+    ASSERT_TRUE(registry.has_value());
+    ASSERT_TRUE(registerShader(*registry, *shader, Render::GpuShaderId{1U, 1U}).has_value());
+    const Core::u32 uniformKey = registry->uniformBindingKey(*shader);
+    ASSERT_NE(uniformKey, 0U);
+    const auto uniformAttempts = device.uniformBindingAttempts();
+
+    device.delayRetirement();
+    device.rejectNextUniformBinding();
+    auto rejected = registry->retireShaderBinding(*shader);
+    ASSERT_FALSE(rejected.has_value());
+    EXPECT_EQ(rejected.error().code, Render::RenderErrorCode::ShaderUploadUnsupported);
+    EXPECT_EQ(registry->bindingCount(), 1U);
+    EXPECT_EQ(registry->bindingKey(*shader), 0U);
+    EXPECT_EQ(registry->uniformBindingKey(*shader), 0U);
+    EXPECT_EQ(device.retirementAttempts(), 1U);
+    EXPECT_TRUE(device.hasPendingRetirement());
+    EXPECT_EQ(assets->store().leaseCount(*shader), 1U);
+
+    ASSERT_TRUE(registry->retireShaderBinding(*shader).has_value());
+    EXPECT_EQ(registry->bindingCount(), 0U);
+    EXPECT_EQ(device.retirementAttempts(), 1U);
+    EXPECT_EQ(device.uniformBindingAttempts(), uniformAttempts + 2U);
+    EXPECT_EQ(device.lastUniformBindingKey(), uniformKey);
+    EXPECT_TRUE(device.clearedUniformBinding(uniformKey));
+    device.completeRetirement();
+    EXPECT_EQ(assets->store().leaseCount(*shader), 0U);
 }
 
 TEST(ShaderBindingRegistryTests, RetireAllPreflightsActiveBorrowAndRetriesCommittedPrefix)
