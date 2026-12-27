@@ -219,7 +219,8 @@ struct RenderStatistics final {
     std::optional<RenderBackendSample> backend{};
     // Present after the first complete geometry preflight on a supporting device.
     // Includes rejected requests. Peaks and rejection counts are device-lifetime.
-    // Vertex requests include alignment slack. These values do not measure GPU memory.
+    // Vertex requests include the padding required in allocation order. These
+    // values do not measure GPU memory.
     std::optional<RenderGeometryBudget> geometryBudget{};
 
     [[nodiscard]] constexpr u64 trackedPayloadBytes() const noexcept

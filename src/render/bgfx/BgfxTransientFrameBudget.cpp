@@ -4,45 +4,30 @@
 #include <limits>
 
 namespace Tina::Render::Bgfx {
-namespace {
 
-[[nodiscard]] bool accumulateBytes(u64& total, u64 bytes) noexcept
+Core::Status BgfxTransientGeometryBytes::append(u32 vertexCount, u16 stride, u32 indexCount)
 {
-    if (bytes > (std::numeric_limits<u64>::max)() - total) { return false; }
-    total += bytes;
-    return true;
-}
-
-} // namespace
-
-Core::Result<BgfxTransientGeometryBytes> measureTransientGeometry(
-    std::span<const BgfxTransientVertexRequest> vertices, std::span<const u32> indices)
-{
-    BgfxTransientGeometryBytes bytes{};
-    for (const auto request : vertices)
+    if (vertexCount != 0 && stride == 0)
     {
-        if (request.count == 0U) { continue; }
-        if (request.stride == 0U)
-        {
-            return Core::failure(Core::CoreErrorCode::InvalidArgument,
-                                 "Non-empty transient vertex requests require a non-zero stride");
-        }
-        const u64 stride = request.stride;
-        if (!accumulateBytes(bytes.vertex, static_cast<u64>(request.count) * stride + stride - 1U))
-        {
-            return Core::failure(RenderErrorCode::TransientBufferCapacityExceeded,
-                                 "Transient vertex byte demand exceeds the u64 range");
-        }
+        return Core::failure(Core::CoreErrorCode::InvalidArgument,
+                             "Non-empty transient vertex requests require a non-zero stride");
     }
-    for (const u32 count : indices)
+    // Match bx::strideAlign, including non-power-of-two layouts. Each Tina
+    // frame starts at offset zero and fits in the configured minimum chunk
+    // whenever the resulting byte demand is within the device budget.
+    const u64 remainder = vertexCount == 0 ? 0 : vertex % stride;
+    const u64 padding = remainder == 0 ? 0 : stride - remainder;
+    const u64 vertexBytes = static_cast<u64>(vertexCount) * stride + padding;
+    const u64 indexBytes = static_cast<u64>(indexCount) * sizeof(u32);
+    constexpr u64 Maximum = (std::numeric_limits<u64>::max)();
+    if (vertexBytes > Maximum - vertex || indexBytes > Maximum - index)
     {
-        if (!accumulateBytes(bytes.index, static_cast<u64>(count) * sizeof(u32)))
-        {
-            return Core::failure(RenderErrorCode::TransientBufferCapacityExceeded,
-                                 "Transient index byte demand exceeds the u64 range");
-        }
+        return Core::failure(RenderErrorCode::TransientBufferCapacityExceeded,
+                             "Transient geometry byte demand exceeds the u64 range");
     }
-    return bytes;
+    vertex += vertexBytes;
+    index += indexBytes;
+    return Core::success();
 }
 
 bool recordTransientGeometryCheck(RenderGeometryBudget& budget, u64 frameIndex,

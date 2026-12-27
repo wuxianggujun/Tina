@@ -135,6 +135,7 @@ CPU 成本，不代表真实鼠标设备的输入采样或 present/GPU 时间。
   因 surface 暂停而跳过的帧数。`backend` 包含样本帧的 draw 次数、GPU 计时对应的帧号、draw / compute 请求峰值、
   实际硬上限、峰值是否超过上限，以及样本帧的瞬态顶点与索引字节数。后端样本可能滞后于最后一次 Tina 预检。
   `geometryBudget` 包含最近预检帧的请求字节、生命周期峰值、配置上限，以及 Tina 上限和后端分配两类累计拒绝次数。
+  顶点预检包含相邻请求之间的对齐填充，后端样本只累计数据字节。比较两者时还需核对采样帧。
   尚无预算或后端样本时对应项为 `null`。工作区退出回调已取得统计时，运行错误的 JSON 与诊断日志也附带该统计。
 - `configuredVirtualGrid*StateCapacity` 与 `configuredDataGrid*StateCapacity`：按
   `min(nodeCapacity, Default*)` 展开后的六个 bounded sparse pool 实际容量，用于确认可选集合组件不再按全局

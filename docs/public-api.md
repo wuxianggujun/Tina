@@ -12,6 +12,7 @@
 - `RenderBackendSample::peakRequestedDrawComputeCalls` 和 `drawComputeCallLimit` 分别报告设备生命周期内的
   单帧 draw / compute 请求峰值和后端硬上限。两项各自可缺失。`drawCalls` 仍报告样本帧的 draw 次数。
 - `RenderStatistics::geometryBudget` 在 bgfx 首次完成几何需求统计后提供最近预检帧的顶点与索引请求量。
+  顶点请求量包含按实际分配顺序计算的对齐填充。索引请求量按 U32 累加。
   配置上限、设备生命周期内的请求峰值和两类拒绝次数也随同返回。Null 保持空 optional。
   两项配置默认分别为 6 MiB 与 2 MiB，接受非零且按 16 字节对齐的值。详见 [瞬态几何预算](rendering.md#瞬态几何预算)。
 
