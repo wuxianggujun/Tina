@@ -2,8 +2,10 @@
 
 #include <tina/ui/UIElement.hpp>
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <new>
 #include <system_error>
 #include <utility>
 
@@ -27,15 +29,6 @@ constexpr float MaximumDocumentTabWidth = 224.0F;
     layout.flexContainer.justifyContent = UI::UIJustifyContent::Center;
     layout.flexContainer.alignItems = UI::UIAxisAlignment::Center;
     layout.flexItem.shrink = 0.0F;
-    return layout;
-}
-
-[[nodiscard]] UI::UILayoutStyle iconLayout(const UI::UITheme& theme) noexcept
-{
-    UI::UILayoutStyle layout{};
-    layout.size.width = UI::UILayoutLength::Px(theme.controls.iconExtent);
-    layout.size.height = UI::UILayoutLength::Px(theme.controls.iconExtent);
-    layout.flexItem.alignSelf = UI::UIAlignSelf::Center;
     return layout;
 }
 
@@ -460,67 +453,410 @@ Core::Result<EditorPropertyRowParts> EditorPropertyRow::Build(
     return parts;
 }
 
-Core::Result<EditorSearchFieldParts> EditorSearchField::Build(
-    PrimaryWindowUITreeUpdater& tree, UI::UINodeId parent,
-    const UI::UITheme& theme, std::string_view value,
-    std::string_view accessibleName, UI::UILayoutStyle layout, bool enabled)
+UI::UISearchFieldConfig editorSearchFieldConfig(
+    std::string_view name, UI::UILayoutStyle layout, std::string_view value) noexcept
 {
-    layout.flexContainer.direction = UI::UIFlexDirection::Row;
+    return {.accessibleName = name,
+            .value = value,
+            .leadingIcon = editorIconContent(EditorIcon::Search),
+            .clearIcon = editorIconContent(EditorIcon::Close),
+            .layout = layout};
+}
+
+Core::Result<EditorEmptyStateParts> EditorEmptyState::Build(
+    PrimaryWindowUITreeUpdater& tree, UI::UINodeId parent,
+    const UI::UITheme& theme, const EditorEmptyStateDescriptor& desc)
+{
+    const bool hasAction = !desc.actionLabel.empty();
+    UI::UILayoutStyle layout = desc.layout;
+    layout.flexContainer.direction = UI::UIFlexDirection::Column;
     layout.flexContainer.alignItems = UI::UIAxisAlignment::Center;
-    layout.flexContainer.gap = UI::UILayoutGap::All(theme.spacing.space2);
-    layout.padding = UI::UIEdgeSpacing::HorizontalVertical(
-        theme.spacing.space3, theme.spacing.space1);
-    UI::UIElementDescriptor rootDescriptor = UI::makeSurfaceElement(
-        {.variant = UI::UISurfaceVariant::Filled}, layout);
-    rootDescriptor.visual.boxPaint = UI::makeSolidBox(
-        theme.colors.surfaceContainer, theme.controls.controlCornerRadius);
+    layout.flexContainer.justifyContent = UI::UIJustifyContent::Center;
+    layout.flexContainer.gap.row = theme.spacing.space2;
+    if (layout.padding == UI::UIEdgeSpacing{}) {
+        layout.padding = UI::UIEdgeSpacing::All(theme.spacing.space5);
+    }
+    UI::UIElementDescriptor rootDescriptor = UI::makePanelElement(layout);
+    rootDescriptor.visual.boxPaint = desc.background;
+    rootDescriptor.semantics.mode = UI::UISemanticsMode::Publish;
+    rootDescriptor.semantics.role = UI::UISemanticsRole::Group;
+    rootDescriptor.semantics.name = desc.accessibleName;
     auto transactionResult = tree.beginBuildTransaction(
         parent, rootDescriptor,
         UI::UIComponentBuildBudget{
-            .nodes = 3U,
-            .textBytes = value.size() + accessibleName.size(),
-            .behaviors = {.textInput = 1U},
+            .nodes = hasAction ? 4U : 3U,
+            .textBytes = desc.accessibleName.size() + desc.title.size() +
+                         desc.description.size() + desc.actionLabel.size(),
+            .behaviors = {.activate = hasAction ? 1U : 0U},
         });
     if (!transactionResult) {
         return Core::failure(transactionResult.error());
     }
-    PrimaryWindowUIBuildTransaction transaction =
-        std::move(*transactionResult);
-    EditorSearchFieldParts parts{.root = transaction.rootNodeId()};
+    PrimaryWindowUIBuildTransaction transaction = std::move(*transactionResult);
+    EditorEmptyStateParts parts{.root = transaction.rootNodeId(), .rootLayout = layout};
 
-    UI::UIElementDescriptor iconDescriptor = UI::makeIconElement(
-        editorIconContent(EditorIcon::Search), iconLayout(theme));
-    iconDescriptor.visual.styleRole = UI::UIStyleRoleId::IconOnSurface;
-    auto icon = transaction.createElement(parts.root, iconDescriptor);
-    if (!icon) {
-        return Core::failure(icon.error());
+    UI::UILayoutStyle titleLayout{};
+    titleLayout.size.width = UI::UILayoutLength::Percent(100.0F);
+    titleLayout.flexItem.shrink = 0.0F;
+    UI::UIElementDescriptor title = UI::makeLabelElement(desc.title, titleLayout);
+    title.textStyle = desc.titleStyle;
+    title.contentAlignment.horizontal = UI::UIAxisAlignment::Center;
+    auto titleNode = transaction.createElement(parts.root, title);
+    if (!titleNode) {
+        return Core::failure(titleNode.error());
     }
-    parts.icon = *icon;
+    parts.title = *titleNode;
+    if (auto status = tree.setTextOverflow(parts.title, UI::UITextOverflow::Ellipsis); !status) {
+        return Core::failure(std::move(status.error()));
+    }
 
-    UI::UILayoutStyle inputLayout{};
-    inputLayout.size.height =
-        UI::UILayoutLength::Px(theme.controls.textEditHeight);
-    inputLayout.padding = UI::UIEdgeSpacing::HorizontalVertical(
-        theme.spacing.space4, theme.spacing.space1);
-    inputLayout.flexItem.grow = 1.0F;
-    inputLayout.flexItem.shrink = 1.0F;
-    inputLayout.flexItem.basis = UI::UILayoutLength::Px(0.0F);
-    UI::UIElementDescriptor inputDescriptor =
-        UI::makeTextEditElement(value, inputLayout);
-    inputDescriptor.visual.boxPaint = UI::makeSolidBox(
-        UI::scaleColorAlpha(theme.colors.surface, 1));
-    inputDescriptor.semantics.name = accessibleName;
-    inputDescriptor.enabled = enabled;
-    auto input = transaction.createElement(parts.root, inputDescriptor);
-    if (!input) {
-        return Core::failure(input.error());
+    UI::UIElementDescriptor description = UI::makeLabelElement(desc.description, titleLayout);
+    description.textStyle = desc.descriptionStyle;
+    description.contentAlignment.horizontal = UI::UIAxisAlignment::Center;
+    description.textWrapMode = UI::UITextWrapMode::Words;
+    description.textLineClamp = {.maximumLines = 2U};
+    auto descriptionNode = transaction.createElement(parts.root, description);
+    if (!descriptionNode) {
+        return Core::failure(descriptionNode.error());
     }
-    parts.textEdit = *input;
-    auto committed = transaction.commit();
-    if (!committed) {
-        return Core::failure(committed.error());
+    parts.description = *descriptionNode;
+
+    if (hasAction) {
+        UI::UILayoutStyle actionLayout{};
+        actionLayout.size.height = UI::UILayoutLength::Px(theme.controls.buttonHeight);
+        actionLayout.minMax.maxWidth = UI::UILayoutLength::Percent(100.0F);
+        actionLayout.padding = UI::UIEdgeSpacing::HorizontalVertical(theme.spacing.space4, 0.0F);
+        actionLayout.flexItem.shrink = 0.0F;
+        auto action = transaction.createElement(
+            parts.root, UI::makeButtonElement(desc.actionLabel, actionLayout));
+        if (!action) {
+            return Core::failure(action.error());
+        }
+        parts.action = *action;
+        if (auto status = tree.setTextOverflow(parts.action, UI::UITextOverflow::Ellipsis); !status) {
+            return Core::failure(std::move(status.error()));
+        }
+    }
+    if (auto status = transaction.commit(); !status) {
+        return Core::failure(std::move(status.error()));
     }
     return parts;
+}
+
+Core::Status EditorBreadcrumb::build(PrimaryWindowUITreeUpdater& tree, UI::UINodeId parent,
+                                     const UI::UITheme& theme, const UI::UITextStyle& textStyle,
+                                     UI::UILayoutStyle layout)
+{
+    layout.flexItem.shrink = 0.0F;
+    layout.flexContainer.direction = UI::UIFlexDirection::Row;
+    layout.flexContainer.alignItems = UI::UIAxisAlignment::Center;
+    layout.flexContainer.gap.column = theme.spacing.space1;
+    auto row = UI::makePanelElement(layout);
+    row.pointerHitPolicy = UI::UIPointerHitPolicy::Ignore;
+    row.semantics.mode = UI::UISemanticsMode::Automatic;
+    auto build = tree.beginBuildTransaction(parent, row, {
+        .nodes = 2U + links_.size() * 2U,
+        .textBytes = links_.size(), // One slash per link.
+        .behaviors = {.activate = links_.size()},
+    });
+    if (!build) {
+        return Core::failure(std::move(build.error()));
+    }
+    const auto root = build->rootNodeId();
+    EditorBreadcrumb parts{};
+    parts.separatorLayout_.flexItem.shrink = 0.0F;
+    parts.separatorLayout_.visibility = UI::UIVisibility::Collapsed;
+    for (auto& link : parts.links_) {
+        link.layout.visibility = UI::UIVisibility::Collapsed;
+        link.layout.size.height = UI::UILayoutLength::Percent(100.0F);
+        link.layout.minMax.minWidth = UI::UILayoutLength::Px(0.0F);
+        link.layout.minMax.maxWidth = UI::UILayoutLength::Percent(35.0F);
+        link.layout.padding = UI::UIEdgeSpacing::HorizontalVertical(theme.spacing.space1, 0.0F);
+        auto button = UI::makeButtonElement({}, link.layout);
+        button.visual.styleRole = UI::styleRoleForButtonVariant(UI::UIButtonVariant::Text);
+        button.textStyle = textStyle;
+        button.textStyle->color = theme.colors.primary;
+        button.textWrapMode = UI::UITextWrapMode::NoWrap;
+        auto action = build->createElement(root, button);
+        if (!action) {
+            return Core::failure(std::move(action.error()));
+        }
+        link.button = *action;
+        if (auto status = tree.setTextOverflow(*action, UI::UITextOverflow::Ellipsis); !status) {
+            return status;
+        }
+        auto slash = UI::makeLabelElement("/", parts.separatorLayout_);
+        slash.textStyle = textStyle;
+        slash.textWrapMode = UI::UITextWrapMode::NoWrap;
+        slash.semantics.mode = UI::UISemanticsMode::Exclude;
+        slash.pointerHitPolicy = UI::UIPointerHitPolicy::Ignore;
+        auto separator = build->createElement(root, slash);
+        if (!separator) {
+            return Core::failure(std::move(separator.error()));
+        }
+        link.separator = *separator;
+    }
+    UI::UILayoutStyle caption{};
+    caption.minMax.minWidth = UI::UILayoutLength::Px(0.0F);
+    caption.flexItem.grow = 1.0F;
+    caption.flexItem.shrink = 1.0F;
+    caption.flexItem.basis = UI::UILayoutLength::Px(0.0F);
+    auto label = UI::makeLabelElement({}, caption);
+    label.textStyle = textStyle;
+    label.textWrapMode = UI::UITextWrapMode::NoWrap;
+    auto current = build->createElement(root, label);
+    if (!current) {
+        return Core::failure(std::move(current.error()));
+    }
+    parts.current_ = *current;
+    if (auto status = tree.setTextOverflow(*current, UI::UITextOverflow::Ellipsis); !status) {
+        return status;
+    }
+    if (auto committed = build->commit(); !committed) {
+        return Core::failure(std::move(committed.error()));
+    }
+    *this = parts;
+    return Core::success();
+}
+
+Core::Status EditorBreadcrumb::setAncestors(PrimaryWindowUITreeUpdater& tree,
+                                            std::string_view root, std::string_view parent,
+                                            bool abbreviated)
+{
+    const std::array labels{root, parent};
+    for (Core::usize index = 0U; index < links_.size(); ++index) {
+        auto& link = links_[index];
+        const auto visibility = labels[index].empty() ? UI::UIVisibility::Collapsed
+                                                      : UI::UIVisibility::Visible;
+        if (link.layout.visibility != visibility) {
+            auto button = link.layout;
+            auto separator = separatorLayout_;
+            button.visibility = separator.visibility = visibility;
+            if (auto status = tree.setLayoutStyle(link.button, button); !status) {
+                return status;
+            }
+            if (auto status = tree.setLayoutStyle(link.separator, separator); !status) {
+                return status;
+            }
+            link.layout = button;
+        }
+        if (!labels[index].empty()) {
+            if (auto status = tree.setText(link.button, labels[index]); !status) {
+                return status;
+            }
+        }
+    }
+    return tree.setText(links_[0].separator, abbreviated ? "/ … /" : "/");
+}
+
+Core::Status EditorSearchResults::showEmpty(PrimaryWindowUITreeUpdater& tree, bool visible)
+{
+    const auto visibility = visible ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
+    if (visibility == empty.rootLayout.visibility) {
+        return Core::success();
+    }
+    auto resultsLayout = collectionLayout;
+    resultsLayout.visibility = visible ? UI::UIVisibility::Collapsed : UI::UIVisibility::Visible;
+    if (auto status = tree.setLayoutStyle(collection, resultsLayout); !status) {
+        return status;
+    }
+    auto emptyLayout = empty.rootLayout;
+    emptyLayout.visibility = visibility;
+    if (auto status = tree.setLayoutStyle(empty.root, emptyLayout); !status) {
+        return status;
+    }
+    empty.rootLayout = emptyLayout;
+    return Core::success();
+}
+
+bool editorSearchContains(std::string_view text, std::string_view query) noexcept
+{
+    const auto lower = [](char ch) noexcept {
+        return ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch + ('a' - 'A')) : ch;
+    };
+    return query.empty() || (query.size() <= text.size() &&
+        std::search(text.begin(), text.end(), query.begin(), query.end(),
+                    [lower](char a, char b) { return lower(a) == lower(b); }) != text.end());
+}
+
+Core::Status EditorSearchPicker::build(
+    PrimaryWindowUITreeUpdater& tree, UI::UINodeId parent, const UI::UITheme& theme,
+    UI::UISearchFieldParts& search, std::string_view searchName,
+    UI::UIVirtualGridViewStyle style, EditorEmptyStateDescriptor empty)
+{
+    UI::UILayoutStyle inputLayout{};
+    inputLayout.size.width = UI::UILayoutLength::Percent(100.0F);
+    inputLayout.flexItem.shrink = 0.0F;
+    auto field = tree.buildSearchField(parent, editorSearchFieldConfig(searchName, inputLayout));
+    if (!field) {
+        return Core::failure(std::move(field.error()));
+    }
+    search = *field;
+    input_ = field->textEdit;
+    auto layout = empty.layout;
+    layout.flexItem.shrink = 0.0F;
+    auto grid = UI::makeVirtualGridViewElement({.materializedItemCapacity = 24U}, layout);
+    grid.semantics.name = searchName;
+    auto collection = tree.createElement(parent, grid);
+    if (!collection) {
+        return Core::failure(std::move(collection.error()));
+    }
+    empty.layout = layout;
+    empty.layout.visibility = UI::UIVisibility::Collapsed;
+    auto message = EditorEmptyState::Build(tree, parent, theme, empty);
+    if (!message) {
+        return Core::failure(std::move(message.error()));
+    }
+    results_ = {.collection = *collection, .collectionLayout = layout, .empty = *message};
+    if (auto status = tree.setTextEditNavigationTarget(input_, *collection); !status) {
+        return status;
+    }
+    if (auto status = tree.setVirtualGridViewStyle(*collection, style); !status) {
+        return status;
+    }
+    return tree.setVirtualGridViewPaint(*collection, UI::makeVirtualGridViewPaint(theme));
+}
+
+Core::u64 EditorSearchPicker::itemCount(const void* state) noexcept
+{
+    return static_cast<const EditorSearchPicker*>(state)->visible_.size();
+}
+
+bool EditorSearchPicker::resolveItem(const void* state, Core::u64 index,
+                                     UI::UIVirtualGridViewItemDescriptor& item) noexcept
+{
+    const auto& self = *static_cast<const EditorSearchPicker*>(state);
+    if (index >= self.visible_.size()) {
+        return false;
+    }
+    const auto source = self.visible_[static_cast<Core::usize>(index)];
+    const auto& entry = self.items_[source];
+    item = {.key = source + 1U, .label = entry.label,
+            .presentation = {.secondaryLabel = entry.category}};
+    return true;
+}
+
+Core::Status EditorSearchPicker::open(
+    PrimaryWindowUITreeUpdater& tree, std::vector<EditorPickerItem> items,
+    std::optional<Core::usize> initial, bool selectFirst)
+{
+    if (auto status = tree.setText(input_, {}); !status) {
+        return status;
+    }
+    if (auto status = tree.setVirtualGridViewDataSource(
+            results_.collection, {.state = this, .itemCount = &itemCount, .resolveItem = &resolveItem});
+        !status) {
+        return status;
+    }
+    items_ = std::move(items);
+    selected_ = initial;
+    selectFirst_ = selectFirst;
+    return filter(tree, {});
+}
+
+Core::Status EditorSearchPicker::close(PrimaryWindowUITreeUpdater& tree)
+{
+    if (auto status = tree.clearVirtualGridViewDataSource(results_.collection); !status) {
+        return status;
+    }
+    visible_.clear();
+    items_.clear();
+    pendingRow_.reset();
+    selected_.reset();
+    query_.clear();
+    return Core::success();
+}
+
+Core::Status EditorSearchPicker::filter(PrimaryWindowUITreeUpdater& tree, std::string_view query)
+{
+    try {
+        visible_.reserve(items_.size());
+        query_.assign(query);
+    } catch (const std::bad_alloc&) {
+        return Core::failure(Core::CoreErrorCode::OutOfMemory, "Picker filter allocation failed");
+    }
+    visible_.clear();
+    pendingRow_.reset();
+    for (Core::usize source = 0; source < items_.size(); ++source) {
+        const auto& entry = items_[source];
+        if (!editorSearchContains(entry.label, query_) &&
+            !editorSearchContains(entry.category, query_) &&
+            !editorSearchContains(entry.keywords, query_)) {
+            continue;
+        }
+        if (selected_ == source) {
+            pendingRow_ = visible_.size();
+        }
+        visible_.push_back(source);
+    }
+    if (!pendingRow_ && selectFirst_ && !visible_.empty()) {
+        pendingRow_ = 0U;
+    }
+    selected_ = pendingRow_ ? std::optional{visible_[*pendingRow_]} : std::nullopt;
+    if (auto status = results_.showEmpty(tree, visible_.empty()); !status) {
+        return status;
+    }
+    if (auto status = tree.clearVirtualGridViewSelection(results_.collection); !status) {
+        return status;
+    }
+    return tree.invalidateVirtualGridViewItems(results_.collection);
+}
+
+Core::Result<EditorPickerUpdate> EditorSearchPicker::update(PrimaryWindowUITreeUpdater& tree)
+{
+    const auto grid = results_.collection;
+    auto activation = tree.takeVirtualGridViewActivation(grid);
+    if (!activation) {
+        return Core::failure(std::move(activation.error()));
+    }
+    auto text = tree.text(input_);
+    if (!text) {
+        return Core::failure(std::move(text.error()));
+    }
+    const bool changed = *text != query_;
+    if (changed) {
+        if (auto status = filter(tree, *text); !status) {
+            return Core::failure(std::move(status.error()));
+        }
+    }
+    auto selection = tree.virtualGridViewSelection(grid);
+    if (!selection) {
+        return Core::failure(std::move(selection.error()));
+    }
+    if (selection->hasValue() && selection->logicalIndex < visible_.size()) {
+        const auto source = visible_[static_cast<Core::usize>(selection->logicalIndex)];
+        if (selection->key == source + 1U) {
+            const bool moved = selected_ != source;
+            selected_ = source;
+            pendingRow_.reset();
+            return EditorPickerUpdate{
+                .changed = changed || moved,
+                .activated = !changed && activation->key == selection->key &&
+                             activation->logicalIndex == selection->logicalIndex,
+            };
+        }
+    }
+    // An existing layout can select by logical index immediately, even if the
+    // filter changed the item count. Publication updates its derived row and
+    // column. Only the very first layout needs to defer selection.
+    if (pendingRow_ || (changed && !visible_.empty())) {
+        auto metrics = tree.virtualGridViewMetrics(grid);
+        if (!metrics) {
+            return Core::failure(std::move(metrics.error()));
+        }
+        if (metrics->logicalColumnCount != 0U) {
+            if (pendingRow_) {
+                if (auto status = tree.setVirtualGridViewSelectedIndex(grid, *pendingRow_); !status) {
+                    return Core::failure(std::move(status.error()));
+                }
+            }
+            if (auto status = tree.scrollVirtualGridViewToIndex(grid, pendingRow_.value_or(0U)); !status) {
+                return Core::failure(std::move(status.error()));
+            }
+            pendingRow_.reset();
+        }
+    }
+    return EditorPickerUpdate{.changed = changed};
 }
 
 } // namespace Tina::EditorApp::WorkspaceInternal

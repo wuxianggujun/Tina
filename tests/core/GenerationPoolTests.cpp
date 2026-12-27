@@ -347,6 +347,31 @@ TEST(GenerationPoolTest, ReserveGrowsWithoutMovingLiveValuesOrReusingStaleHandle
     EXPECT_EQ(resource.allocationCount, resource.deallocationCount);
 }
 
+TEST(GenerationPoolTest, VisitsOccupiedSlotsAcrossBlocksAndAllowsErasingCurrentValue)
+{
+    ObservingSlotResource resource;
+    auto pool = EntityPool::Create(1, resource);
+    ASSERT_TRUE(pool);
+    auto first = pool->tryEmplace(1);
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(pool->reserve(4));
+    auto removed = pool->tryEmplace(8);
+    auto last = pool->tryEmplace(2);
+    ASSERT_TRUE(removed && last);
+    ASSERT_EQ(pool->erase(*removed), Core::GenerationEraseResult::Erased);
+    resource.failAllocations = true;
+    int sum = 0;
+    pool->forEachOccupied([&](EntityId id, const int& value) noexcept {
+        sum += value;
+        (void)pool->erase(id);
+    });
+    EXPECT_EQ(sum, 3);
+    EXPECT_EQ(pool->activeCount(), 0U);
+    EXPECT_EQ(pool->availableCount(), pool->capacity());
+    EXPECT_FALSE(pool->contains(*first));
+    EXPECT_FALSE(pool->contains(*last));
+}
+
 TEST(GenerationPoolTest, FailedReservePreservesHandlesCountsAndAvailableStorage)
 {
     ObservingSlotResource resource;

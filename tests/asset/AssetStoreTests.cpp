@@ -179,6 +179,91 @@ TEST(AssetStoreTests, LeaseRetainsStablePayloadAcrossMoveAndStoreDestruction)
     EXPECT_FALSE(survivor);
 }
 
+TEST(AssetStoreTests, WrongKindCannotReplaceQueuedContractOrChargeResidentBytes)
+{
+    TrackingMemoryResource memory;
+    auto store = AssetStore::Create({.memoryResource = &memory});
+    ASSERT_TRUE(store);
+    auto handle = store->beginQueued(assetId(20U), AssetFormat::AssetKind::Texture2D);
+    ASSERT_TRUE(handle);
+    ASSERT_TRUE(store->markLoading(*handle));
+    auto wrong = store->complete(*handle, loadOneCooked(memory, 20U, AssetFormat::AssetKind::Material));
+    ASSERT_FALSE(wrong);
+    EXPECT_EQ(wrong.error().code, AssetErrorCode::CatalogEntryMismatch);
+    EXPECT_EQ(store->state(*handle), AssetLogicalState::Loading);
+    EXPECT_EQ(store->residentCookedFileBytes(), 0U);
+    EXPECT_EQ(store->peakResidentCookedFileBytes(), 0U);
+    ASSERT_TRUE(store->complete(*handle, loadOneCooked(memory, 20U, AssetFormat::AssetKind::Texture2D)));
+    EXPECT_GT(store->residentCookedFileBytes(), 0U);
+    EXPECT_EQ(store->residentCookedFileBytes(), store->peakResidentCookedFileBytes());
+}
+
+TEST(AssetStoreTests, FailedUploadWaitsForAllLeasesAndCountsEachGenerationOnce)
+{
+    TrackingMemoryResource memory;
+    auto store = AssetStore::Create({.initialAssetReserve = 1, .memoryResource = &memory});
+    ASSERT_TRUE(store);
+    auto texture = store->publish(loadOneCooked(memory, 21U, AssetFormat::AssetKind::Texture2D));
+    ASSERT_TRUE(texture);
+    const auto textureBytes = store->residentCookedFileBytes();
+    auto other = store->publish(loadOneCooked(memory, 22U, AssetFormat::AssetKind::Material));
+    ASSERT_TRUE(other);
+    const auto total = store->residentCookedFileBytes();
+    auto a = store->acquire(*texture);
+    auto b = store->acquire(*texture);
+    ASSERT_TRUE(a && b);
+    ASSERT_TRUE(store->beginUpload(*texture));
+    EXPECT_EQ(store->uploadQueuedCount(), 1U);
+    ASSERT_TRUE(store->failGpu(*texture));
+    EXPECT_EQ(store->uploadQueuedCount(), 0U);
+    EXPECT_EQ(store->residencyStats().residentFiles, 2U);
+    ASSERT_TRUE(store->unload(*texture));
+    EXPECT_EQ(store->state(*texture), AssetLogicalState::UnloadPending);
+    const auto stats = store->residencyStats(AssetFormat::AssetKind::Texture2D);
+    EXPECT_EQ(stats.residentBytes, textureBytes);
+    EXPECT_EQ(stats.leasedBytes, textureBytes);
+    EXPECT_EQ(stats.pendingUnloadBytes, textureBytes);
+    EXPECT_EQ(stats.leasedFiles, 1U);
+    EXPECT_EQ(stats.pendingUnloadFiles, 1U);
+    EXPECT_EQ(store->residencyStats().residentBytes, total);
+    a = AssetLease{};
+    EXPECT_EQ(store->residentCookedFileBytes(), total);
+    b = AssetLease{};
+    EXPECT_EQ(store->residentCookedFileBytes(), total - textureBytes);
+    EXPECT_EQ(store->peakResidentCookedFileBytes(), total);
+    EXPECT_EQ(store->residencyStats().pendingUnloadFiles, 0U);
+    EXPECT_EQ(store->residencyStats(AssetFormat::AssetKind::Texture2D).residentFiles, 0U);
+}
+
+TEST(AssetStoreTests, SurvivingLeasesDoNotRetainUnrelatedFilesOrOneAnother)
+{
+    TrackingMemoryResource pool, first, second, unrelated;
+    AssetLease a, b;
+    {
+        auto store = AssetStore::Create({.initialAssetReserve = 1, .memoryResource = &pool});
+        ASSERT_TRUE(store);
+        auto one = store->publish(loadOneCooked(first, 23U, AssetFormat::AssetKind::Texture2D));
+        auto two = store->publish(loadOneCooked(second, 24U, AssetFormat::AssetKind::Material));
+        ASSERT_TRUE(one && two);
+        ASSERT_TRUE(store->publish(loadOneCooked(unrelated, 25U, AssetFormat::AssetKind::Texture2D)));
+        ASSERT_GT(unrelated.outstandingAllocations(), 0U);
+        auto leaseA = store->acquire(*one);
+        auto leaseB = store->acquire(*two);
+        ASSERT_TRUE(leaseA && leaseB);
+        a = std::move(*leaseA);
+        b = std::move(*leaseB);
+    }
+    EXPECT_EQ(unrelated.outstandingAllocations(), 0U);
+    EXPECT_EQ(a.assetId(), assetId(23U));
+    a = AssetLease{};
+    EXPECT_EQ(first.outstandingAllocations(), 0U);
+    EXPECT_GT(second.outstandingAllocations(), 0U);
+    EXPECT_EQ(b.assetId(), assetId(24U));
+    b = AssetLease{};
+    EXPECT_EQ(second.outstandingAllocations(), 0U);
+    EXPECT_EQ(pool.outstandingAllocations(), 0U);
+}
+
 TEST(AssetStoreTests, WorkerQueriesDoNotAccessOwnerState)
 {
     TrackingMemoryResource resource;

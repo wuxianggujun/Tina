@@ -311,7 +311,7 @@ struct WorldResources final {
                 .file = Tina::Asset::CookedAssetFileLoadConfig{.memoryResource = &resources.memory},
                 .memoryResource = &resources.memory,
             },
-        .requireTyped2dPayloads = true,
+        .requireTypedPayloads = true,
     });
     if (!system)
     {

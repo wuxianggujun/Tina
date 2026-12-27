@@ -22,6 +22,7 @@ struct UIRangeInputState final {
 
 struct UITextInputState final {
     UITextSelection selection{};
+    UINodeId navigationTarget{};
 };
 
 struct UIScrollBehaviorState final {

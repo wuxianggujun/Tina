@@ -842,6 +842,11 @@ TEST(NullRenderDeviceTest, SkinnedSubmissionRequiresMatchingBoundSkeletonAndReso
         .indices = indices,
     });
     ASSERT_TRUE(staticGpu.has_value()) << (staticGpu ? "" : staticGpu.error().message);
+    constexpr u64 StaticMeshBytes = sizeof(vertices) + sizeof(indices);
+    constexpr u64 SkinBytes = 3U * (4U * sizeof(u8) + 4U * sizeof(float));
+    EXPECT_EQ(device->statistics().liveMeshBytes, 2U * StaticMeshBytes + SkinBytes);
+    EXPECT_EQ(device->statistics().peakTrackedPayloadBytes, 2U * StaticMeshBytes + SkinBytes);
+
     ASSERT_TRUE(device->setMesh3DBinding(7U, *skinnedGpu));
     ASSERT_TRUE(device->setMesh3DBinding(8U, *staticGpu));
 
@@ -908,7 +913,18 @@ TEST(NullRenderDeviceTest, SkinnedSubmissionRequiresMatchingBoundSkeletonAndReso
     ASSERT_TRUE(accepted.has_value()) << (accepted ? "" : accepted.error().message);
     ASSERT_TRUE(device->present());
     ASSERT_TRUE(device->destroyGpuMesh(*skinnedGpu));
+    EXPECT_EQ(device->statistics().liveMeshBytes, StaticMeshBytes);
+    auto replacement = device->createStaticMesh(Render::StaticMeshUploadDesc{
+        .vertexCount = 3, .indexCount = 3, .vertices = vertices, .indices = indices});
+    ASSERT_TRUE(replacement);
+    EXPECT_EQ(replacement->index, skinnedGpu->index);
+    EXPECT_NE(replacement->generation, skinnedGpu->generation);
+    EXPECT_FALSE(device->destroyGpuMesh(*skinnedGpu));
+    EXPECT_EQ(device->statistics().liveMeshBytes, 2U * StaticMeshBytes);
+    ASSERT_TRUE(device->destroyGpuMesh(*replacement));
     ASSERT_TRUE(device->destroyGpuMesh(*staticGpu));
+    EXPECT_EQ(device->statistics().trackedPayloadBytes(), 0U);
+    EXPECT_EQ(device->statistics().peakTrackedPayloadBytes, 2U * StaticMeshBytes + SkinBytes);
 }
 
 TEST(NullRenderDeviceTest, RunsThreeHundredFramesWithoutGpuResources)

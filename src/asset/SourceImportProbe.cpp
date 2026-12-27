@@ -27,8 +27,7 @@
 namespace Tina::Asset {
 namespace {
 
-// Recipe v5 requires current Shader payloads (GLSL 330). Invalidate old recipe
-// outputs even when the source paths and digests have not changed.
+// Reimport unchanged recipes after the Shader v5, World2D v9 and Fx2D v3 transitions.
 inline constexpr Core::u32 CatalogRecipeImporterVersion = 5U;
 inline constexpr Core::u32 GltfImporterVersion = 3U;
 inline constexpr Core::u32 TextureImporterVersion = 2U;
@@ -183,38 +182,6 @@ makeProbeDesc(std::string_view sourceRootUtf8,
                              "source import probe primary locator is inconsistent");
     }
     return Core::success();
-}
-
-[[nodiscard]] std::optional<Core::u32>
-findUnitIndex(const AssetFormat::SourceImportMetadataView& baseline,
-              AssetFormat::SourceImportUnitId unitId) noexcept
-{
-    Core::u32 first = 0;
-    Core::u32 count = baseline.header().unitCount;
-    while (count > 0U)
-    {
-        const Core::u32 step = count / 2U;
-        const Core::u32 index = first + step;
-        const auto unit = baseline.unit(index);
-        if (!unit)
-        {
-            return std::nullopt;
-        }
-        if (unit->unitId < unitId)
-        {
-            first = index + 1U;
-            count -= step + 1U;
-        } else
-        {
-            count = step;
-        }
-    }
-    if (first >= baseline.header().unitCount)
-    {
-        return std::nullopt;
-    }
-    const auto unit = baseline.unit(first);
-    return unit && unit->unitId == unitId ? std::optional<Core::u32>{first} : std::nullopt;
 }
 
 [[nodiscard]] Core::Result<std::filesystem::path>
@@ -510,7 +477,7 @@ probeSourceImportUnit(const AssetFormat::SourceImportMetadataView& baseline,
     {
         return dirty(SourceImportProbeReason::CatalogRevisionChanged);
     }
-    const auto unitIndex = findUnitIndex(baseline, desc.expected.unitId);
+    const auto unitIndex = baseline.findUnit(desc.expected.unitId);
     if (!unitIndex)
     {
         return dirty(SourceImportProbeReason::UnitNotFound);

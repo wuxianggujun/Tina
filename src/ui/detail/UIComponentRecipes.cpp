@@ -62,7 +62,7 @@ namespace {
 
 // Multiplication sign rather than the letter x. The Button publishes the
 // caller's accessible name instead of this glyph.
-[[nodiscard]] constexpr std::string_view dialogCloseGlyph() noexcept
+[[nodiscard]] constexpr std::string_view closeGlyph() noexcept
 {
     return "\xC3\x97";
 }
@@ -558,7 +558,7 @@ buildDialogImpl(Authoring& authoring, UINodeId parent,
             UILayoutLength::Px(theme.controls.iconButtonExtent);
         closeLayout.flexItem.shrink = 0.0F;
         UIElementDescriptor closeDescriptor =
-            makeButtonElement(dialogCloseGlyph(), closeLayout);
+            makeButtonElement(closeGlyph(), closeLayout);
         closeDescriptor.visual.styleRole = UIStyleRoleId::ButtonText;
         // The glyph is not a usable accessible name, so publish the caller's
         // name instead of the content.
@@ -855,6 +855,42 @@ requiredIconButtonBuildBudget(const UIIconButtonConfig& config) noexcept
 }
 
 Core::Result<UIComponentBuildBudget>
+requiredSearchFieldBuildBudget(const UISearchFieldConfig& config) noexcept
+{
+    if (auto valid = validateRequiredText(
+            config.accessibleName, "UISearchField accessible name must not be empty",
+            "UISearchField accessible name must be strict UTF-8 without NUL"); !valid)
+    {
+        return Core::failure(valid.error());
+    }
+    if (auto valid = validateText(
+            config.value, "UISearchField value must be strict UTF-8 without NUL"); !valid)
+    {
+        return Core::failure(valid.error());
+    }
+    if (auto valid = validateTooltipProfile(
+            config.clearLabel, {}, "UISearchField clear label must not be empty",
+            "UISearchField clear label must be strict UTF-8 without NUL"); !valid)
+    {
+        return Core::failure(valid.error());
+    }
+    UIComponentBuildBudget budget{
+        .nodes = config.leadingIcon ? 5U : 4U,
+        .behaviors = {.activate = 1U, .textInput = 1U},
+    };
+    // The clear label is copied into both button semantics and tooltip text.
+    for (std::string_view text : {config.accessibleName, config.value, config.clearLabel,
+                                  config.clearLabel, config.clearIcon ? std::string_view{} : closeGlyph()})
+    {
+        if (auto added = addTextBytes(budget, text); !added)
+        {
+            return Core::failure(added.error());
+        }
+    }
+    return budget;
+}
+
+Core::Result<UIComponentBuildBudget>
 requiredFormFieldBuildBudget(const UIFormFieldConfig& config) noexcept
 {
     if (Core::Status valid = validateRequiredText(
@@ -1103,7 +1139,7 @@ requiredDialogBuildBudget(const UIDialogConfig& config) noexcept
     if (hasCloseButton)
     {
         // Glyph content plus the published accessible name.
-        if (Core::Status status = addTextBytes(budget, dialogCloseGlyph());
+        if (Core::Status status = addTextBytes(budget, closeGlyph());
             !status)
         {
             return Core::failure(status.error());
@@ -1145,6 +1181,110 @@ UITreeUpdater::buildFormField(UINodeId parent, const UIFormFieldConfig& config)
                              "UI tree updater is not bound to a context");
     }
     return buildFormFieldImpl(*this, parent, config, m_context->m_impl->productTheme);
+}
+
+Core::Result<UISearchFieldParts>
+UITreeUpdater::buildSearchField(UINodeId parent, const UISearchFieldConfig& config)
+{
+    if (m_context == nullptr)
+    {
+        return Core::failure(UIErrorCode::WrongContext,
+                             "UI tree updater is not bound to a context");
+    }
+    auto budget = requiredSearchFieldBuildBudget(config);
+    if (!budget)
+    {
+        return Core::failure(budget.error());
+    }
+    const UITheme& theme = m_context->m_impl->productTheme;
+    UILayoutStyle layout = config.layout;
+    if (layout.size.height.isAuto())
+    {
+        layout.size.height = UILayoutLength::Px(theme.controls.textEditHeight);
+    }
+    layout.flexContainer.direction = UIFlexDirection::Row;
+    layout.flexContainer.alignItems = UIAxisAlignment::Center;
+    layout.flexContainer.gap = UILayoutGap::All(theme.spacing.space2);
+    layout.padding = UIEdgeSpacing::HorizontalVertical(theme.spacing.space3, 0.0F);
+    auto root = makeSurfaceElement({.variant = UISurfaceVariant::Filled}, layout);
+    auto transaction = beginBuildTransaction(parent, root, *budget);
+    if (!transaction)
+    {
+        return Core::failure(transaction.error());
+    }
+    UISearchFieldParts parts{.root = transaction->rootNodeId()};
+    if (config.leadingIcon)
+    {
+        auto descriptor = makeIconElement(*config.leadingIcon, iconLayout(theme));
+        descriptor.layout.responsiveRules = UIResponsiveLayoutRuleList::Of({
+            {.maxParentWidth = 144.0F, .overrides = {.visibility = UIVisibility::Collapsed}},
+        });
+        descriptor.visual.styleRole = UIStyleRoleId::IconOnSurface;
+        auto icon = transaction->createElement(parts.root, descriptor);
+        if (!icon)
+        {
+            return Core::failure(icon.error());
+        }
+        parts.icon = *icon;
+    }
+
+    UILayoutStyle inputLayout{};
+    inputLayout.size.height = UILayoutLength::Px(theme.controls.textEditHeight);
+    inputLayout.minMax.minWidth = UILayoutLength::Px(0.0F);
+    inputLayout.padding = UIEdgeSpacing::HorizontalVertical(theme.spacing.space4, theme.spacing.space1);
+    inputLayout.flexItem.grow = 1.0F;
+    inputLayout.flexItem.shrink = 1.0F;
+    inputLayout.flexItem.basis = UILayoutLength::Px(0.0F);
+    auto input = makeTextEditElement(config.value, inputLayout);
+    input.semantics.name = config.accessibleName;
+    input.enabled = config.enabled;
+    auto edit = transaction->createElement(parts.root, input);
+    if (!edit)
+    {
+        return Core::failure(edit.error());
+    }
+    parts.textEdit = *edit;
+
+    auto clear = makeProfileButton(config.clearLabel, {}, UIButtonVariant::Text, config.enabled, theme);
+    const auto extent = UILayoutLength::Px(theme.controls.textEditHeight);
+    clear.layout.size.width = extent;
+    clear.layout.size.height = extent;
+    clear.layout.flexItem.shrink = 0.0F;
+    clear.layout.visibility = config.value.empty() ? UIVisibility::Collapsed : UIVisibility::Visible;
+    parts.clearLayout = clear.layout;
+    if (config.clearIcon)
+    {
+        clear.text.reset();
+        clear.image = makeIconElement(*config.clearIcon).image;
+    } else
+    {
+        clear.text = closeGlyph();
+    }
+    auto button = transaction->createElement(parts.root, clear);
+    if (!button)
+    {
+        return Core::failure(button.error());
+    }
+    parts.clearButton = *button;
+
+    UILayoutStyle tooltipLayout{};
+    tooltipLayout.minMax.maxWidth = UILayoutLength::Px(theme.controls.tooltipMaxWidth);
+    auto tooltip = transaction->createElement(
+        parts.root, makeTooltipElement(config.clearLabel, {}, tooltipLayout));
+    if (!tooltip)
+    {
+        return Core::failure(tooltip.error());
+    }
+    parts.tooltip = *tooltip;
+    if (auto linked = setTooltipAnchor(parts.tooltip, parts.clearButton); !linked)
+    {
+        return Core::failure(linked.error());
+    }
+    if (auto committed = transaction->commit(); !committed)
+    {
+        return Core::failure(committed.error());
+    }
+    return parts;
 }
 
 Core::Result<UIDialogParts>

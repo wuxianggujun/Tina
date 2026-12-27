@@ -273,8 +273,14 @@ struct CookedManifestWriteDesc final {
     std::span<const CookedManifestWriteEntry> entries{};
 };
 
-// Builds a complete little-endian cooked asset file. Uses new[]/delete[] owning buffer via vector.
-[[nodiscard]] Core::Result<std::vector<std::byte>> writeCookedAssetBytes(const CookedAssetWriteDesc& desc);
+// Validates the writer input and computes the exact on-disk header, including
+// padding and content hash, without allocating an object buffer or copying the payload.
+[[nodiscard]] Core::Result<CookedAssetHeader> planCookedAsset(const CookedAssetWriteDesc& desc);
+
+// Writes a complete little-endian file. Optional header output is assigned only
+// on success so callers can compose a manifest without rereading or hashing it.
+[[nodiscard]] Core::Result<std::vector<std::byte>> writeCookedAssetBytes(
+    const CookedAssetWriteDesc& desc, CookedAssetHeader* writtenHeader = nullptr);
 
 // Builds a complete little-endian cooked manifest file. Entries must be AssetId-sorted.
 [[nodiscard]] Core::Result<std::vector<std::byte>> writeCookedManifestBytes(const CookedManifestWriteDesc& desc);

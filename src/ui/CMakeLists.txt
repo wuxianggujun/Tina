@@ -21,6 +21,7 @@ set(TINA_UI_PUBLIC_HEADERS
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIRadioButton.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIRangeInput.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIScrollView.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UISearchField.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UISlider.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UISnackbar.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UISplitView.hpp

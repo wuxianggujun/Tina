@@ -101,7 +101,7 @@ TEST(AssetToRenderScenePipelineTests, CookLoadToRenderSceneCommitWithUv)
             },
         .uploadLedger = &(*ledger),
         .autoGpuUpload = true,
-        .requireTyped2dPayloads = true,
+        .requireTypedPayloads = true,
     });
     ASSERT_TRUE(system.has_value());
     ASSERT_TRUE(system->openAndBindCatalog(toUtf8(root)).has_value());

@@ -30,7 +30,6 @@ namespace {
 struct LoadedBaseline final {
     std::pmr::vector<std::byte> stateBytes{};
     AssetFormat::SourceImportMetadataView metadata{};
-    CatalogSnapshot catalog{};
     AssetFormat::SourceImportManifestRevision revision{};
 };
 
@@ -38,7 +37,7 @@ struct BaselineLoadResult final {
     std::optional<LoadedBaseline> baseline{};
     SourceImportProbeState probeState = SourceImportProbeState::NoBaseline;
     SourceImportProbeReason probeReason = SourceImportProbeReason::CatalogNotFound;
-    bool catalogPresent = false;
+    CatalogSnapshot catalog{};
 };
 
 [[nodiscard]] Core::Status checkStopped(const Core::CancellationToken cancellation)
@@ -171,65 +170,38 @@ pipelineMemory(const SourceImportPipelineRequest& request) noexcept
     return request.stageConfig.validation.manifest.catalog.memoryResource;
 }
 
-[[nodiscard]] CatalogPackageChangeDetectorConfig
-revisionConfig(const SourceImportPipelineRequest& request) noexcept
+// Bind state to the same immutable mapping as the snapshot, even across atomic replacement.
+[[nodiscard]] Core::Result<AssetFormat::SourceImportManifestRevision>
+pinnedRevision(const CatalogSnapshot& snapshot)
 {
-    return CatalogPackageChangeDetectorConfig{
-        .maxManifestBytes = request.stageConfig.validation.manifest.maxFileBytes,
-        .packageRelativePath = DefaultCatalogPackageRelativePath,
-        .package = request.stageConfig.validation.package,
+    auto revision = captureCatalogSnapshotRevision(snapshot);
+    if (!revision) return Core::failure(std::move(revision.error()));
+    return AssetFormat::SourceImportManifestRevision{
+        .manifestDigest = revision->manifestDigest,
+        .manifestBytes = revision->manifestBytes,
     };
 }
 
 [[nodiscard]] Core::Result<BaselineLoadResult>
 loadBaseline(const SourceImportPipelineRequest& request)
 {
-    auto revision = captureCatalogPackageRevision(request.baselineCatalogRootUtf8,
-                                                  revisionConfig(request));
-    if (!revision)
-    {
-        if (revision.error().code == Core::CoreErrorCode::NotFound)
-        {
-            return BaselineLoadResult{};
-        }
-        return Core::failure(std::move(revision.error()));
-    }
-    // Check the manifest before typed validation. An obsolete shader cannot be
-    // parsed by the current reader and must never reach incremental reuse.
     auto config = request.stageConfig.validation;
     config.packageRelativePath = DefaultCatalogPackageRelativePath;
     config.objectValidation = CatalogObjectValidation::OnDemand;
     auto catalog = openCatalogPackage(request.baselineCatalogRootUtf8, config);
     if (!catalog)
     {
+        if (catalog.error().code == Core::CoreErrorCode::NotFound)
+        {
+            const auto path = Core::Detail::pathFromUtf8Bytes(request.baselineCatalogRootUtf8) /
+                              Core::Detail::pathFromUtf8Bytes(DefaultCatalogPackageRelativePath);
+            std::error_code ec;
+            if (!std::filesystem::exists(path, ec) && !ec) return BaselineLoadResult{};
+        }
         return Core::failure(std::move(catalog.error()));
     }
-    bool incompatibleShader = false;
-    for (Core::u32 index = 0; index < catalog->entryCount(); ++index)
-    {
-        const auto entry = catalog->entry(index);
-        if (entry && entry->assetKind == AssetFormat::AssetKind::Shader &&
-            entry->assetTypeVersion != AssetFormat::ShaderWire::SchemaVersion)
-        {
-            incompatibleShader = true;
-            break;
-        }
-    }
-    // Even a discarded baseline must pass object size, identity and hash checks.
-    config.validation.verifyContent = true;
-    if (incompatibleShader) config.validation.verifyTypedPayload = false;
-    if (!config.validation.file.memoryResource)
-        config.validation.file.memoryResource = config.manifest.catalog.memoryResource;
-    if (auto status = validateCatalogPackage(*catalog, config.validation); !status)
-        return Core::failure(std::move(status.error()).withContext("loadBaseline", "validate"));
-    if (incompatibleShader)
-    {
-        return BaselineLoadResult{
-            .probeState = SourceImportProbeState::Dirty,
-            .probeReason = SourceImportProbeReason::ImporterVersionChanged,
-            .catalogPresent = true,
-        };
-    }
+    auto revision = pinnedRevision(*catalog);
+    if (!revision) return Core::failure(std::move(revision.error()));
 
     auto stateBytes = Core::readFile(
         request.baselineStateUtf8Path,
@@ -241,7 +213,7 @@ loadBaseline(const SourceImportPipelineRequest& request)
         {
             return BaselineLoadResult{
                 .probeReason = SourceImportProbeReason::StateNotFound,
-                .catalogPresent = true,
+                .catalog = std::move(*catalog),
             };
         }
         return Core::failure(std::move(stateBytes.error()));
@@ -254,21 +226,18 @@ loadBaseline(const SourceImportPipelineRequest& request)
             return BaselineLoadResult{
                 .probeState = SourceImportProbeState::Dirty,
                 .probeReason = SourceImportProbeReason::StateSchemaChanged,
-                .catalogPresent = true,
+                .catalog = std::move(*catalog),
             };
         }
         return Core::failure(std::move(metadata.error()));
     }
-    const AssetFormat::SourceImportManifestRevision importRevision{
-        .manifestDigest = revision->manifestDigest,
-        .manifestBytes = revision->manifestBytes,
-    };
+    const auto& importRevision = *revision;
     if (const auto status = validateSourceImportCatalogBinding(*metadata, importRevision); !status)
     {
         return BaselineLoadResult{
             .probeState = SourceImportProbeState::Dirty,
             .probeReason = SourceImportProbeReason::CatalogRevisionChanged,
-            .catalogPresent = true,
+            .catalog = std::move(*catalog),
         };
     }
     if (const auto status = validateSourceImportCatalogOutputs(*metadata, *catalog); !status)
@@ -276,19 +245,18 @@ loadBaseline(const SourceImportPipelineRequest& request)
         return BaselineLoadResult{
             .probeState = SourceImportProbeState::Dirty,
             .probeReason = SourceImportProbeReason::CatalogOutputChanged,
-            .catalogPresent = true,
+            .catalog = std::move(*catalog),
         };
     }
     return BaselineLoadResult{
         .baseline = LoadedBaseline{
             .stateBytes = std::move(*stateBytes),
             .metadata = *metadata,
-            .catalog = std::move(*catalog),
             .revision = importRevision,
         },
         .probeState = SourceImportProbeState::Dirty,
         .probeReason = SourceImportProbeReason::None,
-        .catalogPresent = true,
+        .catalog = std::move(*catalog),
     };
 }
 
@@ -338,19 +306,13 @@ cookUnit(const SourceImportPipelineUnit& unit, std::string_view sourceRoot,
 }
 
 [[nodiscard]] Core::Status appendCookRequest(CatalogCookRequest& combined,
-                                             bool& hasTargetPlatform,
                                              CatalogCookRequest source)
 {
-    if (!hasTargetPlatform)
-    {
-        combined.targetPlatform = source.targetPlatform;
-        hasTargetPlatform = true;
-    } else if (combined.targetPlatform != source.targetPlatform)
+    if (combined.targetPlatform != source.targetPlatform)
     {
         return Core::failure(AssetErrorCode::SourceImportTargetPlatformMismatch,
                              "source import units target different platforms");
     }
-    combined.assets.reserve(combined.assets.size() + source.assets.size());
     for (auto& asset : source.assets)
     {
         combined.assets.push_back(std::move(asset));
@@ -373,22 +335,13 @@ cookUnit(const SourceImportPipelineUnit& unit, std::string_view sourceRoot,
     return total;
 }
 
-[[nodiscard]] Core::Status commitState(const SourceImportPipelineRequest& request,
-                                       std::string_view catalogRoot,
+[[nodiscard]] Core::Status commitState(const CatalogSnapshot& catalog,
                                        std::string_view statePath,
                                        const SourceImportCandidate& candidate)
 {
-    auto revision = captureCatalogPackageRevision(catalogRoot, revisionConfig(request));
-    if (!revision)
-    {
-        return Core::failure(std::move(revision.error()));
-    }
-    return commitSourceImportCandidate(
-        statePath, candidate,
-        AssetFormat::SourceImportManifestRevision{
-            .manifestDigest = revision->manifestDigest,
-            .manifestBytes = revision->manifestBytes,
-        });
+    auto revision = pinnedRevision(catalog);
+    if (!revision) return Core::failure(std::move(revision.error()));
+    return commitSourceImportCandidate(statePath, candidate, *revision);
 }
 
 [[nodiscard]] SourceImportPipelineResult
@@ -467,16 +420,7 @@ collectUnitOutputsFromBaseline(const SourceImportPipelineRequest& request,
     for (Core::usize requestIndex = 0; requestIndex < request.units.size(); ++requestIndex)
     {
         const auto& expected = descriptions[requestIndex].expected;
-        std::optional<Core::u32> unitIndex{};
-        for (Core::u32 index = 0; index < baseline.header().unitCount; ++index)
-        {
-            const auto unit = baseline.unit(index);
-            if (unit && unit->unitId == expected.unitId)
-            {
-                unitIndex = index;
-                break;
-            }
-        }
+        const auto unitIndex = baseline.findUnit(expected.unitId);
         if (!unitIndex)
         {
             return Core::failure(AssetErrorCode::InvalidCatalogConfig,
@@ -538,12 +482,46 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
                                                                    "loadBaseline"));
     }
 
+    // Always check the previous package's identity, dependencies and content hashes.
+    // For a recook, only the resulting stage must satisfy the current typed schemas.
+    const auto validateBaseline = [&](bool clean) -> Core::Status {
+        if (auto stopped = checkStopped(cancellation); !stopped) return stopped;
+        auto validation = request.stageConfig.validation.validation;
+        validation.verifyContent = true;
+        validation.verifyTypedPayload = clean && validation.verifyTypedPayload;
+        if (auto status = validateCatalogPackage(loaded->catalog, validation); !status)
+        {
+            return Core::failure(std::move(status.error()).withContext(
+                "executeSourceImportPipeline", "validateBaseline"));
+        }
+        return checkStopped(cancellation);
+    };
+
     if (loaded->baseline &&
         loaded->baseline->metadata.header().targetPlatform != request.targetPlatform)
     {
         loaded->baseline.reset();
         loaded->probeState = SourceImportProbeState::Dirty;
         loaded->probeReason = SourceImportProbeReason::SettingsChanged;
+    }
+    if (loaded->baseline && !request.units.empty())
+    {
+        for (Core::u32 i = 0; i < loaded->catalog.entryCount(); ++i)
+        {
+            if (auto stopped = checkStopped(cancellation); !stopped)
+                return Core::failure(std::move(stopped.error()));
+            const auto entry = loaded->catalog.entry(i);
+            if (entry && entry->assetKind == AssetFormat::AssetKind::Shader &&
+                entry->assetTypeVersion != AssetFormat::ShaderWire::SchemaVersion)
+            {
+                // Keep the mounted package for integrity checks and stage isolation.
+                // Its old Shader objects cannot be retained by an incremental cook.
+                loaded->baseline.reset();
+                loaded->probeState = SourceImportProbeState::Dirty;
+                loaded->probeReason = SourceImportProbeReason::ImporterVersionChanged;
+                break;
+            }
+        }
     }
     if (request.units.empty() && !loaded->baseline)
     {
@@ -571,7 +549,12 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
         {
             return Core::failure(std::move(batch.error()));
         }
-        if (batch->removedUnitCount == 0U && batch->dirtyUnitCount == 0U)
+        const bool clean = batch->removedUnitCount == 0U && batch->dirtyUnitCount == 0U;
+        if (auto status = validateBaseline(clean); !status)
+        {
+            return Core::failure(std::move(status.error()));
+        }
+        if (clean)
         {
             auto result = makeResultBase(request, SourceImportPipelineMode::CleanReuse,
                                          SourceImportProbeState::Clean,
@@ -584,12 +567,13 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
             {
                 return Core::failure(std::move(unitOutputs.error()));
             }
+            if (auto stopped = checkStopped(cancellation); !stopped) return Core::failure(std::move(stopped.error()));
             result.unitOutputs = std::move(*unitOutputs);
-            result.objectsReused = baseline.catalog.entryCount();
-            result.catalogEntries = baseline.catalog.entryCount();
-            result.catalogDependencies = baseline.catalog.dependencyCount();
+            result.objectsReused = loaded->catalog.entryCount();
+            result.catalogEntries = loaded->catalog.entryCount();
+            result.catalogDependencies = loaded->catalog.dependencyCount();
             result.importStateCommitted = false;
-            result.catalog = std::move(baseline.catalog);
+            result.catalog = std::move(loaded->catalog);
             return result;
         }
         if (request.stageCatalogRootUtf8.empty())
@@ -611,7 +595,7 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
             }
         }
         CatalogCookRequest dirtyRequest{.targetPlatform = request.targetPlatform};
-        bool hasTargetPlatform = true;
+        dirtyRequest.assets.reserve(batch->dirtyUnitCount);
         std::vector<SourceImportCandidate> recookedCandidates;
         std::vector<AssetFormat::SourceImportUnitId> retainedUnitIds;
         recookedCandidates.reserve(batch->dirtyUnitCount);
@@ -633,8 +617,7 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
             {
                 return Core::failure(std::move(cooked.error()));
             }
-            if (const auto status = appendCookRequest(dirtyRequest, hasTargetPlatform,
-                                                      std::move(cooked->request)); !status)
+            if (const auto status = appendCookRequest(dirtyRequest, std::move(cooked->request)); !status)
             {
                 return Core::failure(std::move(status.error()));
             }
@@ -672,7 +655,7 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
         result.cookedPayloadBytes = cookedPayloadBytes(dirtyRequest);
         result.stageCreated = true;
         auto staged = cookAndStageIncrementalCatalogPackage(
-            request.stageCatalogRootUtf8, request.baselineCatalogRootUtf8, baseline.catalog,
+            request.stageCatalogRootUtf8, request.baselineCatalogRootUtf8, loaded->catalog,
             composed->retainedAssetIds, dirtyRequest, request.stageConfig);
         if (!staged)
         {
@@ -682,7 +665,7 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
         {
             return Core::failure(std::move(status.error()));
         }
-        if (const auto status = commitState(request, request.stageCatalogRootUtf8,
+        if (const auto status = commitState(*staged,
                                             request.stageStateUtf8Path, composed->candidate); !status)
         {
             return Core::failure(std::move(status.error()));
@@ -695,10 +678,18 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
         return result;
     }
 
-    if (loaded->catalogPresent && request.stageCatalogRootUtf8.empty())
+    if (loaded->catalog && request.stageCatalogRootUtf8.empty())
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig,
                              "full source recook of an existing Catalog requires a fresh stage");
+    }
+    if (loaded->catalog)
+    {
+        if (auto status = validateBaseline(false); !status)
+        {
+            return Core::failure(std::move(status.error()));
+        }
+        loaded->catalog = {};
     }
     const std::string_view targetRoot = request.stageCatalogRootUtf8.empty()
                                             ? request.baselineCatalogRootUtf8
@@ -707,7 +698,7 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
                                              ? request.baselineStateUtf8Path
                                              : request.stageStateUtf8Path;
     CatalogCookRequest cookRequest{.targetPlatform = request.targetPlatform};
-    bool hasTargetPlatform = true;
+    cookRequest.assets.reserve(request.units.size());
     std::vector<SourceImportCandidate> candidates;
     candidates.reserve(request.units.size());
     for (const auto& unit : request.units)
@@ -721,8 +712,7 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
         {
             return Core::failure(std::move(cooked.error()));
         }
-        if (const auto status = appendCookRequest(cookRequest, hasTargetPlatform,
-                                                  std::move(cooked->request)); !status)
+        if (const auto status = appendCookRequest(cookRequest, std::move(cooked->request)); !status)
         {
             return Core::failure(std::move(status.error()));
         }
@@ -757,7 +747,7 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
     {
         return Core::failure(std::move(status.error()));
     }
-    if (const auto status = commitState(request, targetRoot, targetState, composed->candidate); !status)
+    if (const auto status = commitState(*staged, targetState, composed->candidate); !status)
     {
         return Core::failure(std::move(status.error()));
     }

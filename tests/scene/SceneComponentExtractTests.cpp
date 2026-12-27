@@ -1013,6 +1013,35 @@ TEST_F(SceneSpriteAssetTest, WriterFailureIsReturnedAfterSuccessfulResolution)
     EXPECT_EQ(bindings.resolveCalls, 1U);
 }
 
+TEST(SceneExtractTest, CameraAndMeshEqualityIncludesProjectionViewportAndLocalBounds)
+{
+    Camera2D camera{};
+    auto other = camera;
+    EXPECT_EQ(camera, other);
+    other.normalizedViewport.x = 0.25F;
+    EXPECT_NE(camera, other);
+    camera.projection = Render::FixedWorldHeight2D{};
+    other = camera;
+    EXPECT_EQ(camera, other);
+    std::get<Render::FixedWorldHeight2D>(other.projection).heightMeters += 1.0F;
+    EXPECT_NE(camera, other);
+    camera.projection = Render::PixelPerfect2D{};
+    other = camera;
+    EXPECT_EQ(camera, other);
+    ++std::get<Render::PixelPerfect2D>(other.projection).referenceHeightPixels;
+    EXPECT_NE(camera, other);
+    PerspectiveCamera3D perspective{};
+    auto otherPerspective = perspective;
+    EXPECT_EQ(perspective, otherPerspective);
+    otherPerspective.normalizedViewport.width = 0.5F;
+    EXPECT_NE(perspective, otherPerspective);
+    MeshRenderer3D mesh{};
+    auto otherMesh = mesh;
+    EXPECT_EQ(mesh, otherMesh);
+    otherMesh.localBounds.radius += 1.0F;
+    EXPECT_NE(mesh, otherMesh);
+}
+
 TEST(SceneExtractTest, RejectsMultipleActiveCameras)
 {
     World world = makeWorld();

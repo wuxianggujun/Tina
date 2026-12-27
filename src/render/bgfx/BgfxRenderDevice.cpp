@@ -31,6 +31,7 @@
 
 #include "../../integration/WindowSurfaceLeaseAccess.hpp"
 #include "../RenderSurfaceStateTracker.hpp"
+#include "../RenderResourceStorage.hpp"
 
 #include <tina/core/base/ScopeExit.hpp>
 #include <tina/core/error/Error.hpp>
@@ -74,6 +75,40 @@ namespace {
 inline constexpr int PrimaryFrameCaptureDeliveryFrameBudget = 120;
 inline constexpr auto PrimaryFrameCapturePollDelay = std::chrono::milliseconds{1};
 
+template <std::size_t N>
+[[nodiscard]] const char* diagnosticEnvironment(const char* name, [[maybe_unused]] char (&buffer)[N]) noexcept
+{
+#if defined(_MSC_VER)
+    std::size_t length = 0;
+    return getenv_s(&length, buffer, N, name) == 0 && length > 1 ? buffer : nullptr;
+#else
+    const char* value = std::getenv(name);
+    return value && *value ? value : nullptr;
+#endif
+}
+
+[[nodiscard]] std::FILE* openDiagnostic(const char* path, const char* mode) noexcept
+{
+#if defined(_MSC_VER)
+    std::FILE* file = nullptr;
+    return fopen_s(&file, path, mode) == 0 ? file : nullptr;
+#else
+    return std::fopen(path, mode);
+#endif
+}
+
+[[nodiscard]] std::FILE* openTemporaryDiagnostic(const char* name) noexcept
+{
+    char directory[4096];
+    const char* temp = diagnosticEnvironment("TEMP", directory);
+    if (!temp) temp = diagnosticEnvironment("TMP", directory);
+    if (!temp) temp = diagnosticEnvironment("TMPDIR", directory);
+    char path[4096];
+    const int count = std::snprintf(path, sizeof(path), "%s/%s", temp ? temp : ".", name);
+    if (count <= 0 || static_cast<std::size_t>(count) >= sizeof(path)) return nullptr;
+    return openDiagnostic(path, "wb");
+}
+
 // M11-D1: bgfx CallbackI for requestScreenShot. screenShot may run on render thread.
 class BgfxCaptureCallback final : public bgfx::CallbackI {
   public:
@@ -82,18 +117,7 @@ class BgfxCaptureCallback final : public bgfx::CallbackI {
         // Log then hard-exit. Prefer file over stderr: redirected pipes + render thread can lose
         // the line; std::abort() on MSVC Debug pops a modal dialog and freezes automation.
         // Do not write from traceVargs: multi-threaded bgfx + redirected stderr deadlocks.
-        char path[512]{};
-        const char* temp = std::getenv("TEMP");
-        if (temp == nullptr || temp[0] == '\0')
-        {
-            temp = std::getenv("TMP");
-        }
-        if (temp == nullptr || temp[0] == '\0')
-        {
-            temp = ".";
-        }
-        std::snprintf(path, sizeof(path), "%s\\tina_bgfx_fatal.txt", temp);
-        if (std::FILE* file = std::fopen(path, "wb"))
+        if (std::FILE* file = openTemporaryDiagnostic("tina_bgfx_fatal.txt"))
         {
             std::fprintf(file, "bgfx FATAL code=%d %s:%u %s\n", static_cast<int>(code),
                          filePath != nullptr ? filePath : "?", static_cast<unsigned>(line),
@@ -116,7 +140,8 @@ class BgfxCaptureCallback final : public bgfx::CallbackI {
     void traceVargs(const char* /*filePath*/, uint16_t /*line*/, const char* format,
                     va_list argList) override
     {
-        const char* path = std::getenv("TINA_BGFX_TRACE_FILE");
+        char pathBuffer[4096];
+        const char* path = diagnosticEnvironment("TINA_BGFX_TRACE_FILE", pathBuffer);
         if (path == nullptr || path[0] == '\0')
         {
             return;
@@ -130,12 +155,14 @@ class BgfxCaptureCallback final : public bgfx::CallbackI {
         // bgfx traces from both the api and render threads; the lock keeps one trace per
         // line instead of two interleaved halves.
         const std::lock_guard<std::mutex> guard{traceMutex_};
-        std::FILE* file = std::fopen(path, "ab");
+        std::FILE* file = openDiagnostic(path, "ab");
         if (file == nullptr)
         {
             return;
         }
-        std::fwrite(line, 1, static_cast<Tina::Core::usize>(written), file);
+        // A truncated vsnprintf returns the required size, excluding the terminator.
+        const auto length = (std::min)(static_cast<std::size_t>(written), sizeof(line) - 1U);
+        std::fwrite(line, 1, length, file);
         std::fclose(file);
     }
 
@@ -2456,6 +2483,11 @@ class BgfxRenderDevice final : public IRenderDevice {
         submitRetirementMarkerIfNeeded();
         const u32 currentFrame = bgfx::frame();
         statistics_.backend = readBackendSample();
+        if (statistics_.backend && statistics_.backend->gpuBytes)
+        {
+            statistics_.peakGpuBytes = (std::max)(statistics_.peakGpuBytes.value_or(0),
+                                                  *statistics_.backend->gpuBytes);
+        }
         completeRetirementsThrough(currentFrame);
         frameOpen_ = false;
         ++statistics_.presented;
@@ -2484,10 +2516,12 @@ class BgfxRenderDevice final : public IRenderDevice {
         sample.gpuMilliseconds = elapsed(stats->gpuTimeBegin, stats->gpuTimeEnd, stats->gpuTimerFreq);
         if (sample.gpuMilliseconds) { sample.gpuFrame = stats->gpuFrameNum; }
         sample.drawCalls = stats->numDraw;
+        sample.computeCalls = stats->numCompute;
         sample.peakRequestedDrawComputeCalls = stats->numDrawCallsPeak;
         if (const auto* caps = bgfx::getCaps()) {
             sample.drawComputeCallLimit = caps->limits.maxDrawCalls;
         }
+        if (stats->gpuMemoryMax > 0) sample.gpuBudgetBytes = static_cast<u64>(stats->gpuMemoryMax);
         sample.gpuBytes = bytes(stats->gpuMemoryUsed);
         sample.textureBytes = bytes(stats->gpuMemoryUsedByType[bgfx::MemoryType::Texture]);
         sample.renderTargetBytes = bytes(stats->gpuMemoryUsedByType[bgfx::MemoryType::RenderTarget]);
@@ -2593,7 +2627,7 @@ class BgfxRenderDevice final : public IRenderDevice {
             mesh3DImageBasedLighting_.reset();
             for (EnvironmentMapSlot& slot : environmentMaps_)
             {
-                if (slot.live || slot.retirementPhase != RetirementPhase::None)
+                if (slot.live || slot.retirementPending)
                 {
                     destroyEnvironmentMapNativeResources(slot.resources);
                     slot.specularMipCount = 0;
@@ -2606,7 +2640,7 @@ class BgfxRenderDevice final : public IRenderDevice {
             }
             for (MeshSlot& slot : meshes_)
             {
-                if (slot.live || slot.retirementPhase != RetirementPhase::None)
+                if (slot.live || slot.retirementPending)
                 {
                     if (bgfx::isValid(slot.vertexBuffer))
                     {
@@ -3011,7 +3045,7 @@ class BgfxRenderDevice final : public IRenderDevice {
             }
             for (TextureSlot& slot : textures_)
             {
-                if ((slot.live || slot.retirementPhase != RetirementPhase::None) &&
+                if ((slot.live || slot.retirementPending) &&
                     bgfx::isValid(slot.handle))
                 {
                     bgfx::destroy(slot.handle);
@@ -3027,7 +3061,7 @@ class BgfxRenderDevice final : public IRenderDevice {
             texture2DBindings_.clear();
             for (ShaderSlot& slot : shaders_)
             {
-                const bool occupied = slot.live || slot.retirementPhase != RetirementPhase::None;
+                const bool occupied = slot.live || slot.retirementPending;
                 if (occupied && bgfx::isValid(slot.skinnedProgram))
                 {
                     // Not counted separately in liveResources: one upload is one resource, and the
@@ -3087,6 +3121,9 @@ class BgfxRenderDevice final : public IRenderDevice {
             syncRenderTextureResourceAccounting();
             statistics_.liveRenderTextures = 0;
             statistics_.liveMeshBytes = 0;
+            statistics_.liveTextureBytes = 0;
+            statistics_.retiringMeshBytes = 0;
+            statistics_.retiringTextureBytes = 0;
             statistics_.backend.reset();
             postProcess_.shutdown();
             accountDestroyedResources(accountedPostProcessNativeCount_);
@@ -3124,18 +3161,7 @@ class BgfxRenderDevice final : public IRenderDevice {
             {
                 const u64 residualResources = statistics_.liveResources;
                 statistics_.shutdownResourceImbalances += residualResources;
-                char path[512]{};
-                const char* temp = std::getenv("TEMP");
-                if (temp == nullptr || temp[0] == '\0')
-                {
-                    temp = std::getenv("TMP");
-                }
-                if (temp == nullptr || temp[0] == '\0')
-                {
-                    temp = ".";
-                }
-                std::snprintf(path, sizeof(path), "%s\\tina_bgfx_ledger_imbalance.txt", temp);
-                if (std::FILE* file = std::fopen(path, "wb"))
+                if (std::FILE* file = openTemporaryDiagnostic("tina_bgfx_ledger_imbalance.txt"))
                 {
                     std::fprintf(file, "BgfxRenderDevice liveResources imbalance at shutdown: %llu\n",
                                  static_cast<unsigned long long>(residualResources));
@@ -3158,42 +3184,21 @@ class BgfxRenderDevice final : public IRenderDevice {
             // bgfx::shutdown is the final hard completion point. External pins
             // are therefore released only after shutdown returns.
             u64 shutdownCompleted = 0;
-            for (TextureSlot& slot : textures_)
-            {
-                if (slot.retirementPhase != RetirementPhase::None)
+            const auto releasePins = [&shutdownCompleted](auto& slots) noexcept {
+                for (auto& slot : slots)
                 {
-                    slot.completionPin.release();
-                    slot.retirementPhase = RetirementPhase::None;
-                    ++shutdownCompleted;
+                    if (slot.retirementPending)
+                    {
+                        slot.retirementPending = false;
+                        slot.completionPin.release();
+                        ++shutdownCompleted;
+                    }
                 }
-            }
-            for (MeshSlot& slot : meshes_)
-            {
-                if (slot.retirementPhase != RetirementPhase::None)
-                {
-                    slot.completionPin.release();
-                    slot.retirementPhase = RetirementPhase::None;
-                    ++shutdownCompleted;
-                }
-            }
-            for (ShaderSlot& slot : shaders_)
-            {
-                if (slot.retirementPhase != RetirementPhase::None)
-                {
-                    slot.completionPin.release();
-                    slot.retirementPhase = RetirementPhase::None;
-                    ++shutdownCompleted;
-                }
-            }
-            for (EnvironmentMapSlot& slot : environmentMaps_)
-            {
-                if (slot.retirementPhase != RetirementPhase::None)
-                {
-                    slot.completionPin.release();
-                    slot.retirementPhase = RetirementPhase::None;
-                    ++shutdownCompleted;
-                }
-            }
+            };
+            releasePins(textures_);
+            releasePins(meshes_);
+            releasePins(shaders_);
+            releasePins(environmentMaps_);
             shutdownCompleted += renderTextureRetirementsAwaitingShutdown;
             if (shutdownCompleted > statistics_.pendingGpuRetirements)
             {
@@ -3328,6 +3333,76 @@ class BgfxRenderDevice final : public IRenderDevice {
         appliedBackbuffer_ = extent;
     }
 
+    struct TextureSlot;
+    struct MeshSlot;
+    struct EnvironmentMapSlot;
+    struct ShaderSlot;
+
+    void releaseNativeTexture(TextureSlot& slot) noexcept
+    {
+        if (bgfx::isValid(slot.handle))
+        {
+            bgfx::destroy(slot.handle);
+            slot.handle = BGFX_INVALID_HANDLE;
+            accountDestroyedResources();
+        }
+        slot.width = 0;
+        slot.height = 0;
+        slot.payloadBytes = 0;
+    }
+
+    void releaseNativeMesh(MeshSlot& slot) noexcept
+    {
+        if (bgfx::isValid(slot.vertexBuffer))
+        {
+            bgfx::destroy(slot.vertexBuffer);
+            slot.vertexBuffer = BGFX_INVALID_HANDLE;
+            accountDestroyedResources();
+        }
+        if (bgfx::isValid(slot.skinVertexBuffer))
+        {
+            bgfx::destroy(slot.skinVertexBuffer);
+            slot.skinVertexBuffer = BGFX_INVALID_HANDLE;
+            accountDestroyedResources();
+        }
+        if (bgfx::isValid(slot.indexBuffer))
+        {
+            bgfx::destroy(slot.indexBuffer);
+            slot.indexBuffer = BGFX_INVALID_HANDLE;
+            accountDestroyedResources();
+        }
+        slot.vertexCount = 0;
+        slot.indexCount = 0;
+        slot.jointCount = 0;
+        slot.skinned = false;
+        slot.bufferBytes = 0;
+    }
+
+    void releaseNativeShader(ShaderSlot& slot) noexcept
+    {
+        if (bgfx::isValid(slot.skinnedProgram))
+        {
+            bgfx::destroy(slot.skinnedProgram);
+            slot.skinnedProgram = BGFX_INVALID_HANDLE;
+        }
+        if (bgfx::isValid(slot.program))
+        {
+            bgfx::destroy(slot.program);
+            slot.program = BGFX_INVALID_HANDLE;
+            accountDestroyedResources();
+        }
+        slot.shaderKind = GpuShaderKind::Invalid;
+        slot.authorUniforms.clear();
+        slot.authorTextures.clear();
+        slot.authorUniformsRevision = 0;
+    }
+
+    void releaseNativeEnvironmentMap(EnvironmentMapSlot& slot) noexcept
+    {
+        destroyEnvironmentMapNativeResources(slot.resources);
+        slot.specularMipCount = 0;
+    }
+
     void submitRetirementMarkerIfNeeded() noexcept
     {
         if (!retirementMarkerSupported_ || !retirementTimeline_.needsMarker())
@@ -3345,40 +3420,9 @@ class BgfxRenderDevice final : public IRenderDevice {
             std::terminate();
         }
 
-        u32 waitingCount = 0;
-        for (TextureSlot& slot : textures_)
-        {
-            if (slot.retirementPhase == RetirementPhase::Queued)
-            {
-                slot.retirementPhase = RetirementPhase::Waiting;
-                ++waitingCount;
-            }
-        }
-        for (MeshSlot& slot : meshes_)
-        {
-            if (slot.retirementPhase == RetirementPhase::Queued)
-            {
-                slot.retirementPhase = RetirementPhase::Waiting;
-                ++waitingCount;
-            }
-        }
-        for (ShaderSlot& slot : shaders_)
-        {
-            if (slot.retirementPhase == RetirementPhase::Queued)
-            {
-                slot.retirementPhase = RetirementPhase::Waiting;
-                ++waitingCount;
-            }
-        }
-        for (EnvironmentMapSlot& slot : environmentMaps_)
-        {
-            if (slot.retirementPhase == RetirementPhase::Queued)
-            {
-                slot.retirementPhase = RetirementPhase::Waiting;
-                ++waitingCount;
-            }
-        }
-        waitingCount += renderTextureResources_.beginRetirements();
+        const u32 waitingCount = textures_.beginRetirements() + meshes_.beginRetirements() +
+                                 shaders_.beginRetirements() + environmentMaps_.beginRetirements() +
+                                 renderTextureResources_.beginRetirements();
         if (waitingCount != retirementTimeline_.waitingCount())
         {
             std::terminate();
@@ -3394,93 +3438,20 @@ class BgfxRenderDevice final : public IRenderDevice {
         }
 
         u32 completed = 0;
-        for (TextureSlot& slot : textures_)
-        {
-            if (slot.retirementPhase != RetirementPhase::Waiting)
-            {
-                continue;
-            }
-            if (bgfx::isValid(slot.handle))
-            {
-                bgfx::destroy(slot.handle);
-                slot.handle = BGFX_INVALID_HANDLE;
-                accountDestroyedResources();
-            }
-            slot.width = 0;
-            slot.height = 0;
-            slot.retirementPhase = RetirementPhase::None;
-            slot.completionPin.release();
-            ++completed;
-        }
-        for (MeshSlot& slot : meshes_)
-        {
-            if (slot.retirementPhase != RetirementPhase::Waiting)
-            {
-                continue;
-            }
-            if (bgfx::isValid(slot.vertexBuffer))
-            {
-                bgfx::destroy(slot.vertexBuffer);
-                slot.vertexBuffer = BGFX_INVALID_HANDLE;
-                accountDestroyedResources();
-            }
-            if (bgfx::isValid(slot.skinVertexBuffer))
-            {
-                bgfx::destroy(slot.skinVertexBuffer);
-                slot.skinVertexBuffer = BGFX_INVALID_HANDLE;
-                accountDestroyedResources();
-            }
-            if (bgfx::isValid(slot.indexBuffer))
-            {
-                bgfx::destroy(slot.indexBuffer);
-                slot.indexBuffer = BGFX_INVALID_HANDLE;
-                accountDestroyedResources();
-            }
-            slot.vertexCount = 0;
-            slot.indexCount = 0;
-            slot.jointCount = 0;
-            slot.skinned = false;
-            slot.retirementPhase = RetirementPhase::None;
-            slot.completionPin.release();
-            ++completed;
-        }
-        for (ShaderSlot& slot : shaders_)
-        {
-            if (slot.retirementPhase != RetirementPhase::Waiting)
-            {
-                continue;
-            }
-            if (bgfx::isValid(slot.skinnedProgram))
-            {
-                bgfx::destroy(slot.skinnedProgram);
-                slot.skinnedProgram = BGFX_INVALID_HANDLE;
-            }
-            if (bgfx::isValid(slot.program))
-            {
-                bgfx::destroy(slot.program);
-                slot.program = BGFX_INVALID_HANDLE;
-                accountDestroyedResources();
-            }
-            slot.shaderKind = GpuShaderKind::Invalid;
-            slot.authorUniforms.clear();
-            slot.authorTextures.clear();
-            slot.authorUniformsRevision = 0;
-            slot.retirementPhase = RetirementPhase::None;
-            slot.completionPin.release();
-            ++completed;
-        }
-        for (EnvironmentMapSlot& slot : environmentMaps_)
-        {
-            if (slot.retirementPhase != RetirementPhase::Waiting)
-            {
-                continue;
-            }
-            destroyEnvironmentMapNativeResources(slot.resources);
-            slot.specularMipCount = 0;
-            slot.retirementPhase = RetirementPhase::None;
-            slot.completionPin.release();
-            ++completed;
-        }
+        completed += textures_.completeRetirements([this](TextureSlot& slot) noexcept {
+            statistics_.retiringTextureBytes -= slot.payloadBytes;
+            releaseNativeTexture(slot);
+        });
+        completed += meshes_.completeRetirements([this](MeshSlot& slot) noexcept {
+            statistics_.retiringMeshBytes -= slot.bufferBytes;
+            releaseNativeMesh(slot);
+        });
+        completed += shaders_.completeRetirements([this](ShaderSlot& slot) noexcept {
+            releaseNativeShader(slot);
+        });
+        completed += environmentMaps_.completeRetirements([this](EnvironmentMapSlot& slot) noexcept {
+            releaseNativeEnvironmentMap(slot);
+        });
         completed += renderTextureResources_.completeRetirements();
         syncRenderTextureResourceAccounting();
         if (completed != expected || statistics_.pendingGpuRetirements < completed)
@@ -3876,7 +3847,6 @@ class BgfxRenderDevice final : public IRenderDevice {
     // Declared here only so the accessor below can name it in a return type; the definition stays
     // with the other resource slots. A member function *body* sees the whole class, but a return
     // type is looked up in declaration order.
-    struct ShaderSlot;
     struct ShaderUniformBindingTable;
 
     // One typed lookup for every draw path. A missing or wrong-kind program is a
@@ -5336,29 +5306,9 @@ class BgfxRenderDevice final : public IRenderDevice {
             bgfx::destroy(program->program);
         });
 
-        u32 slotIndex = 0;
-        bool reused = false;
-        for (u32 index = 0; index < static_cast<u32>(shaders_.size()); ++index)
-        {
-            if (shaders_[index].identity.canReuse(shaders_[index].live,
-                                                  shaders_[index].retirementPhase != RetirementPhase::None))
-            {
-                slotIndex = index;
-                reused = true;
-                break;
-            }
-        }
-        if (!reused)
-        {
-            if (shaders_.size() >= (std::numeric_limits<u32>::max)())
-            {
-                return Core::failure(RenderErrorCode::InvalidShaderUpload,
-                                     "Shader slot table is at maximum capacity");
-            }
-            slotIndex = static_cast<u32>(shaders_.size());
-            shaders_.push_back(ShaderSlot{});
-        }
-
+        auto acquired = shaders_.acquire();
+        if (!acquired) return Core::failure(std::move(acquired.error()));
+        const u32 slotIndex = *acquired;
         ShaderSlot& slot = shaders_[slotIndex];
         slot.program = program->program;
         slot.skinnedProgram = program->skinnedProgram;
@@ -5370,7 +5320,6 @@ class BgfxRenderDevice final : public IRenderDevice {
         // the slot index alone cannot distinguish them.
         slot.authorUniformsRevision = nextShaderUniformRevision_++;
         slot.live = true;
-        slot.retirementPhase = RetirementPhase::None;
         ++statistics_.liveResources;
         releaseProgram.release();
         return GpuShaderId{resourceOwnerId(), slotIndex, slot.identity.value()};
@@ -5447,28 +5396,13 @@ class BgfxRenderDevice final : public IRenderDevice {
         }
         if (disposition == RetirementDetail::RetirementDisposition::DestroyImmediately)
         {
-            if (bgfx::isValid(slot.skinnedProgram))
-            {
-                bgfx::destroy(slot.skinnedProgram);
-                slot.skinnedProgram = BGFX_INVALID_HANDLE;
-            }
-            if (bgfx::isValid(slot.program))
-            {
-                bgfx::destroy(slot.program);
-                slot.program = BGFX_INVALID_HANDLE;
-                accountDestroyedResources();
-            }
-            slot.shaderKind = GpuShaderKind::Invalid;
-            slot.authorUniforms.clear();
-            slot.authorTextures.clear();
-            slot.authorUniformsRevision = 0;
-            slot.retirementPhase = RetirementPhase::None;
+            releaseNativeShader(slot);
+            shaders_.finish(shader.index);
             ++statistics_.completedGpuRetirements;
             return Core::success();
         }
 
-        slot.retirementPhase = RetirementPhase::Queued;
-        slot.completionPin = std::move(completionPin);
+        shaders_.queue(shader.index, completionPin);
         retirementTimeline_.queue();
         ++statistics_.pendingGpuRetirements;
         return Core::success();
@@ -5706,18 +5640,21 @@ class BgfxRenderDevice final : public IRenderDevice {
         {
             return Core::failure(std::move(created.error()));
         }
-        const bgfx::TextureHandle handle = *created;
-
-        const u32 index = acquireTextureSlot();
+        auto acquired = textures_.acquire();
+        if (!acquired)
+        {
+            bgfx::destroy(*created);
+            return Core::failure(std::move(acquired.error()));
+        }
+        const u32 index = *acquired;
         TextureSlot& slot = textures_[index];
-        slot.handle = handle;
+        slot.handle = *created;
+        slot.videoDecode = false;
         slot.width = desc.baseWidth();
         slot.height = desc.baseHeight();
         slot.live = true;
-        slot.retirementPhase = RetirementPhase::None;
         ++statistics_.liveResources;
-        statistics_.uploadedTextureLevels += desc.levels.size();
-        for (const auto& level : desc.levels) { statistics_.uploadedTextureBytes += level.bytes.size(); }
+        slot.payloadBytes = Tina::Render::Detail::recordTextureUpload(statistics_, desc);
         return GpuTextureId{resourceOwnerId(), index, slot.identity.value()};
     }
 
@@ -5772,6 +5709,7 @@ class BgfxRenderDevice final : public IRenderDevice {
         {
             return Core::failure(RenderErrorCode::TextureNotFound, "Texture2D handle is stale or destroyed");
         }
+        statistics_.liveTextureBytes -= slot.payloadBytes;
         slot.live = false;
         slot.identity.advanceAfterRelease();
         for (auto it = texture2DBindings_.begin(); it != texture2DBindings_.end();)
@@ -5806,21 +5744,14 @@ class BgfxRenderDevice final : public IRenderDevice {
         }
         if (disposition == RetirementDetail::RetirementDisposition::DestroyImmediately)
         {
-            if (bgfx::isValid(slot.handle))
-            {
-                bgfx::destroy(slot.handle);
-                slot.handle = BGFX_INVALID_HANDLE;
-                accountDestroyedResources();
-            }
-            slot.width = 0;
-            slot.height = 0;
-            slot.retirementPhase = RetirementPhase::None;
+            releaseNativeTexture(slot);
+            textures_.finish(texture.index);
             ++statistics_.completedGpuRetirements;
             return Core::success();
         }
 
-        slot.retirementPhase = RetirementPhase::Queued;
-        slot.completionPin = std::move(completionPin);
+        statistics_.retiringTextureBytes += slot.payloadBytes;
+        textures_.queue(texture.index, completionPin);
         retirementTimeline_.queue();
         ++statistics_.pendingGpuRetirements;
         return Core::success();
@@ -5865,14 +5796,20 @@ class BgfxRenderDevice final : public IRenderDevice {
             return Core::failure(std::move(created.error()));
         }
 
-        const u32 index = acquireTextureSlot();
+        auto acquired = textures_.acquire();
+        if (!acquired)
+        {
+            bgfx::destroy(*created);
+            return Core::failure(std::move(acquired.error()));
+        }
+        const u32 index = *acquired;
         TextureSlot& slot = textures_[index];
         slot.handle = *created;
         slot.width = desc.codedWidth;
         slot.height = desc.codedHeight;
         slot.live = true;
         slot.videoDecode = true;
-        slot.retirementPhase = RetirementPhase::None;
+        slot.payloadBytes = 0;
         ++statistics_.liveResources;
         // uploadedTextureLevels counts CPU-side pixel uploads. A decode target never
         // receives any, so leaving it untouched keeps the upload budget honest.
@@ -5925,47 +5862,17 @@ class BgfxRenderDevice final : public IRenderDevice {
             return Core::failure(std::move(nativeResources.error()));
         }
 
-        u32 slotIndex = (std::numeric_limits<u32>::max)();
-        for (u32 index = 0; index < static_cast<u32>(environmentMaps_.size()); ++index)
+        auto acquired = environmentMaps_.acquire();
+        if (!acquired)
         {
-            if (environmentMaps_[index].identity.canReuse(
-                    environmentMaps_[index].live,
-                    environmentMaps_[index].retirementPhase != RetirementPhase::None))
-            {
-                slotIndex = index;
-                break;
-            }
+            destroyEnvironmentMapResources(*nativeResources);
+            return Core::failure(std::move(acquired.error()));
         }
-        if (slotIndex == (std::numeric_limits<u32>::max)())
-        {
-            if (environmentMaps_.size() >= (std::numeric_limits<u32>::max)())
-            {
-                destroyEnvironmentMapResources(*nativeResources);
-                return Core::failure(Core::CoreErrorCode::CapacityExceeded,
-                                     "EnvironmentMap GPU slot index space is exhausted");
-            }
-            slotIndex = static_cast<u32>(environmentMaps_.size());
-            try
-            {
-                environmentMaps_.push_back(EnvironmentMapSlot{});
-            }
-            catch (const std::bad_alloc&)
-            {
-                destroyEnvironmentMapResources(*nativeResources);
-                return Core::failure(Core::CoreErrorCode::OutOfMemory);
-            }
-            catch (const std::length_error&)
-            {
-                destroyEnvironmentMapResources(*nativeResources);
-                return Core::failure(Core::CoreErrorCode::CapacityExceeded);
-            }
-        }
-
+        const u32 slotIndex = *acquired;
         EnvironmentMapSlot& slot = environmentMaps_[slotIndex];
         slot.resources = *nativeResources;
         slot.specularMipCount = desc.specularMipCount;
         slot.live = true;
-        slot.retirementPhase = RetirementPhase::None;
         statistics_.liveResources += BgfxEnvironmentMapNativeTextureCount;
         return GpuEnvironmentMapId{resourceOwnerId(), slotIndex, slot.identity.value()};
     }
@@ -6031,15 +5938,13 @@ class BgfxRenderDevice final : public IRenderDevice {
 
         if (disposition == RetirementDetail::RetirementDisposition::DestroyImmediately)
         {
-            destroyEnvironmentMapNativeResources(slot.resources);
-            slot.specularMipCount = 0;
-            slot.retirementPhase = RetirementPhase::None;
+            releaseNativeEnvironmentMap(slot);
+            environmentMaps_.finish(environmentMap.index);
             ++statistics_.completedGpuRetirements;
             return Core::success();
         }
 
-        slot.retirementPhase = RetirementPhase::Queued;
-        slot.completionPin = std::move(completionPin);
+        environmentMaps_.queue(environmentMap.index, completionPin);
         retirementTimeline_.queue();
         ++statistics_.pendingGpuRetirements;
         return Core::success();
@@ -6090,10 +5995,9 @@ class BgfxRenderDevice final : public IRenderDevice {
         constexpr usize vertexStrideBytes = FloatsPerVertex * sizeof(float);
         if (desc.vertexCount == 0 || desc.indexCount == 0 ||
             (desc.indexCount % 3U) != 0U ||
-            desc.vertexCount > (std::numeric_limits<usize>::max)() / FloatsPerVertex ||
+            desc.vertexCount > MaxUploadBytes / vertexStrideBytes ||
             desc.vertices.size() != static_cast<usize>(desc.vertexCount) * FloatsPerVertex ||
             desc.indices.size() != desc.indexCount ||
-            desc.vertexCount > MaxUploadBytes / vertexStrideBytes ||
             desc.indexCount > MaxUploadBytes / sizeof(u32))
         {
             return Core::failure(RenderErrorCode::InvalidMeshUpload, "invalid StaticMesh upload descriptor");
@@ -6148,57 +6052,26 @@ class BgfxRenderDevice final : public IRenderDevice {
             return Core::failure(RenderErrorCode::InvalidMeshUpload, "bgfx rejected StaticMesh index buffer");
         }
 
-        u32 slotIndex = (std::numeric_limits<u32>::max)();
-        for (u32 index = 0; index < static_cast<u32>(meshes_.size()); ++index)
+        auto acquired = meshes_.acquire();
+        if (!acquired)
         {
-            if (meshes_[index].identity.canReuse(
-                    meshes_[index].live,
-                    meshes_[index].retirementPhase != RetirementPhase::None))
-            {
-                slotIndex = index;
-                break;
-            }
+            bgfx::destroy(ib);
+            bgfx::destroy(vb);
+            return Core::failure(std::move(acquired.error()));
         }
-        if (slotIndex == (std::numeric_limits<u32>::max)())
-        {
-            if (meshes_.size() >= (std::numeric_limits<u32>::max)())
-            {
-                bgfx::destroy(ib);
-                bgfx::destroy(vb);
-                return Core::failure(Core::CoreErrorCode::CapacityExceeded,
-                                     "StaticMesh GPU slot index space is exhausted");
-            }
-            slotIndex = static_cast<u32>(meshes_.size());
-            try
-            {
-                meshes_.push_back(MeshSlot{});
-            }
-            catch (const std::bad_alloc&)
-            {
-                bgfx::destroy(ib);
-                bgfx::destroy(vb);
-                return Core::failure(Core::CoreErrorCode::OutOfMemory);
-            }
-            catch (const std::length_error&)
-            {
-                bgfx::destroy(ib);
-                bgfx::destroy(vb);
-                return Core::failure(Core::CoreErrorCode::CapacityExceeded);
-            }
-        }
-
+        const u32 slotIndex = *acquired;
         MeshSlot& slot = meshes_[slotIndex];
         slot.vertexBuffer = vb;
         slot.indexBuffer = ib;
         slot.bufferBytes = static_cast<u64>(vertexBytes) + indexBytes;
         statistics_.liveMeshBytes += slot.bufferBytes;
+        Tina::Render::Detail::recordPayloadPeak(statistics_);
         slot.skinVertexBuffer = BGFX_INVALID_HANDLE;
         slot.vertexCount = desc.vertexCount;
         slot.indexCount = desc.indexCount;
         slot.jointCount = 0;
         slot.skinned = false;
         slot.live = true;
-        slot.retirementPhase = RetirementPhase::None;
         ++statistics_.liveResources;
         ++statistics_.liveResources;
         return GpuMeshId{resourceOwnerId(), slotIndex, slot.identity.value()};
@@ -6283,9 +6156,11 @@ class BgfxRenderDevice final : public IRenderDevice {
 
         MeshSlot& slot = meshes_[meshId->index];
         slot.skinVertexBuffer = skinBuffer;
-        const auto skinBytes = static_cast<u64>(desc.vertexCount) * sizeof(BgfxOpaque3DSkinVertex);
+        static_assert(sizeof(BgfxOpaque3DSkinVertex) == Tina::Render::Detail::PackedSkinVertexBytes);
+        const auto skinBytes = desc.vertexCount * Tina::Render::Detail::PackedSkinVertexBytes;
         slot.bufferBytes += skinBytes;
         statistics_.liveMeshBytes += skinBytes;
+        Tina::Render::Detail::recordPayloadPeak(statistics_);
         slot.jointCount = desc.jointCount;
         slot.skinned = true;
         ++statistics_.liveResources;
@@ -6327,7 +6202,6 @@ class BgfxRenderDevice final : public IRenderDevice {
                                  "GPU mesh handle is stale or destroyed");
         }
         statistics_.liveMeshBytes -= slot.bufferBytes;
-        slot.bufferBytes = 0;
         slot.live = false;
         slot.identity.advanceAfterRelease();
         for (auto it = mesh3DBindings_.begin(); it != mesh3DBindings_.end();)
@@ -6345,35 +6219,14 @@ class BgfxRenderDevice final : public IRenderDevice {
         }
         if (disposition == RetirementDetail::RetirementDisposition::DestroyImmediately)
         {
-            if (bgfx::isValid(slot.vertexBuffer))
-            {
-                bgfx::destroy(slot.vertexBuffer);
-                slot.vertexBuffer = BGFX_INVALID_HANDLE;
-                accountDestroyedResources();
-            }
-            if (bgfx::isValid(slot.skinVertexBuffer))
-            {
-                bgfx::destroy(slot.skinVertexBuffer);
-                slot.skinVertexBuffer = BGFX_INVALID_HANDLE;
-                accountDestroyedResources();
-            }
-            if (bgfx::isValid(slot.indexBuffer))
-            {
-                bgfx::destroy(slot.indexBuffer);
-                slot.indexBuffer = BGFX_INVALID_HANDLE;
-                accountDestroyedResources();
-            }
-            slot.vertexCount = 0;
-            slot.indexCount = 0;
-            slot.jointCount = 0;
-            slot.skinned = false;
-            slot.retirementPhase = RetirementPhase::None;
+            releaseNativeMesh(slot);
+            meshes_.finish(mesh.index);
             ++statistics_.completedGpuRetirements;
             return Core::success();
         }
 
-        slot.retirementPhase = RetirementPhase::Queued;
-        slot.completionPin = std::move(completionPin);
+        statistics_.retiringMeshBytes += slot.bufferBytes;
+        meshes_.queue(mesh.index, completionPin);
         retirementTimeline_.queue();
         ++statistics_.pendingGpuRetirements;
         return Core::success();
@@ -6429,28 +6282,6 @@ class BgfxRenderDevice final : public IRenderDevice {
         return !texture || (texture.owner == resourceOwnerId() && texture.index < textures_.size() &&
                             textures_[texture.index].live &&
                             textures_[texture.index].identity.value() == texture.generation);
-    }
-
-    // Claims a reusable slot or grows the table. Shared by uploaded textures and
-    // video decode targets: both occupy the same table so that one destroy path,
-    // one retirement path and one binding namespace cover them.
-    [[nodiscard]] u32 acquireTextureSlot()
-    {
-        for (u32 slotIndex = 0; slotIndex < static_cast<u32>(textures_.size()); ++slotIndex)
-        {
-            if (textures_[slotIndex].identity.canReuse(
-                    textures_[slotIndex].live,
-                    textures_[slotIndex].retirementPhase != RetirementPhase::None))
-            {
-                // A reused slot carries the previous resource's kind, so clear it here:
-                // the caller sets it only when the new resource is a decode target.
-                textures_[slotIndex].videoDecode = false;
-                return slotIndex;
-            }
-        }
-        const auto index = static_cast<u32>(textures_.size());
-        textures_.push_back(TextureSlot{});
-        return index;
     }
 
     [[nodiscard]] bool isLiveEnvironmentMap(GpuEnvironmentMapId environmentMap) const noexcept
@@ -7366,12 +7197,7 @@ class BgfxRenderDevice final : public IRenderDevice {
     u64 uiGlyphAtlasUploadedPageRevision_ = 0;
     bgfx::UniformHandle uiTexColorUniform_ = BGFX_INVALID_HANDLE;
 
-    enum class RetirementPhase : u8 {
-        None,
-        Queued,
-        Waiting,
-    };
-
+  private:
     struct TextureSlot final {
         bgfx::TextureHandle handle = BGFX_INVALID_HANDLE;
         BgfxTextureResourceSlotGeneration identity{};
@@ -7382,15 +7208,14 @@ class BgfxRenderDevice final : public IRenderDevice {
         // accepts pixel uploads. Both live in this table, so the slot has to say which it
         // is: handing a decode blob to an ordinary texture would reach bgfx as pixel data.
         bool videoDecode = false;
-        RetirementPhase retirementPhase = RetirementPhase::None;
+        u64 payloadBytes = 0;
+        bool retirementPending = false;
+        u32 nextSlot = Tina::Render::Detail::NoResourceSlot;
         FramePin completionPin{};
     };
-    std::vector<TextureSlot> textures_{};
+    Tina::Render::Detail::DeferredResourceSlots<TextureSlot> textures_{};
     std::unordered_map<u32, GpuTextureId> texture2DBindings_{};
 
-    // Keep the definitions aligned with their private forward declarations above. Some
-    // Clang-based cross-compilers reject a nested type whose access changes on definition.
-  private:
     struct ShaderSlot final {
         bgfx::ProgramHandle program = BGFX_INVALID_HANDLE;
         // The same fragment binary linked against the skinned vertex stage. Only ever valid for
@@ -7416,10 +7241,11 @@ class BgfxRenderDevice final : public IRenderDevice {
         // and texture memos: both are invalidated by exactly the same event, a new program in the slot.
         u64 authorUniformsRevision = 0;
         bool live = false;
-        RetirementPhase retirementPhase = RetirementPhase::None;
+        bool retirementPending = false;
+        u32 nextSlot = Tina::Render::Detail::NoResourceSlot;
         FramePin completionPin{};
     };
-    std::vector<ShaderSlot> shaders_{};
+    Tina::Render::Detail::DeferredResourceSlots<ShaderSlot> shaders_{};
     std::unordered_map<u32, GpuShaderId> shaderBindings_{};
 
     // Carries the memo of "which of my values feeds each of that program's author uniforms", so a
@@ -7459,10 +7285,11 @@ class BgfxRenderDevice final : public IRenderDevice {
         BgfxTextureResourceSlotGeneration identity{};
         u16 specularMipCount = 0;
         bool live = false;
-        RetirementPhase retirementPhase = RetirementPhase::None;
+        bool retirementPending = false;
+        u32 nextSlot = Tina::Render::Detail::NoResourceSlot;
         FramePin completionPin{};
     };
-    std::vector<EnvironmentMapSlot> environmentMaps_{};
+    Tina::Render::Detail::DeferredResourceSlots<EnvironmentMapSlot> environmentMaps_{};
     std::optional<Mesh3DImageBasedLightingDesc> mesh3DImageBasedLighting_{};
 
     struct MeshSlot final {
@@ -7477,10 +7304,11 @@ class BgfxRenderDevice final : public IRenderDevice {
         u16 jointCount = 0;
         bool skinned = false;
         bool live = false;
-        RetirementPhase retirementPhase = RetirementPhase::None;
+        bool retirementPending = false;
+        u32 nextSlot = Tina::Render::Detail::NoResourceSlot;
         FramePin completionPin{};
     };
-    std::vector<MeshSlot> meshes_{};
+    Tina::Render::Detail::DeferredResourceSlots<MeshSlot> meshes_{};
     std::unordered_map<u32, GpuMeshId> mesh3DBindings_{};
     std::unordered_map<u32, Mesh3DMaterialBindingDesc> mesh3DMaterialBindings_{};
     Mesh3DDirectionalLightUniformStorage mesh3DLightDirections_{

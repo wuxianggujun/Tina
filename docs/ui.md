@@ -231,6 +231,13 @@ dirty transaction 与 UIA TogglePattern，只通过 `UIStyleRoleId::Switch`、
 
 ### 桌面多节点 composition profile
 
+`buildSearchField(parent, config)` 接受 `UISearchFieldConfig`，使用同一构建事务创建搜索框。
+单行输入框保留主题的焦点样式，前置图标在窄容器收起。清空按钮支持图标或 × 字符，名称同时用于 Tooltip。
+`requiredSearchFieldBuildBudget` 预留 4 个节点，有前置图标时为 5 个，另需 1 个 TextInput 和 1 个 Activate。
+按钮初始显隐取决于初值。调用方保存 `UISearchFieldParts`，按需绑定结果、清空按钮与过滤逻辑。
+例如在按钮回调中排队，Update 中执行 `setText(parts.textEdit, {})` 和 `requestFocus(parts.textEdit)`，
+再根据文本切换 `parts.clearLayout.visibility` 并调用 `setLayoutStyle(parts.clearButton, parts.clearLayout)`。
+
 `UIIconButtonConfig`、`UIFormFieldConfig`、`UIDialogConfig`、`UISnackbarHostConfig` 及对应 `Parts` 返回值提供第一方桌面组合入口。
 `requiredIconButtonBuildBudget()/requiredFormFieldBuildBudget()/requiredDialogBuildBudget()/requiredSnackbarHostBuildBudget()` 在 mutation 前计算精确
 node/text/Behavior 预算，root-scoped `UITreeUpdater` 与 `PrimaryWindowUITreeUpdater` 均提供
@@ -529,6 +536,14 @@ callback 副作用。
 - TextEdit：Pointer focus/selection，Tab traversal，Left/Right/Home/End、Backspace/Delete、Shift selection、
   Ctrl+A、剪贴板 Ctrl+C/X/V（含 legacy Ctrl+Insert/Shift+Insert/Shift+Delete）、committed text 与 IME；
 - ProgressBar：非交互 determinate range/value，hit policy 为 Ignore。
+
+搜索结果可以用 `setTextEditNavigationTarget(input, results)` 关联单行 TextEdit 与同一 root 的
+ListView / TreeView / VirtualGridView。输入时用 ↑↓ 逐项浏览（多列网格从左到右逐行遍历），PageUp/PageDown 翻页，Enter 或小键盘 Enter 确认，
+输入焦点和光标留在原位。手柄也沿用相应的集合命令。左右和 Home/End 保留给输入框。
+IME 组合期间、目标未提交、被模态层阻挡或失效时暂停转发。解除关联用空节点 ID。
+在 Update 中用 `takeListViewActivation`、`takeTreeViewActivation` 或 `takeVirtualGridViewActivation` 取走最后一次激活快照。
+TreeView 激活时重新定位选中键，返回当前可见行的索引和层级。空格仍可输入到搜索框，焦点移到树上后才用于展开或折叠。
+查询和确认落在同一帧时先消费旧快照，再重建结果，避免按旧索引执行新的条目。
 
 RangeInput 调值在 Dropdown/ListView/TreeView/TextEdit 等复合方向控件之后、通用空间焦点之前路由。
 只有成功改变 value 的 Down 才用 fixed-capacity exact-control latch 消费匹配 Up；焦点或 enabled 状态在

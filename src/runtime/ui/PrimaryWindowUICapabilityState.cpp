@@ -815,6 +815,31 @@ PrimaryWindowUICapabilityState::buildFormField(
     return *parts;
 }
 
+Core::Result<UI::UISearchFieldParts>
+PrimaryWindowUICapabilityState::buildSearchField(
+    u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
+    UI::UINodeId parent, const UI::UISearchFieldConfig& config)
+{
+    constexpr std::string_view Operation = "PrimaryWindowUITreeUpdater::buildSearchField";
+    if (Core::Status status = validate(epoch, phase, true, Operation); !status)
+    {
+        return Core::failure(std::move(status.error()));
+    }
+    if (buildTransaction_.has_value())
+    {
+        return Core::failure(rememberFirstError(
+            Core::Error{UI::UIErrorCode::BuildTransactionInProgress,
+                        "A primary-window UI build transaction is already active"},
+            Operation));
+    }
+    auto parts = updater.buildSearchField(parent, config);
+    if (!parts)
+    {
+        return Core::failure(rememberFirstError(std::move(parts.error()), Operation));
+    }
+    return *parts;
+}
+
 Core::Result<UI::UIDialogParts>
 PrimaryWindowUICapabilityState::buildDialog(
     u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
@@ -2086,6 +2111,23 @@ Core::Status PrimaryWindowUICapabilityState::clearTextChangedCallback(
     return Core::success();
 }
 
+Core::Status PrimaryWindowUICapabilityState::setTextEditNavigationTarget(
+    u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
+    UI::UINodeId textEdit, UI::UINodeId target)
+{
+    constexpr std::string_view Operation = "PrimaryWindowUITreeUpdater::setTextEditNavigationTarget";
+    if (Core::Status status = validate(epoch, phase, true, Operation); !status)
+    {
+        return status;
+    }
+    Core::Status status = updater.setTextEditNavigationTarget(textEdit, target);
+    if (!status)
+    {
+        return Core::failure(rememberFirstError(std::move(status.error()), Operation));
+    }
+    return Core::success();
+}
+
 Core::Status PrimaryWindowUICapabilityState::setTextSubmitCallback(
     u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
     UI::UINodeId textEdit, UI::UITextSubmitCallback callback)
@@ -3096,6 +3138,24 @@ PrimaryWindowUICapabilityState::listViewSelection(u64 epoch, PrimaryWindowUIPhas
     return *selection;
 }
 
+Core::Result<UI::UIListViewSelection>
+PrimaryWindowUICapabilityState::takeListViewActivation(
+    u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
+    UI::UINodeId listView)
+{
+    constexpr std::string_view Operation = "PrimaryWindowUITreeUpdater::takeListViewActivation";
+    if (Core::Status status = validate(epoch, phase, true, Operation); !status)
+    {
+        return Core::failure(std::move(status.error()));
+    }
+    auto result = updater.takeListViewActivation(listView);
+    if (!result)
+    {
+        return Core::failure(rememberFirstError(std::move(result.error()), Operation));
+    }
+    return *result;
+}
+
 Core::Status PrimaryWindowUICapabilityState::scrollListViewToIndex(u64 epoch, PrimaryWindowUIPhase phase,
                                                                    UI::UITreeUpdater& updater,
                                                                    UI::UINodeId listView, u64 logicalIndex,
@@ -3253,6 +3313,24 @@ PrimaryWindowUICapabilityState::virtualGridViewSelection(
     auto result = updater.virtualGridViewSelection(virtualGridView);
     return result ? Core::Result<UI::UIVirtualGridViewSelection>(*result)
                   : Core::failure(rememberFirstError(std::move(result.error()), Operation));
+}
+
+Core::Result<UI::UIVirtualGridViewSelection>
+PrimaryWindowUICapabilityState::takeVirtualGridViewActivation(
+    u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
+    UI::UINodeId virtualGridView)
+{
+    constexpr std::string_view Operation = "PrimaryWindowUITreeUpdater::takeVirtualGridViewActivation";
+    if (Core::Status status = validate(epoch, phase, true, Operation); !status)
+    {
+        return Core::failure(std::move(status.error()));
+    }
+    auto result = updater.takeVirtualGridViewActivation(virtualGridView);
+    if (!result)
+    {
+        return Core::failure(rememberFirstError(std::move(result.error()), Operation));
+    }
+    return *result;
 }
 
 Core::Status PrimaryWindowUICapabilityState::scrollVirtualGridViewToIndex(
@@ -3641,6 +3719,23 @@ PrimaryWindowUICapabilityState::treeViewSelection(u64 epoch, PrimaryWindowUIPhas
         return Core::failure(std::move(status.error()));
     }
     auto selection = updater.treeViewSelection(treeView);
+    if (!selection)
+    {
+        return Core::failure(rememberFirstError(std::move(selection.error()), Operation));
+    }
+    return *selection;
+}
+
+Core::Result<UI::UITreeViewSelection>
+PrimaryWindowUICapabilityState::takeTreeViewActivation(
+    u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater, UI::UINodeId treeView)
+{
+    constexpr std::string_view Operation = "PrimaryWindowUITreeUpdater::takeTreeViewActivation";
+    if (Core::Status status = validate(epoch, phase, true, Operation); !status)
+    {
+        return Core::failure(std::move(status.error()));
+    }
+    auto selection = updater.takeTreeViewActivation(treeView);
     if (!selection)
     {
         return Core::failure(rememberFirstError(std::move(selection.error()), Operation));

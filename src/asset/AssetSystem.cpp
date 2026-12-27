@@ -120,11 +120,6 @@ void releaseAssetLeaseRetirementPin(void* userData) noexcept
     return false;
 }
 
-struct StagedCatalogResident final {
-    Core::AssetId assetId{};
-    AssetHandle handle{};
-};
-
 [[nodiscard]] const CatalogChange* findCatalogChange(std::span<const CatalogChange> changes,
                                                      Core::AssetId assetId) noexcept
 {
@@ -134,15 +129,6 @@ struct StagedCatalogResident final {
             return change.assetId < candidate;
         });
     return it != changes.end() && it->assetId == assetId ? std::addressof(*it) : nullptr;
-}
-
-[[nodiscard]] const StagedCatalogResident*
-findStagedResident(std::span<const StagedCatalogResident> staged, Core::AssetId assetId) noexcept
-{
-    const auto it = std::find_if(staged.begin(), staged.end(), [assetId](const auto& resident) {
-        return resident.assetId == assetId;
-    });
-    return it == staged.end() ? nullptr : std::addressof(*it);
 }
 
 [[nodiscard]] bool canReuseResidentState(AssetLogicalState state) noexcept
@@ -191,21 +177,21 @@ AssetSystem::AssetSystem(AssetStore store, CookedAssetBatchLoadConfig batch, std
                          Core::usize queueBudgetBytes, Core::usize maxPendingRequests, AssetAsyncBudget asyncBudget,
                          Core::u32 defaultPumpBudget,
                          Task::ITaskSystem* taskSystem, Render::NullUploadLedger* uploadLedger,
-                         AssetGpuUploadConfig gpuUploadConfig, bool autoGpuUpload, bool requireTyped2dPayloads)
+                         AssetGpuUploadConfig gpuUploadConfig, bool autoGpuUpload, bool requireTypedPayloads)
     : m_store(std::move(store)), m_batch(batch), m_memoryResource(memoryResource),
       m_queueBudgetBytes(queueBudgetBytes), m_maxPendingRequests(maxPendingRequests),
-      m_asyncBudget(asyncBudget), m_defaultPumpBudget(defaultPumpBudget), m_taskSystem(taskSystem), m_uploadLedger(uploadLedger),
-      m_gpuUploadConfig(gpuUploadConfig), m_ownerThread(std::this_thread::get_id()), m_autoGpuUpload(autoGpuUpload),
-      m_requireTyped2dPayloads(requireTyped2dPayloads), m_catalogRoot(memoryResource), m_index(memoryResource),
+      m_asyncBudget(asyncBudget), m_defaultPumpBudget(defaultPumpBudget), m_taskSystem(taskSystem),
+      m_ownerThread(std::this_thread::get_id()), m_autoGpuUpload(autoGpuUpload),
+      m_requireTypedPayloads(requireTypedPayloads), m_catalogRoot(memoryResource), m_index(memoryResource),
       m_queue(memoryResource), m_asyncRequests(memoryResource)
 {
     // Reserve modest initial capacity; queues grow on-demand up to budget limits.
     m_queue.reserve(32);
     m_asyncRequests.reserve(16);
-    if (m_uploadLedger != nullptr)
+    if (uploadLedger != nullptr)
     {
         m_gpuUpload =
-            std::make_unique<AssetGpuUploadCoordinator>(m_store, *m_uploadLedger, m_gpuUploadConfig, &m_retirement);
+            std::make_unique<AssetGpuUploadCoordinator>(m_store, *uploadLedger, gpuUploadConfig, &m_retirement);
     }
 }
 
@@ -239,7 +225,7 @@ AssetSystem::~AssetSystem() noexcept
 bool AssetSystem::canMove() const noexcept
 {
     return m_memoryResource != nullptr && std::this_thread::get_id() == m_ownerThread &&
-           m_stableBorrowCount == 0U &&
+           m_stableBorrowCount == 0U && m_store.uploadQueuedCount() == 0U &&
            !hasLiveGpuRetirements(m_retirement) &&
            (m_gpuUpload == nullptr || m_gpuUpload->trackedCount() == 0);
 }
@@ -273,11 +259,11 @@ AssetSystem::AssetSystem(AssetSystem&& other)
       m_queueBudgetBytes(other.m_queueBudgetBytes), m_maxPendingRequests(other.m_maxPendingRequests),
       m_asyncBudget(other.m_asyncBudget),
       m_defaultPumpBudget(other.m_defaultPumpBudget),
-      m_taskSystem(other.m_taskSystem), m_uploadLedger(other.m_uploadLedger), m_gpuUploadConfig(other.m_gpuUploadConfig),
-      m_retirement(std::move(other.m_retirement)),
+      m_taskSystem(other.m_taskSystem), m_retirement(std::move(other.m_retirement)),
+      m_gpuUpload(std::move(other.m_gpuUpload)),
       m_gpuRetirementDevice(std::exchange(other.m_gpuRetirementDevice, nullptr)),
       m_ownerThread(std::exchange(other.m_ownerThread, {})),
-      m_autoGpuUpload(other.m_autoGpuUpload), m_requireTyped2dPayloads(other.m_requireTyped2dPayloads),
+      m_autoGpuUpload(other.m_autoGpuUpload), m_requireTypedPayloads(other.m_requireTypedPayloads),
       m_catalog(std::move(other.m_catalog)), m_catalogRoot(std::move(other.m_catalogRoot)),
       m_index(std::move(other.m_index)), m_queue(std::move(other.m_queue)),
       m_queueHead(std::exchange(other.m_queueHead, 0)),
@@ -286,21 +272,20 @@ AssetSystem::AssetSystem(AssetSystem&& other)
       m_inFlightBytes(std::exchange(other.m_inFlightBytes, 0))
 {
     m_gpuRetirementDevice = nullptr;
-    // Rebuild coordinator against this->m_store and this->m_retirement.
-    other.m_gpuUpload.reset();
-    if (m_uploadLedger != nullptr)
+    // The coordinator is quiescent. Preserve its reserved storage and rebind
+    // the two member addresses without allocating after the store has moved.
+    if (m_gpuUpload)
     {
-        m_gpuUpload =
-            std::make_unique<AssetGpuUploadCoordinator>(m_store, *m_uploadLedger, m_gpuUploadConfig, &m_retirement);
+        m_gpuUpload->m_store = &m_store;
+        m_gpuUpload->m_retirement = &m_retirement;
     }
     other.m_memoryResource = nullptr;
     other.m_taskSystem = nullptr;
-    other.m_uploadLedger = nullptr;
     other.m_queueBudgetBytes = 0;
     other.m_maxPendingRequests = 0;
     other.m_defaultPumpBudget = 0;
     other.m_autoGpuUpload = true;
-    other.m_requireTyped2dPayloads = false;
+    other.m_requireTypedPayloads = false;
     other.m_inFlight.store(0, std::memory_order_relaxed);
 }
 
@@ -341,34 +326,11 @@ Core::Result<AssetSystem> AssetSystem::Create(AssetSystemConfig config)
     {
         return AssetSystem(std::move(*store), config.batch, config.memoryResource, queueBudgetBytes,
                            maxPendingRequests, config.asyncBudget, config.defaultPumpBudget, config.taskSystem, config.uploadLedger,
-                           config.gpuUpload, config.autoGpuUpload, config.requireTyped2dPayloads);
+                           config.gpuUpload, config.autoGpuUpload, config.requireTypedPayloads);
     } catch (const std::bad_alloc&)
     {
         return Core::failure(AssetErrorCode::AllocationFailed, "asset system construction failed");
     }
-}
-
-Core::Status AssetSystem::bindCatalog(std::string_view catalogRootUtf8, CatalogSnapshot catalog)
-{
-    if (std::this_thread::get_id() != m_ownerThread)
-    {
-        return Core::failure(AssetErrorCode::WrongOwnerThread,
-                             "catalog binding must run on the AssetSystem owner thread");
-    }
-    if (!catalog)
-    {
-        return Core::failure(AssetErrorCode::InvalidCatalogConfig, "catalog snapshot is empty");
-    }
-    if (catalogRootUtf8.empty() || catalogRootUtf8.find('\0') != std::string_view::npos)
-    {
-        return Core::failure(AssetErrorCode::InvalidCatalogConfig, "catalog root path is invalid");
-    }
-    if (m_catalog && !isCatalogReloadIdle())
-    {
-        return Core::failure(AssetErrorCode::CatalogReloadBusy,
-                             "replacing a bound catalog requires an idle AssetSystem");
-    }
-    return commitCatalogWhenIdle(catalogRootUtf8, std::move(catalog));
 }
 
 bool AssetSystem::isCatalogReloadIdle() const noexcept
@@ -382,6 +344,7 @@ bool AssetSystem::isCatalogMigrationQuiescent() const noexcept
 {
     return queueEmpty() && m_asyncRequests.empty() &&
            m_inFlight.load(std::memory_order_acquire) == 0U &&
+           m_store.uploadQueuedCount() == 0U &&
            (m_gpuUpload == nullptr || m_gpuUpload->trackedCount() == 0U) &&
            m_retirement.liveCount() == 0U;
 }
@@ -403,7 +366,7 @@ void AssetSystem::prepareCatalogOpenConfig(CatalogPackageOpenConfig& config,
         config.objectValidation = Tina::Asset::CatalogObjectValidation::OnOpen;
         config.validation.verifyContent = true;
     }
-    if (m_requireTyped2dPayloads)
+    if (m_requireTypedPayloads)
     {
         config.objectValidation = Tina::Asset::CatalogObjectValidation::OnOpen;
         config.validation.verifyContent = true;
@@ -411,16 +374,18 @@ void AssetSystem::prepareCatalogOpenConfig(CatalogPackageOpenConfig& config,
     }
 }
 
-Core::Status AssetSystem::commitCatalogWhenIdle(std::string_view catalogRootUtf8, CatalogSnapshot catalog)
+Core::Status AssetSystem::bindCatalog(std::string_view catalogRootUtf8, CatalogSnapshot&& catalog)
 {
     if (std::this_thread::get_id() != m_ownerThread)
     {
         return Core::failure(AssetErrorCode::WrongOwnerThread,
                              "catalog commit must run on the AssetSystem owner thread");
     }
-    if (!catalog)
+    if (!catalog || !catalog.packageReader() ||
+        (m_requireTypedPayloads && catalog.m_validation != CatalogSnapshot::Validation::Typed))
     {
-        return Core::failure(AssetErrorCode::InvalidCatalogConfig, "catalog snapshot is empty");
+        return Core::failure(AssetErrorCode::InvalidCatalogConfig,
+                             "catalog binding requires a mounted package meeting the validation policy");
     }
     if (catalogRootUtf8.empty() || catalogRootUtf8.find('\0') != std::string_view::npos)
     {
@@ -530,10 +495,13 @@ AssetSystem::reloadPreparedCatalog(std::string_view catalogRootUtf8,
         return Core::failure(AssetErrorCode::WrongOwnerThread,
                              "prepared catalog reload must run on the AssetSystem owner thread");
     }
-    if (!m_catalog || !replacement)
+    const bool requireTyped = m_requireTypedPayloads || config.package.validation.verifyTypedPayload;
+    if (!m_catalog || !replacement || !replacement.packageReader() ||
+        replacement.m_validation == CatalogSnapshot::Validation::Manifest ||
+        (requireTyped && replacement.m_validation != CatalogSnapshot::Validation::Typed))
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig,
-                             "prepared catalog reload requires live and replacement snapshots");
+                             "prepared catalog reload requires a bound catalog and a fully validated package");
     }
     if (catalogRootUtf8.empty() || catalogRootUtf8.find('\0') != std::string_view::npos)
     {
@@ -598,15 +566,15 @@ AssetSystem::reloadPreparedCatalog(std::string_view catalogRootUtf8,
 
     std::pmr::vector<Core::AssetId> reloadRoots{m_memoryResource};
     std::pmr::vector<CatalogLoadPlanEntry> candidateLoads{m_memoryResource};
-    std::pmr::vector<StagedCatalogResident> staged{m_memoryResource};
+    std::pmr::vector<AssetHandle> staged{m_memoryResource};
     std::pmr::vector<CatalogResidentMigration> migrations{config.changePlan.memoryResource};
     std::pmr::vector<IndexEntry> nextIndex{m_memoryResource};
     std::pmr::string nextRoot{m_memoryResource};
 
     const auto rollbackStaged = [&]() noexcept {
-        for (const auto& resident : staged)
+        for (const auto handle : staged)
         {
-            (void)m_store.unload(resident.handle);
+            (void)m_store.unload(handle);
         }
         staged.clear();
     };
@@ -682,6 +650,14 @@ AssetSystem::reloadPreparedCatalog(std::string_view catalogRootUtf8,
         staged.reserve(stagedCount);
         nextIndex.reserve(m_index.size() + stagedCount);
         migrations.reserve(projectedMigrationCount);
+        if (m_autoGpuUpload && m_gpuUpload)
+        {
+            if (auto status = m_gpuUpload->reserveAdditionalReady(stagedCount); !status)
+            {
+                return Core::failure(std::move(status.error()).withContext(
+                    "AssetSystem::reloadCatalog", "reserveUploadQueue"));
+            }
+        }
         if (auto status = m_store.reserveAdditionalAssets(stagedCount); !status)
         {
             return Core::failure(std::move(status.error()).withContext(
@@ -713,78 +689,60 @@ AssetSystem::reloadPreparedCatalog(std::string_view catalogRootUtf8,
                 return Core::failure(std::move(handle.error()).withContext(
                     "AssetSystem::reloadCatalog", "publishStagedResident"));
             }
-            staged.push_back(StagedCatalogResident{
+            staged.push_back(*handle);
+            migrations.push_back(CatalogResidentMigration{
                 .assetId = row.assetId,
-                .handle = *handle,
+                .kind = currentIndex ? CatalogResidentMigrationKind::Replaced
+                                     : CatalogResidentMigrationKind::LoadedDependency,
+                .previous = currentIndex ? m_index[*currentIndex].handle : AssetHandle{},
+                .current = *handle,
             });
+        }
+        if (removedResidentCount != 0U)
+        {
+            for (const auto& resident : m_index)
+            {
+                const auto* change = findCatalogChange(plan->changes, resident.assetId);
+                if (change && change->kind == CatalogChangeKind::Removed)
+                {
+                    migrations.push_back(CatalogResidentMigration{
+                        .assetId = resident.assetId,
+                        .kind = CatalogResidentMigrationKind::Removed,
+                        .previous = resident.handle,
+                    });
+                }
+            }
         }
 
-        for (const auto& resident : m_index)
-        {
-            const CatalogChange* change = findCatalogChange(plan->changes, resident.assetId);
-            const StagedCatalogResident* replacementResident =
-                findStagedResident(staged, resident.assetId);
-            if (change != nullptr && change->kind == CatalogChangeKind::Removed)
-            {
-                migrations.push_back(CatalogResidentMigration{
-                    .assetId = resident.assetId,
-                    .kind = CatalogResidentMigrationKind::Removed,
-                    .previous = resident.handle,
-                });
-                continue;
-            }
-            if (replacementResident != nullptr)
-            {
-                migrations.push_back(CatalogResidentMigration{
-                    .assetId = resident.assetId,
-                    .kind = CatalogResidentMigrationKind::Replaced,
-                    .previous = resident.handle,
-                    .current = replacementResident->handle,
-                });
-                nextIndex.push_back(IndexEntry{
-                    .assetId = resident.assetId,
-                    .handle = replacementResident->handle,
-                });
-                continue;
-            }
-            nextIndex.push_back(resident);
-        }
-        for (const auto& resident : staged)
-        {
-            if (findIndex(resident.assetId))
-            {
-                continue;
-            }
-            migrations.push_back(CatalogResidentMigration{
-                .assetId = resident.assetId,
-                .kind = CatalogResidentMigrationKind::LoadedDependency,
-                .current = resident.handle,
-            });
-            nextIndex.push_back(IndexEntry{
-                .assetId = resident.assetId,
-                .handle = resident.handle,
-            });
-        }
-        const auto indexLess = [](const IndexEntry& left, const IndexEntry& right) {
+        // Sort only the changes. Merge with the already sorted index in one pass.
+        // 'staged' stays in dependency order for the upload queue and rollback.
+        std::sort(migrations.begin(), migrations.end(), [](const auto& left, const auto& right) {
             return left.assetId < right.assetId;
-        };
-        const auto migrationLess = [](const CatalogResidentMigration& left,
-                                      const CatalogResidentMigration& right) {
-            return left.assetId < right.assetId;
-        };
-        std::sort(nextIndex.begin(), nextIndex.end(), indexLess);
-        std::sort(migrations.begin(), migrations.end(), migrationLess);
-        const auto duplicateIndex =
-            std::adjacent_find(nextIndex.begin(), nextIndex.end(), [](const auto& left,
-                                                                     const auto& right) {
-                return left.assetId == right.assetId;
-            });
-        if (duplicateIndex != nextIndex.end())
+        });
+        auto live = m_index.begin();
+        Core::AssetId lastId{};
+        for (const auto& change : migrations)
         {
-            rollbackStaged();
-            return Core::failure(AssetErrorCode::InvalidCatalogConfig,
-                                 "catalog reload produced duplicate resident AssetId");
+            while (live != m_index.end() && live->assetId < change.assetId)
+            {
+                nextIndex.push_back(*live++);
+            }
+            const bool matched = live != m_index.end() && live->assetId == change.assetId;
+            if (lastId == change.assetId || matched != static_cast<bool>(change.previous) ||
+                (matched && live->handle != change.previous))
+            {
+                rollbackStaged();
+                return Core::failure(AssetErrorCode::InvalidCatalogConfig,
+                                     "catalog reload produced conflicting resident generations");
+            }
+            if (matched) ++live;
+            if (change.current)
+            {
+                nextIndex.push_back(IndexEntry{.assetId = change.assetId, .handle = change.current});
+            }
+            lastId = change.assetId;
         }
+        nextIndex.insert(nextIndex.end(), live, m_index.end());
     }
     catch (const std::bad_alloc&)
     {
@@ -896,16 +854,8 @@ AssetSystem::reloadPreparedCatalog(std::string_view catalogRootUtf8,
     m_index.swap(nextIndex);
     m_catalogRoot.swap(nextRoot);
     m_catalog = std::move(replacement);
-    for (const auto& resident : staged)
-    {
-        // All coordinator storage is reserved before the catalog commit. A
-        // failure here would invalidate the just-committed migration and is
-        // therefore an invariant violation rather than a recoverable branch.
-        if (auto status = noteReadyCpu(resident.handle); !status)
-        {
-            std::terminate();
-        }
-    }
+    // Store generations and upload storage are already reserved in dependency order.
+    for (const auto handle : staged) queueReadyUpload(handle);
     for (Sprite2DBindingRegistry* registry : config.bindings.sprite2D)
     {
         registry->commitPreparedCatalogReload();
@@ -988,18 +938,14 @@ Core::Result<AssetHandle> AssetSystem::publishCooked(CookedAssetFile asset)
         return Core::failure(AssetErrorCode::InvalidCatalogConfig,
                              "publishCooked requires a non-empty cooked asset");
     }
+    if (auto status = reserveReadyUpload(); !status) return Core::failure(std::move(status.error()));
     auto handle = m_store.publish(std::move(asset));
     if (!handle)
     {
         return Core::failure(std::move(handle.error()).withContext(
             "AssetSystem::publishCooked", "store.publish"));
     }
-    if (auto status = noteReadyCpu(*handle); !status)
-    {
-        (void)m_store.unload(*handle);
-        return Core::failure(std::move(status.error()).withContext(
-            "AssetSystem::publishCooked", "gpuTrack"));
-    }
+    queueReadyUpload(*handle);
     return *handle;
 }
 
@@ -1202,6 +1148,11 @@ AssetSystem::load(std::span<const Core::AssetId> requestedAssetIds)
                 }
             }
 
+            if (auto status = reserveReadyUpload(); !status)
+            {
+                rollback();
+                return Core::failure(std::move(status.error()));
+            }
             auto cooked = loadCookedAssetFromCatalog(m_catalog, row.assetId, m_batch.file);
             if (!cooked)
             {
@@ -1221,12 +1172,7 @@ AssetSystem::load(std::span<const Core::AssetId> requestedAssetIds)
                 return Core::failure(std::move(status.error()));
             }
             publishedThisCall.push_back(*handle);
-            if (auto status = noteReadyCpu(*handle); !status)
-            {
-                rollback();
-                return Core::failure(std::move(status.error()).withContext(
-                    "AssetSystem::load", "gpuTrack"));
-            }
+            queueReadyUpload(*handle);
         }
 
         std::pmr::vector<AssetHandle> result{m_memoryResource};
@@ -1368,42 +1314,34 @@ AssetSystem::request(std::span<const Core::AssetId> requestedAssetIds)
         }
     }
 
-    std::pmr::vector<AssetHandle> queuedThisCall{m_memoryResource};
-    auto rollback = [&]() noexcept {
-        for (const auto handle : queuedThisCall)
+    // ensureQueued only appends new work. Count the live prefix, since the
+    // vector can compact an already-consumed prefix between two appends.
+    const auto previousCount = queuedCount();
+    const auto rollback = [&]() noexcept {
+        if (queuedCount() == previousCount) return;
+        while (queuedCount() > previousCount)
         {
-            (void)m_store.unload(handle);
-            forgetHandle(handle);
-            for (auto it = m_queue.begin() + static_cast<Core::isize>(m_queueHead); it != m_queue.end();)
+            const auto item = m_queue.back();
+            m_queue.pop_back();
+            const auto index = findIndex(item.assetId);
+            if (index && m_index[*index].handle == item.handle)
             {
-                if (it->handle == handle)
-                {
-                    it = m_queue.erase(it);
-                } else
-                {
-                    ++it;
-                }
+                m_index[*index].handle = {};
             }
+            (void)m_store.unload(item.handle);
         }
-        queuedThisCall.clear();
+        std::erase_if(m_index, [](const IndexEntry& row) { return !row.handle; });
     };
 
     try
     {
-        // Allocate rollback bookkeeping before publishing the first queued generation.
-        queuedThisCall.reserve(plan->size());
         for (const auto& row : *plan)
         {
-            const auto before = find(row.assetId);
             auto handle = ensureQueued(row);
             if (!handle)
             {
                 rollback();
                 return Core::failure(std::move(handle.error()));
-            }
-            if (!before)
-            {
-                queuedThisCall.push_back(*handle);
             }
         }
 
@@ -1471,6 +1409,11 @@ Core::Result<AssetPumpStats> AssetSystem::pumpSync(Core::u32 limit)
     while (stats.processed < limit && !queueEmpty())
     {
         const auto item = m_queue[m_queueHead];
+        if (m_store.state(item.handle) == AssetLogicalState::Queued)
+        {
+            // On allocation failure, keep the request at the head for a later pump.
+            if (auto status = reserveReadyUpload(); !status) return Core::failure(std::move(status.error()));
+        }
         popQueueFront();
         ++stats.processed;
 
@@ -1498,13 +1441,10 @@ Core::Result<AssetPumpStats> AssetSystem::pumpSync(Core::u32 limit)
         auto completeStatus = m_store.complete(item.handle, std::move(*cooked));
         if (!completeStatus)
         {
+            (void)m_store.fail(item.handle);
             return Core::failure(std::move(completeStatus.error()).withContext("AssetSystem::pump", "complete"));
         }
-        if (auto status = noteReadyCpu(item.handle); !status)
-        {
-            return Core::failure(std::move(status.error()).withContext(
-                "AssetSystem::pump", "gpuTrack"));
-        }
+        queueReadyUpload(item.handle);
         ++stats.becameReady;
     }
     if (auto status = mergeGpuStats(stats); !status)
@@ -1688,6 +1628,7 @@ Core::Result<AssetPumpStats> AssetSystem::pumpAsync(Core::u32 limit)
             // Queued generation so the next pump retries in exactly the same order.
             if (scheduleStatus.error().code == Task::TaskErrorCode::QueueFull)
             {
+                ++stats.ioBackpressure;
                 break;
             }
 
@@ -1774,6 +1715,17 @@ Core::Result<Core::u32> AssetSystem::commitAsyncCompletions(Core::u32 limit,
         }
 
         const auto stateBefore = m_store.state(request->handle);
+        if (stateBefore == AssetLogicalState::Loading && outcome != AsyncRequestState::Outcome::Failed)
+        {
+            // Reserve before consuming worker output. A retry must see the same
+            // bytes and in-flight counters, excluding only earlier committed rows.
+            if (auto status = reserveReadyUpload(); !status)
+            {
+                m_asyncRequests.erase(m_asyncRequests.begin(),
+                                      m_asyncRequests.begin() + static_cast<Core::isize>(completedPrefix));
+                return Core::failure(std::move(status.error()));
+            }
+        }
         std::optional<Core::Error> completionFailure{};
         if (outcome == AsyncRequestState::Outcome::Failed)
         {
@@ -1878,29 +1830,18 @@ Core::Status AssetSystem::completeOnMain(AssetHandle handle, Core::AssetId asset
             return failAndReport(Core::Error{AssetErrorCode::CatalogEntryMismatch,
                                              "completed asset is absent from the bound Catalog"});
         }
-        const auto entry = m_catalog.entry(*entryIndex);
-        if (!entry || entry->assetKind != cooked.header().assetKind ||
-            entry->assetTypeVersion != cooked.header().assetTypeVersion ||
-            entry->contentHash != cooked.header().contentHash ||
-            entry->cookedFileBytes != cooked.header().fileBytes)
+        if (auto status = cooked.validateCatalogEntry(m_catalog, *entryIndex); !status)
         {
-            return failAndReport(Core::Error{AssetErrorCode::CatalogEntryMismatch,
-                                             "completed asset does not match the bound Catalog entry"});
+            return failAndReport(std::move(status.error()));
         }
     }
 
     if (auto status = m_store.complete(handle, std::move(cooked)); !status)
     {
-        return Core::failure(std::move(status.error()).withContext(
+        return failAndReport(std::move(status.error()).withContext(
             "AssetSystem::completeOnMain", "store.complete"));
     }
-    if (auto status = noteReadyCpu(handle); !status)
-    {
-        // The CPU payload is valid and remains ReadyCpu. The caller receives the
-        // tracking error so a later explicit retry can finish GPU bookkeeping.
-        return Core::failure(std::move(status.error()).withContext(
-            "AssetSystem::completeOnMain", "gpuTrack"));
-    }
+    queueReadyUpload(handle);
     return Core::success();
 }
 
@@ -1926,13 +1867,17 @@ Core::Result<AssetPumpStats> AssetSystem::pump(Core::u32 budget)
     return pumpAsync(limit);
 }
 
-Core::Status AssetSystem::noteReadyCpu(AssetHandle handle)
+Core::Status AssetSystem::reserveReadyUpload()
 {
-    if (!m_autoGpuUpload || m_gpuUpload == nullptr || !handle)
-    {
-        return Core::success();
-    }
-    return m_gpuUpload->track(handle);
+    if (!m_autoGpuUpload || !m_gpuUpload) return Core::success();
+    return m_gpuUpload->reserveAdditionalReady(1U);
+}
+
+void AssetSystem::queueReadyUpload(AssetHandle handle) noexcept
+{
+    // Every caller publishes a fresh generation or completes a queued one
+    // exactly once, after reserving storage. Public track() handles duplicates.
+    if (m_autoGpuUpload && m_gpuUpload) m_gpuUpload->m_readyCpuQueue.push_back(handle);
 }
 
 Core::Status AssetSystem::mergeGpuStats(AssetPumpStats& stats) noexcept
@@ -2425,25 +2370,20 @@ Core::Status AssetSystem::insertIndex(Core::AssetId assetId, AssetHandle handle)
 {
     try
     {
-        const auto existing = findIndex(assetId);
-        if (existing)
+        const auto it = std::lower_bound(m_index.begin(), m_index.end(), assetId,
+            [](const IndexEntry& entry, Core::AssetId id) { return entry.assetId < id; });
+        if (it != m_index.end() && it->assetId == assetId)
         {
-            const auto previous = m_index[*existing].handle;
+            const auto previous = it->handle;
             if (previous == handle) { return Core::success(); }
             if (m_store.assetId(previous))
             {
                 return Core::failure(AssetErrorCode::InvalidHandle, "asset id already has a live generation");
             }
-            m_index[*existing].handle = handle;
+            it->handle = handle;
             return Core::success();
         }
-        IndexEntry entry{.assetId = assetId, .handle = handle};
-        auto it = m_index.begin();
-        while (it != m_index.end() && it->assetId < assetId)
-        {
-            ++it;
-        }
-        m_index.insert(it, entry);
+        m_index.insert(it, IndexEntry{.assetId = assetId, .handle = handle});
         return Core::success();
     } catch (const std::bad_alloc&)
     {

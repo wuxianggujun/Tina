@@ -618,6 +618,120 @@ TEST(AssetSystemCatalogReloadTests, ReloadsAtomicallyWithoutResidentAssets)
     removePackage(replacementPackage);
 }
 
+TEST(AssetSystemCatalogReloadTests, PreparedReloadRejectsInsufficientValidationEvenWithoutResidents)
+{
+    TrackingMemoryResource memory;
+    const auto old = writeTextureMaterialPackage("tina_prepared_validation_old");
+    const auto next = writeTextureMaterialPackage("tina_prepared_validation_new");
+    auto system = makeSystem(memory);
+    ASSERT_TRUE(system);
+    ASSERT_TRUE(system->openAndBindCatalog(toUtf8(old.root)));
+    CatalogPackageOpenConfig open{};
+    open.manifest.catalog.memoryResource = &memory;
+    for (const auto mode : {CatalogObjectValidation::OnDemand, CatalogObjectValidation::OnOpen})
+    {
+        open.objectValidation = mode;
+        open.validation.verifyContent = false;
+        auto candidate = openCatalogPackage(toUtf8(next.root), open);
+        ASSERT_TRUE(candidate);
+        auto rejected = system->reloadPreparedCatalog(toUtf8(next.root), std::move(*candidate));
+        ASSERT_FALSE(rejected);
+        EXPECT_EQ(rejected.error().code, AssetErrorCode::InvalidCatalogConfig);
+        EXPECT_TRUE(*candidate);
+        EXPECT_EQ(system->catalogRoot(), toUtf8(old.root));
+    }
+    auto strict = AssetSystem::Create({.memoryResource = &memory, .requireTypedPayloads = true});
+    ASSERT_TRUE(strict);
+    auto candidate = openCatalog(memory, next);
+    ASSERT_TRUE(candidate);
+    auto badBind = strict->bindCatalog(toUtf8(next.root), std::move(*candidate));
+    ASSERT_FALSE(badBind);
+    EXPECT_TRUE(*candidate);
+    CatalogReloadConfig typed{};
+    typed.package.validation.verifyTypedPayload = true;
+    auto insufficient = system->reloadPreparedCatalog(toUtf8(next.root), std::move(*candidate), typed);
+    ASSERT_FALSE(insufficient);
+    EXPECT_EQ(insufficient.error().code, AssetErrorCode::InvalidCatalogConfig);
+    EXPECT_TRUE(*candidate);
+    ASSERT_TRUE(system->reloadPreparedCatalog(toUtf8(next.root), std::move(*candidate)));
+    EXPECT_FALSE(*candidate);
+    removePackage(old);
+    removePackage(next);
+}
+
+TEST(AssetSystemCatalogReloadTests, ManualGpuUploadBlocksMigrationAndPreservesCandidateUntilRetry)
+{
+    TrackingMemoryResource memory;
+    const auto old = writeTextureMaterialPackage("tina_prepared_manual_gpu_old");
+    auto next = writeTextureMaterialPackage("tina_prepared_manual_gpu_new");
+    constexpr std::array changed{std::byte{10}, std::byte{20}, std::byte{30}, std::byte{40}};
+    rewriteTexturePayload(next, changed);
+    auto system = makeSystem(memory, 0);
+    ASSERT_TRUE(system);
+    ASSERT_TRUE(system->openAndBindCatalog(toUtf8(old.root)));
+    auto original = system->loadOne(old.textureId);
+    ASSERT_TRUE(original);
+    ASSERT_TRUE(system->beginGpuUploadForOwner(*original));
+    EXPECT_FALSE(system->canMove());
+    EXPECT_EQ(system->store().uploadQueuedCount(), 1U);
+    auto candidate = openCatalog(memory, next);
+    ASSERT_TRUE(candidate);
+    auto busy = system->reloadPreparedCatalog(toUtf8(next.root), std::move(*candidate));
+    ASSERT_FALSE(busy);
+    EXPECT_EQ(busy.error().code, AssetErrorCode::CatalogReloadBusy);
+    EXPECT_TRUE(*candidate);
+    EXPECT_EQ(system->catalogRoot(), toUtf8(old.root));
+    EXPECT_EQ(system->find(old.textureId), *original);
+    ASSERT_TRUE(system->completeGpuUploadForOwner(*original));
+    EXPECT_TRUE(system->canMove());
+    EXPECT_EQ(system->store().uploadQueuedCount(), 0U);
+    auto committed = system->reloadPreparedCatalog(toUtf8(next.root), std::move(*candidate));
+    ASSERT_TRUE(committed);
+    EXPECT_FALSE(*candidate);
+    ASSERT_NE(findMigration(*committed, old.textureId), nullptr);
+    EXPECT_NE(system->find(old.textureId), *original);
+    EXPECT_EQ(system->catalogRoot(), toUtf8(next.root));
+    removePackage(old);
+    removePackage(next);
+}
+
+TEST(AssetSystemCatalogReloadTests, MovedCoordinatorUploadsMigratedDependenciesBeforeTheirConsumers)
+{
+    TrackingMemoryResource memory;
+    const auto old = writeTextureMaterialPackage("tina_prepared_gpu_order_old");
+    auto next = writeTextureMaterialPackage("tina_prepared_gpu_order_new");
+    constexpr std::array changed{std::byte{11}, std::byte{21}, std::byte{31}, std::byte{41}};
+    rewriteTexturePayload(next, changed);
+    auto ledger = Render::NullUploadLedger::Create({.capacity = 4, .memoryResource = &memory,
+                                                    .stagingBudgetBytes = 1});
+    ASSERT_TRUE(ledger);
+    auto source = AssetSystem::Create({.memoryResource = &memory, .uploadLedger = &*ledger});
+    ASSERT_TRUE(source);
+    AssetSystem system(std::move(*source));
+    ASSERT_TRUE(system.openAndBindCatalog(toUtf8(old.root)));
+    auto oldMaterial = system.loadOne(old.materialId);
+    ASSERT_TRUE(oldMaterial);
+    ASSERT_TRUE(system.pump());
+    ASSERT_TRUE(system.isGpuReady(*oldMaterial));
+    auto replacement = system.reloadCatalog(toUtf8(next.root));
+    ASSERT_TRUE(replacement);
+    auto texture = system.find(next.textureId);
+    auto material = system.find(next.materialId);
+    ASSERT_TRUE(texture && material);
+    auto first = system.pump();
+    ASSERT_TRUE(first);
+    EXPECT_EQ(first->gpuBackpressure, 1U);
+    EXPECT_TRUE(system.isGpuReady(*texture));
+    EXPECT_FALSE(system.isGpuReady(*material));
+    EXPECT_EQ(system.store().uploadQueuedCount(), 0U);
+    ASSERT_TRUE(system.pump());
+    EXPECT_TRUE(system.isGpuReady(*material));
+    EXPECT_EQ(ledger->stagingBytes(), 0U);
+    EXPECT_GT(ledger->peakStagingBytes(), 1U);
+    removePackage(old);
+    removePackage(next);
+}
+
 TEST(AssetSystemCatalogReloadTests, MigratesResidentHandlesAndKeepsPreviousLeasePayloadAlive)
 {
     TrackingMemoryResource resource;
@@ -648,6 +762,7 @@ TEST(AssetSystemCatalogReloadTests, MigratesResidentHandlesAndKeepsPreviousLease
     ASSERT_TRUE(replacementCatalog.has_value()) << replacementCatalog.error().message;
     auto directBindStatus = system->bindCatalog(toUtf8(replacementPackage.root), std::move(*replacementCatalog));
     ASSERT_FALSE(directBindStatus.has_value());
+    EXPECT_TRUE(*replacementCatalog);
     EXPECT_EQ(directBindStatus.error().code, AssetErrorCode::CatalogReloadBusy);
 
     auto reload = system->reloadCatalog(toUtf8(replacementPackage.root));

@@ -1,19 +1,27 @@
 #include <tina/render/UploadTicket.hpp>
 
+#include <algorithm>
 #include <limits>
-#include <new>
 #include <utility>
 
 namespace Tina::Render {
 
-NullUploadLedger::NullUploadLedger(std::pmr::memory_resource* memoryResource, std::pmr::vector<Slot> slots) noexcept
-    : m_memoryResource(memoryResource), m_slots(std::move(slots))
+NullUploadLedger::NullUploadLedger(UploadLedgerConfig config, Pool slots) noexcept
+    : m_memoryResource(config.memoryResource), m_slots(std::move(slots)),
+      m_stagingBudgetBytes(config.stagingBudgetBytes)
 {
 }
 
 NullUploadLedger::~NullUploadLedger() noexcept = default;
 
-NullUploadLedger::NullUploadLedger(NullUploadLedger&&) noexcept = default;
+NullUploadLedger::NullUploadLedger(NullUploadLedger&& other) noexcept
+    : m_memoryResource(std::exchange(other.m_memoryResource, nullptr)), m_slots(std::move(other.m_slots)),
+      m_stagingBudgetBytes(std::exchange(other.m_stagingBudgetBytes, 0U)),
+      m_stagingBytes(std::exchange(other.m_stagingBytes, 0U)),
+      m_peakStagingBytes(std::exchange(other.m_peakStagingBytes, 0U)),
+      m_pending(std::exchange(other.m_pending, 0U))
+{
+}
 
 Core::Result<NullUploadLedger> NullUploadLedger::Create(UploadLedgerConfig config)
 {
@@ -21,36 +29,26 @@ Core::Result<NullUploadLedger> NullUploadLedger::Create(UploadLedgerConfig confi
     {
         return Core::failure(Core::CoreErrorCode::InvalidArgument, "upload ledger requires capacity and memory resource");
     }
-    if (config.capacity > (std::numeric_limits<Core::u32>::max)())
+    auto slots = Pool::Create(config.capacity, *config.memoryResource);
+    if (!slots)
     {
-        return Core::failure(Core::CoreErrorCode::CapacityExceeded, "upload ledger capacity too large");
-    }
-    try
-    {
-        std::pmr::vector<Slot> slots{config.memoryResource};
-        slots.resize(config.capacity);
-        for (auto& slot : slots)
+        if (slots.error().code == Core::CoreErrorCode::OutOfMemory)
         {
-            slot.staging = std::pmr::vector<std::byte>{config.memoryResource};
-            slot.generation = 1;
-            slot.state = UploadTicketState::Retired;
-            slot.occupied = false;
+            return Core::failure(RenderErrorCode::DisplayListStorageAllocationFailed, "upload ledger allocation failed");
         }
-        return NullUploadLedger(config.memoryResource, std::move(slots));
-    } catch (const std::bad_alloc&)
-    {
-        return Core::failure(RenderErrorCode::DisplayListStorageAllocationFailed, "upload ledger allocation failed");
+        return Core::failure(std::move(slots.error()).withContext("NullUploadLedger", "create"));
     }
+    return NullUploadLedger(config, std::move(*slots));
 }
 
 Core::usize NullUploadLedger::capacity() const noexcept
 {
-    return m_slots.size();
+    return m_slots.capacity() - m_slots.retiredCount();
 }
 
 Core::u32 NullUploadLedger::liveCount() const noexcept
 {
-    return m_live;
+    return static_cast<Core::u32>(m_slots.activeCount());
 }
 
 Core::u32 NullUploadLedger::pendingCount() const noexcept
@@ -60,7 +58,7 @@ Core::u32 NullUploadLedger::pendingCount() const noexcept
 
 Core::u32 NullUploadLedger::readyCount() const noexcept
 {
-    return m_ready;
+    return liveCount() - m_pending;
 }
 
 Core::Result<UploadTicketId> NullUploadLedger::submit(UploadSubmitParams params)
@@ -69,37 +67,44 @@ Core::Result<UploadTicketId> NullUploadLedger::submit(UploadSubmitParams params)
     {
         return Core::failure(RenderErrorCode::InvalidDrawCommand, "upload submit requires non-empty staging bytes");
     }
-    for (Core::u32 index = 0; index < static_cast<Core::u32>(m_slots.size()); ++index)
+    const auto bytes = static_cast<Core::u64>(params.bytes.size());
+    if (m_slots.availableCount() == 0U)
     {
-        auto& slot = m_slots[index];
-        if (slot.occupied)
+        if (capacity() == 0U)
         {
-            continue;
+            return Core::failure(Core::CoreErrorCode::CapacityExceeded, "upload ledger has no reusable generations");
         }
-        try
-        {
-            slot.staging.assign(params.bytes.begin(), params.bytes.end());
-        } catch (const std::bad_alloc&)
+        return Core::failure(RenderErrorCode::UploadLedgerFull, "upload ledger capacity exceeded");
+    }
+    if (m_stagingBudgetBytes != 0U && liveCount() != 0U &&
+        (m_stagingBytes >= m_stagingBudgetBytes || bytes > m_stagingBudgetBytes - m_stagingBytes))
+    {
+        return Core::failure(RenderErrorCode::UploadLedgerFull, "upload staging byte budget reached");
+    }
+    if (bytes > (std::numeric_limits<Core::u64>::max)() - m_stagingBytes)
+    {
+        return Core::failure(Core::CoreErrorCode::CapacityExceeded, "upload staging byte count overflow");
+    }
+    // Construct with the requested allocator. Move-assigning an empty PMR vector
+    // would leave the old allocator installed. The pool rolls back a failed copy.
+    auto ticket = m_slots.tryEmplace(params, m_memoryResource);
+    if (!ticket)
+    {
+        if (ticket.error().code == Core::CoreErrorCode::OutOfMemory)
         {
             return Core::failure(RenderErrorCode::DisplayListStorageAllocationFailed, "upload staging allocation failed");
         }
-        slot.occupied = true;
-        slot.state = UploadTicketState::Pending;
-        slot.userTag = params.userTag;
-        if (slot.generation == 0)
-        {
-            slot.generation = 1;
-        }
-        ++m_live;
-        ++m_pending;
-        return UploadTicketId{.index = index, .generation = slot.generation};
+        return Core::failure(std::move(ticket.error()).withContext("NullUploadLedger", "submit"));
     }
-    return Core::failure(RenderErrorCode::UploadLedgerFull, "upload ledger capacity exceeded");
+    m_stagingBytes += bytes;
+    m_peakStagingBytes = (std::max)(m_peakStagingBytes, m_stagingBytes);
+    ++m_pending;
+    return *ticket;
 }
 
 Core::Status NullUploadLedger::poll(UploadTicketId ticket) noexcept
 {
-    auto* slot = findSlot(ticket);
+    auto* slot = m_slots.tryGet(ticket);
     if (slot == nullptr)
     {
         return Core::failure(RenderErrorCode::UploadTicketInvalid, "upload ticket is invalid or stale");
@@ -107,18 +112,14 @@ Core::Status NullUploadLedger::poll(UploadTicketId ticket) noexcept
     if (slot->state == UploadTicketState::Pending)
     {
         slot->state = UploadTicketState::Ready;
-        if (m_pending > 0U)
-        {
-            --m_pending;
-        }
-        ++m_ready;
+        --m_pending;
     }
     return Core::success();
 }
 
 UploadTicketState NullUploadLedger::state(UploadTicketId ticket) const noexcept
 {
-    const auto* slot = findSlot(ticket);
+    const auto* slot = m_slots.tryGet(ticket);
     if (slot == nullptr)
     {
         return UploadTicketState::Invalid;
@@ -128,8 +129,8 @@ UploadTicketState NullUploadLedger::state(UploadTicketId ticket) const noexcept
 
 std::span<const std::byte> NullUploadLedger::staging(UploadTicketId ticket) const noexcept
 {
-    const auto* slot = findSlot(ticket);
-    if (slot == nullptr || !slot->occupied)
+    const auto* slot = m_slots.tryGet(ticket);
+    if (slot == nullptr)
     {
         return {};
     }
@@ -138,7 +139,7 @@ std::span<const std::byte> NullUploadLedger::staging(UploadTicketId ticket) cons
 
 Core::u64 NullUploadLedger::userTag(UploadTicketId ticket) const noexcept
 {
-    const auto* slot = findSlot(ticket);
+    const auto* slot = m_slots.tryGet(ticket);
     if (slot == nullptr)
     {
         return 0;
@@ -148,7 +149,7 @@ Core::u64 NullUploadLedger::userTag(UploadTicketId ticket) const noexcept
 
 Core::Status NullUploadLedger::retire(UploadTicketId ticket) noexcept
 {
-    auto* slot = findSlot(ticket);
+    auto* slot = m_slots.tryGet(ticket);
     if (slot == nullptr)
     {
         return Core::failure(RenderErrorCode::UploadTicketInvalid, "upload ticket is invalid or stale");
@@ -157,55 +158,9 @@ Core::Status NullUploadLedger::retire(UploadTicketId ticket) noexcept
     {
         return Core::failure(RenderErrorCode::UploadTicketNotRetirable, "only Ready upload tickets can be retired");
     }
-    if (m_ready > 0U)
-    {
-        --m_ready;
-    }
-    slot->staging.clear();
-    slot->staging.shrink_to_fit();
-    slot->state = UploadTicketState::Retired;
-    slot->occupied = false;
-    slot->userTag = 0;
-    if (slot->generation == (std::numeric_limits<Core::u32>::max)())
-    {
-        slot->generation = 1;
-    } else
-    {
-        ++slot->generation;
-    }
-    if (m_live > 0U)
-    {
-        --m_live;
-    }
+    m_stagingBytes -= static_cast<Core::u64>(slot->staging.size());
+    (void)m_slots.erase(ticket);
     return Core::success();
-}
-
-NullUploadLedger::Slot* NullUploadLedger::findSlot(UploadTicketId ticket) noexcept
-{
-    if (!ticket || ticket.index >= m_slots.size())
-    {
-        return nullptr;
-    }
-    auto& slot = m_slots[ticket.index];
-    if (!slot.occupied || slot.generation != ticket.generation)
-    {
-        return nullptr;
-    }
-    return &slot;
-}
-
-const NullUploadLedger::Slot* NullUploadLedger::findSlot(UploadTicketId ticket) const noexcept
-{
-    if (!ticket || ticket.index >= m_slots.size())
-    {
-        return nullptr;
-    }
-    const auto& slot = m_slots[ticket.index];
-    if (!slot.occupied || slot.generation != ticket.generation)
-    {
-        return nullptr;
-    }
-    return &slot;
 }
 
 } // namespace Tina::Render

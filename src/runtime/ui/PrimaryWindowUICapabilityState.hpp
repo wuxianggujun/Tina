@@ -129,6 +129,9 @@ class PrimaryWindowUICapabilityState final {
     [[nodiscard]] Core::Result<UI::UIFormFieldParts>
     buildFormField(u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
                    UI::UINodeId parent, const UI::UIFormFieldConfig& config);
+    [[nodiscard]] Core::Result<UI::UISearchFieldParts>
+    buildSearchField(u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
+                     UI::UINodeId parent, const UI::UISearchFieldConfig& config);
     [[nodiscard]] Core::Result<UI::UIDialogParts>
     buildDialog(u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
                 UI::UINodeId parent, const UI::UIDialogConfig& config);
@@ -292,6 +295,9 @@ class PrimaryWindowUICapabilityState final {
     [[nodiscard]] Core::Status clearTextChangedCallback(
         u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
         UI::UINodeId textEdit);
+    [[nodiscard]] Core::Status setTextEditNavigationTarget(
+        u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
+        UI::UINodeId textEdit, UI::UINodeId target);
     [[nodiscard]] Core::Status setTextSubmitCallback(
         u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
         UI::UINodeId textEdit, UI::UITextSubmitCallback callback);
@@ -442,6 +448,9 @@ class PrimaryWindowUICapabilityState final {
     [[nodiscard]] Core::Result<UI::UIListViewSelection>
     listViewSelection(u64 epoch, PrimaryWindowUIPhase phase, const UI::UITreeUpdater& updater,
                       UI::UINodeId listView);
+    [[nodiscard]] Core::Result<UI::UIListViewSelection>
+    takeListViewActivation(u64 epoch, PrimaryWindowUIPhase phase,
+        UI::UITreeUpdater& updater, UI::UINodeId listView);
     [[nodiscard]] Core::Status scrollListViewToIndex(u64 epoch, PrimaryWindowUIPhase phase,
                                                      UI::UITreeUpdater& updater, UI::UINodeId listView,
                                                      u64 logicalIndex, UI::UIListViewScrollAlignment alignment);
@@ -487,6 +496,9 @@ class PrimaryWindowUICapabilityState final {
     virtualGridViewSelection(u64 epoch, PrimaryWindowUIPhase phase,
                              const UI::UITreeUpdater& updater,
                              UI::UINodeId virtualGridView);
+    [[nodiscard]] Core::Result<UI::UIVirtualGridViewSelection>
+    takeVirtualGridViewActivation(u64 epoch, PrimaryWindowUIPhase phase,
+        UI::UITreeUpdater& updater, UI::UINodeId virtualGridView);
     [[nodiscard]] Core::Status scrollVirtualGridViewToIndex(
         u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
         UI::UINodeId virtualGridView, u64 logicalIndex,
@@ -556,6 +568,9 @@ class PrimaryWindowUICapabilityState final {
     [[nodiscard]] Core::Result<UI::UITreeViewSelection>
     treeViewSelection(u64 epoch, PrimaryWindowUIPhase phase, const UI::UITreeUpdater& updater,
                       UI::UINodeId treeView);
+    [[nodiscard]] Core::Result<UI::UITreeViewSelection>
+    takeTreeViewActivation(u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
+                           UI::UINodeId treeView);
     [[nodiscard]] Core::Status setTreeViewItemExpanded(u64 epoch, PrimaryWindowUIPhase phase,
                                                        UI::UITreeUpdater& updater, UI::UINodeId treeView,
                                                        u64 logicalIndex, bool expanded);

@@ -1,4 +1,5 @@
 #include <tina/asset/AssetSpriteRender.hpp>
+#include <tina/asset/AssetErrors.hpp>
 #include <tina/asset/CookedAssetFile.hpp>
 #include <tina/asset_format/SpritePayload.hpp>
 #include <tina/asset_format/Texture2DPayload.hpp>
@@ -87,6 +88,16 @@ TEST(AssetSpriteRenderTests, BuildsUvAndSizeFromTypedPayloads)
     EXPECT_FLOAT_EQ(input->quad.halfAxisYY * 2.0F, 1.0f);
     EXPECT_FLOAT_EQ(input->quad.centerX, 1.0f);
     EXPECT_FLOAT_EQ(input->quad.centerY, 2.0f);
+
+    auto otherBytes = AssetFormat::writeCookedTexture2DAssetRgba8(
+        *Core::AssetId::fromBytes(idBytes(2U)), 2, 2, pixels);
+    ASSERT_TRUE(otherBytes);
+    auto other = loadFromBytes(memory, *otherBytes);
+    ASSERT_TRUE(other);
+    auto mismatch = makeSpriteRenderInput(sprite, &other, *textureResource, {},
+                                          SpriteRenderParams{.stableEntityKey = 7});
+    ASSERT_FALSE(mismatch);
+    EXPECT_EQ(mismatch.error().code, AssetErrorCode::CatalogEntryMismatch);
 
     const auto invalidResource = makeSpriteRenderInput(sprite, &texture, {}, {});
     ASSERT_FALSE(invalidResource.has_value());

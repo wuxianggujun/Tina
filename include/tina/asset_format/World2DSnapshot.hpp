@@ -284,7 +284,7 @@ namespace Detail {
 // initializers and inflate the count.
 struct AnyField final {
     template <typename Field>
-    constexpr operator Field() const noexcept; // NOLINT(google-explicit-constructor)
+    operator Field() const noexcept; // NOLINT(google-explicit-constructor), unevaluated only
 };
 
 template <typename Aggregate, typename Indices>

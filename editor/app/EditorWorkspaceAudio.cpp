@@ -6,6 +6,8 @@
 #include <tina/audio/EncodedPcmStreamer.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -30,11 +32,19 @@ auto EditorWorkspaceState::resolveAudioPreviewTarget() const noexcept
     if (stableId == 0U) {
         return std::nullopt;
     }
+    const auto revision = document_.revision();
+    if (audioSelection_.stableId == stableId && audioSelection_.revision == revision &&
+        revision != (std::numeric_limits<u64>::max)()) {
+        return audioSelection_.target;
+    }
     std::vector<Tina::AssetFormat::World2DEntityDesc> storage;
     auto snapshot = document_.parseCurrentSnapshot(storage);
     if (!snapshot) {
         return std::nullopt;
     }
+    // Cache negative lookups too. The command palette and the Inspector
+    // request this even when a non-audio entity stays selected for many frames.
+    audioSelection_ = {.revision = revision, .stableId = stableId};
     const auto entity = std::find_if(
         storage.begin(), storage.end(), [stableId](const auto& candidate) {
             return candidate.stableEntityId == stableId;
@@ -49,10 +59,11 @@ auto EditorWorkspaceState::resolveAudioPreviewTarget() const noexcept
     if (!entity->resource->assetId) {
         return std::nullopt;
     }
-    return AudioPreviewTarget{
+    audioSelection_.target = AudioPreviewTarget{
         .assetId = entity->resource->assetId,
         .loop = entity->resource->audioLoopMode == 1U,
     };
+    return audioSelection_.target;
 }
 
 auto EditorWorkspaceState::audioPreviewBlockReason() const noexcept -> std::string_view
@@ -63,7 +74,7 @@ auto EditorWorkspaceState::audioPreviewBlockReason() const noexcept -> std::stri
         return "Catalog update pending";
     }
 #if defined(TINA_EDITOR_AUDIO_MINIAUDIO)
-    if (!audioPreviewEngine_ || !audioPreviewDevice_) return "Audio device unavailable";
+    if (!audioPreviewEngine_) return "Audio device unavailable";
     return {};
 #else
     return "No playback device in this build";
@@ -105,9 +116,14 @@ auto EditorWorkspaceState::refreshAudioPreviewUi(
     } else if (pendingAudioPreviewPlay_) {
         statusText = "Starting";
     } else if (playing) {
-        statusText = target && target->assetId == audioPreviewAssetId_ ? "Playing" : "Playing other clip";
+        statusText = target && audioPreviewFile_ && target->assetId == audioPreviewFile_.header().assetId
+            ? "Playing" : "Playing other clip";
     } else if (!blocked.empty()) {
         statusText = blocked;
+#if defined(TINA_EDITOR_AUDIO_MINIAUDIO)
+    } else if (audioPreviewDeviceFailed_) {
+        statusText = "Device unavailable. Play to retry";
+#endif
     }
     if (auto status = tree.setText(audioPreviewStatus_, statusText); !status) return status;
     displayedAudioPreviewBlockReason_ = blocked;
@@ -154,10 +170,9 @@ auto EditorWorkspaceState::stopAudioPreview() noexcept
         }
     }
     audioPreviewStreamer_.reset();
-    audioPreviewLease_ = {};
+    audioPreviewFile_ = {};
     audioPreviewStopQueued_ = false;
     audioPreviewVoice_ = {};
-    audioPreviewAssetId_ = {};
     return Tina::Core::success();
 }
 
@@ -165,23 +180,19 @@ auto EditorWorkspaceState::startAudioPreview(
     Tina::Audio::AudioEngine& audio, AudioPreviewTarget target)
     -> Tina::Core::Status
 {
-    const Tina::Asset::AssetHandle handle =
-        loadedAsset(target.assetId, Tina::AssetFormat::AssetKind::AudioClip);
-    if (!handle || !assetResources_.system.has_value()) {
-        authoringFeedback_ = "Audio preview cancelled: the AudioClip is not loaded";
-        return Tina::Core::success();
+    const auto* catalog = assetResources_.system ? assetResources_.system->catalog() : nullptr;
+    if (!catalog) {
+        return Tina::Core::failure(Tina::Asset::AssetErrorCode::InvalidCatalogConfig,
+                                   "Audio preview requires a mounted Catalog");
     }
-    auto lease = assetResources_.system->acquire(handle);
-    if (!lease) return Tina::Core::failure(std::move(lease.error()));
-    const Tina::Asset::CookedAssetFile* file = lease->get();
-    if (file == nullptr) {
-        authoringFeedback_ = "Audio preview cancelled: cooked AudioClip is unavailable";
-        return Tina::Core::success();
-    }
+    // Audition just this clip. Publishing a load plan would also change the
+    // residency of its dependencies and interfere with pending scene requests.
+    auto file = Tina::Asset::loadCookedAssetFromCatalog(*catalog, target.assetId, {});
+    if (!file) return Tina::Core::failure(std::move(file.error()));
     auto clip = Tina::Asset::parseAudioClipFromCooked(*file);
-    if (!clip) {
-        return Tina::Core::failure(std::move(clip.error()));
-    }
+    if (!clip) return Tina::Core::failure(std::move(clip.error()));
+    audioInspectorInfo_ = {target.assetId, file->header().contentHash, clip->sampleRate,
+                           clip->storage == Tina::AssetFormat::AudioClipStorage::EncodedStream};
     const Tina::Audio::AudioPlayDesc play{
         .loopMode = target.loop ? Tina::Audio::AudioLoopMode::Loop
                                 : Tina::Audio::AudioLoopMode::Once,
@@ -210,24 +221,34 @@ auto EditorWorkspaceState::startAudioPreview(
         }
         audioPreviewVoice_ = *voice;
     }
-    audioPreviewLease_ = std::move(*lease);
-    audioPreviewAssetId_ = target.assetId;
+    audioPreviewFile_ = std::move(*file);
     audioPreviewUiDirty_ = true;
     authoringFeedback_ = target.loop ? "Audio preview looping"
                                      : "Audio preview playing";
     return Tina::Core::success();
 }
 
+#if defined(TINA_EDITOR_AUDIO_MINIAUDIO)
+void EditorWorkspaceState::closeAudioPreviewDevice() noexcept
+{
+    if (audioPreviewDevice_) {
+        audioPreviewDevice_->stop();
+        audioPreviewDevice_->attachMixer(nullptr);
+        audioPreviewDevice_.reset();
+    }
+    audioPreviewDeviceFailed_ = false;
+    audioPreviewIdleSeconds_ = 0.0;
+    audioDeviceRetrySeconds_ = 0.0;
+}
+#endif
+
 auto EditorWorkspaceState::tickAudioPreview(Tina::Audio::AudioEngine* audio)
     -> Tina::Core::Status
 {
     if (audio != audioPreviewEngine_ && audioPreviewEngine_) {
+        queuedAudioPreview_.reset();
 #if defined(TINA_EDITOR_AUDIO_MINIAUDIO)
-        if (audioPreviewDevice_) {
-            audioPreviewDevice_->stop();
-            audioPreviewDevice_->attachMixer(nullptr);
-            audioPreviewDevice_.reset();
-        }
+        closeAudioPreviewDevice();
 #endif
         if (auto status = stopAudioPreview(); !status) {
             if (status.error().code == Tina::Asset::AssetErrorCode::CatalogReloadBusy) {
@@ -242,7 +263,24 @@ auto EditorWorkspaceState::tickAudioPreview(Tina::Audio::AudioEngine* audio)
     audioPreviewEngine_ = audio;
     if (!audio) return stopAudioPreview();
 #if defined(TINA_EDITOR_AUDIO_MINIAUDIO)
-    if (!audioPreviewDevice_.has_value() && !audioPreviewDeviceFailed_) {
+    // The editor and the isolated World2D runtime are the two device users.
+    // A silent scene, even in Play mode, needs no realtime callback.
+    constexpr double IdleSeconds = 2.0;
+    constexpr double RetrySeconds = 2.0;
+    const double dt = std::isfinite(counters_.lastFrameSeconds) && counters_.lastFrameSeconds > 0.0
+        ? counters_.lastFrameSeconds : 0.0;
+    const bool previewRequested = pendingAudioPreviewPlay_ && audioPreviewBlockReason().empty();
+    const bool scenePlaying = playWorld2D_ && playWorld2D_->runtime.trackedVoiceCount() != 0U;
+    if (previewRequested || audioPreviewVoice_.hasValue() || scenePlaying) {
+        audioPreviewIdleSeconds_ = 0.0;
+    } else if (audioPreviewDevice_) {
+        audioPreviewIdleSeconds_ += dt;
+        if (audioPreviewIdleSeconds_ >= IdleSeconds) closeAudioPreviewDevice();
+    }
+    // An explicit Play retries immediately. Back off automatic attempts when
+    // an active scene is waiting for a device to reappear.
+    audioDeviceRetrySeconds_ = (std::max)(0.0, audioDeviceRetrySeconds_ - dt);
+    if (!audioPreviewDevice_ && (previewRequested || (scenePlaying && audioDeviceRetrySeconds_ == 0.0))) {
         auto device = Tina::Audio::MiniaudioDevice::Create({
             .useNullBackend = options_.autoDemo || options_.targetFrameCount != 0U,
             .sampleRate = 48000,
@@ -250,19 +288,21 @@ auto EditorWorkspaceState::tickAudioPreview(Tina::Audio::AudioEngine* audio)
             .periodFrames = 256,
         });
         if (!device) {
-            audioPreviewDeviceFailed_ = true;
-            authoringFeedback_ = "Audio preview device unavailable: ";
+            authoringFeedback_ = "Audio device unavailable: ";
             authoringFeedback_ += device.error().message;
         } else {
             device->attachMixer(audio);
             if (auto started = device->start(); started) {
                 audioPreviewDevice_.emplace(std::move(*device));
             } else {
-                audioPreviewDeviceFailed_ = true;
-                authoringFeedback_ = "Audio preview device failed to start: ";
+                authoringFeedback_ = "Audio device failed to start: ";
                 authoringFeedback_ += started.error().message;
             }
         }
+        audioPreviewDeviceFailed_ = !audioPreviewDevice_;
+        audioDeviceRetrySeconds_ = audioPreviewDeviceFailed_ ? RetrySeconds : 0.0;
+        audioPreviewUiDirty_ = true;
+        if (audioPreviewDeviceFailed_) pendingAudioPreviewPlay_.reset();
     }
 #endif
     if (pendingAudioPreviewPlay_ && !audioPreviewBlockReason().empty()) {

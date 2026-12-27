@@ -109,6 +109,11 @@ Core::Status validateSourceImportCatalogOutputs(
         return Core::failure(AssetErrorCode::InvalidCatalogConfig,
                              "source import output validation input is invalid");
     }
+    if (metadata.header().targetPlatform != catalog.targetPlatform())
+    {
+        return Core::failure(AssetErrorCode::SourceImportCatalogMismatch,
+                             "source import target platform does not match the Catalog");
+    }
     if (metadata.header().outputCount != catalog.entryCount())
     {
         return Core::failure(AssetErrorCode::SourceImportCatalogMismatch,

@@ -27,17 +27,31 @@ Core::Result<AssetFormat::CookedAssetView> parseFile(std::span<const std::byte> 
     return *view;
 }
 
-Core::Status alignWithCatalogEntry(const CookedAssetFile& asset, const CatalogEntry& entry)
+} // namespace
+
+Core::Status CookedAssetFile::validateCatalogEntry(const CatalogSnapshot& catalog, Core::u32 entryIndex) const
 {
-    const auto& header = asset.header();
-    if (header.assetId != entry.assetId || header.assetKind != entry.assetKind ||
-        header.assetTypeVersion != entry.assetTypeVersion || header.contentHash != entry.contentHash ||
-        header.fileBytes != entry.cookedFileBytes)
-        return Core::failure(AssetErrorCode::CatalogEntryMismatch, "cooked asset does not match catalog identity/kind/version/hash/size");
+    const auto entry = catalog.entry(entryIndex);
+    const auto& h = header();
+    if (!*this || !entry || h.assetId != entry->assetId || h.assetKind != entry->assetKind ||
+        h.assetTypeVersion != entry->assetTypeVersion || h.contentHash != entry->contentHash ||
+        h.fileBytes != entry->cookedFileBytes || h.targetPlatform != catalog.targetPlatform() ||
+        h.dependencyCount != entry->dependencyCount)
+    {
+        return Core::failure(AssetErrorCode::CatalogEntryMismatch, "cooked header does not match the Catalog");
+    }
+    for (Core::u32 i = 0; i < h.dependencyCount; ++i)
+    {
+        const auto expected = catalog.dependency(entryIndex, i);
+        const auto actual = dependency(i);
+        if (!expected || !actual || expected->assetId != actual->assetId ||
+            expected->expectedKind != actual->expectedKind || expected->flags != actual->flags)
+        {
+            return Core::failure(AssetErrorCode::CatalogEntryMismatch, "cooked dependencies do not match the Catalog");
+        }
+    }
     return Core::success();
 }
-
-} // namespace
 
 CookedAssetFile::CookedAssetFile(std::pmr::vector<std::byte> bytes, AssetFormat::CookedAssetView view) noexcept
     : m_bytes(std::move(bytes)), m_view(view) {}
@@ -118,7 +132,7 @@ Core::Result<CookedAssetFile> loadCookedAssetFromCatalog(const CatalogSnapshot& 
     if (!bytes) return Core::failure(std::move(bytes.error()).withContext("loadCookedAssetFromCatalog", artifact->view()));
     auto asset = makeCookedAssetFileFromPackageView(std::move(*bytes), config);
     if (!asset) return Core::failure(std::move(asset.error()));
-    if (auto status = alignWithCatalogEntry(*asset, *entry); !status) return Core::failure(std::move(status.error()));
+    if (auto status = asset->validateCatalogEntry(catalog, *index); !status) return Core::failure(std::move(status.error()));
     return std::move(*asset);
 }
 

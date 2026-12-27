@@ -70,6 +70,8 @@ struct RenderNormalizedViewport final {
     float y = 0.0F;
     float width = 1.0F;
     float height = 1.0F;
+
+    friend constexpr bool operator==(const RenderNormalizedViewport&, const RenderNormalizedViewport&) noexcept = default;
 };
 
 enum class RenderPixelSnapPolicy : u8 {
@@ -214,6 +216,8 @@ struct RenderBoundingSphereInput final {
     float centerY = 0.0F;
     float centerZ = 0.0F;
     float radius = 1.0F;
+
+    friend constexpr bool operator==(const RenderBoundingSphereInput&, const RenderBoundingSphereInput&) noexcept = default;
 };
 
 struct RenderLinearColor final {

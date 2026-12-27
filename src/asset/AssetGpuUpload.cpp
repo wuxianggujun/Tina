@@ -17,7 +17,91 @@ AssetGpuUploadCoordinator::AssetGpuUploadCoordinator(AssetStore& store, Render::
     // Reuse the Store's initial allocation hint, not a lifetime queue ceiling.
     // Later growth prepares bookkeeping before accepting a ledger ticket.
     m_readyCpuQueue.reserve(store.reservedAssetSlots());
-    m_pending.reserve(store.reservedAssetSlots());
+    m_pending.reserve((std::min)(ledger.capacity(), store.reservedAssetSlots()));
+}
+
+AssetGpuUploadCoordinator::~AssetGpuUploadCoordinator() noexcept
+{
+    // The external ledger can serve several coordinators. Only release our own
+    // tickets. Teardown must not allocate new retirement records.
+    for (const auto& pending : activePending())
+    {
+        if (!pending.ticketRetired)
+        {
+            if (m_ledger->state(pending.ticket) == Render::UploadTicketState::Pending)
+            {
+                (void)m_ledger->poll(pending.ticket);
+            }
+            if (m_ledger->state(pending.ticket) == Render::UploadTicketState::Ready)
+            {
+                (void)m_ledger->retire(pending.ticket);
+            }
+        }
+        if (m_store->state(pending.handle) == AssetLogicalState::UploadQueued)
+        {
+            (void)m_store->rollbackGpuUpload(pending.handle);
+        }
+    }
+}
+
+Core::Status AssetGpuUploadCoordinator::reserveAdditionalReady(Core::usize count)
+{
+    if (count <= m_readyCpuQueue.capacity() - m_readyCpuQueue.size()) return Core::success();
+    const auto spare = m_readyCpuQueue.max_size() - m_readyCpuQueue.size();
+    if (count > spare)
+    {
+        return Core::failure(Core::CoreErrorCode::CapacityExceeded, "GPU ready queue exceeds maximum size");
+    }
+    const auto grow = (std::max)(count, m_readyCpuQueue.size() / 2U);
+    try
+    {
+        m_readyCpuQueue.reserve(m_readyCpuQueue.size() + (std::min)(spare, grow));
+        return Core::success();
+    }
+    catch (const std::bad_alloc&)
+    {
+        return Core::failure(AssetErrorCode::AllocationFailed, "GPU ready queue allocation failed");
+    }
+    catch (const std::length_error&)
+    {
+        return Core::failure(Core::CoreErrorCode::CapacityExceeded, "GPU ready queue exceeds maximum size");
+    }
+}
+
+void AssetGpuUploadCoordinator::consumeReady() noexcept
+{
+    ++m_readyHead;
+    if (m_readyHead == m_readyCpuQueue.size())
+    {
+        m_readyCpuQueue.clear();
+        m_readyHead = 0;
+    }
+    else if (m_readyHead >= m_readyCpuQueue.size() - m_readyHead)
+    {
+        m_readyCpuQueue.erase(m_readyCpuQueue.begin(), readyBegin());
+        m_readyHead = 0;
+    }
+}
+
+void AssetGpuUploadCoordinator::erasePending(Core::usize index) noexcept
+{
+    if (index == 0U)
+    {
+        // FIFO retirement should not shift the entire batch once per upload.
+        ++m_pendingHead;
+    }
+    else
+    {
+        // A targeted cancellation must preserve submission order.
+        m_pending.erase(pendingBegin() + static_cast<Core::isize>(index));
+    }
+    if (m_pendingHead != 0U && m_pendingHead >= activePending().size())
+    {
+        m_pending.erase(m_pending.begin(), pendingBegin());
+        m_pendingHead = 0;
+    }
+    if (index < m_nextPoll) --m_nextPoll;
+    if (m_nextPoll >= activePending().size()) m_nextPoll = 0;
 }
 
 Core::Status AssetGpuUploadCoordinator::track(AssetHandle handle)
@@ -32,31 +116,19 @@ Core::Status AssetGpuUploadCoordinator::track(AssetHandle handle)
     {
         return Core::failure(AssetErrorCode::AssetNotReady, "only ReadyCpu/UploadQueued/ReadyGpu assets can be tracked");
     }
-    if (std::find(m_readyCpuQueue.begin(), m_readyCpuQueue.end(), handle) != m_readyCpuQueue.end())
+    if (std::find(readyBegin(), m_readyCpuQueue.end(), handle) != m_readyCpuQueue.end())
     {
         return Core::success();
     }
-    if (std::find_if(m_pending.begin(), m_pending.end(),
+    if (std::find_if(pendingBegin(), m_pending.end(),
                      [&](const PendingUpload& p) { return p.handle == handle; }) != m_pending.end())
     {
         return Core::success();
     }
     if (st == AssetLogicalState::ReadyCpu)
     {
-        try
-        {
-            m_readyCpuQueue.push_back(handle);
-        }
-        catch (const std::bad_alloc&)
-        {
-            return Core::failure(AssetErrorCode::AllocationFailed,
-                                 "GPU upload ready queue allocation failed");
-        }
-        catch (const std::length_error&)
-        {
-            return Core::failure(Core::CoreErrorCode::CapacityExceeded,
-                                 "GPU upload ready queue exceeds addressable storage");
-        }
+        if (auto status = reserveAdditionalReady(1U); !status) return status;
+        m_readyCpuQueue.push_back(handle);
     }
     return Core::success();
 }
@@ -68,25 +140,31 @@ Core::Result<AssetGpuUploadStats> AssetGpuUploadCoordinator::pumpUploads()
     Core::u32 submitBudget = m_config.submitBudget;
     if (submitBudget == 0U)
     {
-        submitBudget = static_cast<Core::u32>(m_readyCpuQueue.size());
+        submitBudget = static_cast<Core::u32>(m_readyCpuQueue.size() - m_readyHead);
     }
 
     stats.retried = std::exchange(m_retryCount, 0U);
 
     while (stats.submitted < submitBudget && !m_readyCpuQueue.empty())
     {
-        const auto handle = m_readyCpuQueue.front();
+        const auto handle = m_readyCpuQueue[m_readyHead];
 
         if (m_store->state(handle) != AssetLogicalState::ReadyCpu)
         {
-            m_readyCpuQueue.erase(m_readyCpuQueue.begin());
+            consumeReady();
             continue;
         }
         const auto* file = m_store->tryGet(handle);
         if (file == nullptr || !*file)
         {
-            m_readyCpuQueue.erase(m_readyCpuQueue.begin());
+            consumeReady();
             continue;
+        }
+
+        if (m_ledger->liveCount() != 0U && m_ledger->liveCount() == m_ledger->capacity())
+        {
+            ++stats.backpressure;
+            break;
         }
 
         // Reserve before submitting.  Once the ledger accepts a ticket, the
@@ -147,35 +225,35 @@ Core::Result<AssetGpuUploadStats> AssetGpuUploadCoordinator::pumpUploads()
                 return Core::failure(std::move(failStatus.error()).withContext(
                     "AssetGpuUpload", "failGpu"));
             }
-            m_readyCpuQueue.erase(m_readyCpuQueue.begin());
+            consumeReady();
             ++stats.failed;
             continue;
         }
 
-        m_readyCpuQueue.erase(m_readyCpuQueue.begin());
+        consumeReady();
         m_pending.push_back(PendingUpload{.handle = handle, .ticket = *ticket});
         ++stats.submitted;
     }
 
-    Core::u32 pollBudget = m_config.pollBudget;
-    if (pollBudget == 0U)
+    // A retained Ready ticket must not monopolize a small poll budget.
+    // Visit each ticket at most once per pump, even as completed entries leave.
+    const auto count = static_cast<Core::u32>(activePending().size());
+    const auto pollBudget = m_config.pollBudget == 0U ? count : (std::min)(count, m_config.pollBudget);
+    for (Core::u32 polled = 0; polled < pollBudget; ++polled)
     {
-        pollBudget = static_cast<Core::u32>(m_pending.size());
-    }
-
-    Core::u32 polled = 0;
-    for (auto it = m_pending.begin(); it != m_pending.end() && polled < pollBudget;)
-    {
-        ++polled;
-        auto pollStatus = m_ledger->poll(it->ticket);
-        if (!pollStatus)
-        {
-            return Core::failure(std::move(pollStatus.error()).withContext("AssetGpuUpload", "poll"));
-        }
-        const auto ticketState = m_ledger->state(it->ticket);
+        auto it = pendingBegin() + static_cast<Core::isize>(m_nextPoll);
+        auto ticketState = m_ledger->state(it->ticket);
         if (ticketState == Render::UploadTicketState::Pending)
         {
-            ++it;
+            if (auto status = m_ledger->poll(it->ticket); !status)
+            {
+                return Core::failure(std::move(status.error()).withContext("AssetGpuUpload", "poll"));
+            }
+            ticketState = m_ledger->state(it->ticket);
+        }
+        if (ticketState == Render::UploadTicketState::Pending)
+        {
+            if (++m_nextPoll == activePending().size()) m_nextPoll = 0;
             continue;
         }
         if (ticketState == Render::UploadTicketState::Ready)
@@ -223,26 +301,15 @@ Core::Result<AssetGpuUploadStats> AssetGpuUploadCoordinator::pumpUploads()
                         .kind = AssetRetirementKind::UploadStaging,
                     });
                 }
-                it = m_pending.erase(it);
+                erasePending(m_nextPoll);
             } else
             {
-                // Keep ticket until cancelUpload/explicit retire.
-                ++it;
+                if (++m_nextPoll == activePending().size()) m_nextPoll = 0;
             }
             continue;
         }
-        // No failure branch: a ticket cannot fail after submit() returned it. The
-        // ledger only owns the staging copy, which is already made by then, so the
-        // states left here are Retired and Invalid -- both meaning this entry is
-        // stale rather than failed. AssetLogicalState::Failed is still reachable via
-        // failGpu() above when submit() itself fails.
-        //
-        // Stale still has to be resolved. Advancing the iterator and leaving the
-        // entry in place kept it in m_pending for the process lifetime: every later
-        // pump would poll the same dead ticket, pendingUploadCount would never
-        // return to zero, and the asset would sit in UploadQueued with nothing left
-        // to complete it. Report the asset as failed -- retryUpload() is the
-        // documented recovery -- and drop the entry.
+        // The owner may already have retired a ticket. Never poll an invalid
+        // generation or report a completed, externally retired upload as failed.
         if (m_store->state(it->handle) == AssetLogicalState::UploadQueued)
         {
             if (auto failStatus = m_store->failGpu(it->handle); !failStatus)
@@ -250,13 +317,13 @@ Core::Result<AssetGpuUploadStats> AssetGpuUploadCoordinator::pumpUploads()
                 return Core::failure(std::move(failStatus.error()).withContext(
                     "AssetGpuUpload", "failGpuAfterStaleTicket"));
             }
+            ++stats.failed;
         }
-        it = m_pending.erase(it);
-        ++stats.failed;
+        erasePending(m_nextPoll);
     }
 
-    stats.pendingTickets = static_cast<Core::u32>(m_pending.size());
-    stats.readyCpuRemaining = static_cast<Core::u32>(m_readyCpuQueue.size());
+    stats.pendingTickets = static_cast<Core::u32>(activePending().size());
+    stats.readyCpuRemaining = static_cast<Core::u32>(m_readyCpuQueue.size() - m_readyHead);
     return stats;
 }
 
@@ -267,7 +334,7 @@ Core::Status AssetGpuUploadCoordinator::validateCancellation(AssetHandle handle)
         return Core::failure(AssetErrorCode::InvalidHandle,
                              "cannot cancel upload for an invalid or stale asset handle");
     }
-    for (const auto& pending : m_pending)
+    for (const auto& pending : activePending())
     {
         if (pending.handle != handle)
         {
@@ -297,7 +364,7 @@ Core::Status AssetGpuUploadCoordinator::cancelUpload(AssetHandle handle) noexcep
         return Core::failure(AssetErrorCode::InvalidHandle, "cannot cancel an invalid asset handle");
     }
 
-    for (auto it = m_pending.begin(); it != m_pending.end(); ++it)
+    for (auto it = pendingBegin(); it != m_pending.end(); ++it)
     {
         if (it->handle != handle)
         {
@@ -341,7 +408,7 @@ Core::Status AssetGpuUploadCoordinator::cancelUpload(AssetHandle handle) noexcep
                             "AssetGpuUpload", "failGpuAfterStaleCancel"));
                     }
                 }
-                m_pending.erase(it);
+                erasePending(static_cast<Core::usize>(it - pendingBegin()));
                 return Core::failure(Render::RenderErrorCode::UploadTicketInvalid,
                                      "upload ticket cannot be cancelled in its current state");
             }
@@ -386,7 +453,7 @@ Core::Status AssetGpuUploadCoordinator::cancelUpload(AssetHandle handle) noexcep
                 .kind = AssetRetirementKind::UploadStaging,
             });
         }
-        m_pending.erase(it);
+        erasePending(static_cast<Core::usize>(it - pendingBegin()));
         return Core::success();
     }
 
@@ -398,8 +465,13 @@ Core::Status AssetGpuUploadCoordinator::cancelUpload(AssetHandle handle) noexcep
         return Core::failure(AssetErrorCode::AssetUploadFailed,
                              "UploadQueued asset has no coordinator ticket to cancel");
     }
-    m_readyCpuQueue.erase(std::remove(m_readyCpuQueue.begin(), m_readyCpuQueue.end(), handle),
+    m_readyCpuQueue.erase(std::remove(readyBegin(), m_readyCpuQueue.end(), handle),
                           m_readyCpuQueue.end());
+    if (m_readyHead == m_readyCpuQueue.size())
+    {
+        m_readyCpuQueue.clear();
+        m_readyHead = 0;
+    }
     return Core::success();
 }
 
@@ -410,20 +482,12 @@ Core::Status AssetGpuUploadCoordinator::retryUpload(AssetHandle handle)
         return Core::failure(AssetErrorCode::InvalidHandle, "cannot retry an invalid asset handle");
     }
     const bool alreadyTracked =
-        std::find(m_readyCpuQueue.begin(), m_readyCpuQueue.end(), handle) != m_readyCpuQueue.end() ||
-        std::find_if(m_pending.begin(), m_pending.end(),
+        std::find(readyBegin(), m_readyCpuQueue.end(), handle) != m_readyCpuQueue.end() ||
+        std::find_if(pendingBegin(), m_pending.end(),
                      [&](const PendingUpload& pending) { return pending.handle == handle; }) != m_pending.end();
     if (!alreadyTracked)
     {
-        try
-        {
-            m_readyCpuQueue.reserve(m_readyCpuQueue.size() + 1U);
-        }
-        catch (const std::bad_alloc&)
-        {
-            return Core::failure(AssetErrorCode::AllocationFailed,
-                                 "GPU upload retry queue allocation failed");
-        }
+        if (auto status = reserveAdditionalReady(1U); !status) return status;
     }
     if (!alreadyTracked && m_retryCount == (std::numeric_limits<Core::u32>::max)())
     {
@@ -434,13 +498,9 @@ Core::Status AssetGpuUploadCoordinator::retryUpload(AssetHandle handle)
     {
         return status;
     }
-    status = track(handle);
-    if (!status)
-    {
-        return status;
-    }
     if (!alreadyTracked)
     {
+        m_readyCpuQueue.push_back(handle);
         ++m_retryCount;
     }
     return Core::success();
@@ -448,7 +508,7 @@ Core::Status AssetGpuUploadCoordinator::retryUpload(AssetHandle handle)
 
 std::optional<Render::UploadTicketId> AssetGpuUploadCoordinator::pendingTicket(AssetHandle handle) const noexcept
 {
-    for (const auto& pending : m_pending)
+    for (const auto& pending : activePending())
     {
         if (pending.handle == handle)
         {
@@ -460,12 +520,12 @@ std::optional<Render::UploadTicketId> AssetGpuUploadCoordinator::pendingTicket(A
 
 Core::u32 AssetGpuUploadCoordinator::trackedCount() const noexcept
 {
-    return static_cast<Core::u32>(m_readyCpuQueue.size() + m_pending.size());
+    return static_cast<Core::u32>(m_readyCpuQueue.size() - m_readyHead + activePending().size());
 }
 
 Core::u32 AssetGpuUploadCoordinator::pendingUploadCount() const noexcept
 {
-    return static_cast<Core::u32>(m_pending.size());
+    return static_cast<Core::u32>(activePending().size());
 }
 
 } // namespace Tina::Asset

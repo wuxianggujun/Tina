@@ -2,10 +2,10 @@
 
 #include <tina/core/base/Types.hpp>
 #include <tina/core/error/Result.hpp>
+#include <tina/core/id/GenerationPool.hpp>
 #include <tina/render/RenderErrors.hpp>
 
 #include <cstddef>
-#include <limits>
 #include <memory_resource>
 #include <span>
 #include <vector>
@@ -31,33 +31,25 @@ enum class UploadTicketState : Core::u8 {
     Invalid = 0,
     Pending = 1,
     Ready = 2,
-    Retired = 3,
 };
 
-struct UploadTicketId final {
-    Core::u32 index = (std::numeric_limits<Core::u32>::max)();
-    Core::u32 generation = 0;
-
-    [[nodiscard]] constexpr bool hasValue() const noexcept
-    {
-        return index != (std::numeric_limits<Core::u32>::max)() && generation != 0;
-    }
-    [[nodiscard]] constexpr explicit operator bool() const noexcept
-    {
-        return hasValue();
-    }
-    [[nodiscard]] friend constexpr bool operator==(const UploadTicketId&, const UploadTicketId&) = default;
-};
+// A ticket belongs to one ledger, including across a move. Slot numbers alone
+// cannot distinguish two ledgers or detect a destroyed and recreated owner.
+struct UploadTicketTag;
+using UploadTicketId = Core::GenerationId<UploadTicketTag>;
 
 struct UploadSubmitParams final {
     std::span<const std::byte> bytes{};
-    // Reserved for future GPU resource binding; ignored by Null ledger.
+    // Opaque association returned by userTag() while this ticket is live.
     Core::u64 userTag = 0;
 };
 
 struct UploadLedgerConfig final {
     Core::usize capacity = 0;
     std::pmr::memory_resource* memoryResource = nullptr;
+    // Soft cap on the sum of live staging copies. Zero disables the byte cap.
+    // An oversized upload may proceed alone. The slot limit is always enforced.
+    Core::u64 stagingBudgetBytes = 0;
 };
 
 // Owner-thread CPU-side ledger for staging ownership. Not thread-safe.
@@ -78,6 +70,9 @@ class NullUploadLedger final {
     [[nodiscard]] Core::u32 liveCount() const noexcept;
     [[nodiscard]] Core::u32 pendingCount() const noexcept;
     [[nodiscard]] Core::u32 readyCount() const noexcept;
+    [[nodiscard]] Core::u64 stagingBytes() const noexcept { return m_stagingBytes; }
+    [[nodiscard]] Core::u64 peakStagingBytes() const noexcept { return m_peakStagingBytes; }
+    [[nodiscard]] Core::u64 stagingBudgetBytes() const noexcept { return m_stagingBudgetBytes; }
 
     // Copies bytes into owned staging and returns a Pending ticket.
     [[nodiscard]] Core::Result<UploadTicketId> submit(UploadSubmitParams params);
@@ -95,23 +90,22 @@ class NullUploadLedger final {
 
   private:
     struct Slot final {
-        Core::u32 generation = 1;
-        UploadTicketState state = UploadTicketState::Retired;
+        Slot(UploadSubmitParams params, std::pmr::memory_resource* resource)
+            : userTag(params.userTag), staging(params.bytes.begin(), params.bytes.end(), resource) {}
+
         Core::u64 userTag = 0;
-        std::pmr::vector<std::byte> staging{};
-        bool occupied = false;
+        std::pmr::vector<std::byte> staging;
+        UploadTicketState state = UploadTicketState::Pending;
     };
-
-    explicit NullUploadLedger(std::pmr::memory_resource* memoryResource, std::pmr::vector<Slot> slots) noexcept;
-
-    [[nodiscard]] Slot* findSlot(UploadTicketId ticket) noexcept;
-    [[nodiscard]] const Slot* findSlot(UploadTicketId ticket) const noexcept;
+    using Pool = Core::GenerationPool<Slot, UploadTicketTag>;
+    explicit NullUploadLedger(UploadLedgerConfig config, Pool slots) noexcept;
 
     std::pmr::memory_resource* m_memoryResource = nullptr;
-    std::pmr::vector<Slot> m_slots;
-    Core::u32 m_live = 0;
+    Pool m_slots;
+    Core::u64 m_stagingBudgetBytes = 0;
+    Core::u64 m_stagingBytes = 0;
+    Core::u64 m_peakStagingBytes = 0;
     Core::u32 m_pending = 0;
-    Core::u32 m_ready = 0;
 };
 
 } // namespace Tina::Render

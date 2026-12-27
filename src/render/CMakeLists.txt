@@ -21,6 +21,7 @@ tina_add_runtime_module(tina_render
     ${PROJECT_SOURCE_DIR}/include/tina/render/WorldPointerSample.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/render/WaterWaveUniforms.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/render/null/NullRenderDeviceFactory.hpp
+    RenderResourceStorage.hpp
     Camera2DPick.cpp
     Camera2DProjection.cpp
     EnvironmentMapUpload.cpp
@@ -137,8 +138,6 @@ if(TINA_BUILD_RENDER_BGFX)
         EXPORT_NAME RenderBgfx
     )
     include(TinaBgfxEmbeddedShaders)
-    tina_bgfx_shader_profiles(embedded_profiles)
-    set_property(TARGET tina_render_bgfx PROPERTY TINA_EMBEDDED_SHADER_PROFILES "${embedded_profiles}")
     tina_add_bgfx_embedded_shader(
         tina_render_bgfx
         tina_postprocess

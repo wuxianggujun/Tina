@@ -1,5 +1,10 @@
 ﻿#include "EditorWorkspaceState.hpp"
 
+#include <tina/asset_format/Fx2DPayload.hpp>
+#include <tina/asset_format/SpriteAnimationClipPayload.hpp>
+#include <tina/asset_format/TileMapChunkPayload.hpp>
+#include <tina/asset_format/TileMapPayload.hpp>
+
 #include <format>
 #include <numeric>
 
@@ -288,20 +293,6 @@ auto EditorWorkspaceState::resolveOutputCell(
     return true;
 }
 
-auto EditorWorkspaceState::selectedOutputEntry() const noexcept
-    -> const EditorOutputHistoryEntry*
-{
-    if (!outputSelectedSequence_.has_value()) {
-        return nullptr;
-    }
-    for (Tina::Core::usize index = 0U; index < outputHistoryCount_; ++index) {
-        if (outputHistory_[index].sequence == *outputSelectedSequence_) {
-            return &outputHistory_[index];
-        }
-    }
-    return nullptr;
-}
-
 auto EditorWorkspaceState::outputTargetAvailable(
     const EditorOutputHistoryEntry& entry) const noexcept -> bool
 {
@@ -316,11 +307,12 @@ auto EditorWorkspaceState::outputTargetAvailable(
     return false;
 }
 
-void EditorWorkspaceState::handleOutputPointerDown(
+void EditorWorkspaceState::handleOutputPointer(
     UI::UIRoutedPointerEvent& event) noexcept
 {
     const UI::UIPointerInputEvent& input = event.input();
-    if (input.button != Tina::Platform::PointerButton::Primary ||
+    if (input.kind == UI::UIRoutedPointerEventKind::PointerCancel ||
+        input.button != Tina::Platform::PointerButton::Primary ||
         outputGridRect_.width <= 0.0F || outputGridRect_.height <= 0.0F ||
         outputGridStyle_.rowHeight <= 0.0F ||
         input.position.x < outputGridRect_.x ||
@@ -328,33 +320,33 @@ void EditorWorkspaceState::handleOutputPointerDown(
         input.position.y < outputGridRect_.y +
                                outputGridStyle_.columnHeaderHeight ||
         input.position.y >= outputGridRect_.bottom()) {
+        outputClick_.reset();
         return;
     }
     const float contentY =
         input.position.y - outputGridRect_.y -
         outputGridStyle_.columnHeaderHeight + outputGridMetrics_.scrollOffset.y;
     if (!std::isfinite(contentY) || contentY < 0.0F) {
+        outputClick_.reset();
         return;
     }
     const u64 logicalRow = static_cast<u64>(
         std::floor(contentY / outputGridStyle_.rowHeight));
     if (logicalRow >= outputVisibleHistoryCount_) {
+        outputClick_.reset();
         return;
     }
     const u32 historyIndex = outputVisibleHistoryIndices_[logicalRow];
     if (historyIndex >= outputHistoryCount_) {
+        outputClick_.reset();
         return;
     }
     const EditorOutputHistoryEntry& entry = outputHistory_[historyIndex];
-    const u64 frame = counters_.frameUpdates;
-    if (entry.sequence == lastOutputPointerDownSequence_ &&
-        frame >= lastOutputPointerDownFrame_ &&
-        frame - lastOutputPointerDownFrame_ <= 24U &&
-        outputTargetAvailable(entry)) {
+    if (input.kind == UI::UIRoutedPointerEventKind::ButtonDown) {
+        outputClick_.press(input, entry.sequence);
+    } else if (outputClick_.release(input, entry.sequence) && outputTargetAvailable(entry)) {
         pendingOutputLocateSequence_ = entry.sequence;
     }
-    lastOutputPointerDownSequence_ = entry.sequence;
-    lastOutputPointerDownFrame_ = frame;
 }
 
 auto EditorWorkspaceState::processPendingOutputLocate(
@@ -386,14 +378,18 @@ auto EditorWorkspaceState::processPendingOutputLocate(
         if (auto status = projectAssets_.setSearchQuery({}); !status) {
             return status;
         }
+        // updateProjectAssetSearch reads the edit on the next frame. Keep it
+        // aligned with the model so it cannot immediately hide the target.
+        if (auto status = tree.setText(projectAssetSearchInput_, {}); !status) {
+            return status;
+        }
         if (auto status = projectAssets_.selectAsset(target->targetAssetId);
             !status) {
             return status;
         }
-        projectBrowserUiRefreshPending_ = true;
+        projectAssetRevealTarget_ = target->targetAssetId;
         assetInspectorActive_ = true;
-        authoringFeedback_ = "Output target located in Project Assets";
-        return Tina::Core::success();
+        return refreshProjectAssetCollection(tree, "Output target located in Project Assets");
     }
 
     const auto tabIndex = documentTabs_.find(target->targetDocumentKey);
@@ -483,25 +479,63 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
             "Editor Output history allocation failed");
     }
 
+    outputGridRefreshPending_ = outputGridRefreshPending_ || historyChanged;
+    if (outputGridRefreshPending_) {
+        if (auto status = refreshOutputGrid(tree); !status) {
+            return status;
+        }
+        outputGridRefreshPending_ = false;
+    }
+
+    // Selection and geometry can change without a new message or filter.
+    auto selection = tree.dataGridSelection(outputGrid_);
+    if (!selection) {
+        return Tina::Core::failure(std::move(selection.error()));
+    }
+    const EditorOutputHistoryEntry* selectedEntry = nullptr;
+    if (selection->hasValue() && selection->logicalRow < outputVisibleHistoryCount_) {
+        selectedEntry = &outputHistory_[outputVisibleHistoryIndices_[selection->logicalRow]];
+        outputSelectedSequence_ = selectedEntry->sequence;
+    } else {
+        outputSelectedSequence_.reset();
+    }
+    auto outputGridRect = tree.committedLayoutRect(outputGrid_);
+    if (!outputGridRect) {
+        return Tina::Core::failure(std::move(outputGridRect.error()));
+    }
+    outputGridRect_ = *outputGridRect;
+    auto outputGridMetrics = tree.dataGridMetrics(outputGrid_);
+    if (!outputGridMetrics) {
+        return Tina::Core::failure(std::move(outputGridMetrics.error()));
+    }
+    outputGridMetrics_ = *outputGridMetrics;
+    if (auto status = refreshOutputDetails(tree, selectedEntry); !status) {
+        return status;
+    }
+    return refreshStatusBar(tree);
+}
+
+auto EditorWorkspaceState::refreshOutputGrid(
+    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+{
     outputVisibleHistoryCount_ = 0U;
+    std::array<u32, 4> counts{};
+    u64 selectedRow = 0U;
     for (Tina::Core::usize reverse = outputHistoryCount_; reverse != 0U;
          --reverse) {
         const u32 historyIndex = static_cast<u32>(reverse - 1U);
-        if (outputFilterMatches(outputFilter_,
-                                outputHistory_[historyIndex].filter)) {
+        const auto& entry = outputHistory_[historyIndex];
+        ++counts[0];
+        const auto filterIndex = static_cast<Tina::Core::usize>(entry.filter);
+        if (filterIndex != 0U && filterIndex < counts.size()) {
+            ++counts[filterIndex];
+        }
+        if (outputFilterMatches(outputFilter_, entry.filter)) {
+            if (outputSelectedSequence_ == entry.sequence) {
+                selectedRow = outputVisibleHistoryCount_;
+            }
             outputVisibleHistoryIndices_[outputVisibleHistoryCount_++] =
                 historyIndex;
-        }
-    }
-    outputGridRefreshPending_ = outputGridRefreshPending_ || historyChanged;
-
-    std::array<u32, 4> counts{};
-    for (Tina::Core::usize index = 0U; index < outputHistoryCount_; ++index) {
-        ++counts[0];
-        const auto filterIndex = static_cast<Tina::Core::usize>(
-            outputHistory_[index].filter);
-        if (filterIndex < counts.size()) {
-            ++counts[filterIndex];
         }
     }
     const std::array<std::string_view, 4> labels{"All", "Info", "Warn", "Error"};
@@ -519,65 +553,15 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
             return status;
         }
     }
-    if (outputGridRefreshPending_) {
-        if (auto status = tree.setDataGridDataSource(
-                outputGrid_, outputGridDataSource());
-            !status) {
+    // Rebinding already invalidates layout and clears selection and scroll.
+    if (auto status = tree.setDataGridDataSource(outputGrid_, outputGridDataSource()); !status) {
+        return status;
+    }
+    if (outputVisibleHistoryCount_ != 0U) {
+        if (auto status = tree.setDataGridSelectedCell(outputGrid_, selectedRow, 0U); !status) {
             return status;
         }
-        if (auto status = tree.invalidateDataGridItems(outputGrid_); !status) {
-            return status;
-        }
-        if (outputVisibleHistoryCount_ == 0U) {
-            if (auto status = tree.clearDataGridSelection(outputGrid_); !status) {
-                return status;
-            }
-            outputSelectedSequence_.reset();
-        } else {
-            u64 selectedRow = 0U;
-            if (outputSelectedSequence_.has_value()) {
-                for (Tina::Core::usize row = 0U;
-                     row < outputVisibleHistoryCount_; ++row) {
-                    const auto& entry = outputHistory_[
-                        outputVisibleHistoryIndices_[row]];
-                    if (entry.sequence == *outputSelectedSequence_) {
-                        selectedRow = row;
-                        break;
-                    }
-                }
-            }
-            if (auto status = tree.setDataGridSelectedCell(
-                    outputGrid_, selectedRow, 0U);
-                !status) {
-                return status;
-            }
-            outputSelectedSequence_ = outputHistory_[
-                outputVisibleHistoryIndices_[selectedRow]].sequence;
-        }
-        outputGridRefreshPending_ = false;
-    } else {
-        auto selection = tree.dataGridSelection(outputGrid_);
-        if (!selection) {
-            return Tina::Core::failure(std::move(selection.error()));
-        }
-        if (selection->hasValue() &&
-            selection->logicalRow < outputVisibleHistoryCount_) {
-            outputSelectedSequence_ = outputHistory_[
-                outputVisibleHistoryIndices_[selection->logicalRow]].sequence;
-        } else {
-            outputSelectedSequence_.reset();
-        }
     }
-    auto outputGridRect = tree.committedLayoutRect(outputGrid_);
-    if (!outputGridRect) {
-        return Tina::Core::failure(std::move(outputGridRect.error()));
-    }
-    outputGridRect_ = *outputGridRect;
-    auto outputGridMetrics = tree.dataGridMetrics(outputGrid_);
-    if (!outputGridMetrics) {
-        return Tina::Core::failure(std::move(outputGridMetrics.error()));
-    }
-    outputGridMetrics_ = *outputGridMetrics;
     std::string outputSummary = outputHistoryCount_ == 0U
                                     ? "Output is clear"
                                     : std::to_string(outputHistoryCount_) +
@@ -587,10 +571,13 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
         !status) {
         return status;
     }
-    if (auto status = tree.setEnabled(outputClearButton_, outputHistoryCount_ != 0U); !status) {
-        return status;
-    }
-    const EditorOutputHistoryEntry* selectedEntry = selectedOutputEntry();
+    return tree.setEnabled(outputClearButton_, outputHistoryCount_ != 0U);
+}
+
+auto EditorWorkspaceState::refreshOutputDetails(
+    Tina::PrimaryWindowUITreeUpdater& tree,
+    const EditorOutputHistoryEntry* selectedEntry) -> Tina::Core::Status
+{
     if (auto status = tree.setEnabled(outputDetailsToggleButton_,
                                       selectedEntry != nullptr);
         !status) {
@@ -615,7 +602,8 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
     if (auto status = tree.setLayoutStyle(outputDetails_, detailsLayout); !status) {
         return status;
     }
-    if (selectedEntry != nullptr) {
+    if (selectedEntry != nullptr && outputDetailsExpanded_ &&
+        outputDetailsSequence_ != selectedEntry->sequence) {
         std::string details{outputSeverityLabel(selectedEntry->filter)};
         details += " | ";
         details += selectedEntry->context;
@@ -638,14 +626,21 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
         if (auto status = tree.setText(outputDetails_, details); !status) {
             return status;
         }
+        outputDetailsSequence_ = selectedEntry->sequence;
     }
+    return Tina::Core::success();
+}
 
+auto EditorWorkspaceState::refreshStatusBar(
+    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+{
     using ImportState = Tina::EditorApp::Detail::EditorSourceImportServiceState;
     using ImportPhase = Tina::EditorApp::Detail::EditorSourceImportPhase;
-    std::string taskText = "Tasks: idle";
+    const auto importState = sourceImportService_.state();
+    std::string_view taskText = "Tasks: idle";
     if (temporaryProjectCopy_.valid()) {
         taskText = "Project: saving";
-    } else if (sourceImportService_.state() == ImportState::Running) {
+    } else if (importState == ImportState::Running) {
         switch (sourceImportService_.phase()) {
         case ImportPhase::Preparing:
             taskText = "Import: preparing";
@@ -664,7 +659,7 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
         }
     } else if (sourceImportPublishPending_) {
         taskText = "Import: retrying save";
-    } else if (sourceImportService_.state() == ImportState::Ready) {
+    } else if (importState == ImportState::Ready) {
         taskText = sourceImportDirtyGateReported_ ? "Import waiting for unsaved edits" : "Import: ready to commit";
     } else if (sourceImportLastFailed_) {
         taskText = "Import: failed";
@@ -672,35 +667,23 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
                !pendingSourceImportFiles_.pathsUtf8.empty()) {
         taskText = "Import: queued";
     }
-    if (auto status = tree.setText(statusTask_, taskText); !status) {
-        return status;
-    }
-    // Whole FPS and one decimal of milliseconds. Full precision would change the
-    // string on every frame and dirty the tree just to republish it.
-    const auto formatWholeMetric = [](double value) {
-        return std::to_string(static_cast<u64>(value + 0.5));
-    };
-    const auto formatMillisecondMetric = [](double value) {
-        std::string text = std::to_string(value);
-        const auto dot = text.find('.');
-        if (dot != std::string::npos && dot + 2U < text.size()) {
-            text.resize(dot + 2U);
-        }
-        return text;
-    };
-    std::string activityText;
-    if (statusFrameMetricValid_) {
-        activityText += formatWholeMetric(statusFrameMetricFps_);
-        activityText += " FPS  |  ";
-        activityText += formatMillisecondMetric(statusFrameMetricMilliseconds_);
-        activityText += " ms";
-    }
-    if (statusActivity_.hasValue()) {
-        if (auto status = tree.setText(statusActivity_, activityText); !status) {
+    if (taskText != publishedTaskText_) {
+        if (auto status = tree.setText(statusTask_, taskText); !status) {
             return status;
         }
+        publishedTaskText_ = taskText;
     }
-    std::string catalogText;
+    // Compare at display precision. The Performance panel keeps the raw sample.
+    if (statusFrameMetricValid_ && statusActivity_.hasValue()) {
+        const std::pair metrics{std::round(statusFrameMetricFps_),
+                                std::floor(statusFrameMetricMilliseconds_ * 10.0) / 10.0};
+        if (publishedFrameMetrics_ != metrics) {
+            const auto text = std::format("{:.0f} FPS  |  {:.1f} ms", metrics.first, metrics.second);
+            if (auto status = tree.setText(statusActivity_, text); !status) return status;
+            publishedFrameMetrics_ = metrics;
+        }
+    }
+    std::string_view catalogText;
     if (sourceImportPublishPending_) {
         catalogText = "Catalog: live, unsaved";
     } else if (catalogRefreshPending_) {
@@ -712,7 +695,13 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
     } else {
         catalogText = "Catalog: not configured";
     }
-    return tree.setText(statusCatalog_, catalogText);
+    if (catalogText != publishedCatalogText_) {
+        if (auto status = tree.setText(statusCatalog_, catalogText); !status) {
+            return status;
+        }
+        publishedCatalogText_ = catalogText;
+    }
+    return Tina::Core::success();
 }
 
 auto EditorWorkspaceState::refreshPerformancePanelUi(
@@ -734,46 +723,30 @@ try {
     const auto ms = [](std::optional<double> value) {
         return value ? std::format("{:.2f} ms", *value) : std::string{"n/a"};
     };
-    std::array<std::string, PerformanceReadoutCount> lines{
-        statusFrameMetricValid_ ? std::format("{:.0f} FPS   {:.2f} ms/frame", statusFrameMetricFps_,
-                                               statusFrameMetricMilliseconds_) : "Waiting for frames",
-        std::format("CPU submit {}   GPU {}", ms(backend.cpuSubmitMilliseconds), ms(backend.gpuMilliseconds)),
-        std::format("Draws {}   2D batches {}   switches {}",
-                    render.backend ? std::to_string(backend.drawCalls) : "n/a",
-                    render.lastSpriteBatches, render.lastSpriteTextureSwitches),
-        std::format("Sprites {} visible   {} culled", scene.visibleSpriteCount, scene.culledSpriteCount),
-        std::format("Meshes {} visible   {} culled", scene.visibleMesh3DCount + scene.visibleSkinnedMesh3DCount,
-                    scene.culledMesh3DCount + scene.culledSkinnedMesh3DCount),
-        std::format("Shadow only {}   Static batches {}", scene.shadowOnlyMesh3DCount +
-                    scene.shadowOnlySkinnedMesh3DCount, scene.mesh3DBatchCount),
-        memory.sampled ? std::format("Working set {}   Private {}", mib(memory.workingSetBytes),
-                                     mib(memory.privateBytes)) : "Process memory n/a",
-        std::format("GPU {}   Reusable {}", mib(backend.gpuBytes), mib(backend.reusableBytes)),
-        std::format("Textures {}   Targets {}", mib(backend.textureBytes), mib(backend.renderTargetBytes)),
-        std::format("Mesh data {}", mib(render.liveMeshBytes)),
-        std::format("Uploads {}   Scene {} (+{})", mib(render.uploadedTextureBytes),
-                    mib(scene.reservedItemBytes), scene.itemStorageGrowths),
-        std::format("UI {} nodes   Text {:.1f} KiB", ui->liveNodeCount, static_cast<double>(ui->textByteUsed) / 1024.0),
-        "Audio inactive", "No asset catalog"};
+    std::string audioLine = "Audio inactive";
     if (audioPreviewEngine_) {
         if (auto audio = audioPreviewEngine_->stats(); audio) {
-            lines[12] = std::format("Voices {}   Streams {}/{}   PCM {} KiB   Miss {}",
+            audioLine = std::format("Voices {}   Streams {}/{}   PCM {} KiB   Miss {}",
                 audio->liveVoices, audio->streamingVoices, audio->streamSlotCapacity,
                 audio->streamStorageBytes / 1024U, audio->streamUnderrunFrames);
         }
     }
+    std::string assetLine = "No asset catalog";
+    std::string cookedLine = "Cooked n/a   Peak n/a";
     if (const auto& assets = assetResources_.system) {
-        lines[13] = std::format("Assets {} pending   {} in flight   GPU {} retiring",
-            assets->pendingCount(), assets->inFlightCount(), render.pendingGpuRetirements);
+        assetLine = std::format("Assets {} pending   {} in flight", assets->pendingCount(), assets->inFlightCount());
+        const auto& store = assets->store();
+        cookedLine = std::format("Cooked {}   Peak {}", mib(store.residentCookedFileBytes()),
+                                 mib(store.peakResidentCookedFileBytes()));
     }
     using Tina::Core::usize;
     constexpr double referenceMilliseconds = 1000.0 / 60.0;
     constexpr usize maxBars = 60;
     std::array<UI::UICanvasCommand, maxBars + 1> commands{};
     usize commandCount = 0;
-    lines[14] = "Frame average n/a   P95 n/a";
-    lines[15] = "P99 n/a   Max n/a";
-    lines[16] = "Frames over 16.67 ms n/a";
+    std::string averageLine = "Frame average n/a   P95 n/a";
+    std::string tailLine = "P99 n/a   Max n/a";
+    std::string slowLine = "Frames over 16.67 ms n/a";
     if (const auto count = performanceFrameCount_; count != 0) {
         const auto first = (performanceFrameWriteIndex_ + PerformanceHistoryCapacity - count) %
             PerformanceHistoryCapacity;
@@ -788,9 +761,9 @@ try {
         const auto average = std::accumulate(sorted.begin(), end, 0.0) / static_cast<double>(count);
         const auto p99 = percentile(99U);
         const auto slow = end - std::upper_bound(sorted.begin(), end, referenceMilliseconds);
-        lines[14] = std::format("Frame average {}   P95 {}", ms(average), ms(percentile(95U)));
-        lines[15] = std::format("P99 {}   Max {}", ms(p99), ms(sorted[count - 1U]));
-        lines[16] = std::format("Frames over 16.67 ms {}/{}", slow, count);
+        averageLine = std::format("Frame average {}   P95 {}", ms(average), ms(percentile(95U)));
+        tailLine = std::format("P99 {}   Max {}", ms(p99), ms(sorted[count - 1U]));
+        slowLine = std::format("Frames over 16.67 ms {}/{}", slow, count);
 
         const auto scale = std::max(2.0 * referenceMilliseconds, p99);
         const auto heightFor = [&](double milliseconds) {
@@ -816,31 +789,51 @@ try {
             .color = {200, 210, 220, 180},
         };
     }
-    lines[17] = "Geometry check n/a";
-    lines[18] = "VB req n/a";
-    lines[19] = "IB req n/a";
-    lines[20] = "VB peak n/a";
-    lines[21] = "IB peak n/a";
-    lines[22] = "Limit rejects n/a";
-    lines[23] = "Backend rejects n/a";
-    lines[24] = std::format("VB used {}", mib(backend.transientVertexUsedBytes));
-    lines[25] = std::format("IB used {}", mib(backend.transientIndexUsedBytes));
+    const auto& budget = render.geometryBudget;
     const auto drawPeak = backend.peakRequestedDrawComputeCalls;
     const auto drawLimit = backend.drawComputeCallLimit;
-    lines[26] = drawPeak ? std::format("Draw+compute peak {}", *drawPeak) : "Draw+compute peak n/a";
-    lines[27] = drawLimit ? std::format("Submit limit {}{}", *drawLimit,
-        drawPeak && *drawPeak > *drawLimit ? " (exceeded)" : "") : "Submit limit n/a";
-    if (const auto& budget = render.geometryBudget) {
-        lines[17] = std::format("Geometry check #{}", budget->lastCheckedFrameIndex);
-        lines[18] = std::format("VB req {:.2f}/{:.2f} MiB", toMib(budget->requestedVertexBytes),
-                                toMib(budget->vertexLimitBytes));
-        lines[19] = std::format("IB req {:.2f}/{:.2f} MiB", toMib(budget->requestedIndexBytes),
-                                toMib(budget->indexLimitBytes));
-        lines[20] = std::format("VB peak {}", mib(budget->peakRequestedVertexBytes));
-        lines[21] = std::format("IB peak {}", mib(budget->peakRequestedIndexBytes));
-        lines[22] = std::format("Limit rejects {}", budget->rejectedByLimit);
-        lines[23] = std::format("Backend rejects {}", budget->rejectedByBackend);
-    }
+    std::array lines{
+        statusFrameMetricValid_ ? std::format("{:.0f} FPS   {:.2f} ms/frame", statusFrameMetricFps_,
+                                               statusFrameMetricMilliseconds_) : "Waiting for frames",
+        std::format("CPU submit {}   GPU {}", ms(backend.cpuSubmitMilliseconds), ms(backend.gpuMilliseconds)),
+        std::move(averageLine), std::move(tailLine), std::move(slowLine),
+        render.backend ? std::format("Draw {}   Compute {}", backend.drawCalls, backend.computeCalls)
+                       : "Draw n/a   Compute n/a",
+        drawPeak ? std::format("Draw+compute peak {}", *drawPeak) : "Draw+compute peak n/a",
+        drawLimit ? std::format("Submit limit {}{}", *drawLimit,
+            drawPeak && *drawPeak > *drawLimit ? " (exceeded)" : "") : "Submit limit n/a",
+        std::format("2D batches {}   Switches {}", render.lastSpriteBatches, render.lastSpriteTextureSwitches),
+        std::format("Sprites {} visible   {} culled", scene.visibleSpriteCount, scene.culledSpriteCount),
+        std::format("Meshes {} visible   {} culled", scene.visibleMesh3DCount + scene.visibleSkinnedMesh3DCount,
+                    scene.culledMesh3DCount + scene.culledSkinnedMesh3DCount),
+        std::format("Shadow only {}   Static batches {}", scene.shadowOnlyMesh3DCount +
+                    scene.shadowOnlySkinnedMesh3DCount, scene.mesh3DBatchCount),
+        memory.sampled ? std::format("Working set {}   Private {}", mib(memory.workingSetBytes),
+                                     mib(memory.privateBytes)) : "Process memory n/a",
+        std::format("GPU {}   Budget {}", mib(backend.gpuBytes), mib(backend.gpuBudgetBytes)),
+        std::format("GPU peak {}   Reusable {}", mib(render.peakGpuBytes), mib(backend.reusableBytes)),
+        std::format("Textures {}   Targets {}", mib(backend.textureBytes), mib(backend.renderTargetBytes)),
+        std::format("Buffers {}", mib(backend.bufferBytes)),
+        std::format("Live textures {}   Meshes {}", mib(render.liveTextureBytes), mib(render.liveMeshBytes)),
+        std::format("Retiring textures {}   Meshes {}", mib(render.retiringTextureBytes), mib(render.retiringMeshBytes)),
+        std::format("Payload {}   Peak {}", mib(render.trackedPayloadBytes()), mib(render.peakTrackedPayloadBytes)),
+        std::format("GPU {} retiring   {} completed", render.pendingGpuRetirements, render.completedGpuRetirements),
+        std::format("Texture uploads {}", mib(render.uploadedTextureBytes)),
+        std::format("Scene {} (+{})", mib(scene.reservedItemBytes), scene.itemStorageGrowths),
+        std::format("UI {} nodes   Text {:.1f} KiB", ui->liveNodeCount, static_cast<double>(ui->textByteUsed) / 1024.0),
+        std::move(audioLine), std::move(assetLine), std::move(cookedLine),
+        budget ? std::format("Geometry check #{}", budget->lastCheckedFrameIndex) : "Geometry check n/a",
+        budget ? std::format("VB req {:.2f}/{:.2f} MiB", toMib(budget->requestedVertexBytes),
+                             toMib(budget->vertexLimitBytes)) : "VB req n/a",
+        budget ? std::format("IB req {:.2f}/{:.2f} MiB", toMib(budget->requestedIndexBytes),
+                             toMib(budget->indexLimitBytes)) : "IB req n/a",
+        budget ? std::format("VB peak {}", mib(budget->peakRequestedVertexBytes)) : "VB peak n/a",
+        budget ? std::format("IB peak {}", mib(budget->peakRequestedIndexBytes)) : "IB peak n/a",
+        budget ? std::format("Limit rejects {}", budget->rejectedByLimit) : "Limit rejects n/a",
+        budget ? std::format("Backend rejects {}", budget->rejectedByBackend) : "Backend rejects n/a",
+        std::format("VB used {}", mib(backend.transientVertexUsedBytes)),
+        std::format("IB used {}", mib(backend.transientIndexUsedBytes))};
+    static_assert(lines.size() == PerformanceReadoutCount);
     if (auto status = tree.setCanvasCommands(performanceGraph_, {commands.data(), commandCount}); !status) {
         return status;
     }
@@ -1200,7 +1193,6 @@ auto EditorWorkspaceState::refreshMainMenuUi(
         return tree.setEnabled(target, *enabled);
     };
     const std::array mirroredItems{
-        std::pair{importSourceButton_, fileImportSourceMenuItem_},
         std::pair{saveButton_, fileSaveMenuItem_},
         std::pair{saveAsButton_, fileSaveAsMenuItem_},
         std::pair{closeDocumentButton_, fileCloseDocumentMenuItem_},
@@ -1217,65 +1209,6 @@ auto EditorWorkspaceState::refreshMainMenuUi(
         }
     }
     return tree.setEnabled(helpAboutMenuItem_, true);
-}
-
-auto EditorWorkspaceState::refreshUndoHistoryUi(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
-{
-    const Tina::Core::usize count = activeHistoryEntryCount();
-    const Tina::Core::usize cursor = static_cast<Tina::Core::usize>(activeUndoDepth());
-    historyRowLabels_.clear();
-    try {
-        historyRowLabels_.reserve(count);
-        for (Tina::Core::usize display = 0; display < count; ++display) {
-            const Tina::Core::usize storage = count - 1U - display;
-            std::string_view label = activeHistoryLabelAt(storage);
-            if (label.empty()) {
-                label = storage == 0U ? "Baseline" : "Edit";
-            }
-            std::string row = std::to_string(storage + 1U);
-            row += "  ";
-            row += label;
-            historyRowLabels_.push_back(std::move(row));
-        }
-    } catch (const std::bad_alloc&) {
-        return Tina::Core::failure(
-            Tina::Core::CoreErrorCode::OutOfMemory,
-            "Editor history list allocation failed");
-    }
-    std::string summary;
-    if (count == 0U) {
-        summary = "No document history";
-    } else {
-        summary = std::to_string(count);
-        summary += count == 1U ? " revision · current " : " revisions · current ";
-        summary += std::to_string(cursor + 1U);
-    }
-    if (auto status = tree.setText(historySummary_, summary); !status) {
-        return status;
-    }
-    if (auto status = tree.setListViewDataSource(historyList_, historyListDataSource());
-        !status) {
-        return status;
-    }
-    if (auto status = tree.invalidateListViewItems(historyList_); !status) {
-        return status;
-    }
-    const bool canJump = authoringEnabled() && count > 0U;
-    if (auto status = tree.setEnabled(historyList_, canJump); !status) {
-        return status;
-    }
-    if (count == 0U) {
-        observedHistorySelectionIndex_.reset();
-        return tree.clearListViewSelection(historyList_);
-    }
-    const u64 selectedDisplay = static_cast<u64>(count - 1U - cursor);
-    if (auto status = tree.setListViewSelectedIndex(historyList_, selectedDisplay);
-        !status) {
-        return status;
-    }
-    observedHistorySelectionIndex_ = selectedDisplay;
-    return Tina::Core::success();
 }
 
 auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status{
@@ -1300,9 +1233,7 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     if (auto status = refreshWorkspaceChrome(tree); !status) {
         return status;
     }
-    if (auto status = refreshProjectAssetUi(tree); !status) {
-        return status;
-    }
+    projectAssetUiDirty_ = true;
     if (auto status = refreshDocumentTabsUi(tree); !status) {
         return status;
     }
@@ -1327,28 +1258,29 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     if (auto status = refreshAudioPreviewUi(tree); !status) {
         return status;
     }
-    std::string_view documentKindLabel = "No document";
+    std::string documentKindLabel = "No document";
     std::string_view documentItemLabel = "items";
     if (const auto* activeTab = documentTabs_.activeTab(); activeTab != nullptr) {
         switch (activeTab->key.kind) {
         case Tina::Editor::EditorDocumentKind::World2D:
-            documentKindLabel = "World2D v1";
+            documentKindLabel = std::format("World2D v{}", Tina::AssetFormat::World2DSnapshotWire::SchemaVersion);
             documentItemLabel = "entities";
             break;
         case Tina::Editor::EditorDocumentKind::World3D:
-        documentKindLabel = "Prefab v4";
+            documentKindLabel = std::format("Prefab v{}", Tina::AssetFormat::PrefabWire::SchemaVersion);
             documentItemLabel = "nodes";
             break;
         case Tina::Editor::EditorDocumentKind::TileMap2D:
-            documentKindLabel = "TileMap v3/v1";
+            documentKindLabel = std::format("TileMap v{}/v{}", Tina::AssetFormat::TileMapWire::SchemaVersion,
+                                             Tina::AssetFormat::TileMapChunkWire::SchemaVersion);
             documentItemLabel = "layers";
             break;
         case Tina::Editor::EditorDocumentKind::SpriteAnimation2D:
-            documentKindLabel = "SpriteAnimationClip v2";
+            documentKindLabel = std::format("SpriteAnimationClip v{}", Tina::AssetFormat::SpriteAnimationClipWire::SchemaVersion);
             documentItemLabel = "frames";
             break;
         case Tina::Editor::EditorDocumentKind::Fx2D:
-            documentKindLabel = "Fx2D v3";
+            documentKindLabel = std::format("Fx2D v{}", Tina::AssetFormat::Fx2DWire::SchemaVersion);
             documentItemLabel = "particles";
             break;
         case Tina::Editor::EditorDocumentKind::AssetInspector:
@@ -1357,14 +1289,14 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
             break;
         }
     }
-    std::string statusDocument{documentKindLabel};
+    std::string statusDocument = std::move(documentKindLabel);
+    statusDocument += pathConfigured ? (dirty ? "  |  Modified" : "  |  Saved") : "  |  Unsaved";
     statusDocument += "  |  ";
     statusDocument += std::to_string(activeDocumentItemCount());
     statusDocument += ' ';
     statusDocument += documentItemLabel;
     statusDocument += "  |  Revision ";
     statusDocument += std::to_string(activeDocumentRevision());
-    statusDocument += pathConfigured ? (dirty ? "  |  Modified" : "  |  Saved") : "  |  Unsaved";
     if (auto status = tree.setText(statusDocument_, statusDocument); !status) {
         return status;
     }
@@ -1814,16 +1746,6 @@ auto EditorWorkspaceState::refreshPlaySessionUi(
     if (auto status = tree.setEnabled(projectAssetList_, editing); !status) {
         return status;
     }
-    const bool sourceImportSelectionEnabled =
-        editing && activeProjectWorkspace_.has_value() &&
-        !pendingProjectSwitch_.has_value() && !catalogRefreshPending_ &&
-        sourceImportService_.state() ==
-            Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle;
-    if (auto status = tree.setEnabled(sourceImportGrid_,
-                                      sourceImportSelectionEnabled);
-        !status) {
-        return status;
-    }
     if (editing) {
         return Tina::Core::success();
     }
@@ -1845,19 +1767,9 @@ auto EditorWorkspaceState::refreshPlaySessionUi(
         animationDurationDecreaseButton_, animationDurationIncreaseButton_,
         animationEventPreviousButton_, animationEventNextButton_,
         animationEventAddButton_, animationEventApplyButton_,
-        animationEventRemoveButton_, openProjectAssetButton_,
-        refreshProjectCatalogButton_,
-        importSourceButton_, removeSourceImportButton_, closeDocumentButton_,
+        animationEventRemoveButton_, closeDocumentButton_,
     };
     for (const UI::UINodeId button : lockedButtons) {
-        if (auto status = tree.setEnabled(button, false); !status) {
-            return status;
-        }
-    }
-    if (auto status = tree.setEnabled(projectAssetTypeDropdown_, false); !status) {
-        return status;
-    }
-    for (const UI::UINodeId button : projectAssetViewButtons_) {
         if (auto status = tree.setEnabled(button, false); !status) {
             return status;
         }

@@ -317,6 +317,22 @@ std::optional<SourceImportUnit> SourceImportMetadataView::unit(u32 index) const 
     return decodeUnit(m_bytes, unitOffset(m_header, index));
 }
 
+std::optional<u32> SourceImportMetadataView::findUnit(SourceImportUnitId id) const noexcept
+{
+    u32 first = 0U;
+    u32 end = m_header.unitCount;
+    while (first < end)
+    {
+        const u32 mid = first + (end - first) / 2U;
+        const auto candidate = unit(mid);
+        if (!candidate) return std::nullopt;
+        if (candidate->unitId == id) return mid;
+        if (candidate->unitId < id) first = mid + 1U;
+        else end = mid;
+    }
+    return std::nullopt;
+}
+
 std::optional<SourceImportUnitInput> SourceImportMetadataView::unitInput(u32 index) const noexcept
 {
     if (index >= m_header.unitInputCount)

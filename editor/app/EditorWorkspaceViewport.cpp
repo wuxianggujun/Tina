@@ -4,6 +4,9 @@
 namespace Tina::EditorApp::WorkspaceInternal {
 
 auto EditorWorkspaceState::resetViewportInteractionState() noexcept -> void{
+    hierarchyClick_.reset();
+    projectAssetClick_.reset();
+    outputClick_.reset();
     if (viewportTransformGizmo_.snapshot().dragging()) {
         (void)viewportTransformGizmo_.cancelDrag(ViewportPrimaryPointerToken);
     }

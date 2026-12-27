@@ -2,6 +2,7 @@
 
 #include <tina/asset/AssetErrors.hpp>
 #include <tina/asset/AssetTypedViews.hpp>
+#include <tina/asset/LocalizationTableLoad.hpp>
 #include <tina/asset_format/AssetFormat.hpp>
 #include <tina/asset_format/TileMapChunkPayload.hpp>
 
@@ -22,7 +23,7 @@ namespace {
 
 } // namespace
 
-Core::Status validateCatalogPackage(const CatalogSnapshot& catalog,
+Core::Status validateCatalogPackage(CatalogSnapshot& catalog,
                                           CatalogPackageValidationConfig config)
 {
     if (!catalog)
@@ -96,6 +97,30 @@ Core::Status validateCatalogPackage(const CatalogSnapshot& catalog,
                         return Core::failure(
                             withEntryContext(std::move(typed.error()), *entry, "typedTexture2D"));
                     }
+                } else if (entry->assetKind == AssetFormat::AssetKind::Shader)
+                {
+                    auto typed = parseShaderFromCooked(*asset);
+                    if (!typed)
+                    {
+                        return Core::failure(withEntryContext(std::move(typed.error()), *entry, "typedShader"));
+                    }
+                } else if (entry->assetKind == AssetFormat::AssetKind::LocalizationTable)
+                {
+                    if (entry->assetTypeVersion != AssetFormat::LocalizationTableWire::SchemaVersion)
+                    {
+                        return Core::failure(withEntryContext(Core::Error{AssetErrorCode::CatalogEntryMismatch,
+                            "unsupported LocalizationTable version"}, *entry, "typedLocalizationTable"));
+                    }
+                    auto typed = AssetFormat::parseLocalizationTablePayload(asset->payload());
+                    if (!typed)
+                    {
+                        return Core::failure(withEntryContext(std::move(typed.error()), *entry, "typedLocalizationTable"));
+                    }
+                    if (!Localization::LocaleTag::parse(typed->localeTag).hasValue())
+                    {
+                        return Core::failure(withEntryContext(Core::Error{AssetErrorCode::InvalidCatalogConfig,
+                            "unsupported localization locale tag"}, *entry, "typedLocalizationTable"));
+                    }
                 } else if (entry->assetKind == AssetFormat::AssetKind::Font)
                 {
                     auto typed = parseBitmapFontFromCooked(*asset);
@@ -143,6 +168,11 @@ Core::Status validateCatalogPackage(const CatalogSnapshot& catalog,
                     }
                 } else if (entry->assetKind == AssetFormat::AssetKind::TileMapChunk)
                 {
+                    if (entry->assetTypeVersion != AssetFormat::TileMapChunkWire::SchemaVersion)
+                    {
+                        return Core::failure(withEntryContext(Core::Error{AssetErrorCode::CatalogEntryMismatch,
+                            "unsupported TileMapChunk version"}, *entry, "typedTileMapChunk"));
+                    }
                     auto typed = AssetFormat::parseTileMapChunkPayload(asset->payload());
                     if (!typed)
                     {
@@ -218,6 +248,10 @@ Core::Status validateCatalogPackage(const CatalogSnapshot& catalog,
                     if (!typed) {
                         return Core::failure(withEntryContext(std::move(typed.error()), *entry, "typedPrefab2D"));
                     }
+                } else
+                {
+                    return Core::failure(withEntryContext(Core::Error{AssetErrorCode::CatalogEntryMismatch,
+                        "no typed validator for this asset kind"}, *entry, "typedPayload"));
                 }
             }
         }
@@ -229,6 +263,15 @@ Core::Status validateCatalogPackage(const CatalogSnapshot& catalog,
         return Core::failure(Core::CoreErrorCode::Internal, "catalog package validation failed unexpectedly");
     }
 
+    // Attach the result to this immutable mapping only after the entire scan
+    // succeeds. Clean incremental imports can validate an OnDemand snapshot
+    // off-thread and transfer it without reopening or re-reading the package.
+    if (config.verifyContent)
+    {
+        using Level = CatalogSnapshot::Validation;
+        const auto level = config.verifyTypedPayload ? Level::Typed : Level::Content;
+        if (level > catalog.m_validation) catalog.m_validation = level;
+    }
     return Core::success();
 }
 

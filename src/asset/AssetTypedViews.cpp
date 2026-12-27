@@ -111,9 +111,18 @@ Core::Result<AssetFormat::SpritePayloadView> parseSpriteFromCooked(const CookedA
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "cooked asset is empty");
     }
-    if (file.header().assetKind != AssetFormat::AssetKind::Sprite)
+    if (file.header().assetKind != AssetFormat::AssetKind::Sprite ||
+        file.header().assetTypeVersion != AssetFormat::SpriteWire::SchemaVersion)
     {
-        return Core::failure(AssetErrorCode::CatalogEntryMismatch, "cooked asset is not Sprite");
+        return Core::failure(AssetErrorCode::CatalogEntryMismatch, "unsupported Sprite kind or version");
+    }
+    const auto texture = file.dependency(0U);
+    if (file.header().dependencyCount != 1U || !texture || !texture->assetId ||
+        texture->expectedKind != AssetFormat::AssetKind::Texture2D ||
+        texture->flags != AssetFormat::DependencyFlags::Required)
+    {
+        return Core::failure(AssetErrorCode::CatalogEntryMismatch,
+                             "Sprite requires exactly one required Texture2D dependency");
     }
     return AssetFormat::parseSpritePayload(file.payload());
 }
@@ -194,9 +203,10 @@ Core::Result<AssetFormat::TilesetPayloadView> parseTilesetFromCooked(const Cooke
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "cooked asset is empty");
     }
-    if (file.header().assetKind != AssetFormat::AssetKind::Tileset)
+    if (file.header().assetKind != AssetFormat::AssetKind::Tileset ||
+        file.header().assetTypeVersion != AssetFormat::TilesetWire::SchemaVersion)
     {
-        return Core::failure(AssetErrorCode::CatalogEntryMismatch, "cooked asset is not Tileset");
+        return Core::failure(AssetErrorCode::CatalogEntryMismatch, "unsupported Tileset kind or version");
     }
     return AssetFormat::parseTilesetPayload(file.payload());
 }
@@ -207,9 +217,10 @@ Core::Result<AssetFormat::TileMapPayloadView> parseTileMapFromCooked(const Cooke
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "cooked asset is empty");
     }
-    if (file.header().assetKind != AssetFormat::AssetKind::TileMap)
+    if (file.header().assetKind != AssetFormat::AssetKind::TileMap ||
+        file.header().assetTypeVersion != AssetFormat::TileMapWire::SchemaVersion)
     {
-        return Core::failure(AssetErrorCode::CatalogEntryMismatch, "cooked asset is not TileMap");
+        return Core::failure(AssetErrorCode::CatalogEntryMismatch, "unsupported TileMap kind or version");
     }
     return AssetFormat::parseTileMapPayload(file.payload());
 }
@@ -220,9 +231,10 @@ Core::Result<AssetFormat::AudioClipPayloadView> parseAudioClipFromCooked(const C
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "cooked asset is empty");
     }
-    if (file.header().assetKind != AssetFormat::AssetKind::AudioClip)
+    if (file.header().assetKind != AssetFormat::AssetKind::AudioClip ||
+        file.header().assetTypeVersion != AssetFormat::AudioClipWire::SchemaVersion)
     {
-        return Core::failure(AssetErrorCode::CatalogEntryMismatch, "cooked asset is not AudioClip");
+        return Core::failure(AssetErrorCode::CatalogEntryMismatch, "unsupported AudioClip kind or version");
     }
     return AssetFormat::parseAudioClipPayload(file.payload());
 }
@@ -233,9 +245,10 @@ Core::Result<AssetFormat::StaticMeshPayloadView> parseStaticMeshFromCooked(const
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "cooked asset is empty");
     }
-    if (file.header().assetKind != AssetFormat::AssetKind::StaticMesh)
+    if (file.header().assetKind != AssetFormat::AssetKind::StaticMesh ||
+        file.header().assetTypeVersion != AssetFormat::StaticMeshWire::SchemaVersion)
     {
-        return Core::failure(AssetErrorCode::CatalogEntryMismatch, "cooked asset is not StaticMesh");
+        return Core::failure(AssetErrorCode::CatalogEntryMismatch, "unsupported StaticMesh kind or version");
     }
     return AssetFormat::parseStaticMeshPayload(file.payload());
 }

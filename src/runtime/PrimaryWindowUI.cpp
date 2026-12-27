@@ -391,6 +391,18 @@ PrimaryWindowUITreeUpdater::buildFormField(
     return m_state->buildFormField(m_epoch, m_phase, m_updater, parent, config);
 }
 
+Core::Result<UI::UISearchFieldParts>
+PrimaryWindowUITreeUpdater::buildSearchField(
+    UI::UINodeId parent, const UI::UISearchFieldConfig& config)
+{
+    if (m_state == nullptr)
+    {
+        return expiredFacade<UI::UISearchFieldParts>(
+            "PrimaryWindowUITreeUpdater::buildSearchField");
+    }
+    return m_state->buildSearchField(m_epoch, m_phase, m_updater, parent, config);
+}
+
 Core::Result<UI::UIDialogParts>
 PrimaryWindowUITreeUpdater::buildDialog(
     UI::UINodeId parent, const UI::UIDialogConfig& config)
@@ -1034,6 +1046,16 @@ Core::Status PrimaryWindowUITreeUpdater::clearTextChangedCallback(UI::UINodeId t
         m_epoch, m_phase, m_updater, textEdit);
 }
 
+Core::Status PrimaryWindowUITreeUpdater::setTextEditNavigationTarget(
+    UI::UINodeId textEdit, UI::UINodeId target)
+{
+    if (m_state == nullptr)
+    {
+        return expiredFacade<void>("PrimaryWindowUITreeUpdater::setTextEditNavigationTarget");
+    }
+    return m_state->setTextEditNavigationTarget(m_epoch, m_phase, m_updater, textEdit, target);
+}
+
 Core::Status PrimaryWindowUITreeUpdater::setTextSubmitCallback(
     UI::UINodeId textEdit, UI::UITextSubmitCallback callback)
 {
@@ -1598,6 +1620,16 @@ Core::Result<UI::UIListViewSelection> PrimaryWindowUITreeUpdater::listViewSelect
     return m_state->listViewSelection(m_epoch, m_phase, m_updater, listView);
 }
 
+Core::Result<UI::UIListViewSelection>
+PrimaryWindowUITreeUpdater::takeListViewActivation(UI::UINodeId listView)
+{
+    if (m_state == nullptr)
+    {
+        return expiredFacade<UI::UIListViewSelection>("PrimaryWindowUITreeUpdater::takeListViewActivation");
+    }
+    return m_state->takeListViewActivation(m_epoch, m_phase, m_updater, listView);
+}
+
 Core::Status PrimaryWindowUITreeUpdater::scrollListViewToIndex(UI::UINodeId listView, u64 logicalIndex,
                                                                UI::UIListViewScrollAlignment alignment)
 {
@@ -1704,6 +1736,16 @@ PrimaryWindowUITreeUpdater::virtualGridViewSelection(UI::UINodeId virtualGridVie
     if (m_state == nullptr)
         return expiredFacade<UI::UIVirtualGridViewSelection>("PrimaryWindowUITreeUpdater::virtualGridViewSelection");
     return m_state->virtualGridViewSelection(m_epoch, m_phase, m_updater, virtualGridView);
+}
+
+Core::Result<UI::UIVirtualGridViewSelection>
+PrimaryWindowUITreeUpdater::takeVirtualGridViewActivation(UI::UINodeId virtualGridView)
+{
+    if (m_state == nullptr)
+    {
+        return expiredFacade<UI::UIVirtualGridViewSelection>("PrimaryWindowUITreeUpdater::takeVirtualGridViewActivation");
+    }
+    return m_state->takeVirtualGridViewActivation(m_epoch, m_phase, m_updater, virtualGridView);
 }
 
 Core::Status PrimaryWindowUITreeUpdater::scrollVirtualGridViewToIndex(
@@ -1942,6 +1984,15 @@ Core::Result<UI::UITreeViewSelection> PrimaryWindowUITreeUpdater::treeViewSelect
         return expiredFacade<UI::UITreeViewSelection>("PrimaryWindowUITreeUpdater::treeViewSelection");
     }
     return m_state->treeViewSelection(m_epoch, m_phase, m_updater, treeView);
+}
+
+Core::Result<UI::UITreeViewSelection> PrimaryWindowUITreeUpdater::takeTreeViewActivation(UI::UINodeId treeView)
+{
+    if (m_state == nullptr)
+    {
+        return expiredFacade<UI::UITreeViewSelection>("PrimaryWindowUITreeUpdater::takeTreeViewActivation");
+    }
+    return m_state->takeTreeViewActivation(m_epoch, m_phase, m_updater, treeView);
 }
 
 Core::Status PrimaryWindowUITreeUpdater::setTreeViewItemExpanded(UI::UINodeId treeView, u64 logicalIndex,

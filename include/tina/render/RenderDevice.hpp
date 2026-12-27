@@ -126,7 +126,10 @@ struct RenderBackendSample final {
     std::optional<double> cpuSubmitMilliseconds{};
     std::optional<double> gpuMilliseconds{};
     std::optional<u32> gpuFrame{};
+    // Backend reporting scope varies by graphics API. Texture and target
+    // categories can be estimates and must not be added to the total.
     std::optional<u64> gpuBytes{};
+    std::optional<u64> gpuBudgetBytes{};
     std::optional<u64> textureBytes{};
     std::optional<u64> renderTargetBytes{};
     std::optional<u64> bufferBytes{};
@@ -137,6 +140,7 @@ struct RenderBackendSample final {
     std::optional<u64> transientIndexUsedBytes{};
     // Draws reported by the sampled backend frame. Excludes compute dispatches.
     u32 drawCalls = 0;
+    u32 computeCalls = 0;
     // Largest single-frame draw/compute request count observed since device
     // creation, including requests the backend did not retain.
     std::optional<u32> peakRequestedDrawComputeCalls{};
@@ -201,15 +205,29 @@ struct RenderStatistics final {
     // actual base texture between consecutive batches in the same pass.
     u64 lastSpriteBatches = 0;
     u64 lastSpriteTextureSwitches = 0;
+    // Cumulative upload traffic. liveTextureBytes includes all accepted mips
+    // of uploaded textures. Decode targets and internal attachments are excluded.
     u64 uploadedTextureBytes = 0;
+    u64 liveTextureBytes = 0;
     // Packed vertex, skin and index bytes on live GPU meshes. Excludes retired
     // handles, driver overhead and transient geometry.
     u64 liveMeshBytes = 0;
+    // Logically invalidated payloads still waiting for GPU completion.
+    u64 retiringTextureBytes = 0;
+    u64 retiringMeshBytes = 0;
+    u64 peakTrackedPayloadBytes = 0;
+    // The device-lifetime high water mark of available GPU usage samples.
+    std::optional<u64> peakGpuBytes{};
     std::optional<RenderBackendSample> backend{};
     // Present after the first complete geometry preflight on a supporting device.
     // Includes rejected requests. Peaks and rejection counts are device-lifetime.
     // Vertex requests include alignment slack. These values do not measure GPU memory.
     std::optional<RenderGeometryBudget> geometryBudget{};
+
+    [[nodiscard]] constexpr u64 trackedPayloadBytes() const noexcept
+    {
+        return liveTextureBytes + liveMeshBytes + retiringTextureBytes + retiringMeshBytes;
+    }
 };
 
 // Backend-owned GPU texture handle. Owner rejects cross-device use, generation

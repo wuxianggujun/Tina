@@ -361,7 +361,26 @@ auto EditorWorkspaceState::inspectorMixedTransformFlags(u32 primaryStableId) con
 }
 
 auto EditorWorkspaceState::publishInspector(Tina::PrimaryWindowUITreeUpdater& tree,
-                                                  UI::UITreeViewItemKey key) -> Tina::Core::Status{
+                                             UI::UITreeViewItemKey key) -> Tina::Core::Status
+{
+    // Bind the links to the exact path shown in this publication. The callback
+    // may run before a queued tab switch, reparent or selection is processed.
+    inspectorParentTarget_.reset();
+    const auto* tab = documentTabs_.activeTab();
+    const u32 nodeId = stableEntityIdForHierarchyItem(key);
+    const auto* pathNode = !assetInspectorActive_ && sceneDocumentActive() &&
+            tab && hierarchyOwner_ == tab->key && nodeId != 0U && viewportSelectedEntityCount_ <= 1U
+        ? hierarchyRow(nodeId) : nullptr;
+    const auto* parent = pathNode ? &hierarchyRows_[pathNode->parentRow] : nullptr;
+    if (auto status = inspectorPath_.setAncestors(
+            tree, pathNode ? "Scene" : "",
+            parent && parent->stableId != 0U ? std::string_view{parent->label} : std::string_view{},
+            parent && parent->parentStableId != 0U); !status) {
+        return status;
+    }
+    if (pathNode) {
+        inspectorParentTarget_ = InspectorNavigation{tab->key, nodeId, pathNode->parentStableId};
+    }
     const auto setInspectorSelectionVisibility =
         [&](bool hasSelection) -> Tina::Core::Status {
         inspectorContentLayout_.visibility = hasSelection
@@ -426,7 +445,7 @@ auto EditorWorkspaceState::publishInspector(Tina::PrimaryWindowUITreeUpdater& tr
                 note += "none";
             }
             note += " | The active project no longer contains this asset";
-            if (auto status = tree.setText(inspectorNote_, note); !status) {
+            if (auto status = tree.setText(inspectorPath_.current(), note); !status) {
                 return status;
             }
             if (auto status = tree.setText(inspectorAssetPath_, "Cooked: unavailable");
@@ -471,22 +490,30 @@ auto EditorWorkspaceState::publishInspector(Tina::PrimaryWindowUITreeUpdater& tr
         note += " | ";
         note += std::to_string(asset->cookedFileBytes);
         note += " B";
-        if (asset->assetKind == Tina::AssetFormat::AssetKind::AudioClip && assetResources_.system) {
-            const auto handle = loadedAsset(asset->assetId, Tina::AssetFormat::AssetKind::AudioClip);
-            const auto* file = handle ? assetResources_.system->tryGet(handle) : nullptr;
-            if (file != nullptr) {
-                auto clip = Tina::Asset::parseAudioClipFromCooked(*file);
-                if (clip) {
-                    note += clip->storage == Tina::AssetFormat::AudioClipStorage::EncodedStream
-                                ? " | Stream Opus"
-                                : " | Memory PCM";
-                    note += " | ";
-                    note += std::to_string(clip->sampleRate);
-                    note += " Hz";
+        if (asset->assetKind == Tina::AssetFormat::AssetKind::AudioClip) {
+            const Tina::Asset::CookedAssetFile* file = nullptr;
+            if (audioPreviewFile_ && audioPreviewFile_.header().assetId == asset->assetId) {
+                file = &audioPreviewFile_;
+            } else if (const auto handle = loadedAsset(asset->assetId, asset->assetKind)) {
+                file = assetResources_.system->tryGet(handle);
+            }
+            if (file && (audioInspectorInfo_.assetId != asset->assetId ||
+                         audioInspectorInfo_.contentHash != file->header().contentHash)) {
+                // PCM validation scans every sample. Keep only scalar metadata.
+                audioInspectorInfo_ = {asset->assetId, file->header().contentHash};
+                if (auto clip = Tina::Asset::parseAudioClipFromCooked(*file); clip) {
+                    audioInspectorInfo_.sampleRate = clip->sampleRate;
+                    audioInspectorInfo_.streaming = clip->storage == Tina::AssetFormat::AudioClipStorage::EncodedStream;
                 }
             }
+            if (file && audioInspectorInfo_.sampleRate != 0U) {
+                note += audioInspectorInfo_.streaming ? " | Stream Opus" : " | Memory PCM";
+                note += " | ";
+                note += std::to_string(audioInspectorInfo_.sampleRate);
+                note += " Hz";
+            }
         }
-        if (auto status = tree.setText(inspectorNote_, note); !status) {
+        if (auto status = tree.setText(inspectorPath_.current(), note); !status) {
             return status;
         }
         std::string path = "Cooked: ";
@@ -578,7 +605,7 @@ auto EditorWorkspaceState::publishInspector(Tina::PrimaryWindowUITreeUpdater& tr
             return status;
         }
         if (auto status = tree.setText(
-                inspectorNote_,
+                inspectorPath_.current(),
                 "Emitter, particle, and trail parameters. Blur or Enter publishes one revision.");
             !status) {
             return status;
@@ -609,7 +636,7 @@ auto EditorWorkspaceState::publishInspector(Tina::PrimaryWindowUITreeUpdater& tr
             return status;
         }
         if (auto status = tree.setText(
-                inspectorNote_,
+                inspectorPath_.current(),
                 "Choose a scene node or asset to inspect its properties.");
             !status) {
             return status;
@@ -654,18 +681,16 @@ auto EditorWorkspaceState::publishInspector(Tina::PrimaryWindowUITreeUpdater& tr
         !status) {
         return status;
     }
-    std::string note{
-        tileMapEditingContext()
-            ? std::string_view{
-                  "Root and streamed chunks publish one canonical revision."}
-            : hierarchyDisplayNote(key)};
+    std::string tileMapNote;
+    std::string_view note = pathNode ? std::string_view{pathNode->label} : hierarchyDisplayNote(key);
     if (tileMapEditingContext()) {
-        note += " Layers=";
-        note += std::to_string(tileMapDocument_.layerCount());
-        note += ", chunks=";
-        note += std::to_string(tileMapDocument_.chunkCount());
-        note += ", cells=";
-        note += std::to_string(tileMapDocument_.nonEmptyCellCount());
+        tileMapNote = "Root and streamed chunks publish one canonical revision. Layers=";
+        tileMapNote += std::to_string(tileMapDocument_.layerCount());
+        tileMapNote += ", chunks=";
+        tileMapNote += std::to_string(tileMapDocument_.chunkCount());
+        tileMapNote += ", cells=";
+        tileMapNote += std::to_string(tileMapDocument_.nonEmptyCellCount());
+        note = tileMapNote;
     }
     float positionX = 0.0F;
     float positionY = 0.0F;
@@ -725,7 +750,7 @@ auto EditorWorkspaceState::publishInspector(Tina::PrimaryWindowUITreeUpdater& tr
             }
         }
     }
-    if (auto status = tree.setText(inspectorNote_, note); !status) {
+    if (auto status = tree.setText(inspectorPath_.current(), note); !status) {
         return status;
     }
     InspectorMixedTransformFlags mixed{};

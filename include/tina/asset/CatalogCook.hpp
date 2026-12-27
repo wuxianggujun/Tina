@@ -39,10 +39,10 @@ struct CatalogCookResult final {
     std::vector<std::byte> manifestBytes{};
 };
 
-// Builds cooked object bytes + manifest in memory (no disk IO).
+// Validates the request and builds only the manifest. No object buffers or disk IO.
 [[nodiscard]] Core::Result<CatalogCookResult> cookCatalogPackage(const CatalogCookRequest& request);
 
-// cookCatalogPackage + atomic publication of catalogRoot/catalog.pck.
+// Builds the corresponding objects and atomically publishes catalogRoot/catalog.pck.
 [[nodiscard]] Core::Status cookAndPublishCatalogPackage(std::string_view catalogRootUtf8,
                                                         const CatalogCookRequest& request);
 
@@ -58,9 +58,9 @@ cookAndStageCatalogPackage(std::string_view stagingRootUtf8, const CatalogCookRe
                            CatalogPackageStageConfig config);
 
 // Assembles a complete package in a fresh staging root from unchanged baseline objects plus dirty
-// assets cooked with the current format. cleanAssetIds must be unique and present in the fully
-// validated baseline snapshot. stagingRootUtf8 must resolve outside baselineRootUtf8. Clean object
-// bytes are read from baselineRootUtf8 and copied exactly; they are never linked and the baseline
+// assets cooked with the current format. cleanAssetIds must be unique and present in the
+// pinned baseline snapshot. stagingRootUtf8 must resolve outside baselineRootUtf8. Clean object
+// bytes are read from that mapping and copied exactly; they are never linked and the baseline
 // root is never modified. Dirty and clean ids must be disjoint, all objects must use
 // dirtyRequest.targetPlatform, and the rebuilt dependency graph must be valid. When both clean and
 // dirty inputs are empty, a valid baseline is required and an empty Catalog is staged.

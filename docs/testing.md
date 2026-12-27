@@ -1841,3 +1841,23 @@ known limitations: <...>
 ```
 
 测试日志不得包含 token、凭据、用户名或不必要的绝对路径。
+
+### 资源清单与写入一致性
+
+`CookedAssetWriterTests.HeaderPlanMatchesWrittenFileAndFailedWritesPreserveOutput` 覆盖三种对齐、对象头回读和写入失败时的输出保护。
+`CatalogCookTests.ManifestOnlyCookMatchesPublishedBytesForUnsortedInputs` 以逆序输入生成清单，与实际暂存包中的 manifest 逐字节比较，同时覆盖空 payload 被拒绝的路径。
+
+### 资源上传与热重载回归
+
+- `NullUploadLedgerTest` 检查跨 ledger 票据隔离、移动所有权、暂存软预算、PMR 分配失败后的重试。
+- `AssetGpuUploadTests` 检查保留 Ready 票据时的小预算轮询、提前退役和槽位复用、共享 ledger 的析构清理。
+- `AssetStoreTests` 和 `GenerationPoolTest` 检查错误类型、按类型统计、失败上传的延迟回收及存活租约的独立释放。
+- `AssetSystemCatalogReloadTests` 和 `SourceImportPipelineTests` 覆盖校验级别、干净基线复用、手动上传忙时重试和依赖先行。
+- `AssetSpriteRenderTests` 拒绝 ID 不匹配的参考纹理。`SceneExtractTest.CameraAndMeshEqualityIncludesProjectionViewportAndLocalBounds`
+  覆盖相机投影、视口和网格局部包围球的值比较。
+
+`tina_sample_asset --frames=60 --staging-budget-bytes=1` 可观察单个超大文件的推进。无 `--catalog` 时使用合成 Sprite 和纹理。
+成功时 `peakStagingBytes` 可以超过 1，`stagingBytes` 应归零。`gpuBackpressure` 累计提交受阻次数，实际次数取决于 IO 完成顺序。
+`residentCookedFileBytes`、`leasedCookedFileBytes`、`texture2DResidentBytes` 取自根资源卸载前。
+`pendingUnloadBytes` 在仍持有租约时采样。释放后 `pendingUnloadBytesAfterRelease` 应归零，
+`residentBytesAfterRelease` 可能仍包含根资源依赖。`peakResidentCookedFileBytes` 记录整个 Store 生命周期峰值。

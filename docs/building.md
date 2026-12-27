@@ -19,6 +19,10 @@
 Null preset 也能离线解码五种音频格式，但不需要窗口、声卡或图形后端。
 Windows 单后端发行可选 `-DTINA_BGFX_D3D11_ONLY=ON -DTINA_RENDER_BGFX_MOBILE_SHADERS=OFF`。
 此时只启用 D3D11，内置 shader 只生成 DXBC，显式请求其他图形 API 会报错。默认构建保留多后端。
+五个桌面自定义 Shader 样例按引擎启用的 profile 显式传递 `--shader-profile`，独立运行 `tina_assetc` 的默认值不变。
+内嵌头和样例 payload 按构建配置隔离。修改源文件、varying、接口头文件或 `bgfx_shader.sh` 后，增量构建相应 target 会重新编译受影响的 Shader。
+样例的 `_payload` 目标在链接前用 `copy_if_different` 同步到程序目录，即使没有 C++ 改动也会补齐缺失的文件。
+`tina_lsmash` 由 `video_demux` 和 `video_playback` 引入，未构建这些样例时无需编译该库。
 比较包体时使用同一游戏、同一资源的 Release 分发文件。shaderc、PDB 和编译缓存不计入游戏大小。
 `TINA_BUILD_LEGACY=ON` 会立即失败。
 
@@ -505,7 +509,7 @@ out\build\windows-msvc-vnext\bin\Debug\tina_assetc.exe --out <catalogRoot> `
   --import-state <toolCache>\import-state.tmeta `
   --stage-out <candidateRoot> --stage-import-state <toolCache>\candidate.tmeta
 out\build\windows-msvc-vnext\bin\Debug\tina_catalog_validate.exe --root <catalogRoot> --typed-payloads
-out\build\windows-msvc-vnext\bin\Debug\tina_sample_asset.exe --frames=60 --catalog=<catalogRoot>
+out\build\windows-msvc-vnext\bin\Debug\tina_sample_asset.exe --frames=60 --catalog=<catalogRoot> --staging-budget-bytes=0
 ```
 
 **`--out` / `--stage-out` 指向的目录必须事先不存在。** `cookAndStageCatalogPackage` 要求 staging

@@ -871,7 +871,9 @@ auto EditorWorkspaceState::previewAssetBindingsHaveActiveFrameBorrows() const no
 }
 
 auto EditorWorkspaceState::releasePreviewAssetBindings() noexcept -> Tina::Core::Status{
+    queuedAudioPreview_.reset();
     if (auto status = stopAudioPreview(); !status) return status;
+    audioInspectorInfo_ = {};
     if (auto status = releasePlayWorld2D(); !status) return status;
     if (auto status = releasePlayWorld3D(); !status) return status;
     releasePlayAnimators();
@@ -1704,18 +1706,18 @@ catch (const std::bad_alloc&) {
 
 auto EditorWorkspaceState::publishRuntimePreviewStatus(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status{
-    std::string statusPreview = "Runtime preview: ";
-    statusPreview += counters_.runtimePreviewValid ? "valid" : "invalid";
+    std::string statusPreview;
     if (playSessionActive()) {
         const auto& play = playSession_->snapshot();
         statusPreview += play.state == Tina::Editor::EditorPlayState::Paused
-                             ? "  |  Paused"
-                             : "  |  Playing";
+                             ? "Paused"
+                             : "Playing";
         statusPreview += "  |  Tick ";
         statusPreview += std::to_string(play.simulationTickCount);
     } else {
-        statusPreview += "  |  Editing";
+        statusPreview += "Editing";
     }
+    statusPreview += counters_.runtimePreviewValid ? "  |  Preview valid" : "  |  Preview invalid";
     statusPreview += "  |  Cook ";
     statusPreview += std::to_string(activeDocumentCanonicalByteCount());
     statusPreview += " B  |  Catalog ";

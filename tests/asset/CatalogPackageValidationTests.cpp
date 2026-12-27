@@ -6,6 +6,8 @@
 #include <tina/asset/CatalogSnapshot.hpp>
 #include <tina/asset_format/AssetFormat.hpp>
 #include <tina/asset_format/AssetFormatErrors.hpp>
+#include <tina/asset_format/LocalizationTablePayload.hpp>
+#include <tina/asset_format/ShaderPayload.hpp>
 #include <tina/asset_format/TileMapChunkPayload.hpp>
 #include <tina/core/hash/ContentHashDigest.hpp>
 
@@ -309,6 +311,42 @@ TEST(CatalogPackageValidationTests, MetadataOnlyAcceptsButFullValidationRejectsS
     EXPECT_EQ(resource.outstandingAllocations(), 0U);
 }
 
+TEST(CatalogPackageValidationTests, TypedValidationRejectsMalformedShaderAndLocalizationWithValidHashes)
+{
+    TrackingMemoryResource resource;
+    for (const auto kind : {AssetFormat::AssetKind::Shader, AssetFormat::AssetKind::LocalizationTable})
+    {
+        const bool shader = kind == AssetFormat::AssetKind::Shader;
+        const auto id = TestSupport::assetId(31U);
+        const auto payload = TestSupport::defaultPayload();
+        auto cooked = AssetFormat::writeCookedAssetBytes({
+            .assetKind = kind,
+            .assetTypeVersion = shader ? AssetFormat::ShaderWire::SchemaVersion
+                                       : AssetFormat::LocalizationTableWire::SchemaVersion,
+            .assetId = id, .payload = payload,
+        });
+        ASSERT_TRUE(cooked);
+        const auto package = TestSupport::writeCookedPackage(
+            shader ? "tina_bad_shader_typed" : "tina_bad_localization_typed",
+            {{.assetId = id, .assetKind = kind, .cookedBytes = std::move(*cooked)}});
+        auto catalog = openCatalogPackage(toUtf8(package.root), {
+            .manifest = {.catalog = {.memoryResource = &resource}},
+            .objectValidation = CatalogObjectValidation::OnDemand,
+        });
+        ASSERT_TRUE(catalog);
+        CatalogPackageValidationConfig config{.file = {.memoryResource = &resource}};
+        ASSERT_TRUE(validateCatalogPackage(*catalog, config));
+        config.verifyTypedPayload = true;
+        auto status = validateCatalogPackage(*catalog, config);
+        ASSERT_FALSE(status);
+        const auto phase = shader ? "typedShader" : "typedLocalizationTable";
+        EXPECT_TRUE(std::ranges::any_of(status.error().context, [phase](const auto& context) {
+            return context.operation == "validateCatalogPackage" && context.detail == phase;
+        }));
+        TestSupport::removePackage(package);
+    }
+}
+
 TEST(CatalogPackageValidationTests, TypedValidationRejectsSelfConsistentMalformedTileMapChunk)
 {
     TrackingMemoryResource resource;
@@ -390,7 +428,7 @@ TEST(CatalogPackageValidationTests, TypedValidationRejectsSelfConsistentMalforme
         auto system = AssetSystem::Create(AssetSystemConfig{
             .initialAssetReserve = 4,
             .memoryResource = &resource,
-            .requireTyped2dPayloads = true,
+            .requireTypedPayloads = true,
         });
         ASSERT_TRUE(system.has_value()) << (system ? "" : system.error().message);
         const auto bound = system->openAndBindCatalog(toUtf8(catalogRoot));

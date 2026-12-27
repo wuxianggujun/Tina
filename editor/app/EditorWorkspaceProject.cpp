@@ -241,18 +241,25 @@ struct TemporaryProjectCopy final {
 
 } // namespace
 
+void EditorWorkspaceState::resetProjectAssetInteraction() noexcept
+{
+    projectAssetClick_.reset();
+    // An ID and the command that opens it are one request. Dropping just the
+    // ID would let the command silently open the replacement selection.
+    if (pendingEditorCommand_ == EditorCommand::OpenSelectedProjectAsset) {
+        pendingEditorCommand_.reset();
+    }
+    pendingProjectAssetOpen_.reset();
+}
+
 auto EditorWorkspaceState::refreshProjectAssetCollection(
     Tina::PrimaryWindowUITreeUpdater& tree, std::string_view feedback)
     -> Tina::Core::Status
 {
-    lastProjectAssetPointerDownAssetId_ = {};
-    pendingProjectAssetOpen_.reset();
+    resetProjectAssetInteraction();
     observedProjectAssetSelectionIndex_.reset();
-    if (auto status = tree.setVirtualGridViewDataSource(
-            projectAssetList_, projectAssetDataSource()); !status) {
-        return status;
-    }
-    if (auto status = tree.invalidateVirtualGridViewItems(projectAssetList_); !status) {
+    projectAssetItemsDirty_ = true;
+    if (auto status = tree.clearVirtualGridViewSelection(projectAssetList_); !status) {
         return status;
     }
     if (projectAssets_.visibleItemCount() != 0U) {
@@ -269,18 +276,12 @@ auto EditorWorkspaceState::refreshProjectAssetCollection(
         preserveNodeInspectorOnProjectAssetSelection_ = !assetInspectorActive_;
     } else {
         projectAssetSelectionSyncPending_ = false;
+        projectAssetRevealTarget_ = {};
         assetInspectorActive_ = false;
-        if (auto status = tree.clearVirtualGridViewSelection(projectAssetList_);
-            !status) {
-            return status;
-        }
     }
     synchronizeViewportSelectionFromHierarchy();
     if (!feedback.empty()) {
         authoringFeedback_.assign(feedback);
-    }
-    if (auto status = refreshProjectAssetUi(tree); !status) {
-        return status;
     }
     return refreshAuthoringUi(tree);
 }
@@ -288,17 +289,37 @@ auto EditorWorkspaceState::refreshProjectAssetCollection(
 auto EditorWorkspaceState::updateProjectAssetSearch(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
+    auto activation = tree.takeVirtualGridViewActivation(projectAssetList_);
+    if (!activation) {
+        return Tina::Core::failure(std::move(activation.error()));
+    }
     auto text = tree.text(projectAssetSearchInput_);
     if (!text) {
         return Tina::Core::failure(std::move(text.error()));
     }
-    if (*text == projectAssets_.searchQuery()) {
+    if (*text != projectAssets_.searchQuery()) {
+        if (auto status = projectAssets_.setSearchQuery(*text); !status) {
+            return status;
+        }
+        return refreshProjectAssetCollection(tree, {});
+    }
+    if (!activation->hasValue() || projectBrowserUiRefreshPending_ ||
+        projectAssetSelectionSyncPending_ || pendingProjectAssetViewMode_ || !authoringEnabled()) {
         return Tina::Core::success();
     }
-    if (auto status = projectAssets_.setSearchQuery(*text); !status) {
-        return status;
+    auto selection = tree.virtualGridViewSelection(projectAssetList_);
+    if (!selection) {
+        return Tina::Core::failure(std::move(selection.error()));
     }
-    return refreshProjectAssetCollection(tree, {});
+    const auto index = static_cast<Tina::Core::usize>(activation->logicalIndex);
+    if (selection->key == activation->key && selection->logicalIndex == activation->logicalIndex &&
+        projectAssets_.visibleItemStableKey(index) == activation->key) {
+        if (const auto* asset = projectAssets_.visibleItem(index);
+            asset && queueEditorCommand(EditorCommand::OpenSelectedProjectAsset)) {
+            pendingProjectAssetOpen_ = asset->assetId;
+        }
+    }
+    return Tina::Core::success();
 }
 
 auto EditorWorkspaceState::refreshProjectAssetUi(
@@ -473,10 +494,12 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
     }
     std::string_view emptyStateTitle = "No resources yet";
     std::string_view emptyStateText = "Import files to add resources.";
+    const bool projectAssetFiltersActive = !projectAssets_.searchQuery().empty() ||
+        projectAssets_.typeFilter() != Tina::Editor::ProjectAssetTypeFilter::All;
     if (!projectAssets_.searchQuery().empty()) {
         emptyStateTitle = "No matching resources";
         emptyStateText = "Try another search or change the type filter.";
-    } else if (projectAssets_.itemCount() != 0U) {
+    } else if (projectAssetFiltersActive) {
         emptyStateTitle = "No resources in this view";
         emptyStateText = "Choose another type filter.";
     }
@@ -486,6 +509,11 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
     }
     if (auto status = tree.setText(projectAssetEmptyStateText_, emptyStateText);
         !status) {
+        return status;
+    }
+    if (auto status = tree.setText(
+            projectAssetEmptyStateAction_,
+            projectAssetFiltersActive ? "Reset filters" : "Import Files..."); !status) {
         return status;
     }
     projectAssetActivityLayout_.visibility =
@@ -590,23 +618,23 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         !status) {
         return status;
     }
-    if (auto status = tree.setEnabled(projectAssetTypeDropdown_, true); !status) {
+    const bool editing = authoringEnabled();
+    if (auto status = tree.setEnabled(projectAssetTypeDropdown_, editing); !status) {
         return status;
     }
+    for (const auto button : projectAssetViewButtons_) {
+        if (auto status = tree.setEnabled(button, editing); !status) {
+            return status;
+        }
+    }
     if (auto status = tree.setEnabled(openProjectAssetButton_,
-                                      projectAssets_.selectedItem() != nullptr);
+                                      editing && projectAssets_.selectedItem() != nullptr);
         !status) {
         return status;
     }
-    const bool sourceImportIdle =
-        sourceImportService_.state() ==
-        Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle;
+    const bool projectLifecycleAvailable = editing && !projectCatalogOperationPending();
     const bool sourceImportAvailable =
-        !pendingProjectSwitch_.has_value() && !catalogRefreshPending_ &&
-        !sourceImportPublishPending_ && !sourceImportTransaction_ && !projectBrowserUiRefreshPending_ &&
-        !previewAssetBindingsRefreshPending_ &&
-        pendingSourceImportFiles_.pathsUtf8.empty() &&
-        !sourceImportStartPending_ && !retrySourceImportPending_ && sourceImportIdle;
+        projectLifecycleAvailable && !projectBrowserUiRefreshPending_ && !previewAssetBindingsRefreshPending_;
     const bool sourceImportEditable =
         activeProjectWorkspace_.has_value() && sourceImportAvailable;
     if (auto status = tree.setEnabled(sourceImportGrid_, sourceImportEditable);
@@ -622,12 +650,10 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         return status;
     }
     if (auto status = tree.setEnabled(refreshProjectCatalogButton_,
-                                      assetResources_.projectCatalogConfigured &&
-                                          !projectCatalogOperationPending());
+                                      projectLifecycleAvailable && assetResources_.projectCatalogConfigured);
         !status) {
         return status;
     }
-    const bool projectLifecycleAvailable = authoringEnabled() && !projectCatalogOperationPending();
     if (auto status = tree.setEnabled(fileCreateProjectMenuItem_,
                                       projectLifecycleAvailable);
         !status) {
@@ -653,13 +679,16 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         !status) {
         return status;
     }
+    if (auto status = tree.setEnabled(fileImportSourceMenuItem_, sourceImportAvailable); !status) {
+        return status;
+    }
     if (auto status = tree.setEnabled(projectAssetStartCenterImportButton_,
                                       sourceImportAvailable);
         !status) {
         return status;
     }
-    if (auto status = tree.setEnabled(projectAssetEmptyStateImportButton_,
-                                      sourceImportAvailable);
+    if (auto status = tree.setEnabled(projectAssetEmptyStateAction_,
+                                      projectAssetFiltersActive || sourceImportAvailable);
         !status) {
         return status;
     }
@@ -741,7 +770,8 @@ void EditorWorkspaceState::rememberRecentProject(std::string_view projectRootUtf
 
 auto EditorWorkspaceState::projectCatalogOperationPending() const noexcept -> bool
 {
-    return pendingProjectSwitch_ || sourceImportTransaction_ || catalogRefreshPending_ || sourceImportStartPending_ ||
+    return pendingProjectSwitch_ || sourceImportTransaction_ || sourceImportPublishPending_ ||
+           catalogRefreshPending_ || sourceImportStartPending_ ||
            retrySourceImportPending_ || !pendingSourceImportFiles_.pathsUtf8.empty() ||
            sourceImportService_.state() != Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle;
 }
@@ -984,6 +1014,9 @@ auto EditorWorkspaceState::commitProjectSwitchDocumentTabs(
     fxPreview_.reset();
     fxPreviewRevision_ = 0;
     fxPreviewPlaying_ = true;
+    queuedAudioPreview_.reset();
+    audioSelection_ = {};
+    audioInspectorInfo_ = {};
     fxTrailPhase_ = 0.0F;
     synchronizeViewportSelectionFromHierarchy();
     counters_.documentTabCount = documentTabs_.tabCount();
@@ -1059,9 +1092,9 @@ auto EditorWorkspaceState::applyCatalogSnapshot(
     auto* mesh = mesh3DBindings_ ? &*mesh3DBindings_ : nullptr;
     auto* shader = shaderBindings_ ? &*shaderBindings_ : nullptr;
     Tina::Asset::CatalogReloadConfig config{};
-    config.package.manifest.catalog.maxEntries = 4096;
-    config.package.manifest.catalog.maxDependencies = 16384;
-    config.package.manifest.catalog.maxDependenciesPerAsset = 4096;
+    if (activeProjectWorkspace_ || pendingProjectSwitch_) {
+        Tina::EditorApp::Detail::applyEditorCatalogLimits(config.package.manifest.catalog);
+    }
     config.package.validation.verifyTypedPayload = true;
     if (sprite) config.bindings.sprite2D = std::span{&sprite, 1U};
     if (mesh) config.bindings.mesh3D = std::span{&mesh, 1U};
@@ -1404,8 +1437,8 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     }
 
     projectAssets_ = std::move(*candidateBrowser);
-    lastProjectAssetPointerDownAssetId_ = {};
-    pendingProjectAssetOpen_.reset();
+    projectAssetRevealTarget_ = {};
+    resetProjectAssetInteraction();
     projectAssetContextAssetId_ = {};
     projectAssetDragAssetId_ = {};
     projectAssetDragActive_ = false;
@@ -1415,6 +1448,7 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     projectAssetDragOverViewport_ = false;
     pendingProjectAssetDrop_.reset();
     commitProjectSwitchDocumentTabs(std::move(*candidateTabs));
+    publishedHistory_.reset();
     const bool migratedTemporaryProject = temporaryProjectMigration_ && temporaryProjectActive() &&
         workspace.projectRootUtf8() == temporaryProjectMigration_->targetRoot &&
         checkProjectCatalogPointers(temporaryProjectMigration_->sourceCatalog,
@@ -1425,6 +1459,11 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
         setFileDropFeedback(FileDropFeedbackState::Rejected, "Queued drops cancelled because the project changed");
     }
     activeProjectWorkspace_ = std::move(workspace);
+    // Equal IDs in different projects have unrelated expansion state.
+    hierarchyOwner_.reset();
+    inspectorParentTarget_.reset();
+    pendingInspectorNavigation_.reset();
+    hierarchyRefreshPending_ = true;
     autosaveEpoch_ = {};
     autosaveRecords_ = {};
     autosavePromptedCount_ = 0;
@@ -1436,7 +1475,7 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     assetMetadata_ = std::move(resolvedCatalog->assetMetadata);
     publishedProjectCatalog_.reset();
     sourceImportExpanded_ = false;
-    sourceImportVisibilityRefreshPending_ = false;
+    projectAssetUiDirty_ = true;
     setAssetImportHistory(sourceImportUnitOutputs_, EditorAssetImportStatus::Committed);
     sourceImportRetry_ = {};
     sourceImportLastFailed_ = false;
@@ -1926,8 +1965,7 @@ auto EditorWorkspaceState::refreshProjectCatalog() -> Tina::Core::Status{
 
     projectAssets_ = std::move(*refreshedBrowser);
     pruneAssetImportHistoryToCatalog();
-    lastProjectAssetPointerDownAssetId_ = {};
-    pendingProjectAssetOpen_.reset();
+    resetProjectAssetInteraction();
     projectAssetDragAssetId_ = {};
     projectAssetDragActive_ = false;
     projectAssetPointerDownPreservedNodeInspector_ = false;
@@ -1977,12 +2015,12 @@ auto EditorWorkspaceState::applyProjectAssetViewMode(
     projectAssetViewMode_ = mode;
     // A committed presentation change invalidates any in-flight pointer
     // gesture; the next click must establish a fresh stable AssetId candidate.
-    lastProjectAssetPointerDownAssetId_ = {};
-    pendingProjectAssetOpen_.reset();
+    resetProjectAssetInteraction();
     projectAssetListStyle_.minimumItemWidth =
         mode == ProjectAssetViewMode::Grid ? ProjectAssetMinimumItemWidth : 320.0F;
     projectAssetListStyle_.itemHeight =
         mode == ProjectAssetViewMode::Grid ? 84.0F : 60.0F;
+    projectAssetListStyle_.maximumColumnCount = mode == ProjectAssetViewMode::Grid ? 0U : 1U;
     projectAssetListStyle_.stretchLastRow =
         mode != ProjectAssetViewMode::Grid;
     if (auto status = tree.setVirtualGridViewStyle(

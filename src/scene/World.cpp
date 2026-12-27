@@ -1,5 +1,6 @@
 #include <tina/scene/World.hpp>
 
+#include <tina/core/base/ScopeExit.hpp>
 #include <tina/core/id/GenerationPool.hpp>
 #include <tina/core/text/Utf8.hpp>
 
@@ -788,10 +789,15 @@ Core::Status World::destroySubtree(EntityId entity) noexcept
         return status;
     }
 
-    m_impl->destroyStack.clear();
-    for (const EntityId live : m_impl->liveEntities) {
-        m_impl->visitedByIndex[live.index()] = 0;
-    }
+    // Only the processed prefix has validated indices and set visit marks.
+    // Reset those marks on every exit, even if hierarchy validation fails.
+    usize marked = 0;
+    const auto clearTraversal = Core::makeScopeExit([this, &marked]() noexcept {
+        for (usize i = 0; i < marked; ++i) {
+            m_impl->visitedByIndex[m_impl->destroyStack[i].index()] = 0;
+        }
+        m_impl->destroyStack.clear();
+    });
     m_impl->destroyStack.push_back(entity);
     for (usize cursor = 0; cursor < m_impl->destroyStack.size(); ++cursor) {
         const EntityId current = m_impl->destroyStack[cursor];
@@ -802,6 +808,7 @@ Core::Status World::destroySubtree(EntityId entity) noexcept
                 "Scene destroy traversal visited an entity twice");
         }
         m_impl->visitedByIndex[current.index()] = 1;
+        ++marked;
         const EntityRecord* currentRecord = record(current);
         if (currentRecord == nullptr) {
             return Core::failure(
@@ -857,7 +864,6 @@ Core::Status World::destroySubtree(EntityId entity) noexcept
             return status;
         }
     }
-    m_impl->destroyStack.clear();
     return Core::success();
 }
 

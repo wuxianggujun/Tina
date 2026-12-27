@@ -295,6 +295,7 @@ void UIVirtualGridViewStateStorage::setDataSource(
     }
     view->dataSource = dataSource;
     view->selection = {};
+    view->pendingActivation = {};
     view->requestedScrollOffset = 0.0F;
     clearItemBindings(virtualGridView);
 }
@@ -418,6 +419,15 @@ void UIVirtualGridViewStateStorage::publishMetrics(
     }
     view->committedMetrics = scratch->metrics;
     view->committedViewportRect = scratch->viewportRect;
+    // Row and column are derived coordinates. A reflow must not make the
+    // selected item unreachable to Activate or restart keyboard navigation.
+    auto& selection = view->selection;
+    const auto columns = scratch->metrics.logicalColumnCount;
+    if (columns != 0 && selection.hasValue() && selection.logicalIndex < scratch->metrics.logicalItemCount)
+    {
+        selection.logicalRow = selection.logicalIndex / columns;
+        selection.logicalColumn = static_cast<u32>(selection.logicalIndex % columns);
+    }
 }
 
 } // namespace Tina::UI::Detail

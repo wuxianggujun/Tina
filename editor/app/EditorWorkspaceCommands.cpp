@@ -45,8 +45,27 @@ auto EditorWorkspaceState::showSceneAddModal(
         .parentStableId = parentStableId,
         .documentRevision = activeDocumentRevision(),
     };
+    const auto registry = workspaceMode_ == WorkspaceMode::World2D
+        ? Tina::Editor::world2DNodeTemplateRegistry() : Tina::Editor::world3DNodeTemplateRegistry();
+    std::vector<EditorPickerItem> items;
+    try {
+        items.reserve(registry.size());
+        for (const auto& entry : registry) {
+            items.push_back({.label = std::string{entry.displayName},
+                             .category = entry.category, .keywords = entry.description});
+        }
+    } catch (const std::bad_alloc&) {
+        pendingSceneAddRequest_.reset();
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
+                                   "Create Node catalog allocation failed");
+    }
     if (sceneAddTemplateIndex_ >= sceneAddTemplateCount()) {
         sceneAddTemplateIndex_ = 0;
+    }
+    if (auto status = sceneAddPicker_.open(tree, std::move(items), sceneAddTemplateIndex_, true);
+        !status) {
+        pendingSceneAddRequest_.reset();
+        return status;
     }
     if (auto status = refreshSceneAddModalUi(tree); !status) {
         pendingSceneAddRequest_.reset();
@@ -58,7 +77,6 @@ auto EditorWorkspaceState::showSceneAddModal(
     }
     authoringFeedback_ = "Choose the node kind to create";
     pendingSceneAddDialogFocus_ = true;
-    sceneAddFilterUtf8_.clear();
     return Tina::Core::success();
 }
 
@@ -71,11 +89,12 @@ auto EditorWorkspaceState::hideSceneAddModal(
     if (auto status = tree.dismissDialog(sceneAddDialog_.modal); !status) {
         return status;
     }
+    if (auto status = sceneAddPicker_.close(tree); !status) {
+        return status;
+    }
     pendingSceneAddRequest_.reset();
-    pendingSceneAddTemplateIndex_.reset();
-    sceneAddFilterUtf8_.clear();
+    sceneAddCanCreate_ = false;
     pendingSceneAddDialogFocus_ = false;
-    pendingHierarchyFocusRestore_ = true;
     return Tina::Core::success();
 }
 
@@ -85,7 +104,8 @@ auto EditorWorkspaceState::createNodeFromSceneAddRequest(
     bool& requiresPreviewValidation) -> Tina::Core::Status
 {
     if (!pendingSceneAddRequest_.has_value() ||
-        pendingSceneAddRequest_->creating) {
+        pendingSceneAddRequest_->creating || !sceneAddCanCreate_ ||
+        sceneAddPicker_.selected() != sceneAddTemplateIndex_) {
         return Tina::Core::success();
     }
     pendingSceneAddRequest_->creating = true;
@@ -212,117 +232,24 @@ auto EditorWorkspaceState::refreshSceneAddModalUi(
                                    "Create Node parent label allocation failed");
     }
 
-    const auto matchesFilter = [&](std::string_view text) {
-        if (sceneAddFilterUtf8_.empty()) {
-            return true;
+    const auto choice = sceneAddPicker_.selected();
+    if (!choice || *choice >= registry.size()) {
+        sceneAddCanCreate_ = false;
+        if (auto status = tree.setEnabled(sceneAddCreateButton_, false); !status) {
+            return status;
         }
-        if (sceneAddFilterUtf8_.size() > text.size()) {
-            return false;
-        }
-        for (Tina::Core::usize offset = 0;
-             offset + sceneAddFilterUtf8_.size() <= text.size(); ++offset) {
-            bool matches = true;
-            for (Tina::Core::usize index = 0;
-                 index < sceneAddFilterUtf8_.size(); ++index) {
-                const char left = text[offset + index];
-                const char right = sceneAddFilterUtf8_[index];
-                const char lowerLeft = left >= 'A' && left <= 'Z'
-                    ? static_cast<char>(left + ('a' - 'A')) : left;
-                const char lowerRight = right >= 'A' && right <= 'Z'
-                    ? static_cast<char>(right + ('a' - 'A')) : right;
-                if (lowerLeft != lowerRight) {
-                    matches = false;
-                    break;
-                }
-            }
-            if (matches) {
-                return true;
-            }
-        }
-        return false;
-    };
-    std::array<bool, SceneAddTemplateSlotCount> visibleTemplates{};
-    std::optional<Tina::Core::usize> firstVisibleSlot{};
-    for (Tina::Core::usize slot = 0; slot < registry.size(); ++slot) {
-        visibleTemplates[slot] =
-            matchesFilter(registry[slot].displayName) ||
-            matchesFilter(registry[slot].category) ||
-            matchesFilter(registry[slot].description);
-        if (visibleTemplates[slot] && !firstVisibleSlot.has_value()) {
-            firstVisibleSlot = slot;
-        }
+        return tree.setText(sceneAddDescription_, {});
     }
-    Tina::Core::usize selected =
-        static_cast<Tina::Core::usize>(sceneAddTemplateIndex_);
-    if (selected >= registry.size()) {
-        selected = 0U;
-    }
-    if (firstVisibleSlot.has_value() && !visibleTemplates[selected]) {
-        selected = *firstVisibleSlot;
-    }
+    const auto selected = *choice;
     sceneAddTemplateIndex_ = static_cast<u32>(selected);
-
-    Tina::Core::usize visibleIndex = 0U;
-    for (Tina::Core::usize slot = 0; slot < sceneAddTemplateButtons_.size();
-         ++slot) {
-        const UI::UINodeId button = sceneAddTemplateButtons_[slot];
-        // Slots beyond the active registry are collapsed, so switching
-        // workspaces never leaves a stale row behind.
-        if (slot >= registry.size()) {
-            if (auto status = tree.setLayoutStyle(
-                    button,
-                    sceneAddTemplateRowLayout(UI::UIVisibility::Collapsed, 0U));
-                !status) {
-                return status;
-            }
-            continue;
-        }
-        const Tina::Core::usize compactIndex = visibleTemplates[slot]
-            ? visibleIndex++ : 0U;
-        if (auto status = tree.setLayoutStyle(
-                button, sceneAddTemplateRowLayout(
-                    visibleTemplates[slot] ? UI::UIVisibility::Visible
-                                           : UI::UIVisibility::Collapsed,
-                    compactIndex));
-            !status) {
-            return status;
-        }
-        try {
-            std::string label;
-            label.reserve(registry[slot].category.size() +
-                          registry[slot].displayName.size() + 5U);
-            label += registry[slot].category;
-            label += "  /  ";
-            label += registry[slot].displayName;
-            if (auto status = tree.setText(button, label); !status) {
-                return status;
-            }
-        } catch (const std::bad_alloc&) {
-            return Tina::Core::failure(
-                Tina::Core::CoreErrorCode::OutOfMemory,
-                "Create Node catalog label allocation failed");
-        }
-        if (auto status = tree.setRadioButtonSelected(
-                button, slot == selected);
-            !status) {
-            return status;
-        }
+    auto resolvedAssets = resolveNodeTemplateAssets(selected, world2D);
+    if (!resolvedAssets) {
+        return Tina::Core::failure(std::move(resolvedAssets.error()));
     }
-
-    // Asset-backed node kinds resolve the Project Assets selection, then the
-    // built-in preview asset. A kind whose asset is absent from the active
-    // Catalog stays disabled: creating it would author a dangling AssetId whose
-    // node renders nothing.
-    bool selectedParentAcceptsCreation = firstVisibleSlot.has_value();
-    std::string_view missingAssetKindName{};
-    if (selectedParentAcceptsCreation) {
-        auto resolvedAssets = resolveNodeTemplateAssets(selected, world2D);
-        if (!resolvedAssets) {
-            return Tina::Core::failure(std::move(resolvedAssets.error()));
-        }
-        missingAssetKindName = resolvedAssets->missingAssetKindName;
-        selectedParentAcceptsCreation = missingAssetKindName.empty();
-    }
+    const auto missingAssetKindName = resolvedAssets->missingAssetKindName;
+    bool selectedParentAcceptsCreation = missingAssetKindName.empty();
+    const bool nestedPrefab = world2D && prefab2DEditingContext() &&
+        selected == static_cast<Tina::Core::usize>(Tina::Editor::World2DNodeTemplate::PrefabInstance2D);
     if (selectedParentAcceptsCreation && world2D &&
         selected == static_cast<Tina::Core::usize>(
                         Tina::Editor::World2DNodeTemplate::CollisionShape2D)) {
@@ -336,18 +263,22 @@ auto EditorWorkspaceState::refreshSceneAddModalUi(
              parentRow->kindName == "CharacterBody2D" ||
              parentRow->kindName == "Area2D");
     }
-    if (auto status = tree.setEnabled(sceneAddCreateButton_,
-                                      selectedParentAcceptsCreation);
+    sceneAddCanCreate_ = selectedParentAcceptsCreation && !nestedPrefab;
+    if (auto status = tree.setEnabled(sceneAddCreateButton_, sceneAddCanCreate_);
         !status) {
         return status;
     }
-    if (!firstVisibleSlot.has_value()) {
-        return tree.setText(sceneAddDescription_, "No matching node types");
+    if (nestedPrefab) {
+        return tree.setText(sceneAddDescription_,
+                            "Prefab2D documents cannot contain PrefabInstance2D nodes.");
+    }
+    if (!selectedParentAcceptsCreation && missingAssetKindName.empty()) {
+        return tree.setText(sceneAddDescription_,
+            "CollisionShape2D needs a StaticBody2D, RigidBody2D, CharacterBody2D or Area2D parent.");
     }
     if (!missingAssetKindName.empty()) {
         try {
-            sceneAddDescriptionUtf8_.assign(registry[selected].description);
-            sceneAddDescriptionUtf8_ += "  |  Needs a ";
+            sceneAddDescriptionUtf8_.assign("Requires a ");
             sceneAddDescriptionUtf8_ += missingAssetKindName;
             sceneAddDescriptionUtf8_ +=
                 " asset in this project. Import one, then select it in Project Assets.";
@@ -361,39 +292,24 @@ auto EditorWorkspaceState::refreshSceneAddModalUi(
     return tree.setText(sceneAddDescription_, registry[selected].description);
 }
 
-auto EditorWorkspaceState::processPendingSceneAddTemplate(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
-{
-    if (!pendingSceneAddTemplateIndex_.has_value()) {
-        return Tina::Core::success();
-    }
-    const u32 requested = *pendingSceneAddTemplateIndex_;
-    pendingSceneAddTemplateIndex_.reset();
-    if (!pendingSceneAddRequest_.has_value() ||
-        requested >= sceneAddTemplateCount()) {
-        return Tina::Core::success();
-    }
-    sceneAddTemplateIndex_ = requested;
-    return refreshSceneAddModalUi(tree);
-}
-
 auto EditorWorkspaceState::updateSceneAddSearch(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
-    auto text = tree.text(sceneAddSearchInput_);
-    if (!text) {
-        return Tina::Core::failure(std::move(text.error()));
-    }
-    if (*text == sceneAddFilterUtf8_) {
+    if (!pendingSceneAddRequest_) {
         return Tina::Core::success();
     }
-    try {
-        sceneAddFilterUtf8_.assign(text->data(), text->size());
-    } catch (const std::bad_alloc&) {
-        return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
-                                   "Scene add search filter allocation failed");
+    auto update = sceneAddPicker_.update(tree);
+    if (!update) {
+        return Tina::Core::failure(std::move(update.error()));
     }
-    return refreshSceneAddModalUi(tree);
+    if (update->changed) {
+        if (auto status = refreshSceneAddModalUi(tree); !status) {
+            return status;
+        }
+    }
+    updateSearchConfirmation(EditorCommand::SceneAddConfirm,
+        {.changed = update->changed, .activated = update->activated && sceneAddCanCreate_});
+    return Tina::Core::success();
 }
 
 auto EditorWorkspaceState::showHierarchyRename(
@@ -882,7 +798,6 @@ auto EditorWorkspaceState::hideSceneDeleteConfirmation(
     }
     pendingSceneDeleteConfirmation_.reset();
     pendingSceneDeleteDialogFocus_ = false;
-    pendingHierarchyFocusRestore_ = true;
     return Tina::Core::success();
 }
 
@@ -1746,7 +1661,7 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
                     : "Canonical World2D document saved atomically";
             break;
         case Tina::Editor::EditorDocumentKind::World3D:
-            authoringFeedback_ = "Canonical Prefab v4 document saved atomically";
+            authoringFeedback_ = "Canonical Prefab document saved atomically";
             break;
         case Tina::Editor::EditorDocumentKind::TileMap2D:
             authoringFeedback_ = "Canonical TileMap root and chunks saved root-last";
@@ -2296,6 +2211,7 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
                 document3D_.revision(), document3D_.payloadBytes());
         }
         if (status) {
+            queuedAudioPreview_.reset();
             requiresPreviewValidation = true;
             ++counters_.playStarts;
             authoringFeedback_ = "Isolated scene simulation started from a canonical snapshot";
@@ -3103,11 +3019,16 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
         break;
     case EditorCommand::AudioPreviewPlay:
         if (const auto reason = audioPreviewBlockReason(); !reason.empty()) {
+            queuedAudioPreview_.reset();
             authoringFeedback_ = reason;
             break;
         }
-        if (pendingAudioPreviewStop_ || audioPreviewStopQueued_ || pendingAudioPreviewPlay_) break;
-        pendingAudioPreviewPlay_ = resolveAudioPreviewTarget();
+        if (pendingAudioPreviewStop_ || audioPreviewStopQueued_ || pendingAudioPreviewPlay_) {
+            queuedAudioPreview_.reset();
+            break;
+        }
+        pendingAudioPreviewPlay_ = queuedAudioPreview_;
+        queuedAudioPreview_.reset();
         if (!pendingAudioPreviewPlay_) {
             authoringFeedback_ = "Select an AudioClip or AudioPlayer2D to preview";
             break;
@@ -3116,6 +3037,7 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
         authoringFeedback_ = "Audio preview requested";
         break;
     case EditorCommand::AudioPreviewStop:
+        queuedAudioPreview_.reset();
         pendingAudioPreviewPlay_.reset();
         pendingAudioPreviewStop_ = true;
         audioPreviewUiDirty_ = true;
@@ -3125,14 +3047,12 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
         status = tree.openDialog(aboutDialog_.modal);
         if (status) {
             pendingAboutDialogFocus_ = true;
-            pendingAboutDialogFocusRestore_ = false;
         }
         break;
     case EditorCommand::HideAbout:
         status = tree.dismissDialog(aboutDialog_.modal);
         if (status) {
             pendingAboutDialogFocus_ = false;
-            pendingAboutDialogFocusRestore_ = true;
         }
         break;
     }

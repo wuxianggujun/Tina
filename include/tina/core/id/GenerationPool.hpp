@@ -255,6 +255,27 @@ public:
         rebuildFreeList();
     }
 
+    // Allocation-free, O(capacity). Only the occupied slot being visited may be
+    // erased by the callback. No other structural mutation during traversal.
+    template <typename Visitor>
+    void forEachOccupied(Visitor&& visitor) const noexcept
+    {
+        static_assert(std::is_nothrow_invocable_v<Visitor&, Id, const Value&>);
+        const auto visitBlock = [&](const Slot* slots, usize first, usize count) noexcept {
+            for (usize offset = 0; offset < count; ++offset) {
+                const auto& slot = slots[offset];
+                if (slot.state == SlotState::Occupied) {
+                    visitor(Id::createForPool(m_owner, static_cast<u32>(first + offset), slot.generation),
+                            *valuePointer(slot));
+                }
+            }
+        };
+        visitBlock(m_slots, 0, m_firstCapacity);
+        for (const SlotBlock* block = m_extraBlocks; block != nullptr; block = block->previous) {
+            visitBlock(block->slots, block->firstIndex, block->count);
+        }
+    }
+
     [[nodiscard]] GenerationOwnerToken owner() const noexcept { return m_owner; }
     [[nodiscard]] usize activeCount() const noexcept { return m_activeCount; }
     [[nodiscard]] usize retiredCount() const noexcept { return m_retiredCount; }

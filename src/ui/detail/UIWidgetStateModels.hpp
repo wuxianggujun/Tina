@@ -66,6 +66,7 @@ struct ListViewState final {
     UIListViewPaint paint{};
     UIListViewDataSource dataSource{};
     UIListViewSelection selection{};
+    UIListViewSelection pendingActivation{};
     UIListViewMetrics committedMetrics{};
     UILogicalRect committedViewportRect{};
     float requestedScrollOffset = 0.0F;
@@ -93,6 +94,7 @@ struct TreeViewState final {
     UITreeViewPaint paint{};
     UITreeViewDataSource dataSource{};
     UITreeViewSelection selection{};
+    UITreeViewSelection pendingActivation{};
     UITreeViewMetrics committedMetrics{};
     UILogicalRect committedViewportRect{};
     float requestedScrollOffset = 0.0F;

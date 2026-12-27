@@ -161,6 +161,24 @@ inline void putFixed(Bytes& bytes, Core::usize offset, const std::array<std::byt
     return bytes;
 }
 
+[[nodiscard]] inline Bytes makeMaterialWithTextureDependency(Core::u8 textureSeed = 1U)
+{
+    const std::array dependencies{AssetFormat::CookedAssetWriteDependency{
+        .assetId = assetId(textureSeed),
+        .expectedKind = AssetFormat::AssetKind::Texture2D,
+        .flags = AssetFormat::DependencyFlags::Required,
+    }};
+    const auto payload = defaultPayload();
+    auto bytes = AssetFormat::writeCookedAssetBytes({
+        .assetKind = AssetFormat::AssetKind::Material,
+        .assetId = assetId(2U),
+        .dependencies = dependencies,
+        .payload = payload,
+    });
+    EXPECT_TRUE(bytes.has_value()) << (bytes ? "" : bytes.error().message);
+    return bytes ? std::move(*bytes) : Bytes{};
+}
+
 // Texture seed=1, Material seed=2 depending on texture.
 [[nodiscard]] inline Bytes makeTextureMaterialManifest(Core::u64 textureBytes, Core::ContentHash textureHash,
                                                        Core::u64 materialBytes, Core::ContentHash materialHash)
@@ -356,7 +374,7 @@ struct TextureMaterialPackage final {
         .textureId = assetId(1U),
         .materialId = assetId(2U),
         .textureBytes = textureCooked ? std::move(*textureCooked) : Bytes{},
-        .materialBytes = makeCookedAsset(2U, AssetFormat::AssetKind::Material),
+        .materialBytes = makeMaterialWithTextureDependency(),
     };
 
     std::vector<CatalogPackageObjectBlob> objects{

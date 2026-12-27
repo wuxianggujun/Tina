@@ -29,6 +29,7 @@
 #include <tina/ui/UIRangeInput.hpp>
 #include <tina/ui/UIRoutedPointerListenerToken.hpp>
 #include <tina/ui/UIScrollView.hpp>
+#include <tina/ui/UISearchField.hpp>
 #include <tina/ui/UISlider.hpp>
 #include <tina/ui/UISnackbar.hpp>
 #include <tina/ui/UISplitView.hpp>
@@ -163,6 +164,8 @@ class UITreeUpdater final {
     buildIconButton(UINodeId parent, const UIIconButtonConfig& config);
     [[nodiscard]] Core::Result<UIFormFieldParts>
     buildFormField(UINodeId parent, const UIFormFieldConfig& config);
+    [[nodiscard]] Core::Result<UISearchFieldParts>
+    buildSearchField(UINodeId parent, const UISearchFieldConfig& config);
     [[nodiscard]] Core::Result<UIDialogParts>
     buildDialog(UINodeId parent, const UIDialogConfig& config);
     // Dialog presentation is retained separately from authored visibility.
@@ -276,6 +279,10 @@ class UITreeUpdater final {
     [[nodiscard]] Core::Status setTextChangedCallback(
         UINodeId textEdit, UITextChangedCallback callback);
     [[nodiscard]] Core::Status clearTextChangedCallback(UINodeId textEdit);
+    // Link a single-line edit to a ListView, TreeView or VirtualGridView in the same root.
+    // Vertical, page and Activate collection commands can then operate on the
+    // results without moving focus. Pass an unset target to remove the link.
+    [[nodiscard]] Core::Status setTextEditNavigationTarget(UINodeId textEdit, UINodeId target);
     [[nodiscard]] Core::Status setTextSubmitCallback(
         UINodeId textEdit, UITextSubmitCallback callback);
     [[nodiscard]] Core::Status clearTextSubmitCallback(UINodeId textEdit);
@@ -384,6 +391,9 @@ class UITreeUpdater final {
     [[nodiscard]] Core::Status setListViewSelectedIndex(UINodeId listView, u64 logicalIndex);
     [[nodiscard]] Core::Status clearListViewSelection(UINodeId listView);
     [[nodiscard]] Core::Result<UIListViewSelection> listViewSelection(UINodeId listView) const;
+    // Consume the last successful Activate command since the previous take or
+    // data-source replacement. An empty selection means no activation is pending.
+    [[nodiscard]] Core::Result<UIListViewSelection> takeListViewActivation(UINodeId listView);
     [[nodiscard]] Core::Status
     scrollListViewToIndex(UINodeId listView, u64 logicalIndex,
                           UIListViewScrollAlignment alignment = UIListViewScrollAlignment::Nearest);
@@ -409,6 +419,9 @@ class UITreeUpdater final {
     [[nodiscard]] Core::Status clearVirtualGridViewSelection(UINodeId virtualGridView);
     [[nodiscard]] Core::Result<UIVirtualGridViewSelection>
     virtualGridViewSelection(UINodeId virtualGridView) const;
+    // Consume the last successful Activate command since the previous take or
+    // data-source replacement. An empty selection means no activation is pending.
+    [[nodiscard]] Core::Result<UIVirtualGridViewSelection> takeVirtualGridViewActivation(UINodeId virtualGridView);
     [[nodiscard]] Core::Status scrollVirtualGridViewToIndex(
         UINodeId virtualGridView, u64 logicalIndex,
         UIVirtualGridViewScrollAlignment alignment =
@@ -448,6 +461,8 @@ class UITreeUpdater final {
     [[nodiscard]] Core::Status setTreeViewSelectedIndex(UINodeId treeView, u64 logicalIndex);
     [[nodiscard]] Core::Status clearTreeViewSelection(UINodeId treeView);
     [[nodiscard]] Core::Result<UITreeViewSelection> treeViewSelection(UINodeId treeView) const;
+    // Consumes the most recent enabled item activation, independent of later selection changes.
+    [[nodiscard]] Core::Result<UITreeViewSelection> takeTreeViewActivation(UINodeId treeView);
     [[nodiscard]] Core::Status setTreeViewItemExpanded(UINodeId treeView, u64 logicalIndex, bool expanded);
     [[nodiscard]] Core::Status
     scrollTreeViewToIndex(UINodeId treeView, u64 logicalIndex,

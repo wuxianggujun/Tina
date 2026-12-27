@@ -105,6 +105,137 @@ TEST(AssetGpuUploadTests, GrowsAfterCreationWhilePreservingLedgerBackpressure)
     EXPECT_EQ(ledger->liveCount(), 0U);
 }
 
+TEST(AssetGpuUploadTests, SmallPollBudgetAdvancesPastRetainedReadyTickets)
+{
+    TrackingMemoryResource memory;
+    auto store = AssetStore::Create({.memoryResource = &memory});
+    auto ledger = Render::NullUploadLedger::Create({.capacity = 4, .memoryResource = &memory});
+    ASSERT_TRUE(store && ledger);
+    AssetGpuUploadCoordinator uploads(*store, *ledger, {.pollBudget = 1, .retireOnGpuReady = false});
+    std::array<AssetHandle, 3> handles{};
+    Core::u8 seed = 40U;
+    for (auto& handle : handles)
+    {
+        auto next = store->publish(loadOneCooked(memory, seed++, AssetFormat::AssetKind::Texture2D));
+        ASSERT_TRUE(next);
+        handle = *next;
+        ASSERT_TRUE(uploads.track(handle));
+    }
+    for (const auto handle : handles)
+    {
+        auto stats = uploads.pumpUploads();
+        ASSERT_TRUE(stats);
+        EXPECT_EQ(stats->becameGpuReady, 1U);
+        EXPECT_TRUE(store->isGpuReady(handle));
+    }
+    EXPECT_EQ(store->uploadQueuedCount(), 0U);
+    EXPECT_EQ(ledger->readyCount(), 3U);
+    const auto ticket = uploads.pendingTicket(handles[0]);
+    ASSERT_TRUE(ticket);
+    ASSERT_TRUE(ledger->retire(*ticket));
+    auto cleanup = uploads.pumpUploads();
+    ASSERT_TRUE(cleanup);
+    EXPECT_EQ(cleanup->failed, 0U);
+    EXPECT_EQ(uploads.pendingUploadCount(), 2U);
+    ASSERT_TRUE(uploads.cancelUpload(handles[1]));
+    ASSERT_TRUE(uploads.cancelUpload(handles[2]));
+    EXPECT_EQ(ledger->stagingBytes(), 0U);
+}
+
+TEST(AssetGpuUploadTests, StaleQueuedTicketCanFailAndRetryWithoutTouchingReusedSlot)
+{
+    TrackingMemoryResource memory;
+    auto store = AssetStore::Create({.memoryResource = &memory});
+    auto ledger = Render::NullUploadLedger::Create({.capacity = 2, .memoryResource = &memory});
+    ASSERT_TRUE(store && ledger);
+    auto a = store->publish(loadOneCooked(memory, 50U, AssetFormat::AssetKind::Texture2D));
+    auto b = store->publish(loadOneCooked(memory, 51U, AssetFormat::AssetKind::Texture2D));
+    ASSERT_TRUE(a && b);
+    AssetGpuUploadCoordinator uploads(*store, *ledger, {.pollBudget = 1});
+    ASSERT_TRUE(uploads.track(*a));
+    ASSERT_TRUE(uploads.track(*b));
+    ASSERT_TRUE(uploads.pumpUploads());
+    ASSERT_EQ(store->uploadQueuedCount(), 1U);
+    const auto ticket = uploads.pendingTicket(*b);
+    ASSERT_TRUE(ticket);
+    ASSERT_TRUE(ledger->poll(*ticket));
+    ASSERT_TRUE(ledger->retire(*ticket));
+    constexpr std::array<std::byte, 1> external{};
+    auto unrelated = ledger->submit({.bytes = external});
+    ASSERT_TRUE(unrelated);
+    EXPECT_EQ(unrelated->index(), ticket->index());
+    auto failed = uploads.pumpUploads();
+    ASSERT_TRUE(failed);
+    EXPECT_EQ(failed->failed, 1U);
+    EXPECT_EQ(store->state(*b), AssetLogicalState::Failed);
+    EXPECT_EQ(store->uploadQueuedCount(), 0U);
+    ASSERT_TRUE(uploads.retryUpload(*b));
+    auto retry = uploads.pumpUploads();
+    ASSERT_TRUE(retry);
+    EXPECT_EQ(retry->retried, 1U);
+    EXPECT_TRUE(store->isGpuReady(*b));
+    EXPECT_EQ(ledger->state(*unrelated), Render::UploadTicketState::Pending);
+}
+
+TEST(AssetGpuUploadTests, TeardownRollsBackOnlyOwnedSubmissions)
+{
+    TrackingMemoryResource memory;
+    auto store = AssetStore::Create({.memoryResource = &memory});
+    auto ledger = Render::NullUploadLedger::Create({.capacity = 3, .memoryResource = &memory});
+    ASSERT_TRUE(store && ledger);
+    constexpr std::array<std::byte, 2> payload{};
+    auto external = ledger->submit({.bytes = payload});
+    auto a = store->publish(loadOneCooked(memory, 61U, AssetFormat::AssetKind::Texture2D));
+    auto b = store->publish(loadOneCooked(memory, 62U, AssetFormat::AssetKind::Texture2D));
+    ASSERT_TRUE(external && a && b);
+    {
+        AssetGpuUploadCoordinator uploads(*store, *ledger, {.pollBudget = 1, .retireOnGpuReady = false});
+        ASSERT_TRUE(uploads.track(*a));
+        ASSERT_TRUE(uploads.track(*b));
+        ASSERT_TRUE(uploads.pumpUploads());
+        ASSERT_EQ(ledger->liveCount(), 3U);
+    }
+    EXPECT_EQ(ledger->liveCount(), 1U);
+    EXPECT_EQ(ledger->state(*external), Render::UploadTicketState::Pending);
+    EXPECT_EQ(ledger->stagingBytes(), payload.size());
+    EXPECT_EQ(store->state(*b), AssetLogicalState::ReadyCpu);
+    EXPECT_TRUE(store->isGpuReady(*a));
+    EXPECT_EQ(store->uploadQueuedCount(), 0U);
+}
+
+TEST(AssetGpuUploadTests, DrainsInOrderAcrossPartialPollCancellationAndCompaction)
+{
+    TrackingMemoryResource memory;
+    auto store = AssetStore::Create({.memoryResource = &memory});
+    auto ledger = Render::NullUploadLedger::Create({.capacity = 6U, .memoryResource = &memory});
+    ASSERT_TRUE(store && ledger);
+    AssetGpuUploadCoordinator uploads(*store, *ledger, {.submitBudget = 0U, .pollBudget = 1U});
+    std::array<AssetHandle, 6> handles{};
+    Core::u8 seed = 70U;
+    for (auto& handle : handles)
+    {
+        auto next = store->publish(loadOneCooked(memory, seed++, AssetFormat::AssetKind::Texture2D));
+        ASSERT_TRUE(next);
+        handle = *next;
+        ASSERT_TRUE(uploads.track(handle));
+    }
+    ASSERT_TRUE(uploads.pumpUploads());
+    EXPECT_EQ(uploads.pendingUploadCount(), 5U);
+    EXPECT_FALSE(uploads.pendingTicket(handles[0]));
+    ASSERT_TRUE(uploads.cancelUpload(handles[3]));
+    EXPECT_EQ(store->state(handles[3]), AssetLogicalState::ReadyCpu);
+    ASSERT_TRUE(uploads.track(handles[3]));
+    for (const auto i : {1U, 2U, 4U, 5U, 3U})
+    {
+        ASSERT_TRUE(uploads.pumpUploads());
+        EXPECT_TRUE(store->isGpuReady(handles[i]));
+        EXPECT_FALSE(uploads.pendingTicket(handles[i]));
+        EXPECT_EQ(uploads.trackedCount(), ledger->liveCount());
+    }
+    EXPECT_EQ(store->uploadQueuedCount(), 0U);
+    EXPECT_EQ(ledger->stagingBytes(), 0U);
+}
+
 TEST(AssetGpuUploadTests, CpuLeaseWorksDuringUploadQueued)
 {
     TrackingMemoryResource resource;

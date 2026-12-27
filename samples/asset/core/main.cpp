@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <iostream>
 #include <memory_resource>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -35,6 +36,7 @@ using Tina::Core::u8;
 
 struct Options final {
     u32 maxFrames = 60;
+    Tina::Core::u64 stagingBudgetBytes = 0;
     std::string catalogRoot;
 };
 
@@ -81,13 +83,23 @@ void writeError(const Tina::Core::Error& error)
             options.maxFrames = value;
             continue;
         }
+        constexpr std::string_view stagingOption = "--staging-budget-bytes=";
+        if (argument.starts_with(stagingOption))
+        {
+            if (!Tina::Core::parseUnsigned(argument.substr(stagingOption.size()), options.stagingBudgetBytes))
+            {
+                return Tina::Core::failure(Tina::Core::CoreErrorCode::InvalidArgument,
+                                           "--staging-budget-bytes requires an unsigned byte count");
+            }
+            continue;
+        }
         if (argument.starts_with("--catalog="))
         {
             options.catalogRoot.assign(argument.substr(std::string_view{"--catalog="}.size()));
             continue;
         }
         return Tina::Core::failure(Tina::Core::CoreErrorCode::InvalidArgument,
-                                   "usage: tina_sample_asset [--frames=N] [--catalog=path]");
+                                   "usage: tina_sample_asset [--frames=N] [--catalog=path] [--staging-budget-bytes=N]");
     }
     return options;
 }
@@ -190,8 +202,11 @@ int runAssetSample(int argc, char** argv)
         return 1;
     }
 
-    auto ledger =
-        Tina::Render::NullUploadLedger::Create(Tina::Render::UploadLedgerConfig{.capacity = 8, .memoryResource = &memory});
+    auto ledger = Tina::Render::NullUploadLedger::Create({
+        .capacity = 8,
+        .memoryResource = &memory,
+        .stagingBudgetBytes = options.stagingBudgetBytes,
+    });
     if (!ledger)
     {
         writeError(ledger.error());
@@ -211,7 +226,7 @@ int runAssetSample(int argc, char** argv)
         .taskSystem = taskSystem->get(),
         .uploadLedger = &(*ledger),
         .autoGpuUpload = true,
-        .requireTyped2dPayloads = true,
+        .requireTypedPayloads = true,
     });
     if (!system)
     {
@@ -263,6 +278,13 @@ int runAssetSample(int argc, char** argv)
 
     u32 frames = 0;
     u32 pumps = 0;
+    Tina::Core::u64 backpressure = 0;
+    const auto writeUploadStats = [&](Tina::Core::JsonWriter& writer) {
+        writer.member("stagingBudgetBytes", ledger->stagingBudgetBytes());
+        writer.member("stagingBytes", ledger->stagingBytes());
+        writer.member("peakStagingBytes", ledger->peakStagingBytes());
+        writer.member("gpuBackpressure", backpressure);
+    };
     bool gpuReady = false;
     for (; frames < options.maxFrames; ++frames)
     {
@@ -273,6 +295,7 @@ int runAssetSample(int argc, char** argv)
             return 1;
         }
         ++pumps;
+        backpressure += stats->gpuBackpressure;
         if (system->isGpuReady((*requested)[0]))
         {
             gpuReady = true;
@@ -288,6 +311,7 @@ int runAssetSample(int argc, char** argv)
         writer.member("status", "error");
         writer.member("message", "asset did not reach ReadyGpu within frame budget");
         writer.member("frames", frames);
+        writeUploadStats(writer);
         writer.endObject();
         std::cerr << '\n';
         (*taskSystem)->shutdownAndJoin();
@@ -321,7 +345,8 @@ int runAssetSample(int argc, char** argv)
                 parsedTyped = true;
             }
             const Tina::Asset::CookedAssetFile* texFile = nullptr;
-            if (auto texHandle = system->findFirstLoadedOfKind(Tina::AssetFormat::AssetKind::Texture2D))
+            const auto textureDependency = file->dependency(0U);
+            if (auto texHandle = textureDependency ? system->find(textureDependency->assetId) : std::nullopt)
             {
                 texFile = system->tryGet(*texHandle);
                 if (texFile != nullptr)
@@ -372,8 +397,18 @@ int runAssetSample(int argc, char** argv)
         }
     }
 
-    lease = Tina::Asset::AssetLease{};
+    const auto beforeUnload = system->store().residencyStats();
+    const auto textures = system->store().residencyStats(Tina::AssetFormat::AssetKind::Texture2D);
     const auto unloaded = system->unload((*requested)[0]);
+    if (!unloaded)
+    {
+        writeError(unloaded.error());
+        (*taskSystem)->shutdownAndJoin();
+        return 1;
+    }
+    const auto pending = system->store().residencyStats();
+    lease = Tina::Asset::AssetLease{};
+    const auto afterRelease = system->store().residencyStats();
     const auto retirement = system->retirementStats();
 
     (*taskSystem)->shutdownAndJoin();
@@ -387,6 +422,14 @@ int runAssetSample(int argc, char** argv)
         writer.member("pumps", pumps);
         writer.member("requestGpuReady", true);
         writer.member("storeActive", system->store().activeCount());
+        writeUploadStats(writer);
+        writer.member("residentCookedFileBytes", beforeUnload.residentBytes);
+        writer.member("peakResidentCookedFileBytes", system->store().peakResidentCookedFileBytes());
+        writer.member("texture2DResidentBytes", textures.residentBytes);
+        writer.member("leasedCookedFileBytes", beforeUnload.leasedBytes);
+        writer.member("pendingUnloadBytes", pending.pendingUnloadBytes);
+        writer.member("residentBytesAfterRelease", afterRelease.residentBytes);
+        writer.member("pendingUnloadBytesAfterRelease", afterRelease.pendingUnloadBytes);
         writer.member("unloadOk", unloaded.has_value());
         writer.member("retirementReleasedTotal", retirement.releasedTotal);
         writer.member("retirementLive", retirement.live);

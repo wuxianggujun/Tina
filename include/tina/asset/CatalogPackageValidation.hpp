@@ -20,9 +20,10 @@ struct CatalogPackageValidationConfig final {
     bool verifyTypedPayload = false;
 };
 
-// Validates every Catalog entry against its pinned immutable package, without per-object
-// filesystem calls or heap payload copies. Stops at the first failure.
-[[nodiscard]] Core::Status validateCatalogPackage(const CatalogSnapshot& catalog,
-                                                        CatalogPackageValidationConfig config);
+// Validate the pinned package on its exclusive owner. Successful full checks
+// record the strongest completed validation on the snapshot, including after
+// OnDemand open. Size-only checks and failed checks never upgrade it.
+[[nodiscard]] Core::Status validateCatalogPackage(CatalogSnapshot& catalog,
+                                                   CatalogPackageValidationConfig config);
 
 } // namespace Tina::Asset

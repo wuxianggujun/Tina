@@ -25,6 +25,7 @@
 #include <tina/ui/UIPopup.hpp>
 #include <tina/ui/UIRadioButton.hpp>
 #include <tina/ui/UIScrollView.hpp>
+#include <tina/ui/UISearchField.hpp>
 #include <tina/ui/UISemantics.hpp>
 #include <tina/ui/UISlider.hpp>
 #include <tina/ui/UISnackbar.hpp>
@@ -161,6 +162,8 @@ class PrimaryWindowUITreeUpdater final {
     buildIconButton(UI::UINodeId parent, const UI::UIIconButtonConfig& config);
     [[nodiscard]] Core::Result<UI::UIFormFieldParts>
     buildFormField(UI::UINodeId parent, const UI::UIFormFieldConfig& config);
+    [[nodiscard]] Core::Result<UI::UISearchFieldParts>
+    buildSearchField(UI::UINodeId parent, const UI::UISearchFieldConfig& config);
     [[nodiscard]] Core::Result<UI::UIDialogParts>
     buildDialog(UI::UINodeId parent, const UI::UIDialogConfig& config);
     [[nodiscard]] Core::Result<UI::UISnackbarHostParts>
@@ -263,6 +266,9 @@ class PrimaryWindowUITreeUpdater final {
     [[nodiscard]] Core::Status setTextChangedCallback(
         UI::UINodeId textEdit, UI::UITextChangedCallback callback);
     [[nodiscard]] Core::Status clearTextChangedCallback(UI::UINodeId textEdit);
+    // Forward vertical, page and Activate commands from a single-line search
+    // field to a ListView, TreeView or VirtualGridView. An unset target removes the link.
+    [[nodiscard]] Core::Status setTextEditNavigationTarget(UI::UINodeId textEdit, UI::UINodeId target);
     [[nodiscard]] Core::Status setTextSubmitCallback(
         UI::UINodeId textEdit, UI::UITextSubmitCallback callback);
     [[nodiscard]] Core::Status clearTextSubmitCallback(UI::UINodeId textEdit);
@@ -335,6 +341,9 @@ class PrimaryWindowUITreeUpdater final {
     [[nodiscard]] Core::Status setListViewSelectedIndex(UI::UINodeId listView, u64 logicalIndex);
     [[nodiscard]] Core::Status clearListViewSelection(UI::UINodeId listView);
     [[nodiscard]] Core::Result<UI::UIListViewSelection> listViewSelection(UI::UINodeId listView) const;
+    // Consumes a command activation, independently of the current selection.
+    [[nodiscard]] Core::Result<UI::UIListViewSelection>
+    takeListViewActivation(UI::UINodeId listView);
     [[nodiscard]] Core::Status
     scrollListViewToIndex(UI::UINodeId listView, u64 logicalIndex,
                           UI::UIListViewScrollAlignment alignment = UI::UIListViewScrollAlignment::Nearest);
@@ -360,6 +369,9 @@ class PrimaryWindowUITreeUpdater final {
     [[nodiscard]] Core::Status clearVirtualGridViewSelection(UI::UINodeId virtualGridView);
     [[nodiscard]] Core::Result<UI::UIVirtualGridViewSelection>
     virtualGridViewSelection(UI::UINodeId virtualGridView) const;
+    // Consumes a command activation, independently of the current selection.
+    [[nodiscard]] Core::Result<UI::UIVirtualGridViewSelection>
+    takeVirtualGridViewActivation(UI::UINodeId virtualGridView);
     [[nodiscard]] Core::Status scrollVirtualGridViewToIndex(
         UI::UINodeId virtualGridView, u64 logicalIndex,
         UI::UIVirtualGridViewScrollAlignment alignment =
@@ -400,6 +412,7 @@ class PrimaryWindowUITreeUpdater final {
     [[nodiscard]] Core::Status setTreeViewSelectedIndex(UI::UINodeId treeView, u64 logicalIndex);
     [[nodiscard]] Core::Status clearTreeViewSelection(UI::UINodeId treeView);
     [[nodiscard]] Core::Result<UI::UITreeViewSelection> treeViewSelection(UI::UINodeId treeView) const;
+    [[nodiscard]] Core::Result<UI::UITreeViewSelection> takeTreeViewActivation(UI::UINodeId treeView);
     [[nodiscard]] Core::Status setTreeViewItemExpanded(UI::UINodeId treeView, u64 logicalIndex, bool expanded);
     [[nodiscard]] Core::Status
     scrollTreeViewToIndex(UI::UINodeId treeView, u64 logicalIndex,

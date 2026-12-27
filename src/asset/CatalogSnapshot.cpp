@@ -167,6 +167,8 @@ CatalogSnapshot::CatalogSnapshot(std::pmr::memory_resource* resource, StoredEntr
 void CatalogSnapshot::reset() noexcept
 {
     m_packageReader = {};
+    m_validation = Validation::Manifest;
+    m_targetPlatform = AssetFormat::TargetPlatform::Invalid;
     if (m_resource == nullptr)
     {
         m_entries = nullptr;
@@ -203,6 +205,8 @@ CatalogSnapshot::~CatalogSnapshot() noexcept
 CatalogSnapshot::CatalogSnapshot(CatalogSnapshot&& other) noexcept
     : m_resource(other.m_resource), m_entries(other.m_entries), m_dependencies(other.m_dependencies),
       m_entryCount(other.m_entryCount), m_dependencyCount(other.m_dependencyCount),
+      m_targetPlatform(std::exchange(other.m_targetPlatform, AssetFormat::TargetPlatform::Invalid)),
+      m_validation(std::exchange(other.m_validation, Validation::Manifest)),
       m_packageReader(std::move(other.m_packageReader))
 {
     other.m_resource = nullptr;
@@ -224,6 +228,8 @@ CatalogSnapshot& CatalogSnapshot::operator=(CatalogSnapshot&& other) noexcept
     m_dependencies = other.m_dependencies;
     m_entryCount = other.m_entryCount;
     m_dependencyCount = other.m_dependencyCount;
+    m_targetPlatform = std::exchange(other.m_targetPlatform, AssetFormat::TargetPlatform::Invalid);
+    m_validation = std::exchange(other.m_validation, Validation::Manifest);
     m_packageReader = std::move(other.m_packageReader);
     other.m_resource = nullptr;
     other.m_entries = nullptr;
@@ -277,13 +283,10 @@ Core::Result<CatalogSnapshot> CatalogSnapshot::Create(const AssetFormat::CookedM
         dependencies = scope.allocateArray<StoredDependency>(header.dependencyCount);
         auto* colors = scope.allocateRawArray<VisitColor>(header.entryCount);
         auto* stack = scope.allocateRawArray<StackFrame>(header.entryCount);
-        auto* parents = scope.allocateRawArray<u32>(header.entryCount);
-        auto* pathScratch = scope.allocateRawArray<u32>(header.entryCount);
 
         if (header.entryCount > 0U)
         {
             std::fill_n(colors, header.entryCount, VisitColor::White);
-            std::fill_n(parents, header.entryCount, 0U);
         }
 
         for (u32 entryIndex = 0; entryIndex < header.entryCount; ++entryIndex)
@@ -351,7 +354,6 @@ Core::Result<CatalogSnapshot> CatalogSnapshot::Create(const AssetFormat::CookedM
 
             u32 stackSize = 0;
             colors[root] = VisitColor::Gray;
-            parents[root] = root;
             stack[stackSize++] = StackFrame{.entryIndex = root, .nextDependency = 0};
 
             while (stackSize > 0U)
@@ -372,27 +374,15 @@ Core::Result<CatalogSnapshot> CatalogSnapshot::Create(const AssetFormat::CookedM
 
                     if (colors[target] == VisitColor::Gray)
                     {
-                        u32 pathLength = 0;
-                        pathScratch[pathLength++] = target;
-                        u32 current = frame.entryIndex;
-                        while (current != target && pathLength < header.entryCount)
-                        {
-                            pathScratch[pathLength++] = current;
-                            if (parents[current] == current && current != target)
-                            {
-                                break;
-                            }
-                            current = parents[current];
-                        }
-                        if (current == target && pathLength < header.entryCount)
-                        {
-                            pathScratch[pathLength++] = target;
-                        }
-
+                        // Gray nodes are exactly the live DFS stack. The back edge closes
+                        // a suffix of this path, including when the cycle spans every entry.
+                        u32 first = 0U;
+                        while (first < stackSize && stack[first].entryIndex != target) ++first;
                         std::string message = "catalog dependency cycle:";
-                        for (u32 index = pathLength; index > 0U; --index)
+                        for (u32 index = first; index <= stackSize; ++index)
                         {
-                            const auto text = entries[pathScratch[index - 1U]].assetId.canonicalText();
+                            const auto node = index == stackSize ? target : stack[index].entryIndex;
+                            const auto text = entries[node].assetId.canonicalText();
                             message.push_back(' ');
                             message.append(text.data(), text.size());
                         }
@@ -402,7 +392,6 @@ Core::Result<CatalogSnapshot> CatalogSnapshot::Create(const AssetFormat::CookedM
                     if (colors[target] == VisitColor::White)
                     {
                         colors[target] = VisitColor::Gray;
-                        parents[target] = frame.entryIndex;
                         stack[stackSize++] = StackFrame{.entryIndex = target, .nextDependency = 0};
                     }
                     continue;
@@ -413,8 +402,6 @@ Core::Result<CatalogSnapshot> CatalogSnapshot::Create(const AssetFormat::CookedM
             }
         }
 
-        scope.releaseTracked(pathScratch);
-        scope.releaseTracked(parents);
         scope.releaseTracked(stack);
         scope.releaseTracked(colors);
         scope.releaseOwnership(entries);
@@ -430,7 +417,9 @@ Core::Result<CatalogSnapshot> CatalogSnapshot::Create(const AssetFormat::CookedM
         return Core::failure(AssetErrorCode::AllocationFailed, "catalog snapshot construction failed");
     }
 
-    return CatalogSnapshot(&resource, entries, header.entryCount, dependencies, header.dependencyCount);
+    CatalogSnapshot snapshot(&resource, entries, header.entryCount, dependencies, header.dependencyCount);
+    snapshot.m_targetPlatform = header.targetPlatform;
+    return snapshot;
 }
 
 std::optional<Core::u32> CatalogSnapshot::find(Core::AssetId assetId) const noexcept

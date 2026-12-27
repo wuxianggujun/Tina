@@ -238,7 +238,7 @@ EngineHost 在创建任何 module factory 前 fail closed，Null/bgfx 直接 fac
 Tina 只在 RenderDevice 所属线程提交，使用单个 encoder。Editor 按 49152 条 UI DisplayList 和额外 1024 条
 场景提交估算启动预留量，设为 50176。各 pass 共享后端的提交槽位。
 
-`RenderBackendSample::drawCalls` 是后端样本帧报告的 draw 次数。`peakRequestedDrawComputeCalls` 是设备
+`RenderBackendSample::drawCalls` 和 `computeCalls` 分别记录样本帧的绘制和计算调用次数。`peakRequestedDrawComputeCalls` 是设备
 生命周期内单帧 draw 与 compute 请求的最大值，包含后端未保留的请求。`drawComputeCallLimit` 报告后端实际硬上限。
 峰值超过硬上限说明至少一帧的请求量超过了提交容量。帧样本可能滞后，峰值和帧 draw 次数的差值无法计算逐帧丢弃量。
 
