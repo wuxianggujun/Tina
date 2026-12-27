@@ -1322,10 +1322,29 @@ try
         rollback();
         return Core::failure(Core::CoreErrorCode::OutOfMemory, "World2D scene load allocation failed");
     }
+    catch (const std::exception& exception)
+    {
+        rollback();
+        return Core::failure(SceneErrorCode::ConstructionFailed, exception.what());
+    }
+    catch (...)
+    {
+        rollback();
+        return Core::failure(SceneErrorCode::ConstructionFailed,
+                             "World2D scene load failed during index or gameplay setup");
+    }
 }
 catch (const std::bad_alloc&)
 {
     return Core::failure(Core::CoreErrorCode::OutOfMemory, "World2D scene load allocation failed");
+}
+catch (const std::exception& exception)
+{
+    return Core::failure(SceneErrorCode::ConstructionFailed, exception.what());
+}
+catch (...)
+{
+    return Core::failure(SceneErrorCode::ConstructionFailed, "World2D scene file processing failed");
 }
 
 } // namespace Tina::Scene
