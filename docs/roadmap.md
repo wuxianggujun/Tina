@@ -147,6 +147,7 @@ Later 项进入 Now 前必须先补清楚产品场景、容量边界、失败语
 
 | 阶段/任务 | 完成结果 |
 | --- | --- |
+| AUDIO-IMPORT-FRAMES-001 | 修复流式 Opus 尾音截断和额外静音。已有项目重导入时保留资源 ID 与存储设置。见[帧数验证](testing.md#流式音频帧数验证) |
 | AUDIO-IMPORT-CANCEL-001 | 取消长音频导入时，后台在 Opus 编码和回读校验的分块边界停止，随后回滚并释放项目锁。见 [验收记录](testing.md#流式音频导入取消实测) |
 | EDITOR-CANCEL-LATENCY-001 | 点击取消后可继续查看原场景。后台完成文件清理和事务回滚后恢复导入、切换项目和 Play。退出仍需等待后台任务结束。见 [取消验收记录](testing.md#editor-导入取消实测) |
 | RENDER-002-TRANSPARENT | Material/Scene/Prefab/RenderScene/Null/bgfx 的显式 `Opaque`/`Blend` 与统一 static/skinned back-to-front 全序已贯通；pass 固定 CSM×4→Spot→Point×6→Opaque3D→Transparent3D→Sprite2D→UI。2026-08-15 schema 16 集中 Windows gate 的11个 GoogleTest executable、300帧主 sample、透明 on/off RGB 差分及既有 IBL/skin-animation/point-shadow A/B 全部通过，raw capture 已回收 |

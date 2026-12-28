@@ -378,7 +378,7 @@ TEST_F(MediaCookTests, WavCooksAudioClipAndRejectsNonAudioBytes)
 
     ASSERT_EQ(cooked->sourceImports.units.size(), 1U);
     EXPECT_EQ(cooked->sourceImports.units.front().importerKind, SourceImporterKind::Audio);
-    EXPECT_EQ(cooked->sourceImports.units.front().importerVersion, 5U);
+    EXPECT_EQ(cooked->sourceImports.units.front().importerVersion, 6U);
 
     const auto png = tinyPngBytes();
     const auto bogus = writeSource("audio/not_audio.wav", png);
@@ -407,8 +407,8 @@ TEST_F(MediaCookTests, EveryAudioCodecUsesTheSameRecipeAndDirectCookerWithUtf8Pa
         ASSERT_TRUE(fromRecipe) << fromRecipe.error().message;
         ASSERT_EQ(fromRecipe->request.assets.size(), 1U);
         EXPECT_EQ(fromRecipe->request.assets[0].payload, direct->request.assets[0].payload);
-        EXPECT_EQ(fromRecipe->sourceImports.units[0].importerVersion, 5U);
-        EXPECT_EQ(direct->sourceImports.units[0].importerVersion, 5U);
+        EXPECT_EQ(fromRecipe->sourceImports.units[0].importerVersion, 6U);
+        EXPECT_EQ(direct->sourceImports.units[0].importerVersion, 6U);
         EXPECT_EQ(direct->sourceImports.sources[0].fileBytes, encoded.size());
         EXPECT_EQ(direct->sourceImports.sources[0].path, toUtf8(relative));
         auto payload = AssetFormat::parseAudioClipPayload(direct->request.assets[0].payload);
@@ -477,6 +477,7 @@ TEST_F(MediaCookTests, EncodedStreamCatalogIsMuchSmallerThanMemoryPcm)
     EXPECT_EQ(streamView->storage, AssetFormat::AudioClipStorage::EncodedStream);
     EXPECT_EQ(streamView->codec, AssetFormat::AudioClipCodec::Opus);
     EXPECT_EQ(streamView->sampleRate, 48000U);
+    EXPECT_EQ(streamView->frameCount, memoryView->frameCount);
     EXPECT_GT(streamView->encoded.size(), 0U);
     EXPECT_EQ(streamAsset.payload.size(),
               AssetFormat::AudioClipWire::HeaderBytes + streamView->encoded.size());
@@ -486,6 +487,33 @@ TEST_F(MediaCookTests, EncodedStreamCatalogIsMuchSmallerThanMemoryPcm)
     auto opus = Audio::AudioDecoder::open(streamView->encoded);
     ASSERT_TRUE(opus) << opus.error().message;
     EXPECT_EQ(opus->channels(), streamView->channels);
+}
+
+TEST_F(MediaCookTests, DirectAndRecipeStreamsKeepTheResampledFrameCount)
+{
+    cacheRootUtf8();
+    // 352 frames at 8 kHz yield 2112 frames at 48 kHz, leaving a 192-frame tail.
+    const std::array<float, 352> pcm{};
+    const auto path = writeSource("audio/short.wav", Tests::makePcmWav(pcm));
+    constexpr std::string_view recipe = "platform WindowsX64\n"
+        "audioclip 12345678901234567890123456789012 file audio/short.wav stream\n";
+    const auto recipePath = writeSource("short.recipe", std::as_bytes(std::span{recipe}));
+    auto direct = cookAudioFileToCatalogSourceResult(
+        path, AssetFormat::TargetPlatform::WindowsX64, captureConfig(), {}, AssetFormat::AudioClipStorage::EncodedStream);
+    ASSERT_TRUE(direct) << direct.error().message;
+    auto fromRecipe = loadCatalogCookRecipeSourceFile(recipePath, captureConfig());
+    ASSERT_TRUE(fromRecipe) << fromRecipe.error().message;
+    ASSERT_EQ(direct->request.assets.size(), 1U);
+    ASSERT_EQ(fromRecipe->request.assets.size(), 1U);
+    const auto& payload = direct->request.assets.front().payload;
+    EXPECT_EQ(fromRecipe->request.assets.front().payload, payload);
+    auto clip = AssetFormat::parseAudioClipPayload(payload);
+    ASSERT_TRUE(clip) << clip.error().message;
+    EXPECT_EQ(clip->sampleRate, 48000U);
+    EXPECT_EQ(clip->frameCount, 2112U);
+    auto decoded = Audio::decodeAudioMemory(clip->encoded);
+    ASSERT_TRUE(decoded) << decoded.error().message;
+    EXPECT_EQ(decoded->frameCount(), clip->frameCount);
 }
 
 TEST_F(MediaCookTests, OggCatalogLeaseKeepsMusicAliveUntilNaturalStopCompletion)

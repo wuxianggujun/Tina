@@ -182,6 +182,13 @@ Core::Result<std::vector<std::byte>> cookAudioClipPayload(
     {
         return Core::failure(std::move(frameCount.error()).withContext("cookAudioClipPayload", "validateStream"));
     }
+    // Compare actual 48 kHz reads. The source length may be unknown or estimated
+    // before resampling, so it cannot establish the number of frames encoded.
+    if (*frameCount != decoder->cursorFrame())
+    {
+        return Core::failure(AssetErrorCode::InvalidCatalogConfig,
+                             "EncodedStream frame count differs from the decoded source");
+    }
     if (auto status = proveExactSeek(*opus, cookedDecoder->channels(), *frameCount, cancellation); !status)
     {
         return Core::failure(std::move(status.error()).withContext("cookAudioClipPayload", "seekGold"));

@@ -289,9 +289,10 @@ glTF Cooker 只允许显式指定首 mesh/material/prefab ID，其他输出及�
 canonical root-relative path。glTF、recipe 和多输出 unit 当前没有 rename map：重命名表现为旧 unit Removed + 新 unit
 Added；使用 Source Import root 时移动工程根不会改变默认 output ID。
 
-默认 output identity 的派生版本为 2。Recipe、glTF、Texture、Audio 的 importer 版本依次为 5、3、2、5。
-Recipe 5 对应 Shader v5、World2D v9 和 Fx2D v3。导入器版本变化会触发所属 unit 重建，
-即使 source 字节未变也不能复用旧 payload；既有 output identity 不因此改变。role tag 只用于稳定命名空间和 Material texture
+默认 output identity 的派生版本为 2。Recipe、glTF、Texture、Audio 的 importer 版本依次为 6、3、2、6。
+Recipe 和 Audio v6 修正流式 Opus 尾部的时长，保留 AudioClip v2 格式。版本按导入器类型记录，
+升级后首次重导入会重建所有旧版 Recipe 和 Audio 单元，包括不含流式音频的 Recipe 和 MemoryPcm 音频。
+重建保留原有 AssetId 和导入设置。role tag 只用于稳定命名空间和 Material texture
 dependency 排序，不代表数学上的无碰撞保证；重复 output owner 仍由 Catalog/source-import transaction fail closed。
 
 `ContentHash` 用于确定性产物校验与非对抗性损坏检测。Hash 匹配后仍必须执行 wire bounds、schema、

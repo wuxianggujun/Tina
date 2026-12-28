@@ -108,7 +108,7 @@ TEST_F(BitmapFontCookTests, SourceCookCapturesJsonPngAndCanonicalizesPageIndices
     ASSERT_EQ(imported->request.assets.size(), 3U);
     EXPECT_EQ(imported->sourceImports.sources.size(), 3U); // recipe, JSON, one shared PNG
     ASSERT_EQ(imported->sourceImports.units.size(), 1U);
-    EXPECT_EQ(imported->sourceImports.units.front().importerVersion, 5U);
+    EXPECT_EQ(imported->sourceImports.units.front().importerVersion, 6U);
     const auto& spec = imported->request.assets.back();
     ASSERT_EQ(spec.assetKind, AssetKind::Font);
     ASSERT_EQ(spec.dependencies.size(), 2U);

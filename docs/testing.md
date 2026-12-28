@@ -1169,6 +1169,30 @@ Core 的目录替换失败回归保留在 `WriteFileTests.FailedAtomicReplacePre
 
 取消后旧 Catalog 指针、未保存的场景内容、修订号和撤销深度均保持不变。改名回滚遇到同名文件时保留双方文件、日志与锁，移走冲突文件后自动重试成功。随后保存重开场景、Play→Stop、重新导入 PNG 均成功。分别在导入中、已请求取消、后台回滚中退出工作区，耗时约 827、293、325 ms，退出后均可重新取得项目锁。
 
+#### 流式音频帧数验证
+
+2026-12-28，Windows MSVC Debug。先用 `2cbe181e` 的 `tina_assetc` 导入两份 48 kHz、双声道 PCM16 静音 WAV，
+再用新版工具和同一批源文件，指定旧包与旧导入状态为基线，输出到独立候选目录。下表按 AudioClip v2 的实际回读帧数比较。
+
+| 输入 | 源帧数 | 原版 | 修复后 |
+| --- | ---: | ---: | ---: |
+| 直接导入 `--audio-stream`，48 MiB PCM，尾包剩 192 帧 | 12,582,912 | 12,583,368 | 12,582,912 |
+| recipe `audioclip … file exact.wav stream`，恰好 5 包 | 4,800 | 4,488 | 4,800 |
+
+两份结果的首音频页 granule 均为 960，末页均有音频包，末页 granule 减去 pre-skip（312）等于源帧数。
+首次重导入报告 `importer-version-changed`，两个单元均从版本 5 升至 6，单元 ID、AssetId、设置哈希和源文件均不变。
+再次导入为 `clean-reuse`，复用两个对象，包和导入状态文件的字节及修改时间均不变。
+
+直接运行以下 GoogleTest 筛选项，分别通过 8、29、1 项。覆盖单声道和双声道各 9 个输入长度、末帧定位与 EOF、
+seek 后的尾部脉冲、8 kHz WAV 重采样后直接与 recipe 载荷一致，以及编辑器自动选择音频存储方式。
+
+```powershell
+$bin = 'out/build/windows-msvc-vnext-bgfx-product-2d/bin/Debug'
+& "$bin/tina_audio_tests.exe" '--gtest_filter=AudioEncodeTests.*:EncodedPcmStreamerTests.*'
+& "$bin/tina_asset_tests.exe" '--gtest_filter=MediaCookTests.*:SourceImportProbeTests.*:SourceImportPipelineTests.*:BitmapFontCookTests.*:CatalogCookSourceTests.*:CatalogCookTests.AudioClipFileWavRecipe'
+& "$bin/tina_editor_app_tests.exe" '--gtest_filter=EditorSourceImportServiceTests.OrdinaryAudioSelectionChoosesStorageOnlyForNewFiles'
+```
+
 #### 流式音频导入取消实测
 
 2026-12-28，Windows MSVC Debug。在独立临时项目中调用 `EditorSourceImportService`、真实管线和项目事务。用同一份探针目标文件分别链接 `32c077fa` 和本次的 `Tina.lib`。输入为 48 kHz 双声道 PCM16 静音 WAV，数据区 48 MiB，初始派生缓存为空。

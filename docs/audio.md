@@ -51,10 +51,14 @@ WAV（整数/float PCM）、FLAC、MP3、Ogg Vorbis、Ogg Opus 是基础 SDK 能
 
 AudioClip **schema v2** 有两种显式驻留：`MemoryPcm`（interleaved float32，短 SFX）与
 `EncodedStream`（catalog 内为 48 kHz 单 logical stream Ogg Opus，长音乐）。v1 catalog 直接拒绝。
-Audio importer version 为 **5**（`tina.import.audio.v5`）。MemoryPcm 解码超过 **16 MiB** 失败。
+Audio 导入器版本为 **6**。存储选项和稳定 ID 的设置哈希仍用 `tina.import.audio.v5`，编辑器重开项目时可恢复原设置。MemoryPcm 解码超过 **16 MiB** 失败。
 非 Opus EncodedStream 拒绝。`EncodedPcmStreamer` 在专用线程按块解码；码流借用 catalog mmap，
 不把整份 bitstream 再拷进 heap。owner `pump()` 只向 PCM ring submit；callback 仍然只读 PCM。
-Editor 用 Import Stream Audio / `--import-audio-stream` 显式选档，普通 Import Files 仍为 MemoryPcm。
+Editor 用 Import Stream Audio / `--import-audio-stream` 显式选档。普通 Import Files 初次导入预计超过 16 MiB PCM 或长度未知的音频时会自动选择流式存储。
+
+流式导入以源解码器实际输出的 48 kHz PCM 帧数为准。每包 960 帧，普通音频页的 granule 从零起按包累计。
+编码器在源结束后补零排出延迟样本，最后一个音频包标记 EOS，granule 等于实际输入帧数加 OpusHead 的 pre-skip。
+回读得到的帧数必须与输入一致，否则导入失败。已有项目重新导入后生效，详见[流式音频帧数验证](testing.md#流式音频帧数验证)。
 
 ```cmake
 tina_cook_catalog(mygame

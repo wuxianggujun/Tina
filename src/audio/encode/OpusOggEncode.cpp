@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <span>
 #include <vector>
@@ -122,8 +123,30 @@ struct EncoderOwner final {
 
 template <typename ReadPcm>
 [[nodiscard]] Core::Result<std::vector<std::byte>>
-encodeFrames(OpusEncoder& encoder, Core::u32 channels, Core::u16 preSkip, ReadPcm&& readPcm)
+encodeFrames(Core::u32 channels, OpusEncodeConfig config, ReadPcm&& readPcm) noexcept
+try
 {
+    EncoderOwner owner;
+    int opusError = OPUS_OK;
+    owner.encoder = opus_encoder_create(static_cast<int>(OpusSampleRate), static_cast<int>(channels),
+                                        OPUS_APPLICATION_AUDIO, &opusError);
+    if (owner.encoder == nullptr || opusError != OPUS_OK)
+    {
+        return Core::failure(AudioErrorCode::ConstructionFailed, "Opus encoder could not be created");
+    }
+    const auto bitrate = resolvedBitrate(channels, config);
+    if (opus_encoder_ctl(owner.encoder, OPUS_SET_BITRATE(static_cast<int>(bitrate))) != OPUS_OK)
+    {
+        return Core::failure(AudioErrorCode::InvalidConfiguration, "Opus bitrate is not supported");
+    }
+    int lookahead = 0;
+    if (opus_encoder_ctl(owner.encoder, OPUS_GET_LOOKAHEAD(&lookahead)) != OPUS_OK ||
+        lookahead <= 0 || lookahead > (std::numeric_limits<Core::u16>::max)())
+    {
+        return Core::failure(AudioErrorCode::DecodeFailed, "Opus encoder delay is unavailable or invalid");
+    }
+    const auto preSkip = static_cast<Core::u16>(lookahead);
+
     std::vector<std::byte> ogg;
     std::array<std::byte, 19> head{};
     std::memcpy(head.data(), "OpusHead", 8);
@@ -148,66 +171,51 @@ encodeFrames(OpusEncoder& encoder, Core::u32 channels, Core::u16 preSkip, ReadPc
     if (auto status = appendOggPage(ogg, tags, 0, 0, 1); !status) { return Core::failure(std::move(status.error())); }
 
     std::vector<float> frame(static_cast<Core::usize>(OpusFrameSamples) * channels, 0.0F);
-    std::vector<float> remainder;
-    remainder.reserve(frame.size());
     std::array<unsigned char, 4000> packet{};
     Core::u32 sequence = 2;
-    Core::u64 granule = preSkip;
-    bool anyAudio = false;
-    bool emittedEos = false;
+    Core::u64 inputFrames = 0;
+    Core::u64 packetEnd = 0;
+    bool eof = false;
     for (;;)
     {
-        auto read = readPcm(frame);
-        if (!read) { return Core::failure(std::move(read.error())); }
-        Core::u64 framesRead = *read;
-        if (framesRead == 0 && remainder.empty())
+        auto remaining = std::span<float>{frame};
+        while (!eof && !remaining.empty())
         {
-            break;
+            auto read = readPcm(remaining);
+            if (!read) { return Core::failure(std::move(read.error())); }
+            if (*read == 0) { eof = true; break; }
+            inputFrames += *read;
+            remaining = remaining.subspan(static_cast<Core::usize>(*read) * channels);
         }
-        if (framesRead > 0)
+        if (inputFrames == 0)
         {
-            remainder.insert(remainder.end(), frame.begin(),
-                             frame.begin() + static_cast<Tina::Core::isize>(framesRead * channels));
+            return Core::failure(AudioErrorCode::DecodeFailed, "Opus encoder received no audio frames");
         }
-        while (remainder.size() >= frame.size() || (framesRead == 0 && !remainder.empty()))
+
+        // RFC 7845 section 4: count decoded samples from zero. Flush the encoder
+        // delay even for an exact packet multiple, trimming padding only at EOS.
+        std::fill(remaining.begin(), remaining.end(), 0.0F);
+        const int packetBytes = opus_encode_float(owner.encoder, frame.data(), OpusFrameSamples,
+                                                  packet.data(), static_cast<int>(packet.size()));
+        if (packetBytes < 0)
         {
-            std::vector<float> opusFrame(frame.size(), 0.0F);
-            const auto take = (std::min)(remainder.size(), frame.size());
-            std::copy(remainder.begin(), remainder.begin() + static_cast<Tina::Core::isize>(take), opusFrame.begin());
-            remainder.erase(remainder.begin(), remainder.begin() + static_cast<Tina::Core::isize>(take));
-            const int packetBytes = opus_encode_float(&encoder, opusFrame.data(), OpusFrameSamples,
-                                                      packet.data(), static_cast<int>(packet.size()));
-            if (packetBytes < 0)
-            {
-                return Core::failure(AudioErrorCode::DecodeFailed, "Opus encoder failed");
-            }
-            granule += OpusFrameSamples;
-            const bool last = framesRead == 0 && remainder.empty();
-            if (auto status = appendOggPage(ogg,
-                                            std::as_bytes(std::span{packet.data(), static_cast<Core::usize>(packetBytes)}),
-                                            last ? Core::u8{4} : Core::u8{0}, granule, sequence++);
-                !status)
-            {
-                return Core::failure(std::move(status.error()));
-            }
-            anyAudio = true;
-            emittedEos = last;
-            if (last) { break; }
+            return Core::failure(AudioErrorCode::DecodeFailed, "Opus encoder failed");
         }
-        if (framesRead == 0) { break; }
-    }
-    if (!anyAudio)
-    {
-        return Core::failure(AudioErrorCode::DecodeFailed, "Opus encoder produced no audio packets");
-    }
-    if (!emittedEos)
-    {
-        if (auto status = appendOggPage(ogg, {}, 4, granule, sequence); !status)
+        packetEnd += OpusFrameSamples;
+        const Core::u64 finalGranule = inputFrames + preSkip;
+        const bool last = eof && packetEnd >= finalGranule;
+        const auto bytes = std::as_bytes(std::span{packet.data(), static_cast<Core::usize>(packetBytes)});
+        if (auto status = appendOggPage(ogg, bytes, last ? Core::u8{4} : Core::u8{0},
+                                        last ? finalGranule : packetEnd, sequence++); !status)
         {
             return Core::failure(std::move(status.error()));
         }
+        if (last) { return ogg; }
     }
-    return ogg;
+}
+catch (const std::bad_alloc&)
+{
+    return Core::failure(Core::CoreErrorCode::OutOfMemory, "Opus encode allocation failed");
 }
 
 } // namespace
@@ -220,7 +228,6 @@ Core::Result<std::vector<std::byte>> encodeOpusOggFromDecoder(AudioDecoder& deco
 
 Core::Result<std::vector<std::byte>> Detail::encodeOpusStream(
     AudioDecoder& decoder, OpusEncodeConfig config, Core::CancellationToken cancellation) noexcept
-try
 {
     const auto channels = decoder.channels();
     if (channels != 1U && channels != 2U)
@@ -232,25 +239,7 @@ try
         return Core::failure(AudioErrorCode::InvalidConfiguration,
                              "Opus encode requires a 48000 Hz decoder output");
     }
-    EncoderOwner owner;
-    int opusError = OPUS_OK;
-    owner.encoder = opus_encoder_create(static_cast<int>(OpusSampleRate), static_cast<int>(channels),
-                                        OPUS_APPLICATION_AUDIO, &opusError);
-    if (owner.encoder == nullptr || opusError != OPUS_OK)
-    {
-        return Core::failure(AudioErrorCode::ConstructionFailed, "Opus encoder could not be created");
-    }
-    const auto bitrate = resolvedBitrate(channels, config);
-    if (opus_encoder_ctl(owner.encoder, OPUS_SET_BITRATE(static_cast<int>(bitrate))) != OPUS_OK)
-    {
-        return Core::failure(AudioErrorCode::InvalidConfiguration, "Opus bitrate is not supported");
-    }
-    int lookahead = 0;
-    if (opus_encoder_ctl(owner.encoder, OPUS_GET_LOOKAHEAD(&lookahead)) != OPUS_OK || lookahead < 0)
-    {
-        lookahead = 384;
-    }
-    return encodeFrames(*owner.encoder, channels, static_cast<Core::u16>(lookahead),
+    return encodeFrames(channels, config,
                         [&decoder, cancellation](std::span<float> out) -> Core::Result<Core::u64> {
                             // A stop must propagate as an error. Returning zero would flush a
                             // valid-looking, truncated stream at the next packet boundary.
@@ -261,10 +250,6 @@ try
                             return decoder.readPcm(out);
                         });
 }
-catch (const std::bad_alloc&)
-{
-    return Core::failure(Core::CoreErrorCode::OutOfMemory, "Opus encode allocation failed");
-}
 
 Core::Result<std::vector<std::byte>> encodeOpusOgg(std::span<const float> interleavedPcm, Core::u32 channels,
                                                    Core::u32 sampleRate, OpusEncodeConfig config) noexcept
@@ -273,37 +258,14 @@ Core::Result<std::vector<std::byte>> encodeOpusOgg(std::span<const float> interl
     {
         return Core::failure(AudioErrorCode::InvalidConfiguration, "Opus encode PCM geometry is invalid");
     }
-    std::vector<std::byte> wav;
-    // Reuse the decoder path: wrap PCM as a memory decode via a temporary WAV is heavier
-    // than feeding frames directly. Build a tiny in-memory decoder by encoding through
-    // a synthetic AudioDecoder is not available, so resample via decodeAudioMemory of WAV
-    // is avoided. Direct frame feed:
-    EncoderOwner owner;
     if (sampleRate != OpusSampleRate)
     {
         return Core::failure(AudioErrorCode::InvalidConfiguration,
                              "encodeOpusOgg requires 48000 Hz PCM; resample with AudioDecoder first");
     }
-    int opusError = OPUS_OK;
-    owner.encoder = opus_encoder_create(static_cast<int>(OpusSampleRate), static_cast<int>(channels),
-                                        OPUS_APPLICATION_AUDIO, &opusError);
-    if (owner.encoder == nullptr || opusError != OPUS_OK)
-    {
-        return Core::failure(AudioErrorCode::ConstructionFailed, "Opus encoder could not be created");
-    }
-    const auto bitrate = resolvedBitrate(channels, config);
-    if (opus_encoder_ctl(owner.encoder, OPUS_SET_BITRATE(static_cast<int>(bitrate))) != OPUS_OK)
-    {
-        return Core::failure(AudioErrorCode::InvalidConfiguration, "Opus bitrate is not supported");
-    }
-    int lookahead = 0;
-    if (opus_encoder_ctl(owner.encoder, OPUS_GET_LOOKAHEAD(&lookahead)) != OPUS_OK || lookahead < 0)
-    {
-        lookahead = 384;
-    }
     Core::u64 cursor = 0;
     const Core::u64 totalFrames = interleavedPcm.size() / channels;
-    return encodeFrames(*owner.encoder, channels, static_cast<Core::u16>(lookahead),
+    return encodeFrames(channels, config,
                         [&](std::span<float> out) -> Core::Result<Core::u64> {
                             const Core::u64 want = out.size() / channels;
                             const Core::u64 left = totalFrames - cursor;

@@ -27,11 +27,11 @@
 namespace Tina::Asset {
 namespace {
 
-// Reimport unchanged recipes after the Shader v5, World2D v9 and Fx2D v3 transitions.
-inline constexpr Core::u32 CatalogRecipeImporterVersion = 5U;
+// Both recipe and direct audio imports can contain Opus with the old end trim.
+inline constexpr Core::u32 CatalogRecipeImporterVersion = 6U;
 inline constexpr Core::u32 GltfImporterVersion = 3U;
 inline constexpr Core::u32 TextureImporterVersion = 2U;
-inline constexpr Core::u32 AudioImporterVersion = 5U;
+inline constexpr Core::u32 AudioImporterVersion = 6U;
 
 [[nodiscard]] constexpr std::array<std::byte, 16>
 canonicalCatalogRecipeSettings(AssetFormat::TargetPlatform targetPlatform) noexcept
@@ -434,6 +434,8 @@ currentAudioSourceImportContract(std::string_view normalizedPrimarySourcePath,
                                  Core::AssetId stableAssetId,
                                  AssetFormat::AudioClipStorage storage)
 {
+    // This tag identifies the settings layout. Editor restores storage and stable
+    // IDs by this hash before the importer version can trigger a recook.
     constexpr std::string_view tag = "tina.import.audio.v5";
     std::vector<std::byte> canonical;
     const auto tagBytes = std::as_bytes(std::span{tag.data(), tag.size()});

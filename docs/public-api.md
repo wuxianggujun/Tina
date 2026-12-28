@@ -1587,7 +1587,7 @@ locator 纳入派生；因此同一相对工程路径在工程根移动后保持
 旧 per-position XOR 构造碰撞。plain `cookGltfFileToCatalogRequest()` 没有 authoring-root 参数，只能使用
 lexically-normalized locator，因此需要跨工程根稳定性时应走带 `SourceImportCaptureConfig` 的 API。
 
-默认 AssetId 派生版本为 2。Recipe、glTF、Texture、Audio 的 importer 版本依次为 5、3、2、5。
+默认 AssetId 派生版本为 2。Recipe、glTF、Texture、Audio 的 importer 版本依次为 6、3、2、6。
 导入器版本变化使对应 unit 进入 `Reimport`，不静默复用旧 output。role tag 只用于稳定命名空间与 Material texture dependency
 排序，不提供数学上的无碰撞保证；重复 output owner 仍会使整个候选 fail closed。
 
