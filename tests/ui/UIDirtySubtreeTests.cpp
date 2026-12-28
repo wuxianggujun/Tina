@@ -220,6 +220,35 @@ TEST(UIDirtySubtreeTest, ReusesCleanSiblingSubtreeAfterLeafStyleMutation)
     }
 }
 
+TEST(UIDirtySubtreeTest, PaintOnlyMaskDoesNotInvalidateIncrementalLayoutOrLoseCleanPaint)
+{
+    LayoutFixture fixture = makeFixture();
+    ASSERT_NE(fixture.context, nullptr);
+    auto updater = fixture.context->authoring().treeUpdater(fixture.root);
+    ASSERT_TRUE(updater.has_value());
+    constexpr UI::UILogicalSize viewport{200.0F, 100.0F};
+    assertOk(updater->setBoxPaint(fixture.rightLeaf, solidFill(10, 20, 30)));
+    assertOk(updater->setBoxPaint(fixture.leftLeaf, solidFill(40, 50, 60)));
+    assertOk(fixture.context->publication().commitLayout(viewport));
+    EXPECT_EQ(fixture.context->statistics().lastLayoutPassCount, 0U);
+    const auto before = fixture.context->publication().committedPaint();
+    ASSERT_EQ(before.size(), 2U);
+    ASSERT_EQ(before.entries()[1].node, fixture.rightLeaf);
+    const auto rightRect = before.entries()[1].worldRect;
+
+    assertOk(updater->setLayoutStyle(fixture.leftLeaf, fixedSize(36.0F, 10.0F)));
+    assertOk(fixture.context->publication().commitLayout(viewport));
+    const auto stats = fixture.context->statistics();
+    EXPECT_EQ(stats.lastLayoutMeasuredNodeCount, 3U);
+    EXPECT_EQ(stats.lastLayoutArrangedNodeCount, 3U);
+    const auto after = fixture.context->publication().committedPaint();
+    ASSERT_EQ(after.size(), 2U);
+    EXPECT_EQ(after.entries()[0].node, fixture.leftLeaf);
+    EXPECT_EQ(after.entries()[0].worldRect.width, 36.0F);
+    EXPECT_EQ(after.entries()[1].node, fixture.rightLeaf);
+    EXPECT_EQ(after.entries()[1].worldRect, rightRect);
+}
+
 TEST(UIDirtySubtreeTest, ViewportConstraintChangeForcesCompleteLayoutPass)
 {
     LayoutFixture fixture = makeFixture();

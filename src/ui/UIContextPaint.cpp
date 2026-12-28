@@ -793,11 +793,6 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
 [[nodiscard]] Core::Result<usize> UIContext::Impl::countPaintEntries(
     const UICommittedLayoutEntry& layoutEntry, const PaintSnapshotSourceContext& source) const
 {
-    usize paintEntryCount = 0;
-    if (layoutEntry.effectiveVisibility != UIVisibility::Visible)
-    {
-        return paintEntryCount;
-    }
     if (!contains(layoutEntry.node))
     {
         return fail(UIErrorCode::InvalidNode, "UI paint snapshot layout references a stale node");
@@ -809,7 +804,7 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         presentationBoxFill(layoutEntry.node, nodeIndex);
     const UILogicalRect paintWorld =
         presentationPaintWorldRect(layoutEntry.node, nodeIndex, layoutEntry.worldRect);
-    paintEntryCount += countBoxChromePaintEntries(boxPaint, paintWorld, !resolvedFill.isTransparent());
+    usize paintEntryCount = countBoxChromePaintEntries(boxPaint, paintWorld, !resolvedFill.isTransparent());
     if (canvasCommandStorage.hasCommands(nodeIndex))
     {
         visitCanvasPaints(canvasCommandStorage, layoutEntry, source.fixedDebugViewport,
@@ -1137,15 +1132,6 @@ UIContext::Impl::PaintSnapshotSourceContext UIContext::Impl::paintSnapshotSource
     };
 }
 
-[[nodiscard]] Core::Result<usize>
-UIContext::Impl::validatePaintCandidateCapacity(std::span<const UICommittedLayoutEntry> layoutEntries,
-                               bool useCandidateTextEditVisualState)
-{
-    auto source = paintSnapshotSource(layoutEntries, useCandidateTextEditVisualState);
-    return paintSnapshotBuilder.validateCapacity(
-        layoutEntries, &source, paintSnapshotSourceAdapter());
-}
-
 [[nodiscard]] Core::Status UIContext::Impl::buildCommittedPaint(std::pmr::vector<UICommittedPaintEntry>& output,
                                                std::span<const UICommittedLayoutEntry> layoutEntries,
                                                bool useCandidateTextEditVisualState)
@@ -1153,7 +1139,7 @@ UIContext::Impl::validatePaintCandidateCapacity(std::span<const UICommittedLayou
     candidateTextInputCaretRect.reset();
     auto source = paintSnapshotSource(layoutEntries, useCandidateTextEditVisualState);
     return paintSnapshotBuilder.build(
-        output, layoutEntries, &source, paintSnapshotSourceAdapter());
+        output, layoutEntries, layoutWorkByIndex, &source, paintSnapshotSourceAdapter());
 }
 
 } // namespace Tina::UI

@@ -483,8 +483,10 @@ Layout/Hit dirty。绘制缓存直接从 dirty queue 查找变化节点，先校
 缓存刷新不遍历整份布局，也不改变绘制顺序。节点的非空脏标记同时表示当前代已入队，重复写入合并到同一槽位。
 提交失败会保留队列供重试。提交成功后，空队列无需清理，稀疏队列只清零队内条目对应的标记。
 当队内节点 ID 的总字节数达到标记表大小时，改为连续清空标记表。两种路径都保留输入路由预留的槽位。
-当前 paint candidate 的容量校验与 committed snapshot 组装仍会线性遍历 layout/paint 数据，因此不能把一次局部 hover/pressed 更新描述为完整
-publication `O(1)`。Style/Motion/Image 扩展必须沿用现有 counter/high-water，并由 `UI-PERF-001` 分别测量
+绘制快照的容量预检仍遍历全部布局项，按绘制顺序给非零计数的可见项各置一位。位图借用本轮布局结束后的
+工作区，每次构建重新初始化。预检成功后，组装阶段按位图顺序只访问这些布局项，保留弹层顺序和连续的绘制序号。
+预检失败时不写候选绘制缓冲，重试时重新计数。即使只有一个节点的 hover/pressed 状态变化，完整发布仍有线性成本。
+Style/Motion/Image 扩展必须沿用现有 counter/high-water，并由 `UI-PERF-001` 分别测量
 clean commit、局部 dirty、active Motion 与 DisplayList 构建；口径见[性能与内存](performance-memory.md)和
 [UI 框架设计](ui-framework.md#性能模型与合入门槛)。
 

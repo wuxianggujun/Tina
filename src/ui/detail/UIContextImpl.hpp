@@ -202,6 +202,8 @@ struct UIContext::Impl final {
     // queue, node flags, reservation bits, and route candidate scratch.
     Detail::UIDirtyQueueStorage dirtyQueueStorage;
     std::pmr::vector<LayoutScratchState> layoutScratchByIndex;
+    // After arrange, paint preflight can borrow these bytes as a temporary
+    // mask. initializeLayoutWork overwrites all live slots on each layout.
     std::pmr::vector<u8> layoutWorkByIndex;
     std::pmr::vector<u32> layoutOrderScratch;
     std::pmr::vector<u32> hitEntryIndexByNodeIndex;
@@ -745,11 +747,6 @@ struct UIContext::Impl final {
                                                   const PaintSnapshotSourceContext& source);
 
     [[nodiscard]] static constexpr Detail::UIPaintSnapshotSourceAdapter paintSnapshotSourceAdapter() noexcept;
-
-
-    [[nodiscard]] Core::Result<usize>
-    validatePaintCandidateCapacity(std::span<const UICommittedLayoutEntry> layoutEntries,
-                                   bool useCandidateTextEditVisualState);
 
 
     [[nodiscard]] Core::Status buildCommittedPaint(std::pmr::vector<UICommittedPaintEntry>& output,

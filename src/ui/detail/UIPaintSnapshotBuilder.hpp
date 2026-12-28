@@ -12,6 +12,8 @@
 namespace Tina::UI::Detail {
 
 struct UIPaintSnapshotSourceAdapter final {
+    // A zero count guarantees that the node needs no append work, including
+    // caret geometry. A positive count may conservatively bound the output.
     using CountEntries = Core::Result<usize> (*)(const void* context, const UICommittedLayoutEntry& layoutEntry);
     using AppendEntries = Core::Status (*)(void* context, std::pmr::vector<UICommittedPaintEntry>& output,
                                            const UICommittedLayoutEntry& layoutEntry, u32& nextPaintOrdinal);
@@ -24,12 +26,11 @@ class UIPaintSnapshotBuilder final {
   public:
     explicit UIPaintSnapshotBuilder(usize entryCapacity) noexcept;
 
-    [[nodiscard]] Core::Result<usize> validateCapacity(std::span<const UICommittedLayoutEntry> layoutEntries,
-                                                       const void* sourceContext,
-                                                       UIPaintSnapshotSourceAdapter sourceAdapter) const;
-
+    // Preflight the complete candidate before touching output. Scratch holds
+    // one bit per layout position and is never retained between builds.
     [[nodiscard]] Core::Status build(std::pmr::vector<UICommittedPaintEntry>& output,
-                                     std::span<const UICommittedLayoutEntry> layoutEntries, void* sourceContext,
+                                     std::span<const UICommittedLayoutEntry> layoutEntries,
+                                     std::span<u8> maskScratch, void* sourceContext,
                                      UIPaintSnapshotSourceAdapter sourceAdapter) const;
 
   private:
