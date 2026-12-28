@@ -289,8 +289,8 @@ cookUnit(const SourceImportPipelineUnit& unit, const SourceImportPipelineRequest
         return cookGltfFileToCatalogSourceResult(unit.sourceUtf8Path, request.targetPlatform,
                                                  capture, unit.gltfIds);
     case SourceImportPipelineUnitKind::Texture:
-        return cookTextureFileToCatalogSourceResult(unit.sourceUtf8Path, request.targetPlatform,
-                                                    capture, unit.mediaAssetId, unit.texture);
+        return Detail::cookTextureSource(unit.sourceUtf8Path, request.targetPlatform, capture,
+                                         unit.mediaAssetId, unit.texture, cancellation);
     case SourceImportPipelineUnitKind::Audio:
         return Detail::cookAudioSource(unit.sourceUtf8Path, request.targetPlatform, capture,
                                        unit.mediaAssetId, unit.audioStorage, cancellation);

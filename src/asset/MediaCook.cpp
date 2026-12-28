@@ -86,19 +86,25 @@ public:
 
     template<class Validate, class Cook>
     Core::Result<std::vector<std::byte>> obtain(Validate validate, Cook cook,
-                                               Core::CancellationToken cancellation = {}) const
+                                               Core::CancellationToken cancellation) const
     {
+        if (auto status = Detail::checkStopped(cancellation); !status)
+            return Core::failure(std::move(status.error()));
         if (path_.empty()) return cook();
         {
             auto reader = Core::PackageReader::Open(path_, {.maxMetadataBytes = 4096});
             if (reader) {
                 auto file = reader->viewFile(key_, 128ULL * 1024ULL * 1024ULL);
                 if (file && validate(file->bytes())) {
+                    if (auto status = Detail::checkStopped(cancellation); !status)
+                        return Core::failure(std::move(status.error()));
                     const auto bytes = file->bytes();
                     return std::vector<std::byte>(bytes.begin(), bytes.end());
                 }
             }
         }
+        if (auto status = Detail::checkStopped(cancellation); !status)
+            return Core::failure(std::move(status.error()));
         auto payload = cook();
         if (payload) {
             if (auto status = Detail::checkStopped(cancellation); !status)
@@ -243,8 +249,17 @@ cookTextureFileToCatalogSourceResult(std::string_view imageUtf8Path,
                                      AssetFormat::TargetPlatform targetPlatform,
                                      SourceImportCaptureConfig captureConfig,
                                      Core::AssetId stableAssetId, TextureImportSettings settings) noexcept
+{
+    return Detail::cookTextureSource(imageUtf8Path, targetPlatform, captureConfig, stableAssetId, settings, {});
+}
+
+Core::Result<CatalogCookSourceResult> Detail::cookTextureSource(
+    std::string_view imageUtf8Path, AssetFormat::TargetPlatform targetPlatform,
+    SourceImportCaptureConfig captureConfig, Core::AssetId stableAssetId,
+    TextureImportSettings settings, Core::CancellationToken cancellation) noexcept
 try
 {
+    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
     auto capture = captureMediaPrimarySource(imageUtf8Path, targetPlatform, captureConfig,
                                              MaxImageSourceFileBytes);
     if (!capture)
@@ -252,6 +267,7 @@ try
         return Core::failure(std::move(capture.error()).withContext(
             "cookTextureFileToCatalogSourceResult", "primarySource"));
     }
+    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
     const auto& encodedBytes = capture->sourceBytes;
     if (encodedBytes.size() > static_cast<Core::u64>((std::numeric_limits<int>::max)()))
     {
@@ -319,14 +335,16 @@ try
             return Core::failure(AssetErrorCode::InvalidCatalogConfig, "image decode failed");
         }
         return Detail::encodeImportedTexture(static_cast<Core::u16>(width), static_cast<Core::u16>(height),
-            {reinterpret_cast<const std::byte*>(pixels.get()), static_cast<Core::usize>(pixelBytes64)}, settings);
-    });
+            {reinterpret_cast<const std::byte*>(pixels.get()), static_cast<Core::usize>(pixelBytes64)},
+            settings, cancellation);
+    }, cancellation);
     if (!texturePayload)
     {
         return Core::failure(std::move(texturePayload.error()).withContext(
             "cookTextureFileToCatalogSourceResult", "texturePayload"));
     }
 
+    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
     auto derivedTextureId = deriveTextureMediaAssetId(idSeed);
     if (!derivedTextureId)
     {

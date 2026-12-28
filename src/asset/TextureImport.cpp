@@ -1,7 +1,7 @@
 #include "TextureImport.hpp"
 #include "DerivedAssetId.hpp"
+#include "SourceImportCook.hpp"
 #include <tina/asset/AssetErrors.hpp>
-#include <tina/asset/TextureMipChain.hpp>
 #include <tina/asset_format/SpritePayload.hpp>
 
 #include <algorithm>
@@ -79,18 +79,34 @@ void encodeBlock(const Texture2DLevelDesc& level, Core::u32 left, Core::u32 top,
         out[i+8] = static_cast<std::byte>((colors >> (8U*i)) & 255U);
     }
 }
+
+[[nodiscard]] Core::Status compressBc3Level(const Texture2DLevelDesc& level,
+                                            std::vector<std::byte>& blocks,
+                                            Core::CancellationToken cancellation)
+{
+    if (auto status = checkStopped(cancellation); !status) return status;
+    blocks.resize(texture2DLevelByteSize(Texture2DPixelFormat::Bc3Rgba, level.width, level.height));
+    auto* out = blocks.data();
+    for (Core::u32 y = 0; y < level.height; y += 4) {
+        if (auto status = checkStopped(cancellation); !status) return status;
+        for (Core::u32 x = 0; x < level.width; x += 4, out += 16) encodeBlock(level, x, y, out);
+    }
+    return Core::success();
+}
 } // namespace
 
 Core::Result<std::vector<std::byte>> encodeImportedTexture(
-    Core::u16 width, Core::u16 height, std::span<const std::byte> pixels, TextureImportSettings settings)
+    Core::u16 width, Core::u16 height, std::span<const std::byte> pixels,
+    TextureImportSettings settings, Core::CancellationToken cancellation)
 {
     std::array<Texture2DLevelDesc, Texture2DWire::MaxLevelCount> descs{};
     Texture2DMipChainRgba8 chain;
     descs[0] = {width, height, pixels};
     Core::usize count = 1U;
     if (settings.mipmaps) {
-        auto levels = buildTexture2DMipChainRgba8(width, height, pixels, settings.colorSpace);
-        if (!levels) return Core::failure(std::move(levels.error()));
+        auto levels = buildTexture2DMipChainRgba8(width, height, pixels, settings.colorSpace, cancellation);
+        if (!levels)
+            return Core::failure(std::move(levels.error()).withContext("encodeImportedTexture", "buildMipChain"));
         chain = std::move(*levels);
         count = chain.fillLevelDescs(descs).size();
     }
@@ -99,15 +115,12 @@ Core::Result<std::vector<std::byte>> encodeImportedTexture(
     std::array<std::vector<std::byte>, Texture2DWire::MaxLevelCount> blocks;
     if (compressed) {
         for (Core::usize i = 0; i < count; ++i) {
-            auto& level = descs[i];
-            blocks[i].resize(texture2DLevelByteSize(format, level.width, level.height));
-            auto* out = blocks[i].data();
-            for (Core::u32 y = 0; y < level.height; y += 4) {
-                for (Core::u32 x = 0; x < level.width; x += 4, out += 16) encodeBlock(level, x, y, out);
-            }
-            level.bytes = blocks[i];
+            if (auto status = compressBc3Level(descs[i], blocks[i], cancellation); !status)
+                return Core::failure(std::move(status.error()).withContext("encodeImportedTexture", "compressBc3"));
+            descs[i].bytes = blocks[i];
         }
     }
+    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
     const auto mip = count == 1U ? Texture2DMipFilterMode::None :
         settings.filter == Texture2DFilterMode::Point ? Texture2DMipFilterMode::Point : Texture2DMipFilterMode::Linear;
     return writeTexture2DPayloadBytes({.pixelFormat = format, .colorSpace = settings.colorSpace,

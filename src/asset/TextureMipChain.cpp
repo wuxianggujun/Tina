@@ -1,4 +1,6 @@
 #include <tina/asset/TextureMipChain.hpp>
+#include "SourceImportCook.hpp"
+#include "TextureImport.hpp"
 #include <tina/core/base/Types.hpp>
 
 #include <tina/asset/AssetErrors.hpp>
@@ -68,13 +70,14 @@ struct AxisWindow final {
     return AxisWindow{.start = start, .count = (isLast && sourceIsOdd) ? 3U : 2U};
 }
 
-void downsampleRgba8(std::span<const std::byte> source, Core::u16 sourceWidth,
-                     Core::u16 sourceHeight, std::span<std::byte> destination,
-                     Core::u16 destinationWidth, Core::u16 destinationHeight,
-                     bool isSrgb) noexcept
+[[nodiscard]] Core::Status downsampleRgba8(
+    std::span<const std::byte> source, Core::u16 sourceWidth, Core::u16 sourceHeight,
+    std::span<std::byte> destination, Core::u16 destinationWidth, Core::u16 destinationHeight,
+    bool isSrgb, Core::CancellationToken cancellation)
 {
     for (Core::u32 y = 0; y < destinationHeight; ++y)
     {
+        if (auto status = Detail::checkStopped(cancellation); !status) return status;
         const AxisWindow rows = axisWindow(y, sourceHeight, destinationHeight);
         for (Core::u32 x = 0; x < destinationWidth; ++x)
         {
@@ -148,6 +151,7 @@ void downsampleRgba8(std::span<const std::byte> source, Core::u16 sourceWidth,
             destination[destinationOffset + 3U] = static_cast<std::byte>(unitToByte(averageAlpha));
         }
     }
+    return Core::success();
 }
 
 } // namespace
@@ -173,6 +177,13 @@ Core::Result<Texture2DMipChainRgba8>
 buildTexture2DMipChainRgba8(Core::u16 width, Core::u16 height,
                             std::span<const std::byte> rgba8BasePixels,
                             AssetFormat::Texture2DColorSpace colorSpace)
+{
+    return Detail::buildTexture2DMipChainRgba8(width, height, rgba8BasePixels, colorSpace, {});
+}
+
+Core::Result<Texture2DMipChainRgba8> Detail::buildTexture2DMipChainRgba8(
+    Core::u16 width, Core::u16 height, std::span<const std::byte> rgba8BasePixels,
+    AssetFormat::Texture2DColorSpace colorSpace, Core::CancellationToken cancellation)
 {
     if (width == 0 || height == 0 || width > AssetFormat::Texture2DWire::MaxDimension ||
         height > AssetFormat::Texture2DWire::MaxDimension)
@@ -215,6 +226,7 @@ buildTexture2DMipChainRgba8(Core::u16 width, Core::u16 height,
         }
     }
 
+    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
     Texture2DMipChainRgba8 chain{};
     try
     {
@@ -244,6 +256,7 @@ buildTexture2DMipChainRgba8(Core::u16 width, Core::u16 height,
 
         if (index == 0)
         {
+            if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
             std::copy(rgba8BasePixels.begin(), rgba8BasePixels.end(), destination.begin());
         } else
         {
@@ -255,8 +268,11 @@ buildTexture2DMipChainRgba8(Core::u16 width, Core::u16 height,
                     previousOffset, static_cast<Tina::Core::usize>(previousWidth) *
                                         static_cast<Tina::Core::usize>(previousHeight) *
                                         ChannelsPerPixel);
-            downsampleRgba8(source, previousWidth, previousHeight, destination, levelWidth,
-                            levelHeight, isSrgb);
+            if (auto status = downsampleRgba8(source, previousWidth, previousHeight, destination,
+                                              levelWidth, levelHeight, isSrgb, cancellation); !status)
+            {
+                return Core::failure(std::move(status.error()));
+            }
         }
 
         chain.levels[index] = Texture2DMipChainRgba8::Level{

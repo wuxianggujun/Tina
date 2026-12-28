@@ -14,6 +14,7 @@
 #include <tina/asset_format/Texture2DPayload.hpp>
 #include <tina/core/io/WriteFile.hpp>
 #include "../../src/asset/SourceImportCook.hpp"
+#include "../../src/asset/TextureImport.hpp"
 #include "support/AudioFixtures.hpp"
 #include "support/ImageFixtures.hpp"
 
@@ -21,6 +22,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
@@ -251,6 +253,59 @@ TEST_F(MediaCookTests, CachedBc3CoversPartialBlocksAndRecoversFromDamagedPackage
     ASSERT_TRUE(changed);
     EXPECT_NE(changed->sourceImports.units.front().settingsHash, first->sourceImports.units.front().settingsHash);
     EXPECT_NE(changed->request.assets.front().payload, original);
+}
+
+TEST_F(MediaCookTests, CancelledTextureCookSkipsColdAndWarmCacheAndCanRetry)
+{
+    cacheRootUtf8();
+    const auto path = writeSource("textures/cancel.png", tinyPngBytes());
+    const auto directory = root_ / "derived";
+    ASSERT_TRUE(std::filesystem::create_directory(directory));
+    const auto cache = toUtf8(directory);
+    auto config = captureConfig();
+    config.derivedCacheRootUtf8 = cache;
+    constexpr auto platform = AssetFormat::TargetPlatform::WindowsX64;
+    constexpr TextureImportSettings settings{.compression = TextureImportCompression::Bc3};
+    Core::CancellationSignal stop;
+    stop.requestCancellation();
+    const auto cancel = [&] {
+        auto result = Detail::cookTextureSource(path, platform, config, {}, settings, Core::CancellationToken{stop});
+        ASSERT_FALSE(result);
+        EXPECT_EQ(result.error().code, AssetErrorCode::SourceImportCancelled);
+    };
+    cancel();
+    EXPECT_TRUE(std::filesystem::is_empty(directory));
+
+    Core::CancellationSignal active;
+    auto retry = Detail::cookTextureSource(path, platform, config, {}, settings, Core::CancellationToken{active});
+    ASSERT_TRUE(retry) << retry.error().message;
+    ASSERT_EQ(retry->request.assets.size(), 1U);
+    ASSERT_FALSE(std::filesystem::is_empty(directory));
+    const auto file = std::filesystem::directory_iterator(directory)->path();
+    std::filesystem::last_write_time(file, std::filesystem::last_write_time(file) - std::chrono::hours(1));
+    const auto stamp = std::filesystem::last_write_time(file);
+    cancel();
+    auto hit = cookTextureFileToCatalogSourceResult(path, platform, config, {}, settings);
+    ASSERT_TRUE(hit) << hit.error().message;
+    ASSERT_EQ(hit->request.assets.size(), 1U);
+    EXPECT_EQ(std::filesystem::last_write_time(file), stamp);
+    EXPECT_EQ(hit->request.assets.front().assetId, retry->request.assets.front().assetId);
+    EXPECT_EQ(hit->request.assets.front().payload, retry->request.assets.front().payload);
+}
+
+TEST_F(MediaCookTests, TextureEncoderStopsBeforeMipGenerationOrDirectBc3Compression)
+{
+    const std::array<std::byte, 4U * 4U * 4U> pixels{};
+    Core::CancellationSignal stop;
+    stop.requestCancellation();
+    for (const bool mipmaps : {true, false}) {
+        const TextureImportSettings settings{.mipmaps = mipmaps, .compression = TextureImportCompression::Bc3};
+        auto result = Detail::encodeImportedTexture(4, 4, pixels, settings, Core::CancellationToken{stop});
+        ASSERT_FALSE(result);
+        EXPECT_EQ(result.error().code, AssetErrorCode::SourceImportCancelled);
+        ASSERT_FALSE(result.error().context.empty());
+        EXPECT_EQ(result.error().context.back().detail, mipmaps ? "buildMipChain" : "compressBc3");
+    }
 }
 
 TEST_F(MediaCookTests, DistinctImagePathsNeverShareAnAssetId)

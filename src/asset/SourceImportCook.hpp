@@ -2,6 +2,7 @@
 
 #include <tina/asset/AssetErrors.hpp>
 #include <tina/asset/CatalogCook.hpp>
+#include <tina/asset/MediaCook.hpp>
 #include <tina/asset/SourceImportProbe.hpp>
 #include <tina/asset_format/AudioClipPayload.hpp>
 #include <tina/core/base/CancellationSignal.hpp>
@@ -26,6 +27,11 @@ namespace Tina::Asset::Detail {
     const AssetFormat::SourceImportMetadataView& baseline,
     AssetFormat::SourceImportManifestRevision currentCatalogRevision,
     std::span<const SourceImportUnitProbeDesc> descs, Core::CancellationToken cancellation);
+
+[[nodiscard]] Core::Result<CatalogCookSourceResult> cookTextureSource(
+    std::string_view imageUtf8Path, AssetFormat::TargetPlatform targetPlatform,
+    SourceImportCaptureConfig captureConfig, Core::AssetId stableAssetId,
+    TextureImportSettings settings, Core::CancellationToken cancellation) noexcept;
 
 [[nodiscard]] Core::Result<CatalogCookSourceResult> cookAudioSource(
     std::string_view audioUtf8Path, AssetFormat::TargetPlatform targetPlatform,
