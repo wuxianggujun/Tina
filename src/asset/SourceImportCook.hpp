@@ -2,8 +2,11 @@
 
 #include <tina/asset/AssetErrors.hpp>
 #include <tina/asset/CatalogCook.hpp>
+#include <tina/asset/SourceImportProbe.hpp>
 #include <tina/asset_format/AudioClipPayload.hpp>
 #include <tina/core/base/CancellationSignal.hpp>
+
+#include <span>
 
 namespace Tina::Asset::Detail {
 
@@ -17,8 +20,13 @@ namespace Tina::Asset::Detail {
     return Core::success();
 }
 
-// Only the synchronous pipeline owns a cancellation scope. Standalone cooks
+// Only the synchronous pipeline owns a cancellation scope. Standalone probes and cooks
 // use the same implementations with an empty token.
+[[nodiscard]] Core::Result<SourceImportBatchProbeResult> probeSourceImportUnits(
+    const AssetFormat::SourceImportMetadataView& baseline,
+    AssetFormat::SourceImportManifestRevision currentCatalogRevision,
+    std::span<const SourceImportUnitProbeDesc> descs, Core::CancellationToken cancellation);
+
 [[nodiscard]] Core::Result<CatalogCookSourceResult> cookAudioSource(
     std::string_view audioUtf8Path, AssetFormat::TargetPlatform targetPlatform,
     SourceImportCaptureConfig captureConfig, Core::AssetId stableAssetId,

@@ -4,6 +4,8 @@
 #include <tina/core/hash/ContentHashDigest.hpp>
 #include <tina/core/io/WriteFile.hpp>
 
+#include "../../src/asset/SourceImportCook.hpp"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -343,6 +345,36 @@ TEST(SourceImportProbeTests, GltfSecondaryMustRemainBelowOpenedPrimaryDirectory)
     ASSERT_FALSE(probe.has_value());
     EXPECT_EQ(probe.error().code, AssetErrorCode::InvalidCatalogConfig);
     removeDirectory(temp);
+}
+
+TEST(SourceImportProbeTests, CancelledBatchSkipsMissingSourcesAndRemovalOnlyWork)
+{
+    const auto root = std::filesystem::temp_directory_path() / "tina_source_probe_cancelled";
+    ASSERT_FALSE(std::filesystem::exists(root));
+    auto desc = makeCatalogRecipeSourceImportProbeDesc(
+        toUtf8(root), toUtf8(root / "main.recipe"), AssetFormat::TargetPlatform::WindowsX64);
+    ASSERT_TRUE(desc.has_value()) << desc.error().message;
+    const auto bytes = makeMetadata(desc->expected, {
+        SourceSpec{.path = "main.recipe", .consumedBytes = {std::byte{'r'}}, .primary = true},
+    });
+    auto baseline = AssetFormat::parseSourceImportMetadataView(bytes);
+    ASSERT_TRUE(baseline.has_value()) << baseline.error().message;
+
+    const std::array descriptions{*desc};
+    Core::CancellationSignal signal;
+    const Core::CancellationToken token{signal};
+    signal.requestCancellation();
+    auto cancelled = Detail::probeSourceImportUnits(*baseline, revision(), descriptions, token);
+    ASSERT_FALSE(cancelled.has_value());
+    EXPECT_EQ(cancelled.error().code, AssetErrorCode::SourceImportCancelled);
+    auto removed = Detail::probeSourceImportUnits(*baseline, revision(), {}, token);
+    ASSERT_FALSE(removed.has_value());
+    EXPECT_EQ(removed.error().code, AssetErrorCode::SourceImportCancelled);
+
+    // Cancellation belongs to the pipeline call. A standalone probe must still report I/O.
+    auto retry = probeSourceImportUnits(*baseline, revision(), descriptions);
+    ASSERT_FALSE(retry.has_value());
+    EXPECT_EQ(retry.error().code, AssetErrorCode::CatalogFileLoadFailed);
 }
 
 TEST(SourceImportProbeTests, BatchKeepsMatchingUnitCleanAndCountsRemovedUnits)

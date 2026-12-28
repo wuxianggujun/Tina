@@ -2,6 +2,7 @@
 #include <tina/core/base/Types.hpp>
 
 #include "GltfFileSnapshot.hpp"
+#include "SourceImportCook.hpp"
 #include "core/io/PathUtil.hpp"
 
 #include <tina/asset/AssetErrors.hpp>
@@ -26,6 +27,8 @@
 
 namespace Tina::Asset {
 namespace {
+
+using Detail::checkStopped;
 
 // Both recipe and direct audio imports can contain Opus with the old end trim.
 inline constexpr Core::u32 CatalogRecipeImporterVersion = 6U;
@@ -218,8 +221,11 @@ struct FingerprintProbe final {
 [[nodiscard]] Core::Result<FingerprintProbe>
 probeFingerprint(const AssetFormat::SourceImportSource& baselineSource,
                  const std::filesystem::path& requestedPath,
-                 const std::filesystem::path& containmentRoot)
+                 const std::filesystem::path& containmentRoot,
+                 Core::CancellationToken cancellation)
 {
+    if (auto stopped = checkStopped(cancellation); !stopped)
+        return Core::failure(std::move(stopped.error()));
     const bool prefix = baselineSource.readExtent == AssetFormat::SourceImportReadExtent::Prefix;
     const Core::u64 maxFileBytes = prefix ? (std::numeric_limits<Core::u64>::max)()
                                           : AssetFormat::SourceImportWire::MaxFileBytes;
@@ -231,6 +237,9 @@ probeFingerprint(const AssetFormat::SourceImportSource& baselineSource,
         return Core::failure(std::move(snapshot.error()).withContext(
             "probeSourceImportUnit", "readSourceSnapshot"));
     }
+    // The snapshot read is synchronous. Skip the digest if cancelled during I/O.
+    if (auto stopped = checkStopped(cancellation); !stopped)
+        return Core::failure(std::move(stopped.error()));
     if (snapshot->fileSize < baselineSource.fileBytes ||
         (!prefix && snapshot->fileSize != baselineSource.fileBytes))
     {
@@ -502,7 +511,8 @@ namespace {
 
 [[nodiscard]] Core::Result<SourceImportProbeResult>
 probeValidatedUnit(const AssetFormat::SourceImportMetadataView& baseline,
-                   const SourceImportUnitProbeDesc& desc, ProbeRoot& root)
+                   const SourceImportUnitProbeDesc& desc, ProbeRoot& root,
+                   Core::CancellationToken cancellation)
 {
     const auto unitIndex = baseline.findUnit(desc.expected.unitId);
     if (!unitIndex)
@@ -531,6 +541,8 @@ probeValidatedUnit(const AssetFormat::SourceImportMetadataView& baseline,
     std::optional<Core::u32> primarySourceIndex;
     for (Core::u32 inputIndex = 0; inputIndex < unit->inputCount; ++inputIndex)
     {
+        if (auto stopped = checkStopped(cancellation); !stopped)
+            return Core::failure(std::move(stopped.error()));
         const auto input = baseline.unitInputForUnit(*unitIndex, inputIndex);
         if (!input)
         {
@@ -583,7 +595,8 @@ probeValidatedUnit(const AssetFormat::SourceImportMetadataView& baseline,
         }
         const auto requestedPrimary = std::filesystem::absolute(
             Core::Detail::pathFromUtf8Bytes(desc.primarySourceUtf8Path)).lexically_normal();
-        auto primaryProbe = probeFingerprint(*primarySource, requestedPrimary, root.containment);
+        auto primaryProbe = probeFingerprint(*primarySource, requestedPrimary, root.containment,
+                                             cancellation);
         if (!primaryProbe)
         {
             return Core::failure(std::move(primaryProbe.error()));
@@ -617,7 +630,7 @@ probeValidatedUnit(const AssetFormat::SourceImportMetadataView& baseline,
             }
             const auto requestedPath =
                 (root.requested / Core::Detail::pathFromUtf8Bytes(*path)).lexically_normal();
-            auto sourceProbe = probeFingerprint(*source, requestedPath, secondaryRoot);
+            auto sourceProbe = probeFingerprint(*source, requestedPath, secondaryRoot, cancellation);
             if (!sourceProbe)
             {
                 return Core::failure(std::move(sourceProbe.error()));
@@ -661,13 +674,22 @@ probeSourceImportUnit(const AssetFormat::SourceImportMetadataView& baseline,
         return dirty(SourceImportProbeReason::CatalogRevisionChanged);
     }
     ProbeRoot root;
-    return probeValidatedUnit(baseline, desc, root);
+    return probeValidatedUnit(baseline, desc, root, {});
 }
 
 Core::Result<SourceImportBatchProbeResult>
 probeSourceImportUnits(const AssetFormat::SourceImportMetadataView& baseline,
                        AssetFormat::SourceImportManifestRevision currentCatalogRevision,
                        std::span<const SourceImportUnitProbeDesc> descs)
+{
+    return Detail::probeSourceImportUnits(baseline, currentCatalogRevision, descs, {});
+}
+
+Core::Result<SourceImportBatchProbeResult>
+Detail::probeSourceImportUnits(const AssetFormat::SourceImportMetadataView& baseline,
+                               AssetFormat::SourceImportManifestRevision currentCatalogRevision,
+                               std::span<const SourceImportUnitProbeDesc> descs,
+                               Core::CancellationToken cancellation)
 {
     if (!baseline || !validCatalogRevision(currentCatalogRevision))
     {
@@ -681,12 +703,16 @@ probeSourceImportUnits(const AssetFormat::SourceImportMetadataView& baseline,
         expectedIds.reserve(descs.size());
         for (const auto& desc : descs)
         {
+            if (auto stopped = checkStopped(cancellation); !stopped)
+                return Core::failure(std::move(stopped.error()));
             if (const auto status = validateProbeDesc(desc); !status)
             {
                 return Core::failure(status.error());
             }
             expectedIds.push_back(desc.expected.unitId);
         }
+        if (auto stopped = checkStopped(cancellation); !stopped)
+            return Core::failure(std::move(stopped.error()));
         std::sort(expectedIds.begin(), expectedIds.end());
         if (std::adjacent_find(expectedIds.begin(), expectedIds.end()) != expectedIds.end())
         {
@@ -705,6 +731,8 @@ probeSourceImportUnits(const AssetFormat::SourceImportMetadataView& baseline,
 
         for (Core::u32 unitIndex = 0; unitIndex < baseline.header().unitCount; ++unitIndex)
         {
+            if (auto stopped = checkStopped(cancellation); !stopped)
+                return Core::failure(std::move(stopped.error()));
             const auto unit = baseline.unit(unitIndex);
             if (!unit)
             {
@@ -721,7 +749,9 @@ probeSourceImportUnits(const AssetFormat::SourceImportMetadataView& baseline,
         ProbeRoot root;
         for (const auto& desc : descs)
         {
-            auto unit = probeValidatedUnit(baseline, desc, root);
+            if (auto stopped = checkStopped(cancellation); !stopped)
+                return Core::failure(std::move(stopped.error()));
+            auto unit = probeValidatedUnit(baseline, desc, root, cancellation);
             if (!unit)
             {
                 return Core::failure(std::move(unit.error()));

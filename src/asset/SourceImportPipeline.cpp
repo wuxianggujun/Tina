@@ -549,6 +549,8 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
         descriptions.reserve(request.units.size());
         for (const auto& unit : request.units)
         {
+            if (auto stopped = checkStopped(cancellation); !stopped)
+                return Core::failure(std::move(stopped.error()));
             auto description = makeProbeDesc(unit, request.sourceRootUtf8,
                                              baseline.metadata.header().targetPlatform);
             if (!description)
@@ -557,7 +559,8 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
             }
             descriptions.push_back(std::move(*description));
         }
-        auto batch = probeSourceImportUnits(baseline.metadata, baseline.revision, descriptions);
+        auto batch = Detail::probeSourceImportUnits(baseline.metadata, baseline.revision,
+                                                    descriptions, cancellation);
         if (!batch)
         {
             return Core::failure(std::move(batch.error()));

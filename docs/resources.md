@@ -280,6 +280,10 @@ ownership，同时拥有精确的 fully validated `CatalogSnapshot`。它同步�
 取消、验证、容量或 IO 失败不发布部分结果。EditorApp worker 只适配该 API，owner thread 通过
 `reloadPreparedCatalog()` 移交同一 snapshot，并独立决定何时提交 tool-cache baseline。
 
+已有基线时，管线在逐项构造和校验描述、核对移除项、探测各单元时检查取消。主文件和外部依赖在读取前及成功读取后、计算摘要前也检查取消。
+探测阶段观察到取消就返回 `SourceImportCancelled`，不再读取后续来源，也不创建候选包或写入导入状态。
+取消是协作式的，已经开始的单次同步读取或摘要计算仍可能需要等到完成。独立调用探测 API 不继承管线的取消信号。
+
 `unitOutputs` 保留请求顺序和原始路径。合并候选时，保留项可能排在重烘焙项之前，输出按 `UnitId` 匹配。
 已有基线并完成探测的批次直接使用本次探测的标识，首次导入或基线失效时从请求计算标识。探测结果不跨批复用。
 
