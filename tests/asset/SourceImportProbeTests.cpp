@@ -317,6 +317,60 @@ TEST(SourceImportProbeTests, WholeFileRequiresExactSizeAndPrefixAllowsTrailingBy
     removeDirectory(temp);
 }
 
+TEST(SourceImportProbeTests, LargePrimaryAndExternalPrefixMatchOneShotHashesAndDetectLateChanges)
+{
+    const auto temp = std::filesystem::temp_directory_path() / "tina_source_probe_large";
+    removeDirectory(temp);
+    const auto primary = temp / "models/scene.gltf";
+    const auto external = temp / "models/vertices.bin";
+    auto desc = makeGltfSourceImportProbeDesc(toUtf8(temp), toUtf8(primary), GltfCookIds{});
+    ASSERT_TRUE(desc.has_value()) << desc.error().message;
+
+    constexpr Core::usize MiB = 1024U * 1024U;
+    std::vector<SourceSpec> sources{
+        {.path = "models/scene.gltf", .consumedBytes = std::vector(2U * MiB, std::byte{'g'}),
+         .primary = true},
+        {.path = "models/vertices.bin", .consumedBytes = std::vector(2U * MiB + 17U, std::byte{'b'}),
+         .readExtent = AssetFormat::SourceImportReadExtent::Prefix},
+    };
+    auto& scene = sources[0].consumedBytes;
+    auto& vertices = sources[1].consumedBytes;
+    scene[MiB] = std::byte{'s'};
+    vertices[MiB] = std::byte{'v'};
+    const auto metadata = makeMetadata(desc->expected, sources);
+    auto baseline = AssetFormat::parseSourceImportMetadataView(metadata);
+    ASSERT_TRUE(baseline.has_value()) << baseline.error().message;
+    const auto probe = [&] { return probeSourceImportUnit(*baseline, revision(), *desc); };
+
+    vertices.push_back(std::byte{'!'});
+    ASSERT_TRUE(Core::writeFile(toUtf8(primary), scene));
+    ASSERT_TRUE(Core::writeFile(toUtf8(external), vertices));
+    auto clean = probe();
+    ASSERT_TRUE(clean.has_value()) << clean.error().message;
+    EXPECT_EQ(clean->state, SourceImportProbeState::Clean);
+
+    scene.back() ^= std::byte{1};
+    ASSERT_TRUE(Core::writeFile(toUtf8(primary), scene));
+    auto changedPrimary = probe();
+    ASSERT_TRUE(changedPrimary.has_value()) << changedPrimary.error().message;
+    EXPECT_EQ(changedPrimary->reason, SourceImportProbeReason::SourceContentChanged);
+
+    scene.back() ^= std::byte{1};
+    ASSERT_TRUE(Core::writeFile(toUtf8(primary), scene));
+    vertices[vertices.size() - 2U] ^= std::byte{1};
+    ASSERT_TRUE(Core::writeFile(toUtf8(external), vertices));
+    auto changedPrefix = probe();
+    ASSERT_TRUE(changedPrefix.has_value()) << changedPrefix.error().message;
+    EXPECT_EQ(changedPrefix->reason, SourceImportProbeReason::SourceContentChanged);
+
+    vertices.resize(vertices.size() - 2U);
+    ASSERT_TRUE(Core::writeFile(toUtf8(external), vertices));
+    auto shortened = probe();
+    ASSERT_TRUE(shortened.has_value()) << shortened.error().message;
+    EXPECT_EQ(shortened->reason, SourceImportProbeReason::SourceSizeChanged);
+    removeDirectory(temp);
+}
+
 TEST(SourceImportProbeTests, GltfSecondaryMustRemainBelowOpenedPrimaryDirectory)
 {
     const auto temp = std::filesystem::temp_directory_path() / "tina_source_probe_gltf_containment";

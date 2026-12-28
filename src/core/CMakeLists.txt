@@ -48,6 +48,7 @@ tina_add_runtime_module(tina_core
     diagnostics/LogFormat.cpp
     diagnostics/LogRecord.cpp
     hash/ContentHashDigest.cpp
+    hash/ContentHashStream.hpp
     io/ApplicationPaths.cpp
     io/ContentRoot.cpp
     io/PackageFile.cpp

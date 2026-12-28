@@ -1,4 +1,6 @@
 #include "GltfFileSnapshot.hpp"
+#include "SourceImportCook.hpp"
+#include "core/hash/ContentHashStream.hpp"
 #include <tina/core/base/Types.hpp>
 
 #include <tina/asset/AssetErrors.hpp>
@@ -6,9 +8,11 @@
 #include <algorithm>
 #include <limits>
 #include <new>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -157,12 +161,13 @@ private:
     return std::filesystem::path{std::move(path)}.lexically_normal();
 }
 
-[[nodiscard]] Core::Result<FileSnapshot> readPlatformFileSnapshot(
+template <class Snapshot, class ReadContents>
+[[nodiscard]] Core::Result<Snapshot> readPlatformFileSnapshot(
     const std::filesystem::path& requestedPath,
     const std::filesystem::path* containmentRoot,
     Tina::Core::u64 maxFileBytes,
     Tina::Core::u64 requestedBytes,
-    bool allowShorterFile)
+    bool allowShorterFile, const ReadContents& readContents)
 {
     UniqueHandle file{CreateFileW(requestedPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr)};
@@ -202,21 +207,25 @@ private:
         return Core::failure(std::move(readSize.error()));
     }
 
-    FileSnapshot result{.finalPath = std::move(*finalPath), .fileSize = fileSize};
-    result.bytes.resize(*readSize);
-    Tina::Core::usize offset = 0;
-    while (offset < result.bytes.size())
-    {
-        const Tina::Core::usize remaining = result.bytes.size() - offset;
-        const DWORD chunk = static_cast<DWORD>((std::min)(
-            remaining, static_cast<Tina::Core::usize>((std::numeric_limits<DWORD>::max)())));
-        DWORD read = 0;
-        if (!ReadFile(file.get(), result.bytes.data() + offset, chunk, &read, nullptr) || read != chunk)
+    const auto readExact = [&file](std::span<std::byte> bytes) -> Core::Status {
+        while (!bytes.empty())
         {
-            return Core::failure(AssetErrorCode::CatalogFileLoadFailed,
-                                 "failed to read complete glTF source file snapshot");
+            const DWORD chunk = static_cast<DWORD>((std::min)(
+                bytes.size(), static_cast<Core::usize>((std::numeric_limits<DWORD>::max)())));
+            DWORD read = 0;
+            if (!ReadFile(file.get(), bytes.data(), chunk, &read, nullptr) || read != chunk)
+            {
+                return Core::failure(AssetErrorCode::CatalogFileLoadFailed,
+                                     "failed to read complete glTF source file snapshot");
+            }
+            bytes = bytes.subspan(read);
         }
-        offset += read;
+        return Core::success();
+    };
+    Snapshot result{.finalPath = std::move(*finalPath), .fileSize = fileSize};
+    if (auto status = readContents(result, *readSize, readExact); !status)
+    {
+        return Core::failure(std::move(status.error()));
     }
     BY_HANDLE_FILE_INFORMATION finalInfo{};
     if (!GetFileInformationByHandle(file.get(), &finalInfo) ||
@@ -294,12 +303,13 @@ private:
     }
 }
 
-[[nodiscard]] Core::Result<FileSnapshot> readPlatformFileSnapshot(
+template <class Snapshot, class ReadContents>
+[[nodiscard]] Core::Result<Snapshot> readPlatformFileSnapshot(
     const std::filesystem::path& requestedPath,
     const std::filesystem::path* containmentRoot,
     Tina::Core::u64 maxFileBytes,
     Tina::Core::u64 requestedBytes,
-    bool allowShorterFile)
+    bool allowShorterFile, const ReadContents& readContents)
 {
     UniqueFd file{::open(requestedPath.c_str(), O_RDONLY | O_CLOEXEC)};
     if (file.get() < 0)
@@ -332,23 +342,27 @@ private:
         return Core::failure(std::move(readSize.error()));
     }
 
-    FileSnapshot result{.finalPath = std::move(*finalPath), .fileSize = fileSize};
-    result.bytes.resize(*readSize);
-    Tina::Core::usize offset = 0;
-    while (offset < result.bytes.size())
+    const auto readExact = [&file](std::span<std::byte> bytes) -> Core::Status {
+        while (!bytes.empty())
+        {
+            const ssize_t read = ::read(file.get(), bytes.data(), bytes.size());
+            if (read < 0 && errno == EINTR)
+            {
+                continue;
+            }
+            if (read <= 0)
+            {
+                return Core::failure(AssetErrorCode::CatalogFileLoadFailed,
+                                     "failed to read complete glTF source file snapshot");
+            }
+            bytes = bytes.subspan(static_cast<Core::usize>(read));
+        }
+        return Core::success();
+    };
+    Snapshot result{.finalPath = std::move(*finalPath), .fileSize = fileSize};
+    if (auto status = readContents(result, *readSize, readExact); !status)
     {
-        const ssize_t read = ::read(file.get(), result.bytes.data() + offset,
-                                    result.bytes.size() - offset);
-        if (read < 0 && errno == EINTR)
-        {
-            continue;
-        }
-        if (read <= 0)
-        {
-            return Core::failure(AssetErrorCode::CatalogFileLoadFailed,
-                                 "failed to read complete glTF source file snapshot");
-        }
-        offset += static_cast<Tina::Core::usize>(read);
+        return Core::failure(std::move(status.error()));
     }
     struct stat finalInfo {};
     if (::fstat(file.get(), &finalInfo) != 0 || info.st_dev != finalInfo.st_dev ||
@@ -366,12 +380,13 @@ private:
 
 #else
 
-[[nodiscard]] Core::Result<FileSnapshot> readPlatformFileSnapshot(
+template <class Snapshot, class ReadContents>
+[[nodiscard]] Core::Result<Snapshot> readPlatformFileSnapshot(
     const std::filesystem::path& requestedPath,
     const std::filesystem::path* containmentRoot,
     Tina::Core::u64 maxFileBytes,
     Tina::Core::u64 requestedBytes,
-    bool allowShorterFile)
+    bool allowShorterFile, const ReadContents& readContents)
 {
     std::error_code ec;
     const std::filesystem::path finalPath = std::filesystem::canonical(requestedPath, ec);
@@ -391,28 +406,37 @@ private:
     {
         return Core::failure(std::move(readSize.error()));
     }
-    FileSnapshot result{.finalPath = finalPath, .fileSize = fileSize};
-    result.bytes.resize(*readSize);
     std::ifstream input(finalPath, std::ios::binary);
-    input.read(reinterpret_cast<char*>(result.bytes.data()),
-               static_cast<std::streamsize>(result.bytes.size()));
-    if (!input || static_cast<Tina::Core::usize>(input.gcount()) != result.bytes.size())
+    if (!input)
     {
         return Core::failure(AssetErrorCode::CatalogFileLoadFailed,
-                             "failed to read complete glTF source file snapshot");
+                             "failed to open glTF source file");
+    }
+    const auto readExact = [&input](std::span<std::byte> bytes) -> Core::Status {
+        input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        if (!input || static_cast<Core::usize>(input.gcount()) != bytes.size())
+        {
+            return Core::failure(AssetErrorCode::CatalogFileLoadFailed,
+                                 "failed to read complete glTF source file snapshot");
+        }
+        return Core::success();
+    };
+    Snapshot result{.finalPath = finalPath, .fileSize = fileSize};
+    if (auto status = readContents(result, *readSize, readExact); !status)
+    {
+        return Core::failure(std::move(status.error()));
     }
     return result;
 }
 
 #endif
 
-} // namespace
-
-Core::Result<FileSnapshot> readFileSnapshot(const std::filesystem::path& requestedPath,
-                                            const std::filesystem::path* containmentRoot,
-                                            Tina::Core::u64 maxFileBytes,
-                                            Tina::Core::u64 requestedBytes,
-                                            bool allowShorterFile) noexcept
+template <class Snapshot, class ReadContents>
+[[nodiscard]] Core::Result<Snapshot> readSnapshot(
+    const std::filesystem::path& requestedPath,
+    const std::filesystem::path* containmentRoot,
+    Core::u64 maxFileBytes, Core::u64 requestedBytes,
+    bool allowShorterFile, const ReadContents& readContents) noexcept
 {
     if (requestedPath.empty() || maxFileBytes == 0 || requestedBytes > maxFileBytes)
     {
@@ -421,8 +445,8 @@ Core::Result<FileSnapshot> readFileSnapshot(const std::filesystem::path& request
     }
     try
     {
-        return readPlatformFileSnapshot(requestedPath, containmentRoot, maxFileBytes,
-                                        requestedBytes, allowShorterFile);
+        return readPlatformFileSnapshot<Snapshot>(requestedPath, containmentRoot, maxFileBytes,
+                                                  requestedBytes, allowShorterFile, readContents);
     }
     catch (const std::bad_alloc&)
     {
@@ -439,6 +463,62 @@ Core::Result<FileSnapshot> readFileSnapshot(const std::filesystem::path& request
         return Core::failure(AssetErrorCode::CatalogFileLoadFailed,
                              "unexpected glTF source snapshot failure");
     }
+}
+
+} // namespace
+
+Core::Result<FileSnapshot> readFileSnapshot(const std::filesystem::path& requestedPath,
+                                            const std::filesystem::path* containmentRoot,
+                                            Core::u64 maxFileBytes,
+                                            Core::u64 requestedBytes) noexcept
+{
+    return readSnapshot<FileSnapshot>(requestedPath, containmentRoot, maxFileBytes, requestedBytes,
+        false, [](FileSnapshot& result, Core::usize size, const auto& readExact) {
+            result.bytes.resize(size);
+            return readExact(std::span{result.bytes});
+        });
+}
+
+Core::Result<FileFingerprint> readFileFingerprint(
+    const std::filesystem::path& requestedPath,
+    const std::filesystem::path& containmentRoot,
+    Core::u64 maxFileBytes, Core::u64 expectedBytes, bool prefix,
+    Core::CancellationToken cancellation) noexcept
+{
+    return readSnapshot<FileFingerprint>(requestedPath, &containmentRoot, maxFileBytes,
+        prefix ? expectedBytes : 0U, prefix,
+        [=](FileFingerprint& result, Core::usize size, const auto& readExact) -> Core::Status {
+            if (auto stopped = Detail::checkStopped(cancellation); !stopped)
+                return stopped;
+
+            constexpr Core::usize ChunkBytes = 1024U * 1024U;
+            std::vector<std::byte> buffer((std::min)(size, ChunkBytes));
+            const auto readChunk = [&](std::span<std::byte> chunk) -> Core::Status {
+                if (auto stopped = Detail::checkStopped(cancellation); !stopped)
+                    return stopped;
+                if (auto status = readExact(chunk); !status)
+                    return status;
+                return Detail::checkStopped(cancellation);
+            };
+
+            // Preserve read errors and the final identity check even on size drift.
+            if (result.fileSize < expectedBytes || (!prefix && result.fileSize != expectedBytes))
+            {
+                while (size != 0)
+                {
+                    const auto chunk = std::span{buffer}.first((std::min)(size, buffer.size()));
+                    if (auto status = readChunk(chunk); !status)
+                        return status;
+                    size -= chunk.size();
+                }
+                return Core::success();
+            }
+            auto digest = Core::Detail::digestContentHashStreamV1(size, buffer, readChunk);
+            if (!digest)
+                return Core::failure(std::move(digest.error()));
+            result.contentHash = *digest;
+            return Core::success();
+        });
 }
 
 } // namespace Tina::Asset::GltfDetail

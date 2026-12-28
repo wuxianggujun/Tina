@@ -9,7 +9,6 @@
 #include <tina/asset/GltfCook.hpp>
 #include <tina/asset_format/AssetFormatErrors.hpp>
 #include <tina/core/error/Error.hpp>
-#include <tina/core/hash/ContentHashDigest.hpp>
 #include <tina/core/io/ReadFile.hpp>
 #include <tina/core/text/Utf8.hpp>
 
@@ -215,7 +214,7 @@ struct ProbeRoot final {
 
 struct FingerprintProbe final {
     std::optional<SourceImportProbeReason> dirtyReason{};
-    GltfDetail::FileSnapshot snapshot{};
+    std::filesystem::path finalPath{};
 };
 
 [[nodiscard]] Core::Result<FingerprintProbe>
@@ -229,36 +228,24 @@ probeFingerprint(const AssetFormat::SourceImportSource& baselineSource,
     const bool prefix = baselineSource.readExtent == AssetFormat::SourceImportReadExtent::Prefix;
     const Core::u64 maxFileBytes = prefix ? (std::numeric_limits<Core::u64>::max)()
                                           : AssetFormat::SourceImportWire::MaxFileBytes;
-    const Core::u64 requestedBytes = prefix ? baselineSource.fileBytes : 0U;
-    auto snapshot = GltfDetail::readFileSnapshot(requestedPath, &containmentRoot,
-                                                 maxFileBytes, requestedBytes, prefix);
-    if (!snapshot)
+    auto fingerprint = GltfDetail::readFileFingerprint(requestedPath, containmentRoot, maxFileBytes,
+                                                        baselineSource.fileBytes, prefix, cancellation);
+    if (!fingerprint)
     {
-        return Core::failure(std::move(snapshot.error()).withContext(
+        return Core::failure(std::move(fingerprint.error()).withContext(
             "probeSourceImportUnit", "readSourceSnapshot"));
     }
-    // The snapshot read is synchronous. Skip the digest if cancelled during I/O.
     if (auto stopped = checkStopped(cancellation); !stopped)
         return Core::failure(std::move(stopped.error()));
-    if (snapshot->fileSize < baselineSource.fileBytes ||
-        (!prefix && snapshot->fileSize != baselineSource.fileBytes))
+    if (!fingerprint->contentHash)
     {
-        return FingerprintProbe{
-            .dirtyReason = SourceImportProbeReason::SourceSizeChanged,
-            .snapshot = std::move(*snapshot),
-        };
-    }
-    auto digest = Core::digestContentHashV1(snapshot->bytes);
-    if (!digest)
-    {
-        return Core::failure(std::move(digest.error()).withContext(
-            "probeSourceImportUnit", "digestSourceSnapshot"));
+        return FingerprintProbe{.dirtyReason = SourceImportProbeReason::SourceSizeChanged};
     }
     return FingerprintProbe{
-        .dirtyReason = *digest == baselineSource.contentHash
+        .dirtyReason = fingerprint->contentHash == baselineSource.contentHash
                            ? std::nullopt
                            : std::optional{SourceImportProbeReason::SourceContentChanged},
-        .snapshot = std::move(*snapshot),
+        .finalPath = std::move(fingerprint->finalPath),
     };
 }
 
@@ -612,7 +599,7 @@ probeValidatedUnit(const AssetFormat::SourceImportMetadataView& baseline,
 
         const std::filesystem::path secondaryRoot =
             desc.expected.importerKind == SourceImporterKind::Gltf
-                ? primaryProbe->snapshot.finalPath.parent_path()
+                ? primaryProbe->finalPath.parent_path()
                 : root.containment;
         for (Core::u32 inputIndex = 0; inputIndex < unit->inputCount; ++inputIndex)
         {

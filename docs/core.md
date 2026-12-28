@@ -124,6 +124,8 @@ ContentHash。详见 [ADR 0065](adr/0065-demand-grown-runtime-owners.md)。
 - generation ID：owner + slot + generation 的运行时句柄。
 
 `digestContentHashV1()` 在 Core 实现侧 PRIVATE 调用 XXH3-128，按固定 little-endian 布局发布16字节。
+内部的 `digestContentHashStreamV1()` 通过同步回调逐块填充借用的缓冲区，使用同一份算法状态和编码规则。
+分块边界不影响结果，任何一次读取失败都原样返回错误，不产生部分摘要。
 公共头不出现 `xxhash.h`/`XXH*`。ContentHash 不是安全签名，类型之间不提供隐式转换。
 
 ## UTF-8 与文件

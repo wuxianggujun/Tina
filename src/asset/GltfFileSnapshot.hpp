@@ -1,8 +1,9 @@
 #pragma once
 
+#include <tina/core/base/CancellationSignal.hpp>
 #include <tina/core/base/Types.hpp>
-
 #include <tina/core/error/Result.hpp>
+#include <tina/core/hash/ContentHash.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,12 @@ struct FileSnapshot final {
     std::vector<std::byte> bytes{};
 };
 
+struct FileFingerprint final {
+    std::filesystem::path finalPath{};
+    Tina::Core::u64 fileSize = 0;
+    Core::ContentHash contentHash{};
+};
+
 // GetFinalPathNameByHandleW returns extended-length paths (\\\\?\\C:\\... or
 // \\\\?\\UNC\\server\\share\\...). Convert a canonical authoring root to that same
 // representation before comparing it with a path obtained from the opened handle.
@@ -24,12 +31,18 @@ struct FileSnapshot final {
 
 // Opens once, validates the opened file's final path, then reads from that same handle.
 // requestedBytes == 0 reads the complete file; otherwise the file may contain trailing bytes.
-// allowShorterFile is probe-only: it returns a stable short snapshot so size drift can be Dirty.
 [[nodiscard]] Core::Result<FileSnapshot> readFileSnapshot(
     const std::filesystem::path& requestedPath,
     const std::filesystem::path* containmentRoot,
     Tina::Core::u64 maxFileBytes,
-    Tina::Core::u64 requestedBytes = 0,
-    bool allowShorterFile = false) noexcept;
+    Tina::Core::u64 requestedBytes = 0) noexcept;
+
+// Probe the same opened file without retaining its bytes. A size mismatch returns
+// the observed file size and no digest. A prefix may have unconsumed trailing bytes.
+[[nodiscard]] Core::Result<FileFingerprint> readFileFingerprint(
+    const std::filesystem::path& requestedPath,
+    const std::filesystem::path& containmentRoot,
+    Core::u64 maxFileBytes, Core::u64 expectedBytes, bool prefix,
+    Core::CancellationToken cancellation) noexcept;
 
 } // namespace Tina::Asset::GltfDetail

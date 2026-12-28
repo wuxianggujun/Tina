@@ -1,8 +1,11 @@
 #include <tina/core/hash/ContentHashDigest.hpp>
 #include <tina/core/base/Types.hpp>
 
+#include "core/hash/ContentHashStream.hpp"
+
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <span>
@@ -73,6 +76,57 @@ TEST(ContentHashDigestTests, RepeatedDigestHasNoStateDrift)
         ASSERT_TRUE(current.has_value());
         EXPECT_EQ(*current, *baseline);
     }
+}
+
+TEST(ContentHashDigestTests, StreamingMatchesOneShotAcrossChunkAndTailSizes)
+{
+    std::array<std::byte, 4097> payload{};
+    for (usize index = 0; index < payload.size(); ++index)
+        payload[index] = static_cast<std::byte>((index * 37U + index / 257U) & 0xFFU);
+
+    for (const usize size : {0U, 1U, 240U, 241U, 256U, 1024U, 4096U, 4097U})
+    {
+        const auto expected = digestContentHashV1(std::span{payload}.first(size));
+        ASSERT_TRUE(expected.has_value());
+        for (const usize capacity : {7U, 64U, 257U, 1024U, 4097U})
+        {
+            SCOPED_TRACE(::testing::Message() << "bytes=" << size << " capacity=" << capacity);
+            std::vector<std::byte> scratch(capacity, std::byte{0xAA});
+            usize offset = 0;
+            auto digest = Detail::digestContentHashStreamV1(size, scratch,
+                [&](std::span<std::byte> chunk) -> Status {
+                    if (chunk.empty() || chunk.size() > size - offset || chunk.data() != scratch.data())
+                        return failure(CoreErrorCode::InvalidArgument);
+                    std::copy_n(payload.data() + offset, chunk.size(), chunk.data());
+                    offset += chunk.size();
+                    return success();
+                });
+            ASSERT_TRUE(digest.has_value()) << digest.error().message;
+            EXPECT_EQ(offset, size);
+            EXPECT_EQ(*digest, *expected);
+        }
+    }
+}
+
+TEST(ContentHashDigestTests, StreamingStopsOnReaderFailureWithoutFinishingPartialDigest)
+{
+    std::array<std::byte, 64> scratch{};
+    u32 calls = 0;
+    const auto reader = [&](std::span<std::byte>) -> Status {
+        if (++calls == 2U)
+            return failure(CoreErrorCode::Io, "second chunk failed");
+        return success();
+    };
+    auto invalid = Detail::digestContentHashStreamV1(1, {}, reader);
+    ASSERT_FALSE(invalid.has_value());
+    EXPECT_EQ(invalid.error().code, CoreErrorCode::InvalidArgument);
+    EXPECT_EQ(calls, 0U);
+
+    auto result = Detail::digestContentHashStreamV1(256, scratch, reader);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code, CoreErrorCode::Io);
+    EXPECT_EQ(result.error().message, "second chunk failed");
+    EXPECT_EQ(calls, 2U);
 }
 
 } // namespace
