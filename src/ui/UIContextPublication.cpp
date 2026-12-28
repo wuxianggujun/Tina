@@ -791,8 +791,7 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
     if (paintNeedsCommit)
     {
         styleInteractionCachesMayNeedRollback = true;
-        candidatePaintCacheStatistics =
-            rebuildDirtyPaintCaches(candidateLayoutEntries, styleInteractionCandidates);
+        candidatePaintCacheStatistics = rebuildDirtyPaintCaches(styleInteractionCandidates);
         auto paintCapacity = validatePaintCandidateCapacity(candidateLayoutEntries, layoutNeedsCommit);
         if (!paintCapacity)
         {

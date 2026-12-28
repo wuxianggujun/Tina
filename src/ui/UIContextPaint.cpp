@@ -853,9 +853,7 @@ void UIContext::Impl::refreshLocalPaintCache(u32 nodeIndex) noexcept
 }
 
 [[nodiscard]] UIContext::Impl::PaintCacheRebuildStatistics
-UIContext::Impl::rebuildDirtyPaintCaches(
-    std::span<const UICommittedLayoutEntry> layoutEntries,
-    StyleInteractionNodeSet& interactionCandidates) noexcept
+UIContext::Impl::rebuildDirtyPaintCaches(StyleInteractionNodeSet& interactionCandidates) noexcept
 {
     PaintCacheRebuildStatistics statistics{};
     interactionCandidates = committedStyleInteractionNodes;
@@ -867,30 +865,36 @@ UIContext::Impl::rebuildDirtyPaintCaches(
         ++statistics.paintCacheRebuildCount;
         ++statistics.styleResolvedNodeCount;
     };
-    for (const UICommittedLayoutEntry& layoutEntry : layoutEntries)
+    // Cache updates are node-local. Paint order belongs to the snapshot passes.
+    // Keep the queue intact until every candidate has succeeded, including
+    // updates to hidden rows that may become visible on a later layout.
+    for (const UINodeId node : dirtyQueueStorage.queuedNodes())
     {
-        const u32 nodeIndex = layoutEntry.node.index();
-        if (nodeIndex >= dirtyQueueStorage.nodeCapacity() ||
-            nodeIndex >= styleStatesByNodeIndex.size())
+        if (classifyDirtyQueueEntry(node) != Detail::UIDirtyQueueEntryDisposition::Keep)
         {
             continue;
         }
 
-        const NodeRecord* record = recordByIndex(nodeIndex);
+        const u32 nodeIndex = node.index();
         const UIDirty dirty = dirtyQueueStorage.flags(nodeIndex);
-        const bool paintDirty = hasDirty(dirty, UIDirty::Paint);
+        if (!hasDirty(dirty, UIDirty::Style | UIDirty::Paint) ||
+            nodeIndex >= styleStatesByNodeIndex.size())
+        {
+            continue;
+        }
+        if (hasDirty(dirty, UIDirty::Paint))
+        {
+            rebuildNode(nodeIndex);
+        }
+
+        const NodeRecord* record = nodes.tryGet(node.storageId());
         const bool virtualCollectionOwner =
             record != nullptr &&
             (record->kind == BuiltinElementKind::ListView ||
              record->kind == BuiltinElementKind::TreeView ||
              record->kind == BuiltinElementKind::VirtualGridView ||
              record->kind == BuiltinElementKind::DataGrid);
-        if (paintDirty)
-        {
-            rebuildNode(nodeIndex);
-        }
-        if (!virtualCollectionOwner ||
-            !hasDirty(dirty, UIDirty::Style | UIDirty::Paint))
+        if (!virtualCollectionOwner)
         {
             continue;
         }

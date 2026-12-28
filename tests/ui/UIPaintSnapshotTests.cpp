@@ -385,6 +385,91 @@ TEST_F(UIPaintSnapshotTest, PaintOnlyCommitDoesNotRelayoutOrRebuildHitAndSameVal
     EXPECT_EQ(context->publication().committedHit().hitRevision(), hitRevision);
 }
 
+TEST_F(UIPaintSnapshotTest, SparsePaintQueueCoalescesWritesAndPreservesTreeOrderWithoutAllocations)
+{
+    ObservingMemoryResource resource;
+    constexpr usize PanelCount = 256;
+    auto context = createContext(window, {
+        .nodeCapacity = PanelCount + 1, .rootCapacity = 1, .dirtyQueueCapacity = 3,
+    }, resource);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    const auto first = createPanel(*context, root.rootNodeId());
+    const auto hitOnly = createPanel(*context, root.rootNodeId());
+    for (usize index = 2; index < PanelCount - 1; ++index) {
+        ASSERT_TRUE(createPanel(*context, root.rootNodeId()).hasValue());
+    }
+    const auto last = createPanel(*context, root.rootNodeId());
+    auto updater = createUpdater(*context, root);
+    constexpr UI::UILogicalSize viewport{100.0F, 50.0F};
+    expectOk(context->publication().commitLayout(viewport));
+    ASSERT_EQ(context->publication().committedLayout().size(), PanelCount + 1);
+    const auto allocations = resource.allocationCount();
+    const auto bytes = resource.currentBytes();
+    expectOk(updater.setPointerHitPolicy(hitOnly, UI::UIPointerHitPolicy::Targetable));
+    for (u8 frame = 1; frame <= 64; ++frame) {
+        expectOk(updater.setBoxPaint(last, solidFill(0, 0, 0)));
+        expectOk(updater.setBoxPaint(first, solidFill(frame, 0, 0)));
+        expectOk(updater.setBoxPaint(last, solidFill(0, 0, frame)));
+        EXPECT_EQ(context->statistics().dirtyQueuePendingCount, frame == 1 ? 3U : 2U);
+        expectOk(context->publication().commitLayout(viewport));
+
+        const auto stats = context->statistics();
+        EXPECT_EQ(stats.lastLayoutPassCount, 0U);
+        EXPECT_EQ(stats.lastHitRebuildCount, frame == 1 ? 1U : 0U);
+        EXPECT_EQ(stats.lastPaintCacheRebuildCount, 2U);
+        EXPECT_EQ(stats.lastStyleResolvedNodeCount, 2U);
+        EXPECT_EQ(stats.dirtyQueuePendingCount, 0U);
+        const auto paint = context->publication().committedPaint();
+        ASSERT_EQ(paint.size(), 2U);
+        EXPECT_EQ(paint.entries()[0].node, first);
+        EXPECT_EQ(paint.entries()[0].solidFill, UI::premultiply(UI::rgba8(frame, 0, 0, 255)));
+        EXPECT_EQ(paint.entries()[1].node, last);
+        EXPECT_EQ(paint.entries()[1].solidFill, UI::premultiply(UI::rgba8(0, 0, frame, 255)));
+    }
+    EXPECT_EQ(resource.allocationCount(), allocations);
+    EXPECT_EQ(resource.currentBytes(), bytes);
+}
+
+TEST_F(UIPaintSnapshotTest, QueuedStaleGenerationDoesNotRebuildReplacementTwiceAfterFailedCommit)
+{
+    auto context = createContext(window, {
+        .nodeCapacity = 3, .rootCapacity = 1, .paintSnapshotCapacity = 1,
+    });
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto updater = createUpdater(*context, root);
+    const auto first = createPanel(*context, root.rootNodeId());
+    const auto removed = createPanel(*context, root.rootNodeId());
+    constexpr UI::UILogicalSize viewport{100.0F, 50.0F};
+    expectOk(updater.setBoxPaint(first, solidFill(1, 2, 3)));
+    expectOk(context->publication().commitLayout(viewport));
+    const auto revision = context->publication().committedPaint().paintRevision();
+
+    expectOk(updater.setBoxPaint(removed, solidFill(4, 5, 6)));
+    expectOk(updater.destroy(removed));
+    const auto replacement = createPanel(*context, root.rootNodeId());
+    ASSERT_EQ(replacement.index(), removed.index());
+    ASSERT_NE(replacement.generation(), removed.generation());
+    expectOk(updater.setBoxPaint(replacement, solidFill(7, 8, 9)));
+    const auto rejected = context->publication().commitLayout(viewport);
+    ASSERT_FALSE(rejected.has_value());
+    EXPECT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(context->publication().committedPaint().paintRevision(), revision);
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, 1U);
+
+    expectOk(updater.setBoxPaint(first, {}));
+    expectOk(context->publication().commitLayout(viewport));
+    const auto paint = context->publication().committedPaint();
+    ASSERT_EQ(paint.size(), 1U);
+    EXPECT_EQ(paint.entries().front().node, replacement);
+    EXPECT_EQ(paint.entries().front().solidFill, UI::premultiply(UI::rgb(0x070809)));
+    EXPECT_EQ(context->statistics().lastPaintCacheRebuildCount, 2U);
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, 0U);
+}
+
 TEST_F(UIPaintSnapshotTest, InvalidCornerRadiusSetterPreservesRetainedAndCommittedPaint)
 {
     auto context = createContext(window, {.nodeCapacity = 3, .rootCapacity = 1});

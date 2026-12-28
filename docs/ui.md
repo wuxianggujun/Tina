@@ -478,8 +478,10 @@ Popup pass 中延后，紧随其后按链序单独遍历。
 
 当前性能边界需要如实区分：无 dirty 且 viewport 不变的 `commitLayout()` 会直接返回，
 `lastLayoutPassCount/lastHitRebuildCount/lastPaintSnapshotRebuildCount` 均为零；paint-only 状态变化不会使
-Layout/Hit dirty，dirty paint cache 只重算变化节点。但是当前 paint candidate 的容量校验与 committed
-snapshot 组装仍会线性遍历 layout/paint 数据，因此不能把一次局部 hover/pressed 更新描述为完整
+Layout/Hit dirty。绘制缓存直接从 dirty queue 查找变化节点，先校验节点代际，再读取槽位上的脏标记。
+虚拟集合还会检查自身的行池，已单独标记 Paint 的行只刷新一次。焦点、悬停和按下状态仍检查上次与本次的交互节点。
+缓存刷新不遍历整份布局，也不改变绘制顺序。提交失败会保留队列供重试。
+当前 paint candidate 的容量校验与 committed snapshot 组装仍会线性遍历 layout/paint 数据，因此不能把一次局部 hover/pressed 更新描述为完整
 publication `O(1)`。Style/Motion/Image 扩展必须沿用现有 counter/high-water，并由 `UI-PERF-001` 分别测量
 clean commit、局部 dirty、active Motion 与 DisplayList 构建；口径见[性能与内存](performance-memory.md)和
 [UI 框架设计](ui-framework.md#性能模型与合入门槛)。

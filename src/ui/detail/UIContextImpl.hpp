@@ -722,9 +722,7 @@ struct UIContext::Impl final {
     };
 
     [[nodiscard]] PaintCacheRebuildStatistics
-    rebuildDirtyPaintCaches(
-        std::span<const UICommittedLayoutEntry> layoutEntries,
-        StyleInteractionNodeSet& interactionCandidates) noexcept;
+    rebuildDirtyPaintCaches(StyleInteractionNodeSet& interactionCandidates) noexcept;
 
 
     [[nodiscard]] Core::Status appendTextGlyphPaints(std::pmr::vector<UICommittedPaintEntry>& output,

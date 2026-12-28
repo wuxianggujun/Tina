@@ -836,8 +836,18 @@ TEST_F(UIListViewTest, StylesheetSelectionCacheClearsWhenMaterializedRowIsReboun
     assertOk(updater.setListViewDataSource(listView, source.view()));
     assertOk(context->publication().commitLayout({.width = 100.0F, .height = 60.0F}));
 
+    // Queue a row before its owner. Refreshing the pool must skip that row
+    // while still resolving the selected style of its sibling.
+    const auto* sibling = findVirtualItem(context->publication().committedSemantics(), 1);
+    ASSERT_NE(sibling, nullptr);
+    assertOk(updater.setBoxPaint(sibling->node, {
+        .solidFill = UI::UISolidFill{.color = UI::rgb(0x234567)},
+    }));
     assertOk(updater.setListViewSelectedIndex(listView, 0));
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, 2U);
     assertOk(context->publication().commitLayout({.width = 100.0F, .height = 60.0F}));
+    EXPECT_EQ(context->statistics().lastLayoutPassCount, 0U);
+    EXPECT_EQ(context->statistics().lastPaintCacheRebuildCount, RowCapacity + 1U);
     const auto selectedColor = UI::premultiply(UI::rgb(0x26C281));
     EXPECT_EQ(std::ranges::count_if(
                   context->publication().committedPaint().entries(),

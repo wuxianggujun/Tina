@@ -157,6 +157,11 @@ void UIDirtyQueueStorage::enqueue(UINodeId node)
     highWater_ = (std::max)(highWater_, queue_.size());
 }
 
+std::span<const UINodeId> UIDirtyQueueStorage::queuedNodes() const noexcept
+{
+    return queue_;
+}
+
 void UIDirtyQueueStorage::addRouteCandidate(UINodeId node)
 {
     const u32 nodeIndex = node.index();

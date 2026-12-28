@@ -45,6 +45,9 @@ class UIDirtyQueueStorage final {
 
     void reserve(u32 nodeIndex) noexcept;
     void enqueue(UINodeId node);
+    // Borrowed until the next queue mutation. A destroyed node can still be
+    // present alongside its replacement, so classify IDs before reading flags.
+    [[nodiscard]] std::span<const UINodeId> queuedNodes() const noexcept;
 
     void addRouteCandidate(UINodeId node);
     [[nodiscard]] std::span<const UINodeId> routeCandidates() const noexcept;
