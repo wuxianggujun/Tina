@@ -913,7 +913,7 @@ straight-alpha RGBA 在 shader 中 premultiply 后再应用 committed tint，继
 | 面板停靠 | UIDockLayout::build，最多 16 个面板 | 向 panel(key)->content 挂载内容。拖动标题到边缘拆分，中心合并，拖动分隔条改变比例。activate 和 dock 可程序控制，重排不重建内容。 |
 | 渐变 | UITrackEditor 与 UITrackKind::Gradient | 点击新增色标，拖动调时间，右键删除。以 selectedKey 查色标并用 update 改 RGBA。sample 以直通道插值，预览使用 96 条色带。 |
 | 曲线 | UITrackKind::Curve | 横轴为时间，纵轴为 0 到 1。支持线性、保持、平滑插值，拖动可越过相邻点并重新排序。 |
-| 时间轴 | UITrackKind::Timeline | 顶部标尺拖动播放头，轨道间拖放关键帧，snap 按时间单位吸附。最多 16 轨，每个控件共 128 个键，同轨同一时间只能有一个键。 |
+| 时间轴 | UITrackKind::Timeline | 顶部标尺拖动播放头，轨道间拖放关键帧，滚轮缩放，中键平移。最多 16 轨，共 10 万个键，同轨同一时间只能有一个键。 |
 | 缩放画布 | UIZoomCanvas::build | 滚轮锚定光标，拖动背景或中键平移，takePick 消费点击的世界坐标。draw 接收 visibleWorld 和最多 256 条命令，外部地图变化后调用 invalidate。 |
 | 节点和连线 | UIZoomCanvas::addNode | 32 节点、64 条连线，每节点各 4 个输入与输出。输出拖到输入即连接，重连覆盖原输入，右击输入断开。删除节点同步移除关联边。业务层决定端口类型和环路约束。 |
 | 快捷键 | UITreeUpdater::buildShortcutField | 聚焦后输入组合键，Escape 取消，Tab 导航，单按 Delete 或 Backspace 清空。shortcutValue 返回键和修饰键，按键松开仍由 UI 消费。 |
@@ -931,10 +931,36 @@ Ctrl 或 Super 切换，Shift 扩展，二者组合追加连续范围。范围�
 变化和待同步拖动时跳过逐行检查。拖动期间只在同步时格式化数字。Runtime 对每次按键或指针事件使用
 当时的修饰键状态，同帧松开 Ctrl 或 Shift 不会改变此前操作。
 
-单个 UIControlBinding 消耗 4 个监听槽，缩放画布另用 1 个滚轮槽。节点连线用控制点包围盒排除视口外的
+单个 UIControlBinding 消耗 4 个监听槽，缩放画布和时间轴各另用 1 个滚轮槽。节点连线用控制点包围盒排除视口外的
 整段曲线，保留两端节点在屏外但穿过视口的连线。绘图命令按实际数量占用
 canvasCommandCapacity 和 paintSnapshotCapacity，多个密集画布共用一个上下文时要为总量预留空间。
 控件本身不持有地图、场景或动画文档，宿主通过稳定键同步数据和撤销历史。
+
+### 时间轴的可见区间与密集关键帧
+
+`UITrackConfig::keys` 在构建时复制，输入顺序不限。每个键的 ID 必须非零且在控件内唯一，不同轨道可以在同一时间放键。
+`keyCapacity` 为零时取 128 和初始键数量中的较大值。需要后续插入时可显式预留容量，构建后不再扩容。
+曲线与渐变最多 128 个键。只有时间轴超过 128 槽时才分配额外的键数组与稳定 ID 索引。
+
+```cpp
+// track 是宿主持有的 UITrackEditor 成员，绑定期间地址保持不变。
+UITrackConfig config{.kind = UITrackKind::Timeline, .size = {640, 240},
+                     .duration = 600, .snap = 0.25F, .lanes = 8,
+                     .keys = keys, .keyCapacity = 50'000};
+if (auto status = track.build(tree, parent, config); !status) return status;
+if (auto status = track.setVisibleTimeRange({120, 150}); !status) return status;
+return track.sync(tree);
+```
+
+初始显示整个时长。`visibleTimeRange()` 返回包含两端的绝对时间区间。设置时必须满足
+`0 <= first < last <= duration`。滚轮以光标处的时间为中心缩放，中键拖动平移，取消时恢复拖动前的区间。
+拖动期间拒绝程序切换区间。指针编辑从时间零点按 `snap` 吸附，再限制到可见区间。播放头或选中键移到屏外时
+只隐藏标记，`seek` 和 `sample` 仍覆盖整个时长。Runtime 通过 `buildTrackEditor` 与 `syncControl` 使用同一套逻辑。
+
+构建时按轨道与时间排序。绘制时逐轨二分定位可见键，最多使用 192 条标记命令。超过预算时，稀疏轨道优先保留
+独立标记，密集轨道按时间分段，用短条表示段内首尾键的跨度。可见的选中键始终单独绘制。点击在每轨比较光标
+左右的真实键，只有 9 逻辑像素内的键参与命中。含网格、轨道分隔线和播放头，单个时间轴最多占 227 条画布命令。
+平移不移动键数组。插入、删除或跨越其他键的拖动仍需移动受影响的连续区间，最坏为线性成本。
 
 ### 缩放画布的地图分块
 

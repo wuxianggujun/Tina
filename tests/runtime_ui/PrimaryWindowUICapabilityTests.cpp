@@ -2395,6 +2395,46 @@ TEST_F(PrimaryWindowUICapabilityTest, EditingControlsShareTheTreePhaseAndRejectE
     EXPECT_EQ(canvas.nodes().size(), 1u);
 }
 
+TEST_F(PrimaryWindowUICapabilityTest, TimelineWindowPublishesOnlyThroughALiveUpdater)
+{
+    auto created = UI::UIContext::Create(window, {.nodeCapacity = 32, .rootCapacity = 1,
+        .paintSnapshotCapacity = 256, .canvasCommandCapacity = 256});
+    ASSERT_TRUE(created);
+    context = std::move(*created);
+    CapabilityState state;
+    auto epoch = state.beginGameStateEnterPhase(context.get());
+    ASSERT_TRUE(epoch);
+    auto builder = state.rootBuilder(*epoch);
+    ASSERT_TRUE(builder);
+    auto root = builder->createRoot();
+    ASSERT_TRUE(root);
+    auto tree = builder->treeUpdater(*root);
+    ASSERT_TRUE(tree);
+    std::array<UI::UITrackKey, 256> keys{};
+    for (usize i = 0; i < keys.size(); ++i) keys[i] = {.key = i + 1, .time = static_cast<float>(i)};
+    UI::UITrackEditor track;
+    ASSERT_TRUE(tree->buildTrackEditor(track, root->rootNodeId(), {.kind = UI::UITrackKind::Timeline,
+        .size = {320, 120}, .duration = 256, .keys = keys, .keyCapacity = 512}));
+    ASSERT_TRUE(state.finishPhase(*epoch, CapabilityPhase::GameStateEnter));
+    ASSERT_TRUE(context->publication().commitLayout({320, 120}));
+    const auto before = context->statistics().activeCanvasCommandCount;
+    EXPECT_EQ(before, 20u + UI::UITrackEditor::TimelineMarkerCapacity);
+    ASSERT_TRUE(track.setVisibleTimeRange({120, 126}));
+    auto expired = tree->syncControl(track);
+    ASSERT_FALSE(expired);
+    EXPECT_EQ(expired.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, before);
+    auto next = state.beginUIUpdatePhase(context.get());
+    ASSERT_TRUE(next);
+    auto current = state.treeUpdater(*next, CapabilityPhase::UIUpdate, *root);
+    ASSERT_TRUE(current);
+    ASSERT_TRUE(current->syncControl(track));
+    ASSERT_TRUE(state.finishPhase(*next, CapabilityPhase::UIUpdate));
+    ASSERT_TRUE(context->publication().commitLayout({320, 120}));
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, 18u + 7u);
+    EXPECT_EQ(track.sample(255)->key, 256u);
+}
+
 TEST_F(PrimaryWindowUICapabilityTest, CanvasChunksRefreshOnlyThroughALiveUpdater)
 {
     CapabilityState state;

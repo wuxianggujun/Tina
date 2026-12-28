@@ -560,6 +560,239 @@ TEST_F(UIEditingControlTest, TimelineScrubsSnapsAndCancelsAcrossLanes)
     commit();
 }
 
+TEST_F(UIEditingControlTest, TimelineZoomAnchorsAtPointerAndPanCancelsWithoutEditing)
+{
+    UITrackEditor track;
+    ASSERT_TRUE(track.build(tree, root.rootNodeId(), {.kind = UITrackKind::Timeline, .size = {216, 118},
+        .duration = 100, .snap = 1, .lanes = 2}));
+    commit();
+    EXPECT_EQ(track.visibleTimeRange(), (UITrackTimeRange{0, 100}));
+    EXPECT_EQ(context->statistics().activeRoutedPointerListenerCount, 5u);
+    send(Kind::Wheel, {58, 6}, Button::Primary, {}, 4);
+    EXPECT_EQ(track.visibleTimeRange(), (UITrackTimeRange{12.5F, 62.5F}));
+    drag({58, 6}, {58, 6});
+    EXPECT_EQ(track.playhead(), 25);
+    send(Kind::ButtonDown, {108, 43}, Button::Middle);
+    send(Kind::Move, {68, 43}, Button::Middle);
+    EXPECT_EQ(track.visibleTimeRange(), (UITrackTimeRange{22.5F, 72.5F}));
+    EXPECT_FALSE(track.setVisibleTimeRange({0, 1}));
+    ASSERT_TRUE(context->input().cancelPointerInteraction(window));
+    EXPECT_FALSE(track.dragging());
+    EXPECT_EQ(track.visibleTimeRange(), (UITrackTimeRange{12.5F, 62.5F}));
+    drag({108, 43}, {508, 43}, Button::Middle);
+    EXPECT_EQ(track.visibleTimeRange(), (UITrackTimeRange{0, 50}));
+    drag({108, 43}, {-292, 43}, Button::Middle);
+    EXPECT_EQ(track.visibleTimeRange(), (UITrackTimeRange{50, 100}));
+    send(Kind::Wheel, {58, 6}, Button::Primary, {}, -4);
+    EXPECT_EQ(track.visibleTimeRange(), (UITrackTimeRange{0, 100}));
+    EXPECT_EQ(track.playhead(), 25);
+    EXPECT_TRUE(track.keys().empty());
+
+    ASSERT_TRUE(track.setVisibleTimeRange({40, 60}));
+    const auto revision = track.revision();
+    EXPECT_TRUE(track.setVisibleTimeRange({40, 60}));
+    EXPECT_FALSE(track.setVisibleTimeRange({0, 0}));
+    EXPECT_FALSE(track.setVisibleTimeRange({60, 40}));
+    EXPECT_FALSE(track.setVisibleTimeRange({-1, 40}));
+    EXPECT_FALSE(track.setVisibleTimeRange({0, 101}));
+    EXPECT_FALSE(track.setVisibleTimeRange({std::numeric_limits<float>::quiet_NaN(), 60}));
+    EXPECT_FALSE(track.setVisibleTimeRange({0, std::numeric_limits<float>::infinity()}));
+    EXPECT_EQ(track.revision(), revision);
+    drag({58, 43}, {137, 93});
+    ASSERT_EQ(track.keys().size(), 1u);
+    EXPECT_EQ(track.keys().front().time, 53);
+    EXPECT_EQ(track.keys().front().lane, 1);
+    ASSERT_TRUE(track.sync(tree));
+    commit();
+}
+
+TEST_F(UIEditingControlTest, TimelinePaintAndInputShareInclusiveWindowButSamplingUsesWholeTrack)
+{
+    UITrackEditor track;
+    const std::array seed{UITrackKey{.key = 1, .time = 39.75F, .lane = 1},
+                          UITrackKey{.key = 2, .time = 40}, UITrackKey{.key = 3, .time = 50},
+                          UITrackKey{.key = 4, .time = 60}, UITrackKey{.key = 5, .time = 60.25F, .lane = 1}};
+    ASSERT_TRUE(track.build(tree, root.rootNodeId(), {.kind = UITrackKind::Timeline, .size = {216, 118},
+        .duration = 100, .lanes = 2, .keys = seed}));
+    ASSERT_TRUE(track.setVisibleTimeRange({40, 60}));
+    ASSERT_TRUE(track.sync(tree));
+    commit();
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, 17u + 2u + 3u);
+    std::vector<float> centers;
+    for (const auto& item : context->publication().committedPaint().entries())
+        if (item.kind == UICommittedPaintKind::SolidEllipse)
+            centers.push_back(item.worldRect.x + item.worldRect.width / 2);
+    EXPECT_EQ(centers, (std::vector<float>{8, 108, 208}));
+    EXPECT_EQ(track.sample(39.75F, 1)->key, 1u);
+    EXPECT_EQ(track.sample(60.25F, 1)->key, 5u);
+    // The hidden key at 39.75 would be inside the nine-pixel hit radius.
+    drag({8, 93}, {8, 93});
+    EXPECT_EQ(track.keys().size(), 6u);
+    EXPECT_EQ(track.sample(40, 1)->key, 6u);
+    drag({108, 6}, {208, 6});
+    EXPECT_EQ(track.playhead(), 60);
+    ASSERT_TRUE(track.sync(tree));
+    commit();
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, 17u + 2u + 4u + 2u);
+    ASSERT_TRUE(track.setVisibleTimeRange({70, 80}));
+    ASSERT_TRUE(track.sync(tree));
+    commit();
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, 17u + 2u);
+    EXPECT_EQ(track.selectedKey(), 6u);
+    EXPECT_EQ(track.playhead(), 60);
+}
+
+TEST_F(UIEditingControlTest, TimelineIndexedKeysSurviveDragAcrossLanesCollisionCancellationAndErase)
+{
+    std::array<UITrackKey, 256> seed{};
+    for (usize i = 0; i < seed.size(); ++i) seed[i] = {.key = i + 1, .time = static_cast<float>(i)};
+    UITrackEditor track;
+    ASSERT_TRUE(track.build(tree, root.rootNodeId(), {.kind = UITrackKind::Timeline, .size = {272, 118},
+        .duration = 256, .snap = 1, .lanes = 2, .keys = seed, .keyCapacity = 512}));
+    ASSERT_TRUE(track.setVisibleTimeRange({90, 110}));
+    ASSERT_TRUE(track.sync(tree));
+    commit();
+    send(Kind::ButtonDown, {136, 43});
+    ASSERT_EQ(track.selectedKey(), 101u);
+    send(Kind::Move, {200, 43}); // Other key at time 105.
+    EXPECT_EQ(track.sample(100)->key, 101u);
+    EXPECT_EQ(track.sample(105)->key, 106u);
+    send(Kind::Move, {200, 93});
+    ASSERT_EQ(track.sample(105, 1)->key, 101u);
+    ASSERT_TRUE(context->input().cancelPointerInteraction(window));
+    EXPECT_EQ(track.selectedKey(), 0u);
+    EXPECT_TRUE(std::ranges::equal(track.keys(), seed));
+    EXPECT_FALSE(track.sample(105, 1));
+    drag({136, 43}, {200, 93});
+    ASSERT_EQ(track.sample(105, 1)->key, 101u);
+    EXPECT_FALSE(track.update({.key = 101, .time = 105}));
+    EXPECT_FALSE(track.insert({.key = 101, .time = 100}));
+    ASSERT_TRUE(track.insert({.key = 500, .time = 100}));
+    EXPECT_EQ(track.sample(100)->key, 500u);
+    drag({200, 93}, {200, 93}, Button::Secondary);
+    EXPECT_FALSE(track.sample(105, 1));
+    EXPECT_FALSE(track.erase(101));
+    ASSERT_TRUE(track.erase(500));
+    ASSERT_TRUE(track.insert(seed[100]));
+    EXPECT_TRUE(std::ranges::equal(track.keys(), seed));
+    ASSERT_TRUE(track.sync(tree));
+    commit();
+}
+
+TEST_F(UIEditingControlTest, Timeline100kKeysBoundOverviewPreserveExactPickingAndReuseStorage)
+{
+    constexpr usize Count = 100'000;
+    constexpr usize PerLane = Count / 16;
+    std::vector<UITrackKey> seed(Count);
+    for (usize i = 0; i < Count; ++i)
+        seed[Count - 1 - i] = {.key = i + 1, .time = static_cast<float>(i % PerLane), .lane = static_cast<u8>(i / PerLane)};
+    UITrackEditor track;
+    ASSERT_TRUE(track.build(tree, root.rootNodeId(), {.kind = UITrackKind::Timeline, .size = {656, 338},
+        .duration = 6250, .lanes = 16, .keys = seed}));
+    commit();
+    EXPECT_EQ(track.keyCapacity(), Count);
+    ASSERT_EQ(track.keys().size(), Count);
+    EXPECT_EQ(track.keys().front(), seed.back());
+    EXPECT_EQ(track.keys().back(), seed.front());
+    const auto* storage = track.keys().data();
+    const auto overflow = track.insert({.key = Count + 1, .time = 6250});
+    ASSERT_FALSE(overflow);
+    EXPECT_EQ(overflow.error().code, UIErrorCode::CapacityExceeded);
+    constexpr usize Budget = 17 + 16 + 2 + UITrackEditor::TimelineMarkerCapacity;
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, Budget);
+    drag({328, 168}, {328, 168});
+    EXPECT_EQ(track.selectedKey(), 7 * PerLane + 3126);
+    ASSERT_TRUE(track.sync(tree));
+    commit();
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, Budget);
+    const auto entries = context->publication().committedPaint().entries();
+    const auto selected = std::ranges::find(entries, UICommittedPaintKind::SolidEllipse, &UICommittedPaintEntry::kind);
+    ASSERT_NE(selected, entries.end());
+    EXPECT_EQ(selected->worldRect, (UILogicalRect{321, 161, 14, 14}));
+    const auto before = context->statistics();
+    for (usize i = 1; i <= 512; ++i)
+    {
+        const float t = static_cast<float>(i * 11);
+        ASSERT_TRUE(track.setVisibleTimeRange({t, t + 2}));
+        ASSERT_TRUE(track.sync(tree));
+        ASSERT_TRUE(context->publication().commitLayout({720, 640}));
+        ASSERT_EQ(context->statistics().activeCanvasCommandCount, 17u + 16u + 3u * 16u);
+    }
+    const auto after = context->statistics();
+    EXPECT_EQ(track.keys().data(), storage);
+    EXPECT_EQ(track.keys().size(), Count);
+    EXPECT_EQ(after.pmrAllocationCount, before.pmrAllocationCount);
+    EXPECT_EQ(after.pmrCurrentBytes, before.pmrCurrentBytes);
+    EXPECT_EQ(after.canvasCommandHighWater, Budget);
+    EXPECT_EQ(context->liveNodeCount(), 2u);
+}
+
+TEST_F(UIEditingControlTest, TimelineInvalidSeedsAndCapacityFailBeforeMountAndAllowRetry)
+{
+    UITrackEditor track;
+    std::array seed{UITrackKey{.key = 3}, UITrackKey{.key = 3, .time = 1}};
+    UITrackConfig config{.kind = UITrackKind::Timeline, .keys = seed, .keyCapacity = 256};
+    EXPECT_FALSE(track.build(tree, root.rootNodeId(), config));
+    seed[1] = {.key = 4, .time = 0};
+    EXPECT_FALSE(track.build(tree, root.rootNodeId(), config));
+    seed[1].time = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_FALSE(track.build(tree, root.rootNodeId(), config));
+    seed[1].time = 1;
+    config.keyCapacity = UITrackEditor::MaximumTimelineKeyCapacity + 1;
+    EXPECT_FALSE(track.build(tree, root.rootNodeId(), config));
+    config.keyCapacity = 1;
+    EXPECT_FALSE(track.build(tree, root.rootNodeId(), config));
+    EXPECT_FALSE(track.build(tree, root.rootNodeId(), {.keyCapacity = 129}));
+    EXPECT_FALSE(track.build(tree, root.rootNodeId(), {.kind = UITrackKind::Gradient, .keyCapacity = 129}));
+    EXPECT_TRUE(track.keys().empty());
+    EXPECT_EQ(context->liveNodeCount(), 1u);
+    EXPECT_EQ(context->statistics().activeRoutedPointerListenerCount, 0u);
+    config.keyCapacity = 2;
+    ASSERT_TRUE(track.build(tree, root.rootNodeId(), config));
+    EXPECT_EQ(track.keyCapacity(), 2u);
+    EXPECT_FALSE(track.insert({.key = 10, .time = 0.5F}));
+    EXPECT_TRUE(std::ranges::equal(track.keys(), seed));
+    UITrackEditor curve;
+    ASSERT_TRUE(curve.build(tree, root.rootNodeId(), {}));
+    EXPECT_FALSE(curve.setVisibleTimeRange({0, 0.5F}));
+    EXPECT_EQ(curve.keyCapacity(), 128u);
+}
+
+TEST_F(UIEditingControlTest, TimelineFailedPublishKeepsPreviousCommandsAndCanRetryWithSmallerWindow)
+{
+    auto small = UIContext::Create(window, {.nodeCapacity = 32, .rootCapacity = 1,
+        .paintSnapshotCapacity = 64, .canvasCommandCapacity = 21});
+    ASSERT_TRUE(small);
+    auto owner = (*small)->authoring().rootBuilder().createRoot().value();
+    auto updater = (*small)->authoring().treeUpdater(owner).value();
+    UITrackEditor track;
+    const std::array seed{UITrackKey{.key = 1, .time = 10}, UITrackKey{.key = 2, .time = 20},
+                          UITrackKey{.key = 3, .time = 30}};
+    UITrackConfig config{.kind = UITrackKind::Timeline, .size = {216, 118}, .duration = 100,
+                         .keys = seed, .keyCapacity = 256};
+    EXPECT_FALSE(track.build(updater, owner.rootNodeId(), config));
+    EXPECT_TRUE(track.keys().empty());
+    EXPECT_EQ((*small)->liveNodeCount(), 1u);
+    EXPECT_EQ((*small)->statistics().activeRoutedPointerListenerCount, 0u);
+    config.keys = {};
+    ASSERT_TRUE(track.build(updater, owner.rootNodeId(), config));
+    auto publication = (*small)->publication();
+    ASSERT_TRUE(publication.commitLayout({216, 118}));
+    const auto revision = publication.committedPaint().paintRevision();
+    for (auto key : seed) ASSERT_TRUE(track.insert(key));
+    const auto failed = track.sync(updater);
+    ASSERT_FALSE(failed);
+    EXPECT_EQ(failed.error().code, UIErrorCode::CapacityExceeded);
+    ASSERT_TRUE(publication.commitLayout({216, 118}));
+    EXPECT_EQ(publication.committedPaint().paintRevision(), revision);
+    EXPECT_EQ((*small)->statistics().activeCanvasCommandCount, 20u);
+    ASSERT_TRUE(track.setVisibleTimeRange({10, 30}));
+    ASSERT_TRUE(track.sync(updater));
+    ASSERT_TRUE(publication.commitLayout({216, 118}));
+    EXPECT_EQ((*small)->statistics().activeCanvasCommandCount, 21u);
+    EXPECT_NE(publication.committedPaint().paintRevision(), revision);
+}
+
 TEST_F(UIEditingControlTest, CanvasZoomPickCullingAndGraphConnectionsShareWorldTransform)
 {
     UIZoomCanvas canvas;

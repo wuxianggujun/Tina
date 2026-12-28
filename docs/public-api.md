@@ -751,6 +751,12 @@ UIRoutedPointerEvent 的 currentRect 和 localPosition 取自当前监听节点�
 UIListViewDataSource 与 UITreeViewDataSource 的 multiSelection 是可选的独占借用，绑定或清除时重置。
 setListViewSelectedIndex、setTreeViewSelectedIndex 及键盘导航可传 UISelectionMode。详见 [控件说明](ui.md#属性编辑停靠与画布交互)。
 
+`UITrackConfig::keyCapacity` 在构建时确定容量，零表示按初始键数量和 128 中的较大值预留。
+`UITrackEditor::keyCapacity()` 返回实际容量，`InlineKeyCapacity` 为 128。时间轴允许最多 100,000 个键，
+曲线和渐变保留 128 个键的上限。时间轴的 `setVisibleTimeRange(UITrackTimeRange{first, last})` 和
+`visibleTimeRange()` 使用绝对时间闭区间。非时间轴、无效区间或拖动中设置均失败且不修改视图。
+`keys()` 始终返回完整有序数据。参见[时间轴的可见区间与密集关键帧](ui.md#时间轴的可见区间与密集关键帧)。
+
 `UIZoomCanvas.hpp` 中的 `UIZoomCanvasConfig::chunks` 可选绑定 `UICanvasChunkSource`。宿主按
 `UICanvasChunkKey{column, row, level}` 返回图片描述或空值。画布缓存至多 256 个可见块，按缩放和视口选择层级。
 `invalidateChunk(column, row)` 使用第 0 级坐标标记局部更新，`invalidate()` 刷新全部。普通 updater 和
