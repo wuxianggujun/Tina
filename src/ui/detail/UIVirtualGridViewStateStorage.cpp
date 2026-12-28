@@ -263,11 +263,18 @@ UINodeId UIVirtualGridViewStateStorage::itemAt(
     {
         return {};
     }
-    UINodeId item = view->firstMaterializedItem;
-    for (u32 ordinal = 0; ordinal < poolOrdinal && item.hasValue(); ++ordinal)
+    const u32 last = view->linkedMaterializedItemCount - 1;
+    const bool fromEnd = poolOrdinal > last / 2;
+    UINodeId item = fromEnd ? view->lastMaterializedItem : view->firstMaterializedItem;
+    const u32 distance = fromEnd ? last - poolOrdinal : poolOrdinal;
+    for (u32 step = 0; step < distance; ++step)
     {
         const VirtualGridViewItemState* state = tryItem(item);
-        item = state != nullptr ? state->nextItem : UINodeId{};
+        if (state == nullptr || state->virtualGridView != virtualGridView)
+        {
+            return {};
+        }
+        item = fromEnd ? state->previousItem : state->nextItem;
     }
     const VirtualGridViewItemState* state = tryItem(item);
     return state != nullptr && state->virtualGridView == virtualGridView &&

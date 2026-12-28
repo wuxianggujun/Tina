@@ -708,14 +708,29 @@ ListView 和 TreeView 的行由框架管理。两者都支持将 `rowTextOverflo
 ListView、TreeView、VirtualGridView、DataGrid 按槽比较自有文字字节，内容相同就复用度量，仍更新键、禁用、图标和语义。
 `UIContextStatistics` 的 `lastLayoutCollectionTextMeasureCount` 与 `lastLayoutCollectionTextReuseCount`
 统计最近一次成功提交中各轮布局绑定的非空文本，空内容不计。图片池到第一次实际写入时才备份以供回滚。
+图片槽满时，ListView、TreeView 和 VirtualGridView 可接手后续将重新绑定的行所占的槽。
+仍然复用的集合和独立图片保留原槽，候选布局失败时恢复上次提交的图片归属。
+仅兄弟节点变化时，复用的集合保留树行缩进、纯图片留白和未绑定行的折叠状态。
+VirtualGridView 按已提交窗口计算目标槽位，从节点池较近的一端查找，并复核该槽位的已提交逻辑索引。
+DataGrid 在校验固定节点池时，将表头、行和单元格顺序写入已有的预留数组。每轮布局只累加一次列宽，
+同列单元格共用表头的横坐标和宽度，横向滚动和小数列宽也遵循这一规则。
 
 **地图图块选择**。用 `UITilePalette::Create` 指定图集源矩形、单块像素宽高、四边留白、横纵间距。
 余量必须恰好容纳整数块。将 `palette.dataSource()` 绑定到 `makeVirtualGridViewElement()` 创建的网格，
 使用 `UITilePalette::gridStyle(32.0F)` 设定最小列宽与行高。面板列数依视口变化，图集列数固定。
 选中或激活后把 `selection.key` 交给 `palette.tileForKey()`，得到图集行列和像素矩形。
 例如三列图集的键 3 始终指向第 0 行第 2 列，即使面板已变成两列。图集中的块按需计算，
-每个已物化图块占用一个图片槽，默认最近邻采样。可选的逐块元数据提供无障碍名称及启用状态。
+每个已物化图块占用一个图片槽，默认最近邻采样。可选的逐块元数据提供无障碍名称及启用状态，
+未命名的纯图片项使用稳定键生成名称，例如 `Item 3`。
 数据源借用 palette、元数据和名称，替换或解绑数据源之前须保持其地址和寿命稳定。重新绑定图集后丢弃旧键。
+
+**矩形图块印章**。将第一次选择的键传给 `palette.setStampAnchor(key)`，成功后调用
+`updater.invalidateVirtualGridViewItems(grid)`。随后点击另一块或用方向键移动主选中项，
+网格按图集行列高亮两个端点之间的矩形。只有主选中项获得焦点并响应激活。
+调用 `palette.stampForKey(selection.key)` 取得 `UITileStamp`，按局部列和行读取 `keyAt(column, row)`，
+禁用块保留空位。四列图集中，从键 11 反向选到键 2，三行依次为 2 和 3、6 和 7、10 和 11。
+键 6 禁用时第二行第一格为空，缩窄面板也不会改变各格位置。印章只记录边界、图集列数和借用的元数据，
+创建和单格查询均为常数时间。调用 `clearStampAnchor()` 并使网格数据失效即可恢复单选。
 
 `UITheme::typography` 是唯一命名字号 ramp（`display`/`title`/`section`/`body`/`control`/`caption`，
 logical px），由 `validateProductTheme` 要求每级有限且为正。控件 chrome 与
@@ -909,7 +924,7 @@ straight-alpha RGBA 在 shader 中 premultiply 后再应用 committed tint，继
 | `ListView` | 虚拟化 List/ListItem、键盘/手柄选择与滚动 | 固定 row pool + 选中/hover chrome + scrollbar |
 | `TreeView` | 虚拟化 Tree/TreeItem、层级展开/折叠 | 固定 row pool + disclosure/indent + 选中 chrome + scrollbar |
 | `VirtualGridView` | 响应式等宽列、虚拟 item、二维键盘/手柄选择与纵向滚动 | 固定 item pool + 选中/hover chrome + vertical scrollbar；卡片高度（大于 list 阈值）把 caption 水平居中在缩略图下方，list 行仍是图标旁左对齐 |
-| `UITilePalette` | 地图图集选块、禁用项、按稳定键定位 | 复用 VirtualGridView，独立计算图集坐标，默认最近邻采样 |
+| `UITilePalette` | 地图图集选块、矩形印章、禁用项、按稳定键定位 | 复用 VirtualGridView，按图集坐标高亮选区，默认最近邻采样 |
 | `DataGrid` | 固定列宽/header、虚拟 row/cell、二维选择与双轴滚动 | 固定 column/row/cell pool + header/grid line/selected-row chrome + horizontal/vertical scrollbar |
 
 控件创建入口集中为 `UIRootBuilder`/`UITreeUpdater::createElement(descriptor)`；属性 setter 只修改

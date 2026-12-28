@@ -230,11 +230,6 @@ void UIContext::Impl::markLayoutAncestorsWork(u32 nodeIndex, u8 work) noexcept
 
 void UIContext::Impl::initializeLayoutWork(const std::pmr::vector<u32>& order, bool allowReuse) noexcept
 {
-    for (const u32 index : order)
-    {
-        layoutWorkByIndex[index] = 0;
-    }
-
     if (!allowReuse)
     {
         for (const u32 index : order)
@@ -244,6 +239,10 @@ void UIContext::Impl::initializeLayoutWork(const std::pmr::vector<u32>& order, b
         return;
     }
 
+    for (const u32 index : order)
+    {
+        layoutWorkByIndex[index] = 0;
+    }
     for (const u32 index : order)
     {
         const UIDirty dirty = dirtyQueueStorage.flags(index);
@@ -298,10 +297,22 @@ void UIContext::Impl::applyRootSafeInsets(u32 index, UILayoutStyle& style) const
 void UIContext::Impl::prepareLayoutState(UILogicalSize viewportSize, const std::pmr::vector<u32>& order, bool allowReuse) noexcept
 {
     initializeLayoutWork(order, allowReuse);
-    for (const u32 index : order)
+    for (usize ordinal = 0; ordinal < order.size(); ++ordinal)
     {
+        const u32 index = order[ordinal];
         const NodeRecord* record = recordByIndex(index);
         if (record == nullptr)
+        {
+            continue;
+        }
+        // A virtualized owner assigns its private nodes' visibility and
+        // content insets during arrange. If the owner is reused, resetting
+        // them to authored defaults would expose spare rows and lose the
+        // indentation or image rim from the last successful binding.
+        if (allowReuse && Detail::hasCompositeManagedLayoutVisibility(record->kind) &&
+            record->parentIndex != InvalidNodeIndex &&
+            !hasLayoutWork(layoutWorkByIndex[record->parentIndex], LayoutWorkArrange) &&
+            !hasLayoutWork(layoutWorkByIndex[index], LayoutWorkArrange))
         {
             continue;
         }
@@ -310,6 +321,10 @@ void UIContext::Impl::prepareLayoutState(UILogicalSize viewportSize, const std::
         if (!allowReuse)
         {
             scratch = {};
+            // Preorder is stable for all passes until the structure changes.
+            // Owners can look up a private row before it is itself arranged.
+            scratch.layoutOrdinal = static_cast<u32>(ordinal);
+            scratch.paintOrdinal = scratch.layoutOrdinal;
         }
         if (record->parentIndex == InvalidNodeIndex)
         {
@@ -1277,19 +1292,28 @@ Core::Status UIContext::Impl::bindCollectionImage(
     if (imageContentStorage.activeCount() == imageContentStorage.capacity() &&
         imageContentStorage.get(index) == nullptr)
     {
-        // An icon may move to an earlier row in a full pool. Later siblings
-        // are all private to this collection and will be rebound or collapsed
-        // in order. Reclaim their old slots once, inside the candidate transaction.
-        const NodeRecord* row = recordByIndex(index);
-        while (row != nullptr && row->nextSiblingIndex != InvalidNodeIndex)
+        // All collections share the image pool. A later row may be giving up
+        // the slot this one needs, even if the two rows have different owners.
+        // Arrange visits owners in preorder and binds their private children
+        // in sibling order. Only reclaim rows still due for a binding this pass.
+        const usize ordinal = layoutScratchByIndex[index].layoutOrdinal;
+        if (ordinal >= layoutOrderScratch.size() || layoutOrderScratch[ordinal] != index)
         {
-            const u32 next = row->nextSiblingIndex;
-            row = recordByIndex(next);
-            if (row == nullptr || !ownsCollectionImage(row->kind))
+            return fail(Core::CoreErrorCode::Internal, "UI collection image row is outside the layout order");
+        }
+        for (usize next = ordinal + 1; next < layoutOrderScratch.size(); ++next)
+        {
+            const u32 candidate = layoutOrderScratch[next];
+            if (imageContentStorage.get(candidate) == nullptr)
             {
-                break;
+                continue;
             }
-            imageContentStorage.release(next);
+            const NodeRecord* later = recordByIndex(candidate);
+            if (later != nullptr && ownsCollectionImage(later->kind) && later->parentIndex != InvalidNodeIndex &&
+                hasLayoutWork(layoutWorkByIndex[later->parentIndex], LayoutWorkArrange))
+            {
+                imageContentStorage.release(candidate);
+            }
         }
     }
     return imageContentStorage.replace(index, *image);
@@ -1634,60 +1658,35 @@ void UIContext::Impl::collapseVirtualGridViewItems(
     return Core::success();
 }
 
-void UIContext::Impl::collapseDataGrid(
+Core::Status UIContext::Impl::collapseDataGrid(
     UINodeId dataGrid, UILogicalRect contentRect,
     UILogicalRect parentWorldRect, UILogicalRect descendantClip) noexcept
 {
     DataGridLayoutScratch* layout = dataGridStorage.tryLayoutScratch(dataGrid);
-    DataGridState* state = dataGridStorage.tryGrid(dataGrid);
-    if (layout != nullptr)
+    if (layout == nullptr || !dataGridStorage.collectFixedPools(dataGrid, dataGridPoolScratch))
     {
-        *layout = {};
+        return fail(Core::CoreErrorCode::Internal, "UI DataGrid fixed-pool relationship is invalid");
     }
-    if (state == nullptr)
-    {
-        return;
-    }
+    *layout = {};
     dataGridStorage.clearColumnBindings(dataGrid);
     dataGridStorage.clearRowBindings(dataGrid);
-    for (u32 column = 0; column < state->linkedColumnCount; ++column)
+    const auto collapse = [&](UINodeId node, UILogicalRect parentRect) {
+        layoutScratchByIndex[node.index()].effectiveVisibility = UIVisibility::Collapsed;
+        assignLayoutRect(node.index(), contentRect, parentRect, descendantClip);
+    };
+    for (const UINodeId header : dataGridPoolScratch.columns)
     {
-        const UINodeId header = dataGridStorage.columnAt(dataGrid, column);
-        if (!header.hasValue())
-        {
-            continue;
-        }
-        layoutScratchByIndex[header.index()].effectiveVisibility =
-            UIVisibility::Collapsed;
-        assignLayoutRect(header.index(), contentRect, parentWorldRect,
-                         descendantClip);
+        collapse(header, parentWorldRect);
     }
-    for (u32 rowOrdinal = 0;
-         rowOrdinal < state->linkedMaterializedRowCount; ++rowOrdinal)
+    for (const UINodeId row : dataGridPoolScratch.rows)
     {
-        const UINodeId row = dataGridStorage.rowAt(dataGrid, rowOrdinal);
-        if (!row.hasValue())
-        {
-            continue;
-        }
-        layoutScratchByIndex[row.index()].effectiveVisibility =
-            UIVisibility::Collapsed;
-        assignLayoutRect(row.index(), contentRect, parentWorldRect,
-                         descendantClip);
-        for (u32 column = 0; column < state->linkedColumnCount; ++column)
-        {
-            const UINodeId cell =
-                dataGridStorage.cellAt(dataGrid, rowOrdinal, column);
-            if (!cell.hasValue())
-            {
-                continue;
-            }
-            layoutScratchByIndex[cell.index()].effectiveVisibility =
-                UIVisibility::Collapsed;
-            assignLayoutRect(cell.index(), contentRect, contentRect,
-                             descendantClip);
-        }
+        collapse(row, parentWorldRect);
     }
+    for (const UINodeId cell : dataGridPoolScratch.cells)
+    {
+        collapse(cell, contentRect);
+    }
+    return Core::success();
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::arrangeDataGrid(
@@ -1697,7 +1696,7 @@ void UIContext::Impl::collapseDataGrid(
     DataGridState* state = dataGridStorage.tryGrid(dataGrid);
     DataGridLayoutScratch* layout = dataGridStorage.tryLayoutScratch(dataGrid);
     if (state == nullptr || layout == nullptr ||
-        !dataGridStorage.relationshipValid(dataGrid))
+        !dataGridStorage.collectFixedPools(dataGrid, dataGridPoolScratch))
     {
         return fail(Core::CoreErrorCode::Internal,
                     "UI DataGrid fixed-pool relationship is invalid");
@@ -1728,8 +1727,7 @@ void UIContext::Impl::collapseDataGrid(
             return fail(UIErrorCode::InvalidControlValue,
                         "UI DataGrid column descriptor is invalid");
         }
-        const UINodeId header = dataGridStorage.columnAt(
-            dataGrid, logicalColumn);
+        const UINodeId header = dataGridPoolScratch.columns[logicalColumn];
         if (!header.hasValue() ||
             !dataGridStorage.bindColumn(
                 header, descriptor.key, descriptor.width))
@@ -1746,7 +1744,7 @@ void UIContext::Impl::collapseDataGrid(
     }
     for (u32 column = columnCount; column < state->columnCapacity; ++column)
     {
-        const UINodeId header = dataGridStorage.columnAt(dataGrid, column);
+        const UINodeId header = dataGridPoolScratch.columns[column];
         if (DataGridColumnState* columnState =
                 dataGridStorage.tryColumn(header))
         {
@@ -1805,24 +1803,29 @@ void UIContext::Impl::collapseDataGrid(
         intersectRects(descendantClip, plan.headerViewportRect);
     const UILogicalRect bodyClip =
         intersectRects(descendantClip, plan.bodyViewportRect);
+    // Header and body share the horizontally scrolled origin. Accumulate in
+    // double once, then use the same rounded x and width for the whole column.
+    double columnOffset = 0.0;
     for (u32 column = 0; column < state->columnCapacity; ++column)
     {
-        const UINodeId header = dataGridStorage.columnAt(dataGrid, column);
+        const UINodeId header = dataGridPoolScratch.columns[column];
         const bool bound = column < columnCount;
         layoutScratchByIndex[header.index()].effectiveVisibility =
             bound ? visibility : UIVisibility::Collapsed;
-        const UILogicalRect rect = bound
-                                       ? Detail::resolveDataGridHeaderCellRect(
-                                             plan, dataGridColumnWidthScratch,
-                                             column)
-                                       : plan.headerViewportRect;
+        UILogicalRect rect = plan.headerViewportRect;
+        if (bound)
+        {
+            rect.x = normalizeFloat(plan.headerContentRect.x + normalizeFloat(static_cast<float>(columnOffset)));
+            rect.width = dataGridColumnWidthScratch[column];
+            columnOffset += static_cast<double>(rect.width);
+        }
         assignLayoutRect(header.index(), rect, parentWorldRect, headerClip);
     }
 
     for (u32 rowOrdinal = 0;
          rowOrdinal < state->materializedRowCapacity; ++rowOrdinal)
     {
-        const UINodeId row = dataGridStorage.rowAt(dataGrid, rowOrdinal);
+        const UINodeId row = dataGridPoolScratch.rows[rowOrdinal];
         const bool materialized = rowOrdinal < plan.materializedRowCount;
         if (!materialized)
         {
@@ -1839,8 +1842,7 @@ void UIContext::Impl::collapseDataGrid(
                              parentWorldRect, bodyClip);
             for (u32 column = 0; column < state->columnCapacity; ++column)
             {
-                const UINodeId cell = dataGridStorage.cellAt(
-                    dataGrid, rowOrdinal, column);
+                const UINodeId cell = dataGridPoolScratch.cellAt(rowOrdinal, column);
                 if (DataGridCellState* cellState =
                         dataGridStorage.tryCell(cell))
                 {
@@ -1876,8 +1878,7 @@ void UIContext::Impl::collapseDataGrid(
         assignLayoutRect(row.index(), rowRect, parentWorldRect, bodyClip);
         for (u32 column = 0; column < state->columnCapacity; ++column)
         {
-            const UINodeId cell = dataGridStorage.cellAt(
-                dataGrid, rowOrdinal, column);
+            const UINodeId cell = dataGridPoolScratch.cellAt(rowOrdinal, column);
             if (column >= columnCount)
             {
                 if (DataGridCellState* cellState =
@@ -1906,11 +1907,9 @@ void UIContext::Impl::collapseDataGrid(
                 return text;
             }
             layoutScratchByIndex[cell.index()].effectiveVisibility = visibility;
-            assignLayoutRect(
-                cell.index(), Detail::resolveDataGridCellRect(
-                                  plan, dataGridColumnWidthScratch,
-                                  logicalRow, column),
-                rowRect, bodyClip);
+            const auto& headerRect = layoutScratchByIndex[dataGridPoolScratch.columns[column].index()].worldRect;
+            assignLayoutRect(cell.index(), {headerRect.x, rowRect.y, headerRect.width, rowRect.height},
+                             rowRect, bodyClip);
         }
     }
     return Core::success();
@@ -2132,10 +2131,9 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
         }
         if (parentRecord->kind == BuiltinElementKind::DataGrid)
         {
-            collapseDataGrid(
+            return collapseDataGrid(
                 idForIndex(parentIndex), unscrolledContentRect,
                 parentWorldRect, descendantClip);
-            return Core::success();
         }
         if (parentRecord->kind == BuiltinElementKind::DataGridRow)
         {
@@ -2699,7 +2697,6 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
         .height = viewportSize.height,
     };
 
-    u32 ordinal = 0;
     for (const u32 index : order)
     {
         const NodeRecord* record = recordByIndex(index);
@@ -2707,7 +2704,6 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
         {
             continue;
         }
-        const u32 currentOrdinal = ordinal++;
         if (!hasLayoutWork(layoutWorkByIndex[index], LayoutWorkArrange))
         {
             continue;
@@ -2725,8 +2721,6 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
                              },
                              viewportRect, viewportRect);
         }
-        scratch.layoutOrdinal = currentOrdinal;
-        scratch.paintOrdinal = currentOrdinal;
         if (Core::Status arranged = arrangeChildren(index, viewportRect, statistics); !arranged)
         {
             return arranged;

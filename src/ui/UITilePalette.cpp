@@ -4,6 +4,8 @@
 
 #include <tina/ui/UIErrors.hpp>
 
+#include <algorithm>
+
 namespace Tina::UI {
 namespace {
 
@@ -22,6 +24,34 @@ namespace {
 }
 
 } // namespace
+
+std::optional<UIVirtualGridViewItemKey> UITileStamp::keyAt(u32 column, u32 row) const noexcept
+{
+    if (column >= columns_ || row >= rows_)
+    {
+        return std::nullopt;
+    }
+    const u64 index = static_cast<u64>(firstRow_ + row) * stride_ + firstColumn_ + column;
+    if (!items_.empty() && !items_[static_cast<usize>(index)].enabled)
+    {
+        return std::nullopt;
+    }
+    return index + 1;
+}
+
+bool UITileStamp::contains(UIVirtualGridViewItemKey key) const noexcept
+{
+    if (key == InvalidUIVirtualGridViewItemKey)
+    {
+        return false;
+    }
+    const u64 index = key - 1;
+    const u64 row = index / stride_;
+    const u32 column = static_cast<u32>(index % stride_);
+    return row >= firstRow_ && row - firstRow_ < rows_ &&
+           column >= firstColumn_ && column - firstColumn_ < columns_ &&
+           (items_.empty() || items_[static_cast<usize>(index)].enabled);
+}
 
 Core::Result<UITilePalette> UITilePalette::Create(const UITilePaletteConfig& config) noexcept
 {
@@ -79,6 +109,35 @@ std::optional<UITilePaletteTile> UITilePalette::tileForKey(UIVirtualGridViewItem
     return tileAt(static_cast<u32>((key - 1) % columns_), static_cast<u32>((key - 1) / columns_));
 }
 
+bool UITilePalette::selectable(UIVirtualGridViewItemKey key) const noexcept
+{
+    return key != InvalidUIVirtualGridViewItemKey && key <= tileCount() &&
+           (config_.items.empty() || config_.items[static_cast<usize>(key - 1)].enabled);
+}
+
+Core::Status UITilePalette::setStampAnchor(UIVirtualGridViewItemKey key) noexcept
+{
+    if (!selectable(key))
+    {
+        return Core::failure(UIErrorCode::InvalidControlValue, "UI tile stamp requires an enabled anchor");
+    }
+    anchor_ = key;
+    return Core::success();
+}
+
+std::optional<UITileStamp> UITilePalette::stampForKey(UIVirtualGridViewItemKey primary) const noexcept
+{
+    if (!selectable(primary) || (anchor_ != InvalidUIVirtualGridViewItemKey && !selectable(anchor_)))
+    {
+        return std::nullopt;
+    }
+    const u64 start = (anchor_ == InvalidUIVirtualGridViewItemKey ? primary : anchor_) - 1;
+    const u64 end = primary - 1;
+    const auto [left, right] = std::minmax({static_cast<u32>(start % columns_), static_cast<u32>(end % columns_)});
+    const auto [top, bottom] = std::minmax({static_cast<u32>(start / columns_), static_cast<u32>(end / columns_)});
+    return UITileStamp(left, top, right - left + 1, bottom - top + 1, columns_, config_.items);
+}
+
 UIVirtualGridViewDataSource UITilePalette::dataSource() const & noexcept
 {
     return {
@@ -97,10 +156,20 @@ UIVirtualGridViewDataSource UITilePalette::dataSource() const & noexcept
                 .presentation = {
                     .preview = tile->image,
                     .sampling = palette.config_.sampling,
-                    .imageAccessibleName = tile->item.accessibleName.empty() ? "Tile" : tile->item.accessibleName,
+                    .imageAccessibleName = tile->item.accessibleName,
                 },
             };
             return true;
+        },
+        .isSelectionMember = [](const void* state, UIVirtualGridViewItemKey primary,
+                                UIVirtualGridViewItemKey candidate) noexcept {
+            const auto& palette = *static_cast<const UITilePalette*>(state);
+            if (palette.anchor_ == InvalidUIVirtualGridViewItemKey || palette.anchor_ == primary)
+            {
+                return false;
+            }
+            const auto stamp = palette.stampForKey(primary);
+            return stamp && stamp->contains(candidate);
         },
     };
 }

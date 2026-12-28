@@ -181,9 +181,7 @@ struct UIContext::Impl final {
     Detail::UIVirtualGridViewStateStorage virtualGridViewStorage;
     std::pmr::vector<UINodeId> virtualGridItemLinkScratch;
     Detail::UIDataGridStateStorage dataGridStorage;
-    std::pmr::vector<UINodeId> dataGridColumnLinkScratch;
-    std::pmr::vector<UINodeId> dataGridRowLinkScratch;
-    std::pmr::vector<UINodeId> dataGridCellLinkScratch;
+    Detail::DataGridPoolScratch dataGridPoolScratch;
     std::pmr::vector<float> dataGridColumnWidthScratch;
     std::pmr::vector<TreeViewState> treeViewStatesByNodeIndex;
     std::pmr::vector<TreeViewLayoutScratch> treeViewLayoutScratchByNodeIndex;
@@ -502,7 +500,7 @@ struct UIContext::Impl final {
         UILogicalRect parentWorldRect, UILogicalRect descendantClip, LayoutPassStatistics& statistics);
 
 
-    void collapseDataGrid(
+    [[nodiscard]] Core::Status collapseDataGrid(
         UINodeId dataGrid, UILogicalRect contentRect,
         UILogicalRect parentWorldRect, UILogicalRect descendantClip) noexcept;
 
@@ -763,7 +761,7 @@ struct UIContext::Impl final {
 
     [[nodiscard]] bool resolveSemanticsSnapshotSource(
         UINodeId node, Detail::UISemanticsSnapshotSource& source,
-        bool useCandidateVirtualGridPresentation) noexcept;
+        bool useCandidateVirtualGridPresentation, std::span<char> imageNameBuffer) noexcept;
 
 
     [[nodiscard]] Core::Status buildCommittedSemantics(std::pmr::vector<UISemanticsEntry>& output,

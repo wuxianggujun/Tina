@@ -396,11 +396,21 @@ bool UIDataGridStateStorage::releaseNode(UINodeId node) noexcept
     return related;
 }
 
-bool UIDataGridStateStorage::relationshipValid(UINodeId dataGrid) const noexcept
+bool UIDataGridStateStorage::collectFixedPools(
+    UINodeId dataGrid, DataGridPoolScratch& pool) const noexcept
 {
+    pool.clear();
+    const auto invalid = [&pool]() noexcept {
+        pool.clear();
+        return false;
+    };
     const DataGridState* grid = tryGrid(dataGrid);
     if (grid == nullptr || grid->linkedColumnCount != grid->columnCapacity ||
-        grid->linkedMaterializedRowCount != grid->materializedRowCapacity)
+        grid->linkedMaterializedRowCount != grid->materializedRowCapacity ||
+        grid->columnCapacity > pool.columns.capacity() ||
+        grid->materializedRowCapacity > pool.rows.capacity() ||
+        (grid->columnCapacity != 0 &&
+         grid->materializedRowCapacity > pool.cells.capacity() / grid->columnCapacity))
     {
         return false;
     }
@@ -414,14 +424,15 @@ bool UIDataGridStateStorage::relationshipValid(UINodeId dataGrid) const noexcept
             state->previousColumn != previousColumn ||
             state->poolOrdinal != ordinal)
         {
-            return false;
+            return invalid();
         }
+        pool.columns.push_back(column);
         previousColumn = column;
         column = state->nextColumn;
     }
     if (previousColumn != grid->lastColumn || column.hasValue())
     {
-        return false;
+        return invalid();
     }
 
     UINodeId previousRow{};
@@ -434,106 +445,39 @@ bool UIDataGridStateStorage::relationshipValid(UINodeId dataGrid) const noexcept
             rowState->previousRow != previousRow ||
             rowState->poolOrdinal != rowOrdinal)
         {
-            return false;
+            return invalid();
         }
+        pool.rows.push_back(row);
         UINodeId previousCell{};
         UINodeId cell = rowState->firstCell;
-        UINodeId expectedColumn = grid->firstColumn;
         for (u32 columnOrdinal = 0;
              columnOrdinal < grid->linkedColumnCount; ++columnOrdinal)
         {
             const DataGridCellState* cellState = tryCell(cell);
-            const DataGridColumnState* columnState = tryColumn(expectedColumn);
             if (cellState == nullptr || cellState->dataGrid != dataGrid ||
-                cellState->row != row || cellState->column != expectedColumn ||
+                cellState->row != row || cellState->column != pool.columns[columnOrdinal] ||
                 cellState->previousCell != previousCell ||
                 cellState->rowPoolOrdinal != rowOrdinal ||
-                cellState->columnOrdinal != columnOrdinal ||
-                columnState == nullptr || columnState->dataGrid != dataGrid)
+                cellState->columnOrdinal != columnOrdinal)
             {
-                return false;
+                return invalid();
             }
+            pool.cells.push_back(cell);
             previousCell = cell;
             cell = cellState->nextCell;
-            expectedColumn = columnState->nextColumn;
         }
-        if (previousCell != rowState->lastCell || cell.hasValue() ||
-            expectedColumn.hasValue())
+        if (previousCell != rowState->lastCell || cell.hasValue())
         {
-            return false;
+            return invalid();
         }
         previousRow = row;
         row = rowState->nextRow;
     }
-    return previousRow == grid->lastMaterializedRow && !row.hasValue();
-}
-
-UINodeId UIDataGridStateStorage::columnAt(
-    UINodeId dataGrid, u32 columnOrdinal) const noexcept
-{
-    const DataGridState* grid = tryGrid(dataGrid);
-    if (grid == nullptr || columnOrdinal >= grid->linkedColumnCount)
+    if (previousRow != grid->lastMaterializedRow || row.hasValue())
     {
-        return {};
+        return invalid();
     }
-    UINodeId column = grid->firstColumn;
-    for (u32 ordinal = 0; ordinal < columnOrdinal && column.hasValue(); ++ordinal)
-    {
-        const DataGridColumnState* state = tryColumn(column);
-        column = state != nullptr ? state->nextColumn : UINodeId{};
-    }
-    const DataGridColumnState* state = tryColumn(column);
-    return state != nullptr && state->dataGrid == dataGrid &&
-                   state->poolOrdinal == columnOrdinal
-               ? column
-               : UINodeId{};
-}
-
-UINodeId UIDataGridStateStorage::rowAt(
-    UINodeId dataGrid, u32 rowPoolOrdinal) const noexcept
-{
-    const DataGridState* grid = tryGrid(dataGrid);
-    if (grid == nullptr || rowPoolOrdinal >= grid->linkedMaterializedRowCount)
-    {
-        return {};
-    }
-    UINodeId row = grid->firstMaterializedRow;
-    for (u32 ordinal = 0; ordinal < rowPoolOrdinal && row.hasValue(); ++ordinal)
-    {
-        const DataGridRowState* state = tryRow(row);
-        row = state != nullptr ? state->nextRow : UINodeId{};
-    }
-    const DataGridRowState* state = tryRow(row);
-    return state != nullptr && state->dataGrid == dataGrid &&
-                   state->poolOrdinal == rowPoolOrdinal
-               ? row
-               : UINodeId{};
-}
-
-UINodeId UIDataGridStateStorage::cellAt(
-    UINodeId dataGrid, u32 rowPoolOrdinal,
-    u32 columnOrdinal) const noexcept
-{
-    const UINodeId row = rowAt(dataGrid, rowPoolOrdinal);
-    const DataGridRowState* rowState = tryRow(row);
-    const DataGridState* grid = tryGrid(dataGrid);
-    if (rowState == nullptr || grid == nullptr ||
-        columnOrdinal >= grid->linkedColumnCount)
-    {
-        return {};
-    }
-    UINodeId cell = rowState->firstCell;
-    for (u32 ordinal = 0; ordinal < columnOrdinal && cell.hasValue(); ++ordinal)
-    {
-        const DataGridCellState* state = tryCell(cell);
-        cell = state != nullptr ? state->nextCell : UINodeId{};
-    }
-    const DataGridCellState* state = tryCell(cell);
-    return state != nullptr && state->dataGrid == dataGrid &&
-                   state->rowPoolOrdinal == rowPoolOrdinal &&
-                   state->columnOrdinal == columnOrdinal
-               ? cell
-               : UINodeId{};
+    return true;
 }
 
 UINodeId UIDataGridStateStorage::gridForPoolNode(UINodeId node) const noexcept

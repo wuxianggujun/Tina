@@ -745,6 +745,14 @@ TextEdit 与 `NoWrap` 明确拒绝非零 clamp。Runtime updater 对应提供 se
 `UITilePalette` 是 `VirtualGridView` 的图集选块组件，`Create(config)` 校验图集和切片尺寸，`dataSource()` 借用该对象，
 `tileAt(column, row)` 与 `tileForKey(key)` 返回可选图块。坐标从零开始，键为图集行优先序号加一，只在该图集绑定内有效。
 `UIVirtualGridViewItemPresentation::sampling` 默认 Linear，图块默认 Nearest。无标题图片可使用 `imageAccessibleName`。
+没有显式名称、标题和图片名称的纯图片项使用 `Item ` 加十进制稳定键生成语义名称。
+`UITilePalette::setStampAnchor(key)` 固定矩形一角，无效或禁用键返回失败且保留原锚点。
+`stampForKey(primary)` 根据图集坐标返回可选的 `UITileStamp`，未固定锚点时为单块，端点不可用时为空。
+`firstColumn()/firstRow()` 给出左上角，`columns()/rows()` 给出宽高。局部 `keyAt(column, row)` 对越界或禁用格返回空值，
+`contains(key)` 仅匹配选区内的启用格。印章保留创建时的边界，借用图集元数据，使用期间元数据必须有效。
+设置或清除锚点（`clearStampAnchor()`）后调用 `invalidateVirtualGridViewItems()` 刷新所绑定的网格。
+`UIVirtualGridViewDataSource::isSelectionMember` 是可选的纯查询，根据主选中键判断其他启用项是否属于选区，
+可在样式、绘制及语义解析时多次调用。焦点和激活始终只指向主选中项。`setVirtualGridViewSelectedIndex` 拒绝禁用项。
 
 `UIVirtualGridViewDataSource` 以 stable non-zero item key 暴露 logical item；创建时固定 materialized item pool，
 layout 按 `minimumItemWidth` 响应式计算等宽列，只提供纵向滚动。`UIDataGridDataSource` 分离 row/column/cell descriptor；

@@ -293,11 +293,13 @@ TEST_F(UIListViewTest, UnchangedLabelsReuseMetricsWithoutSuppressingKeyOrLabelCh
     ASSERT_NE(row, nullptr);
     EXPECT_EQ(row->virtualItemKey, 201U);
     EXPECT_FALSE(row->enabled);
-    source.label.front() = 'M';
+    source.label = "Updated row";
     assertOk(updater.invalidateListViewItems(list));
     assertOk(context->publication().commitLayout(viewport));
     EXPECT_EQ(context->statistics().lastLayoutCollectionTextMeasureCount, 5U);
-    EXPECT_EQ(findVirtualItem(context->publication().committedSemantics(), 0)->name, "Mirtual row");
+    const auto* updated = findVirtualItem(context->publication().committedSemantics(), 0);
+    ASSERT_NE(updated, nullptr);
+    EXPECT_EQ(updated->name, "Updated row");
     assertOk(context->publication().commitLayout(viewport));
     EXPECT_EQ(context->statistics().lastLayoutCollectionTextReuseCount, 0U);
 }
@@ -309,8 +311,10 @@ TEST_F(UIListViewTest, FullPoolMovesTheOnlyIconAndRollsBackFailedRebinding)
     ListDataSource source{.count = 2, .icon = UI::UIImageSource{
         .texture = *Core::AssetId::fromBytes(bytes), .sourcePixels = {0, 0, 16, 16},
         .texturePixelExtent = {16, 16}, .intrinsicLogicalSize = {16.0F, 16.0F}}, .iconIndex = 1};
-    auto context = UI::UIContext::Create(window, {.nodeCapacity = 64, .imageContentCapacity = 1,
-        .applyDefaultProductChrome = false}, *std::pmr::get_default_resource()).value();
+    auto result = UI::UIContext::Create(window, {.nodeCapacity = 64, .rootCapacity = 1,
+        .imageContentCapacity = 1, .applyDefaultProductChrome = false}, *std::pmr::get_default_resource());
+    ASSERT_TRUE(result) << result.error().message;
+    auto context = std::move(*result);
     auto root = createRoot(*context);
     auto updater = createUpdater(*context, root);
     const auto list = updater.createElement(root.rootNodeId(),
@@ -321,8 +325,12 @@ TEST_F(UIListViewTest, FullPoolMovesTheOnlyIconAndRollsBackFailedRebinding)
     EXPECT_FALSE(updater.setListViewStyle(list, {.iconGap = -1.0F}));
     assertOk(updater.setListViewDataSource(list, source.view()));
     assertOk(context->publication().commitLayout(viewport));
-    const auto first = findVirtualItem(context->publication().committedSemantics(), 0)->node;
-    const auto second = findVirtualItem(context->publication().committedSemantics(), 1)->node;
+    const auto* firstEntry = findVirtualItem(context->publication().committedSemantics(), 0);
+    const auto* secondEntry = findVirtualItem(context->publication().committedSemantics(), 1);
+    ASSERT_NE(firstEntry, nullptr);
+    ASSERT_NE(secondEntry, nullptr);
+    const auto first = firstEntry->node;
+    const auto second = secondEntry->node;
     ASSERT_TRUE(updater.image(second));
     EXPECT_FALSE(updater.clearImage(second));
     EXPECT_FALSE(updater.setImageTint(second, UI::rgba8(255, 0, 0)));
@@ -341,6 +349,65 @@ TEST_F(UIListViewTest, FullPoolMovesTheOnlyIconAndRollsBackFailedRebinding)
     assertOk(updater.invalidateListViewItems(list));
     assertOk(context->publication().commitLayout(viewport));
     EXPECT_EQ(context->statistics().activeImageContentCount, 0U);
+}
+
+TEST_F(UIListViewTest, OnlyRebindingCollectionsCanGiveUpAnImageSlotAndFailureRestoresIt)
+{
+    Core::AssetId::Bytes bytes{};
+    bytes[0] = std::byte{1};
+    const UI::UIImageSource icon{
+        .texture = *Core::AssetId::fromBytes(bytes), .sourcePixels = {0, 0, 16, 16},
+        .texturePixelExtent = {16, 16}, .intrinsicLogicalSize = {16.0F, 16.0F}};
+    const auto palette = UI::UITilePalette::Create({.atlas = icon, .tilePixels = {16, 16}});
+    ASSERT_TRUE(palette);
+    ListDataSource source{.count = 2};
+    auto result = UI::UIContext::Create(window, {.nodeCapacity = 64, .rootCapacity = 1,
+        .imageContentCapacity = 1, .applyDefaultProductChrome = false}, *std::pmr::get_default_resource());
+    ASSERT_TRUE(result) << result.error().message;
+    auto context = std::move(*result);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto list = updater.createElement(root.rootNodeId(),
+        UI::makeListViewElement({.materializedItemCapacity = 2})).value();
+    const auto grid = updater.createElement(root.rootNodeId(),
+        UI::makeVirtualGridViewElement({.materializedItemCapacity = 1})).value();
+    constexpr UI::UILogicalSize viewport{140.0F, 100.0F};
+    assertOk(updater.setLayoutStyle(root.rootNodeId(), fixedSize(140.0F, 100.0F)));
+    assertOk(updater.setLayoutStyle(list, fixedSize(140.0F, 56.0F)));
+    assertOk(updater.setLayoutStyle(grid, fixedSize(100.0F, 40.0F)));
+    assertOk(updater.setListViewDataSource(list, source.view()));
+    assertOk(updater.setVirtualGridViewStyle(grid, UI::UITilePalette::gridStyle(32.0F)));
+    assertOk(updater.setVirtualGridViewDataSource(grid, palette->dataSource()));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const auto* entry = findVirtualItem(context->publication().committedSemantics(), 0);
+    ASSERT_NE(entry, nullptr);
+    ASSERT_EQ(entry->parent, list);
+    const auto row = entry->node;
+    const auto tile = updater.virtualGridViewMaterializedItemNode(grid, 0).value();
+    ASSERT_TRUE(updater.image(tile));
+
+    // Only the list has changed. Reusing the grid must keep its live tile.
+    source.icon = icon;
+    assertOk(updater.invalidateListViewItems(list));
+    EXPECT_FALSE(context->publication().commitLayout(viewport));
+    EXPECT_TRUE(updater.image(tile));
+    EXPECT_FALSE(updater.image(row));
+
+    // Both owners will rebind. An error after assigning the icon must still
+    // preserve the previously published grid and roll back the borrowed slot.
+    assertOk(updater.clearVirtualGridViewDataSource(grid));
+    source.failingIndex = 1;
+    EXPECT_FALSE(context->publication().commitLayout(viewport));
+    EXPECT_EQ(updater.virtualGridViewMaterializedItemNode(grid, 0).value(), tile);
+    EXPECT_TRUE(updater.image(tile));
+    EXPECT_FALSE(updater.image(row));
+
+    source.failingIndex = 99;
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    EXPECT_TRUE(updater.image(row));
+    EXPECT_FALSE(updater.image(tile));
+    EXPECT_FALSE(updater.virtualGridViewMaterializedItemNode(grid, 0).value().hasValue());
+    EXPECT_EQ(context->statistics().activeImageContentCount, 1U);
 }
 
 TEST_F(UIListViewTest, PointerSelectionWheelAndScrollbarUseCommittedVirtualRows)

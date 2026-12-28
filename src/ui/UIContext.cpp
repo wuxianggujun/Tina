@@ -92,9 +92,7 @@ UIContext::Impl::Impl(Platform::WindowId owner, UIContextCapacityConfig capaciti
           capacities.componentStates.dataGridRowCapacity,
           capacities.componentStates.dataGridCellCapacity,
           capacities.nodeCapacity, allocationLedger->resource()),
-      dataGridColumnLinkScratch(&allocationLedger->resource()),
-      dataGridRowLinkScratch(&allocationLedger->resource()),
-      dataGridCellLinkScratch(&allocationLedger->resource()),
+      dataGridPoolScratch(allocationLedger->resource()),
       dataGridColumnWidthScratch(&allocationLedger->resource()),
       treeViewStatesByNodeIndex(&allocationLedger->resource()), treeViewLayoutScratchByNodeIndex(&allocationLedger->resource()),
       treeViewItemStatesByNodeIndex(&allocationLedger->resource()),
@@ -207,11 +205,11 @@ UIContext::Impl::Create(Platform::WindowId ownerWindow, NormalizedUIContextCapac
     impl->menuMutationNodeScratch.reserve(normalized.nodeCapacity);
     impl->virtualGridItemLinkScratch.reserve(
         normalized.componentStates.virtualGridItemCapacity);
-    impl->dataGridColumnLinkScratch.reserve(
+    impl->dataGridPoolScratch.columns.reserve(
         normalized.componentStates.dataGridColumnCapacity);
-    impl->dataGridRowLinkScratch.reserve(
+    impl->dataGridPoolScratch.rows.reserve(
         normalized.componentStates.dataGridRowCapacity);
-    impl->dataGridCellLinkScratch.reserve(
+    impl->dataGridPoolScratch.cells.reserve(
         normalized.componentStates.dataGridCellCapacity);
     impl->dataGridColumnWidthScratch.reserve(
         normalized.componentStates.dataGridColumnCapacity);

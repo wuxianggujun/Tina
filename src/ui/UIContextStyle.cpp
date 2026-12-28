@@ -853,11 +853,12 @@ UIContext::Impl::resolvedVirtualGridViewSelectionColor(UINodeId item) const noex
     {
         return {};
     }
+    const bool primary = virtualGridViewStorage.tryItem(item)->key == state->selection.key;
     return resolvedCollectionSelectionColor(
         item, virtualGridView,
         state->paint.selectedItemBackgroundColor,
         state->paint.hoveredSelectedItemBackgroundColor,
-        state->paint.focusedSelectedItemBackgroundColor,
+        primary ? state->paint.focusedSelectedItemBackgroundColor : state->paint.selectedItemBackgroundColor,
         state->paint.pressedSelectedItemBackgroundColor);
 }
 

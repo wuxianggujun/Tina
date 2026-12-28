@@ -517,6 +517,46 @@ TEST_F(UITreeViewTest, RowIconLeavesDisclosureAndAccessibleTitleIntact)
     EXPECT_EQ(context->statistics().activeImageContentCount, 0U);
 }
 
+TEST_F(UITreeViewTest, SiblingResizeKeepsTreeIndentationAndSpareRowsCollapsed)
+{
+    MutableTreeDataSource source;
+    auto context = createContext(window, ContextNodeCapacity);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto tree = updater.createElement(root.rootNodeId(),
+        UI::makeTreeViewElement({.materializedItemCapacity = 10})).value();
+    const auto sibling = updater.createElement(root.rootNodeId(),
+        UI::makePanelElement(fixedSize(20.0F, 20.0F))).value();
+    constexpr UI::UILogicalSize viewport{360.0F, 200.0F};
+    assertOk(updater.setLayoutStyle(root.rootNodeId(), fixedSize(360.0F, 200.0F)));
+    assertOk(updater.setLayoutStyle(tree, fixedSize(240.0F, 144.0F)));
+    assertOk(updater.setTreeViewStyle(tree, {.rowHeight = 24.0F}));
+    assertOk(updater.setTreeViewDataSource(tree, source.view()));
+    assertOk(context->publication().commitLayout(viewport));
+    const auto* row = findVirtualItem(context->publication().committedSemantics(), 2);
+    ASSERT_NE(row, nullptr);
+    const auto node = row->node;
+    const auto* before = findLayoutEntry(context->publication().committedLayout(), node);
+    ASSERT_NE(before, nullptr);
+    const auto box = before->contentPlacement.contentBox;
+    EXPECT_GT(box.x, before->worldRect.x + 44.0F);
+
+    assertOk(updater.setLayoutStyle(sibling, fixedSize(40.0F, 20.0F)));
+    assertOk(context->publication().commitLayout(viewport));
+    EXPECT_EQ(context->statistics().lastLayoutCollectionTextReuseCount, 0U);
+    const auto layout = context->publication().committedLayout();
+    const auto* after = findLayoutEntry(layout, node);
+    ASSERT_NE(after, nullptr);
+    EXPECT_EQ(after->contentPlacement.contentBox, box);
+    usize collapsed = 0;
+    for (const auto& entry : layout.entries())
+    {
+        if (entry.effectiveVisibility == UI::UIVisibility::Collapsed) { ++collapsed; }
+    }
+    EXPECT_EQ(collapsed, 10U - source.visibleCount);
+}
+
 TEST_F(UITreeViewTest, PointerSelectsRowsAndDisclosureTogglesCommittedStableKey)
 {
     constexpr u32 RowCapacity = 10;

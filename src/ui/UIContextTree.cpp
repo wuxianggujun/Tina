@@ -1361,9 +1361,7 @@ UIContext::Impl::createDataGridComposite(
                     "UI DataGrid state initialization failed");
     }
 
-    dataGridColumnLinkScratch.clear();
-    dataGridRowLinkScratch.clear();
-    dataGridCellLinkScratch.clear();
+    dataGridPoolScratch.clear();
     for (u32 columnOrdinal = 0;
          columnOrdinal < normalized->columnCapacity; ++columnOrdinal)
     {
@@ -1379,7 +1377,7 @@ UIContext::Impl::createDataGridComposite(
             state->style.columnHeaderHeight);
         textStatesByIndex[column.index()].overflow =
             state->style.headerTextOverflow;
-        dataGridColumnLinkScratch.push_back(column);
+        dataGridPoolScratch.columns.push_back(column);
     }
     for (u32 rowOrdinal = 0;
          rowOrdinal < normalized->materializedRowCapacity; ++rowOrdinal)
@@ -1393,7 +1391,7 @@ UIContext::Impl::createDataGridComposite(
         const UINodeId row = *rowResult;
         configureCollectionRowLayout(
             layoutStylesByIndex[row.index()], state->style.rowHeight);
-        dataGridRowLinkScratch.push_back(row);
+        dataGridPoolScratch.rows.push_back(row);
         for (u32 columnOrdinal = 0;
              columnOrdinal < normalized->columnCapacity; ++columnOrdinal)
         {
@@ -1408,12 +1406,12 @@ UIContext::Impl::createDataGridComposite(
                 layoutStylesByIndex[cell.index()], state->style.rowHeight);
             textStatesByIndex[cell.index()].overflow =
                 state->style.cellTextOverflow;
-            dataGridCellLinkScratch.push_back(cell);
+            dataGridPoolScratch.cells.push_back(cell);
         }
     }
     if (!dataGridStorage.linkFixedPools(
-            dataGrid, dataGridColumnLinkScratch,
-            dataGridRowLinkScratch, dataGridCellLinkScratch))
+            dataGrid, dataGridPoolScratch.columns,
+            dataGridPoolScratch.rows, dataGridPoolScratch.cells))
     {
         return fail(Core::CoreErrorCode::Internal,
                     "UI DataGrid fixed-pool linkage failed");

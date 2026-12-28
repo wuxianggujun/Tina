@@ -189,9 +189,15 @@ namespace Tina::UI {
         virtualGridViewStorage.tryView(virtualGridView);
     const VirtualGridViewItemState* itemState =
         virtualGridViewStorage.tryItem(item);
-    return view != nullptr && itemState != nullptr && itemState->bound &&
-           view->selection.hasValue() &&
-           itemState->key == view->selection.key;
+    if (view == nullptr || itemState == nullptr || !itemState->bound ||
+        !itemState->enabled || !view->selection.hasValue())
+    {
+        return false;
+    }
+    const auto& source = view->dataSource;
+    return itemState->key == view->selection.key ||
+           (source.isSelectionMember != nullptr &&
+            source.isSelectionMember(source.state, view->selection.key, itemState->key));
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::selectCommittedVirtualGridViewItem(
@@ -1579,20 +1585,13 @@ UIContext::Impl::virtualGridViewMaterializedItemNodeFromUpdater(
     {
         return UINodeId{};
     }
-    for (u32 ordinal = 0; ordinal < state->linkedMaterializedItemCount;
-         ++ordinal)
-    {
-        const UINodeId itemNode =
-            virtualGridViewStorage.itemAt(virtualGridView, ordinal);
-        const Detail::VirtualGridViewItemState* item =
-            virtualGridViewStorage.tryItem(itemNode);
-        if (item != nullptr && item->committedBound &&
-            item->committedLogicalIndex == logicalIndex)
-        {
-            return itemNode;
-        }
-    }
-    return UINodeId{};
+    // The materialized window is contiguous, including overscan. Validate
+    // against the published binding even if a newer layout was rejected.
+    const auto ordinal = static_cast<u32>(logicalIndex - metrics.firstMaterializedIndex);
+    const UINodeId itemNode = virtualGridViewStorage.itemAt(virtualGridView, ordinal);
+    const auto* item = virtualGridViewStorage.tryItem(itemNode);
+    return item != nullptr && item->committedBound && item->committedLogicalIndex == logicalIndex
+               ? itemNode : UINodeId{};
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::setVirtualGridViewSelectedIndexFromUpdater(
@@ -1614,6 +1613,10 @@ UIContext::Impl::virtualGridViewMaterializedItemNodeFromUpdater(
     if (!descriptor)
     {
         return Core::failure(descriptor.error());
+    }
+    if (!descriptor->enabled)
+    {
+        return fail(UIErrorCode::InvalidControlValue, "UI VirtualGridView cannot select a disabled item");
     }
     VirtualGridViewState* state =
         virtualGridViewStorage.tryView(virtualGridView);
@@ -1937,34 +1940,32 @@ Core::Result<UIVirtualGridViewSelection> UIContext::Impl::takeVirtualGridViewAct
     {
         return Core::success();
     }
+    if (!dataGridStorage.collectFixedPools(dataGrid, dataGridPoolScratch))
+    {
+        return fail(Core::CoreErrorCode::Internal, "UI DataGrid fixed-pool relationship is invalid");
+    }
     if (Core::Status dirty = markLayoutStyleDirty(dataGrid); !dirty)
     {
         return dirty;
     }
     state->style = *normalized;
-    for (u32 column = 0; column < state->columnCapacity; ++column)
+    for (const UINodeId header : dataGridPoolScratch.columns)
     {
-        const UINodeId header = dataGridStorage.columnAt(dataGrid, column);
         configureCollectionRowLayout(
             layoutStylesByIndex[header.index()], state->style.columnHeaderHeight);
         textStatesByIndex[header.index()].overflow =
             state->style.headerTextOverflow;
     }
-    for (u32 rowOrdinal = 0; rowOrdinal < state->materializedRowCapacity;
-         ++rowOrdinal)
+    for (const UINodeId row : dataGridPoolScratch.rows)
     {
-        const UINodeId row = dataGridStorage.rowAt(dataGrid, rowOrdinal);
         configureCollectionRowLayout(
             layoutStylesByIndex[row.index()], state->style.rowHeight);
-        for (u32 column = 0; column < state->columnCapacity; ++column)
-        {
-            const UINodeId cell =
-                dataGridStorage.cellAt(dataGrid, rowOrdinal, column);
-            configureCollectionRowLayout(
-                layoutStylesByIndex[cell.index()], state->style.rowHeight);
-            textStatesByIndex[cell.index()].overflow =
-                state->style.cellTextOverflow;
-        }
+    }
+    for (const UINodeId cell : dataGridPoolScratch.cells)
+    {
+        configureCollectionRowLayout(
+            layoutStylesByIndex[cell.index()], state->style.rowHeight);
+        textStatesByIndex[cell.index()].overflow = state->style.cellTextOverflow;
     }
     return Core::success();
 }

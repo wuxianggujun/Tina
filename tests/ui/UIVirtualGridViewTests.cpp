@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <memory_resource>
@@ -274,6 +275,17 @@ TEST_F(UIVirtualGridViewTest,
     EXPECT_EQ(metrics.firstMaterializedIndex, 49'998U);
     EXPECT_EQ(metrics.materializedItemCount, ItemCapacity);
     EXPECT_EQ(context->liveNodeCount(), ItemCapacity + 2U);
+    for (u32 ordinal = 0; ordinal < ItemCapacity; ++ordinal)
+    {
+        const auto node = updater->virtualGridViewMaterializedItemNode(grid, metrics.firstMaterializedIndex + ordinal);
+        ASSERT_TRUE(node.has_value());
+        EXPECT_TRUE(node->hasValue());
+        const auto* visible = findVirtualItem(context->publication().committedSemantics(),
+                                              metrics.firstMaterializedIndex + ordinal);
+        if (visible != nullptr) { EXPECT_EQ(*node, visible->node); }
+    }
+    EXPECT_FALSE(updater->virtualGridViewMaterializedItemNode(grid, 49'997)->hasValue());
+    EXPECT_FALSE(updater->virtualGridViewMaterializedItemNode(grid, 50'008)->hasValue());
 
     const UI::UISemanticsEntry* item =
         findVirtualItem(context->publication().committedSemantics(), 50'000);
@@ -871,12 +883,23 @@ TEST(UITilePaletteTest, LargeAtlasUsesWideRowMajorKeysWithoutPerTileStorage)
     auto atlas = imageSource(9);
     atlas.texturePixelExtent = {131'072, 131'072};
     atlas.sourcePixels = {0, 0, 131'072, 131'072};
-    const auto palette = UI::UITilePalette::Create({.atlas = atlas, .tilePixels = {1, 1}});
+    auto palette = UI::UITilePalette::Create({.atlas = atlas, .tilePixels = {1, 1}});
     ASSERT_TRUE(palette.has_value());
     EXPECT_EQ(palette->tileCount(), u64{1} << 34);
     const auto tile = palette->tileForKey(palette->tileCount());
     ASSERT_TRUE(tile.has_value());
     EXPECT_EQ(tile->image.sourcePixels, (UI::UIImagePixelRect{131'071, 131'071, 1, 1}));
+    ASSERT_TRUE(palette->setStampAnchor(palette->tileCount()));
+    const auto stamp = palette->stampForKey(1);
+    ASSERT_TRUE(stamp);
+    EXPECT_EQ(stamp->columns(), 131'072U);
+    EXPECT_EQ(stamp->rows(), 131'072U);
+    EXPECT_EQ(stamp->keyAt(131'071, 131'071), palette->tileCount());
+    EXPECT_TRUE(stamp->contains(palette->tileCount()));
+    EXPECT_FALSE(stamp->contains(0));
+    EXPECT_FALSE(stamp->contains((std::numeric_limits<u64>::max)()));
+    EXPECT_FALSE(stamp->keyAt(131'072, 0));
+    EXPECT_FALSE(stamp->keyAt(0, 131'072));
 }
 
 TEST_F(UIVirtualGridViewTest, TilePaletteSkipsDisabledCellsAndKeepsAtlasKeyAcrossReflow)
@@ -895,6 +918,8 @@ TEST_F(UIVirtualGridViewTest, TilePaletteSkipsDisabledCellsAndKeepsAtlasKeyAcros
     auto updater = context->authoring().treeUpdater(root).value();
     const auto grid = updater.createElement(
         root.rootNodeId(), UI::makeVirtualGridViewElement({.materializedItemCapacity = 6})).value();
+    const auto sibling = updater.createElement(root.rootNodeId(),
+        UI::makePanelElement(fixedSize(10.0F, 10.0F))).value();
     const UI::UILogicalSize viewport{100.0F, 100.0F};
     assertOk(updater.setLayoutStyle(root.rootNodeId(), fixedSize(100.0F, 100.0F)));
     assertOk(updater.setLayoutStyle(grid, fixedSize(100.0F, 100.0F)));
@@ -911,6 +936,13 @@ TEST_F(UIVirtualGridViewTest, TilePaletteSkipsDisabledCellsAndKeepsAtlasKeyAcros
     EXPECT_EQ(image->imageSampling, UI::UIImageSampling::Nearest);
     EXPECT_FLOAT_EQ(image->worldRect.width, 28.0F);
     EXPECT_FLOAT_EQ(image->worldRect.height, 28.0F);
+    const auto tileNode = entry->node;
+    const auto tileRect = image->worldRect;
+    assertOk(updater.setLayoutStyle(sibling, fixedSize(15.0F, 10.0F)));
+    assertOk(context->publication().commitLayout(viewport));
+    const auto* reused = findImagePaint(context->publication().committedPaint(), tileNode);
+    ASSERT_NE(reused, nullptr);
+    EXPECT_EQ(reused->worldRect, tileRect);
     assertOk(context->input().requestFocus(grid));
     using Command = UI::UIVirtualGridViewCommand;
     for (const auto action : {Command::NextItem, Command::NextItem, Command::Activate})
@@ -937,6 +969,103 @@ TEST_F(UIVirtualGridViewTest, TilePaletteSkipsDisabledCellsAndKeepsAtlasKeyAcros
     assertOk(context->publication().commitLayout(viewport));
     EXPECT_EQ(context->statistics().activeImageContentCount, 0U);
     EXPECT_FALSE(updater.virtualGridViewSelection(grid)->hasValue());
+}
+
+TEST_F(UIVirtualGridViewTest, TileStampUsesAtlasCoordinatesAndKeepsOnlyThePrimaryItemFocused)
+{
+    auto atlas = imageSource(8);
+    atlas.sourcePixels = {0, 0, 64, 48};
+    atlas.texturePixelExtent = {64, 48};
+    std::array<UI::UITilePaletteItem, 12> items{};
+    items[5].enabled = false;
+    auto palette = UI::UITilePalette::Create({.atlas = atlas, .tilePixels = {16, 16}, .items = items});
+    ASSERT_TRUE(palette);
+    ASSERT_TRUE(palette->setStampAnchor(11));
+    EXPECT_FALSE(palette->setStampAnchor(0));
+    EXPECT_FALSE(palette->setStampAnchor(6));
+    EXPECT_FALSE(palette->setStampAnchor(13));
+    EXPECT_FALSE(palette->stampForKey(6));
+    EXPECT_FALSE(palette->stampForKey(13));
+    auto context = createContext(window, ContextNodeCapacity);
+    ASSERT_NE(context, nullptr);
+    auto root = context->authoring().rootBuilder().createRoot().value();
+    auto updater = context->authoring().treeUpdater(root).value();
+    const auto grid = updater.createElement(root.rootNodeId(),
+        UI::makeVirtualGridViewElement({.materializedItemCapacity = 12})).value();
+    constexpr UI::UILogicalSize viewport{134.0F, 134.0F};
+    assertOk(updater.setLayoutStyle(root.rootNodeId(), fixedSize(134.0F, 134.0F)));
+    assertOk(updater.setLayoutStyle(grid, fixedSize(134.0F, 134.0F)));
+    assertOk(updater.setVirtualGridViewStyle(grid, UI::UITilePalette::gridStyle(32.0F)));
+    const auto selected = UI::rgb(0x376FAC);
+    assertOk(updater.setVirtualGridViewPaint(grid, {.selectedItemBackgroundColor = selected}));
+    assertOk(updater.setVirtualGridViewDataSource(grid, palette->dataSource()));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const auto initialAllocations = context->statistics().pmrAllocationCount;
+    EXPECT_FALSE(updater.setVirtualGridViewSelectedIndex(grid, 5));
+    ASSERT_EQ(updater.virtualGridViewMetrics(grid).value().logicalColumnCount, 4U);
+    const auto* target = findVirtualItem(context->publication().committedSemantics(), 1);
+    ASSERT_NE(target, nullptr);
+    EXPECT_EQ(target->name, "Item 2");
+    const UI::UILogicalPoint point{target->worldRect.x + 10.0F, target->worldRect.y + 10.0F};
+    for (const auto kind : {UI::UIRoutedPointerEventKind::ButtonDown, UI::UIRoutedPointerEventKind::ButtonUp})
+    {
+        const auto routed = context->input().routePointerInput(pointerInput(
+            window, kind, kind == UI::UIRoutedPointerEventKind::ButtonDown ? 1 : 2, point));
+        ASSERT_TRUE(routed);
+        ASSERT_TRUE(routed->consumed);
+    }
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const auto stamp = palette->stampForKey(updater.virtualGridViewSelection(grid).value().key);
+    ASSERT_TRUE(stamp);
+    EXPECT_EQ(stamp->firstColumn(), 1U);
+    EXPECT_EQ(stamp->firstRow(), 0U);
+    EXPECT_EQ(stamp->columns(), 2U);
+    EXPECT_EQ(stamp->rows(), 3U);
+    EXPECT_EQ(stamp->keyAt(0, 0), 2U);
+    EXPECT_FALSE(stamp->keyAt(0, 1));
+    EXPECT_EQ(stamp->keyAt(1, 1), 7U);
+    EXPECT_EQ(stamp->keyAt(0, 2), 10U);
+    EXPECT_EQ(stamp->keyAt(1, 2), 11U);
+    EXPECT_FALSE(stamp->keyAt(2, 0));
+    EXPECT_FALSE(stamp->contains(6));
+    EXPECT_FALSE(stamp->contains((std::numeric_limits<u64>::max)()));
+    const auto expectSelection = [&](u64 primary, std::initializer_list<u64> keys) {
+        const auto semantics = context->publication().committedSemantics();
+        const auto paint = context->publication().committedPaint();
+        for (u64 key = 1; key <= 12; ++key)
+        {
+            const auto* entry = findVirtualItem(semantics, key - 1);
+            ASSERT_NE(entry, nullptr);
+            const bool member = std::ranges::find(keys, key) != keys.end();
+            EXPECT_EQ(entry->selected, member) << key;
+            EXPECT_EQ(entry->focused, key == primary) << key;
+            const bool highlighted = std::ranges::any_of(paint.entries(), [&](const auto& part) {
+                return part.node == entry->node && part.solidFill == UI::premultiply(selected);
+            });
+            EXPECT_EQ(highlighted, member) << key;
+        }
+    };
+    expectSelection(2, {2, 3, 7, 10, 11});
+    assertOk(updater.setLayoutStyle(grid, fixedSize(100.0F, 134.0F)));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    EXPECT_EQ(updater.virtualGridViewMetrics(grid).value().logicalColumnCount, 3U);
+    expectSelection(2, {2, 3, 7, 10, 11});
+    using Command = UI::UIVirtualGridViewCommand;
+    for (const auto command : {Command::NextItem, Command::Activate})
+    {
+        ASSERT_TRUE(context->input().routeVirtualGridViewCommand(command, true).value().consumed);
+        ASSERT_TRUE(context->input().routeVirtualGridViewCommand(command, false).value().consumed);
+    }
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    EXPECT_EQ(updater.takeVirtualGridViewActivation(grid).value().key, 3U);
+    expectSelection(3, {3, 7, 11});
+    palette->clearStampAnchor();
+    assertOk(updater.invalidateVirtualGridViewItems(grid));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    expectSelection(3, {3});
+    EXPECT_EQ(palette->stampForKey(3).value().rows(), 1U);
+    EXPECT_EQ(stamp->keyAt(1, 2), 11U);
+    EXPECT_EQ(context->statistics().pmrAllocationCount, initialAllocations);
 }
 
 TEST_F(UIVirtualGridViewTest, CardItemCaptionsCenterUnderTheThumbnail)

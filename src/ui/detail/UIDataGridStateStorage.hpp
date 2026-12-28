@@ -94,6 +94,29 @@ struct DataGridCellState final {
     bool committedBound = false;
 };
 
+// The context reserves this storage once. Reuse the construction buffers to
+// index the validated pool in row-major order for each bulk operation.
+struct DataGridPoolScratch final {
+    explicit DataGridPoolScratch(std::pmr::memory_resource& resource)
+        : columns(&resource), rows(&resource), cells(&resource) {}
+
+    void clear() noexcept
+    {
+        columns.clear();
+        rows.clear();
+        cells.clear();
+    }
+
+    [[nodiscard]] UINodeId cellAt(u32 row, u32 column) const noexcept
+    {
+        return cells[static_cast<usize>(row) * columns.size() + column];
+    }
+
+    std::pmr::vector<UINodeId> columns;
+    std::pmr::vector<UINodeId> rows;
+    std::pmr::vector<UINodeId> cells;
+};
+
 // Independent fixed-capacity sparse state for DataGrid and its fixed column,
 // row, and row-major cell pools. Construction performs all allocation;
 // steady-state binding and publication do not grow storage. UIContext owns
@@ -136,14 +159,8 @@ class UIDataGridStateStorage final {
     void resetNode(u32 nodeIndex) noexcept;
     [[nodiscard]] bool releaseNode(UINodeId node) noexcept;
 
-    [[nodiscard]] bool relationshipValid(UINodeId dataGrid) const noexcept;
-    [[nodiscard]] UINodeId columnAt(
-        UINodeId dataGrid, u32 columnOrdinal) const noexcept;
-    [[nodiscard]] UINodeId rowAt(
-        UINodeId dataGrid, u32 rowPoolOrdinal) const noexcept;
-    [[nodiscard]] UINodeId cellAt(
-        UINodeId dataGrid, u32 rowPoolOrdinal,
-        u32 columnOrdinal) const noexcept;
+    [[nodiscard]] bool collectFixedPools(
+        UINodeId dataGrid, DataGridPoolScratch& pool) const noexcept;
     [[nodiscard]] UINodeId gridForPoolNode(UINodeId node) const noexcept;
 
     void setDataSource(

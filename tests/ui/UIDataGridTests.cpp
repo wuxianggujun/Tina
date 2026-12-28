@@ -615,6 +615,58 @@ TEST_F(UIDataGridTest,
     EXPECT_EQ(updater.dataGridMetrics(grid).value(), recoveredMetrics);
 }
 
+TEST_F(UIDataGridTest, FractionalColumnsStayAlignedAfterScrollCollapseAndRebinding)
+{
+    auto context = createContext(window, ContextNodeCapacity);
+    ASSERT_NE(context, nullptr);
+    auto root = context->authoring().rootBuilder().createRoot().value();
+    auto updater = context->authoring().treeUpdater(root).value();
+    DataGridSource source{.rows = 100'000, .widths = {71.25F, 109.5F, 99.125F}};
+    const auto grid = updater.createElement(root.rootNodeId(), UI::makeDataGridElement(
+        {.columnCapacity = 5, .materializedRowCapacity = 8})).value();
+    constexpr UI::UILogicalSize viewport{155.0F, 100.0F};
+    auto style = fixedSize(viewport.width, viewport.height);
+    assertOk(updater.setLayoutStyle(root.rootNodeId(), style));
+    assertOk(updater.setLayoutStyle(grid, style));
+    assertOk(updater.setDataGridStyle(grid, {.columnHeaderHeight = 20.0F, .rowHeight = 20.0F,
+        .overscanRows = 1, .scrollBarVisibility = UI::UIScrollBarVisibility::Hidden}));
+    assertOk(updater.setDataGridDataSource(grid, source.view()));
+    assertOk(context->publication().commitLayout(viewport));
+    const auto warm = context->statistics();
+    assertOk(updater.scrollDataGridToCell(grid, 50'000, 2, UI::UIDataGridScrollAlignment::Start));
+    assertOk(context->publication().commitLayout(viewport));
+    const auto view = context->publication().committedSemantics();
+    const auto* header = findHeader(view, "Status");
+    ASSERT_NE(header, nullptr);
+    EXPECT_FLOAT_EQ(header->worldRect.x, viewport.width - source.widths[2]);
+    for (u64 row = 50'000; row < 50'004; ++row)
+    {
+        const auto* cell = findCell(view, row, "Ready");
+        ASSERT_NE(cell, nullptr);
+        EXPECT_FLOAT_EQ(cell->worldRect.x, header->worldRect.x);
+        EXPECT_FLOAT_EQ(cell->worldRect.width, header->worldRect.width);
+    }
+    style.visibility = UI::UIVisibility::Collapsed;
+    assertOk(updater.setLayoutStyle(grid, style));
+    assertOk(context->publication().commitLayout(viewport));
+    EXPECT_EQ(findHeader(context->publication().committedSemantics(), "Status"), nullptr);
+    source.rows = 1;
+    source.columns = 1;
+    source.widths[0] = 96.125F;
+    assertOk(updater.invalidateDataGridItems(grid));
+    style.visibility = UI::UIVisibility::Visible;
+    assertOk(updater.setLayoutStyle(grid, style));
+    assertOk(context->publication().commitLayout(viewport));
+    const auto rebound = context->publication().committedSemantics();
+    const auto* cell = findCell(rebound, 0, "Catalog");
+    ASSERT_NE(cell, nullptr);
+    EXPECT_FLOAT_EQ(cell->worldRect.x, 0.0F);
+    EXPECT_FLOAT_EQ(cell->worldRect.width, source.widths[0]);
+    EXPECT_EQ(findHeader(rebound, "Status"), nullptr);
+    EXPECT_EQ(findCell(rebound, 0, "Ready"), nullptr);
+    EXPECT_EQ(context->statistics().pmrAllocationCount, warm.pmrAllocationCount);
+}
+
 TEST_F(UIDataGridTest, RelayoutOnlyRemeasuresChangedCellBytes)
 {
     DataGridSource source{.rows = 2};
