@@ -819,16 +819,9 @@ UIContext::Impl::motionPresentationFor(UINodeId node) const noexcept
     return Core::success();
 }
 
-[[nodiscard]] Core::Result<UITimelineId> UIContext::Impl::createTimeline(const UITimelineDesc& desc)
+[[nodiscard]] Core::Status UIContext::Impl::validateTimelineDefinitionNodes(const UITimelineDesc& desc)
 {
-    if (Core::Status ownerThread = ensureOwnerThread(); !ownerThread)
-    {
-        return Core::failure(ownerThread.error());
-    }
-    drainDeferredRootDestroys();
-    // Validate the borrowed descriptor before copying it. The storage
-    // repeats structural/keyframe validation and performs the capacity
-    // preflight before publishing any slot.
+    // Storage can index bindings by node slot once all identities are resolved.
     for (const UITimelineTrackDesc& track : desc.tracks)
     {
         auto nodeResult = resolveNode(track.node);
@@ -841,8 +834,22 @@ UIContext::Impl::motionPresentationFor(UINodeId node) const noexcept
                     track.node, track.property);
             !capability)
         {
-            return Core::failure(capability.error());
+            return capability;
         }
+    }
+    return Core::success();
+}
+
+[[nodiscard]] Core::Result<UITimelineId> UIContext::Impl::createTimeline(const UITimelineDesc& desc)
+{
+    if (Core::Status ownerThread = ensureOwnerThread(); !ownerThread)
+    {
+        return Core::failure(ownerThread.error());
+    }
+    drainDeferredRootDestroys();
+    if (Core::Status status = validateTimelineDefinitionNodes(desc); !status)
+    {
+        return Core::failure(status.error());
     }
     return timelineStorage.create(desc);
 }
@@ -860,42 +867,18 @@ UIContext::Impl::motionPresentationFor(UINodeId node) const noexcept
         return fail(UIErrorCode::InvalidStyle,
                     "UI timeline ID is invalid, stale, or belongs to another context");
     }
-    for (const UITimelineTrackDesc& track : desc.tracks)
+    if (Core::Status status = validateTimelineDefinitionNodes(desc); !status)
     {
-        auto nodeResult = resolveNode(track.node);
-        if (!nodeResult)
-        {
-            return Core::failure(nodeResult.error());
-        }
-        if (Core::Status capability =
-                validateTimelineDefinitionPropertyCapability(
-                    track.node, track.property);
-            !capability)
-        {
-            return capability;
-        }
+        return status;
     }
-    if (Core::Status preflight = timelineStorage.preflightReplace(timeline, desc); !preflight)
-    {
-        return preflight;
-    }
-    auto wasActive = timelineStorage.isActive(timeline);
-    if (!wasActive)
-    {
-        return Core::failure(wasActive.error());
-    }
-    if (*wasActive)
-    {
+    const auto markActiveDirty = [this, timeline]() -> Core::Status {
         if (Core::Status collected = collectTimelineDirtyNodes(timeline); !collected)
         {
             return collected;
         }
-        if (Core::Status dirty = markCollectedTimelineDirtyNodes(); !dirty)
-        {
-            return dirty;
-        }
-    }
-    if (Core::Status status = timelineStorage.replace(timeline, desc); !status)
+        return markCollectedTimelineDirtyNodes();
+    };
+    if (Core::Status status = timelineStorage.replace(timeline, desc, markActiveDirty); !status)
     {
         return status;
     }

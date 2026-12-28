@@ -1,5 +1,6 @@
 #include "UIKeyframeTimelineStorage.hpp"
 
+#include <tina/core/base/ScopeExit.hpp>
 #include <tina/ui/UIErrors.hpp>
 
 #include <algorithm>
@@ -93,7 +94,7 @@ UIKeyframeTimelineStorage::UIKeyframeTimelineStorage(
     : ownerToken_(nextTimelineOwnerToken()), activeCapacity_(activeTimelineCapacity),
       timelines_(&resource), tracks_(&resource), keyframes_(&resource),
       activeTimelineIndices_(&resource), ownerTracksByNode_(&resource),
-      lastTargets_(&resource), candidateTrackIndices_(&resource),
+      definitionPropertyMasks_(&resource), lastTargets_(&resource), candidateTrackIndices_(&resource),
       candidateCompletedTimelineIndices_(&resource), candidateLayoutNodes_(&resource)
 {
     timelines_.resize(timelineCapacity);
@@ -103,6 +104,7 @@ UIKeyframeTimelineStorage::UIKeyframeTimelineStorage(
     OwnerSlots emptyOwners;
     emptyOwners.fill(InvalidSlot);
     ownerTracksByNode_.resize(nodeCapacity, emptyOwners);
+    definitionPropertyMasks_.resize(nodeCapacity);
     lastTargets_.reserve(trackCapacity);
     candidateTrackIndices_.reserve(trackCapacity);
     candidateCompletedTimelineIndices_.reserve(activeTimelineCapacity);
@@ -131,9 +133,8 @@ UIKeyframeTimelineStorage::UIKeyframeTimelineStorage(
     freeKeyframeHead_ = keyframes_.empty() ? InvalidSlot : 0U;
 }
 
-Core::Result<UIKeyframeTimelineStorage::DefinitionCounts>
-UIKeyframeTimelineStorage::validateDefinition(
-    const UITimelineDesc& desc, usize reclaimTracks, usize reclaimKeyframes) const
+Core::Status UIKeyframeTimelineStorage::validateDefinition(
+    const UITimelineDesc& desc, usize reclaimTracks, usize reclaimKeyframes)
 {
     if (!std::isfinite(desc.duration.count()) || desc.duration.count() <= 0.0 ||
         !std::isfinite(desc.delay.count()) || desc.delay.count() < 0.0)
@@ -148,11 +149,23 @@ UIKeyframeTimelineStorage::validateDefinition(
                              "UI timeline must contain at least one track");
     }
 
-    DefinitionCounts counts{.tracks = desc.tracks.size()};
-    for (usize trackIndex = 0; trackIndex < desc.tracks.size(); ++trackIndex)
+    // UIContext resolved every window and generation before entering storage.
+    // Only clear the validated prefix, including on an early error. A definition
+    // may overlap a live owner, so never use the playback index as scratch.
+    static_assert(PropertyCount <= std::numeric_limits<u16>::digits);
+    usize checkedTracks = 0;
+    auto clearMasks = Core::makeScopeExit([&]() noexcept {
+        for (const auto& track : desc.tracks.first(checkedTracks))
+        {
+            definitionPropertyMasks_[track.node.index()] = 0;
+        }
+    });
+    usize keyframes = 0;
+    for (const UITimelineTrackDesc& track : desc.tracks)
     {
-        const UITimelineTrackDesc& track = desc.tracks[trackIndex];
-        if (!track.node.hasValue() || !isTimelineAnimatableProperty(track.property))
+        const usize propertyIndex = static_cast<usize>(track.property);
+        if (!track.node.hasValue() || track.node.index() >= definitionPropertyMasks_.size() ||
+            propertyIndex >= PropertyCount || !isTimelineAnimatableProperty(track.property))
         {
             return Core::failure(UIErrorCode::InvalidStyle,
                                  "UI timeline track node and animatable property must be valid");
@@ -162,12 +175,12 @@ UIKeyframeTimelineStorage::validateDefinition(
             return Core::failure(UIErrorCode::InvalidStyle,
                                  "UI timeline track requires at least two keyframes");
         }
-        if (track.keyframes.size() > (std::numeric_limits<usize>::max)() - counts.keyframes)
+        if (track.keyframes.size() > (std::numeric_limits<usize>::max)() - keyframes)
         {
             return Core::failure(UIErrorCode::CapacityExceeded,
                                  "UI timeline keyframe count overflowed");
         }
-        counts.keyframes += track.keyframes.size();
+        keyframes += track.keyframes.size();
 
         if (track.keyframes.front().normalizedTime != 0.0F ||
             track.keyframes.back().normalizedTime != 1.0F)
@@ -190,31 +203,31 @@ UIKeyframeTimelineStorage::validateDefinition(
             previousTime = keyframe.normalizedTime;
         }
 
-        for (usize previous = 0; previous < trackIndex; ++previous)
+        const auto bit = static_cast<u16>(1U << propertyIndex);
+        u16& mask = definitionPropertyMasks_[track.node.index()];
+        if ((mask & bit) != 0)
         {
-            if (desc.tracks[previous].node == track.node &&
-                desc.tracks[previous].property == track.property)
-            {
-                return Core::failure(
-                    UIErrorCode::InvalidStyle,
-                    "UI timeline cannot bind the same node property more than once");
-            }
+            return Core::failure(
+                UIErrorCode::InvalidStyle,
+                "UI timeline cannot bind the same node property more than once");
         }
+        mask |= bit;
+        ++checkedTracks;
     }
 
     const usize retainedTracks = trackCount_ - reclaimTracks;
     const usize retainedKeyframes = keyframeCount_ - reclaimKeyframes;
-    if (counts.tracks > tracks_.size() - retainedTracks)
+    if (desc.tracks.size() > tracks_.size() - retainedTracks)
     {
         return Core::failure(UIErrorCode::CapacityExceeded,
                              "UI timeline track capacity has been exhausted");
     }
-    if (counts.keyframes > keyframes_.size() - retainedKeyframes)
+    if (keyframes > keyframes_.size() - retainedKeyframes)
     {
         return Core::failure(UIErrorCode::CapacityExceeded,
                              "UI timeline keyframe capacity has been exhausted");
     }
-    return counts;
+    return Core::success();
 }
 
 UIKeyframeTimelineStorage::TimelineSlot*
@@ -407,54 +420,29 @@ Core::Result<UITimelineId> UIKeyframeTimelineStorage::create(const UITimelineDes
         return Core::failure(UIErrorCode::CapacityExceeded,
                              "UI timeline definition capacity has been exhausted");
     }
-    auto counts = validateDefinition(desc);
-    if (!counts)
+    if (Core::Status status = validateDefinition(desc); !status)
     {
-        return Core::failure(counts.error());
+        return Core::failure(status.error());
     }
     const u32 timelineIndex = allocateTimeline();
     copyDefinition(timelineIndex, desc);
     return idFor(timelineIndex);
 }
 
-Core::Status UIKeyframeTimelineStorage::preflightReplace(
-    UITimelineId timelineId, const UITimelineDesc& desc) const
+void UIKeyframeTimelineStorage::commitReplacement(
+    u32 timelineIndex, const UITimelineDesc& desc) noexcept
 {
-    const TimelineSlot* timeline = resolve(timelineId);
-    if (timeline == nullptr)
-    {
-        return invalidTimeline("UI timeline ID is invalid, stale, or belongs to another context");
-    }
-    auto counts = validateDefinition(desc, timeline->trackCount, timeline->keyframeCount);
-    return counts ? Core::success() : Core::failure(counts.error());
-}
-
-Core::Status UIKeyframeTimelineStorage::replace(
-    UITimelineId timelineId, const UITimelineDesc& desc)
-{
-    TimelineSlot* timeline = resolve(timelineId);
-    if (timeline == nullptr)
-    {
-        return invalidTimeline("UI timeline ID is invalid, stale, or belongs to another context");
-    }
-    auto counts = validateDefinition(desc, timeline->trackCount, timeline->keyframeCount);
-    if (!counts)
-    {
-        return Core::failure(counts.error());
-    }
-
+    TimelineSlot& timeline = timelines_[timelineIndex];
     discardCandidateSample();
     lastTargets_.clear();
-    const u32 timelineIndex = timelineId.index_;
-    if (timeline->active)
+    if (timeline.active)
     {
-        appendFinalTargets(*timeline);
+        appendFinalTargets(timeline);
         deactivate(timelineIndex);
         ++cancelCount_;
     }
-    freeDefinition(*timeline);
+    freeDefinition(timeline);
     copyDefinition(timelineIndex, desc);
-    return Core::success();
 }
 
 Core::Status UIKeyframeTimelineStorage::preflightPlay(u32 timelineIndex) const

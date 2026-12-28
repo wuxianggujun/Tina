@@ -1259,6 +1259,9 @@ struct UIContext::Impl final {
     [[nodiscard]] Core::Status validateTimelineNodes(UITimelineId timeline);
 
 
+    [[nodiscard]] Core::Status validateTimelineDefinitionNodes(const UITimelineDesc& desc);
+
+
     [[nodiscard]] Core::Status collectTimelineDirtyNodes(UITimelineId timeline);
 
 

@@ -2482,6 +2482,174 @@ TEST(UIMotionTests, TimelineActiveCapacityFailurePreservesExistingPlayback)
     EXPECT_EQ(context->statistics().motion.activeTimelineCount, 0U);
 }
 
+TEST(UIMotionTests, TimelineDefinitionReusesPropertyMasksAfterLateFailuresAtFullCapacity)
+{
+    constexpr usize nodeCount = 256;
+    constexpr usize trackCount = nodeCount * 4;
+    CountingMemoryResource resource;
+    const UI::UIContextCapacityConfig config{
+        .nodeCapacity = nodeCount,
+        .rootCapacity = 1,
+        .timelineCapacity = 1,
+        .timelineTrackCapacity = trackCount,
+        .timelineKeyframeCapacity = trackCount * 2,
+        .activeTimelineCapacity = 1,
+        .applyDefaultProductChrome = false,
+    };
+    auto result = UI::UIContext::Create(makeMotionWindow(), config, resource);
+    ASSERT_TRUE(result);
+    auto& context = **result;
+    auto root = context.authoring().rootBuilder().createRoot();
+    ASSERT_TRUE(root);
+    auto updater = context.authoring().treeUpdater(*root);
+    ASSERT_TRUE(updater);
+    const auto panel = UI::makePanelElement(fixedSize(10.0F, 10.0F));
+    const auto stale = updater->createElement(root->rootNodeId(), panel);
+    ASSERT_TRUE(stale);
+    ASSERT_TRUE(updater->destroy(*stale));
+    auto other = createMotionContext();
+    ASSERT_NE(other, nullptr);
+    auto foreign = other->authoring().rootBuilder().createRoot();
+    ASSERT_TRUE(foreign);
+
+    using Property = UI::UIAnimatableProperty;
+    const std::array scalar{
+        UI::UIKeyframe{0.0F, UI::UIKeyframeValue::Scalar(0.0F)},
+        UI::UIKeyframe{1.0F, UI::UIKeyframeValue::Scalar(1.0F)},
+    };
+    const std::array offset{
+        UI::UIKeyframe{0.0F, UI::UIKeyframeValue::Offset(0.0F, 0.0F)},
+        UI::UIKeyframe{1.0F, UI::UIKeyframeValue::Offset(2.0F, 3.0F)},
+    };
+    // Separate each node's properties by a full block. LayoutOffset uses bit 8.
+    std::array<UI::UITimelineTrackDesc, trackCount> tracks{};
+    for (usize i = 0; i < nodeCount; ++i)
+    {
+        auto node = root->rootNodeId();
+        if (i != 0)
+        {
+            const auto child = updater->createElement(node, panel);
+            ASSERT_TRUE(child);
+            node = *child;
+        }
+        tracks[i] = {node, Property::Opacity, scalar};
+        tracks[nodeCount + i] = {node, Property::CornerRadius, scalar};
+        tracks[2 * nodeCount + i] = {node, Property::LayoutWidth, scalar};
+        tracks[3 * nodeCount + i] = {node, Property::LayoutOffset, offset};
+    }
+    ASSERT_EQ(stale->index(), tracks[1].node.index());
+    ASSERT_NE(stale->generation(), tracks[1].node.generation());
+    ASSERT_EQ(foreign->rootNodeId().index(), tracks.front().node.index());
+    const UI::UITimelineDesc desc{.duration = Core::Duration{1.0}, .tracks = tracks};
+    const auto last = tracks.back();
+    const usize allocations = resource.allocationCalls();
+    auto motion = context.motion();
+    tracks.back() = tracks[3 * nodeCount];
+    const auto duplicate = motion.createTimeline(desc);
+    ASSERT_FALSE(duplicate);
+    EXPECT_EQ(duplicate.error().code, UI::UIErrorCode::InvalidStyle);
+    EXPECT_EQ(context.statistics().motion.timelineTrackHighWater, 0U);
+    tracks.back() = last;
+    const auto timeline = motion.createTimeline(desc);
+    ASSERT_TRUE(timeline);
+
+    const auto rejectLast = [&](UI::UITimelineTrackDesc invalid, auto expected) {
+        tracks.back() = invalid;
+        const auto status = motion.replaceTimeline(*timeline, desc);
+        ASSERT_FALSE(status);
+        EXPECT_EQ(status.error().code, expected);
+    };
+    rejectLast(tracks.front(), UI::UIErrorCode::InvalidStyle);
+    rejectLast({*stale, Property::Opacity, scalar}, UI::UIErrorCode::InvalidNode);
+    rejectLast({foreign->rootNodeId(), Property::Opacity, scalar}, UI::UIErrorCode::WrongOwnerWindow);
+    rejectLast({last.node, static_cast<Property>(0xFFFF), scalar}, UI::UIErrorCode::InvalidStyle);
+    rejectLast({last.node, Property::LayoutOffset, scalar}, UI::UIErrorCode::InvalidStyle);
+    tracks.back() = last;
+    ASSERT_TRUE(motion.replaceTimeline(*timeline, desc));
+    EXPECT_EQ(context.statistics().motion.timelineTrackCount, trackCount);
+    EXPECT_EQ(context.statistics().motion.keyframeCount, trackCount * 2);
+    EXPECT_EQ(context.statistics().motion.timelineCancelCount, 0U);
+    EXPECT_EQ(resource.allocationCalls(), allocations);
+}
+
+TEST(UIMotionTests, TimelineActiveReplacementValidatesBeforeReservingDirtyNodesAndCanRetry)
+{
+    const UI::UIContextCapacityConfig config{
+        .nodeCapacity = 2,
+        .rootCapacity = 1,
+        .dirtyQueueCapacity = 1,
+        .paintSnapshotCapacity = 4,
+        .timelineCapacity = 1,
+        .timelineTrackCapacity = 2,
+        .timelineKeyframeCapacity = 4,
+        .activeTimelineCapacity = 1,
+        .applyDefaultProductChrome = false,
+    };
+    auto result = UI::UIContext::Create(makeMotionWindow(), config);
+    ASSERT_TRUE(result);
+    auto& context = **result;
+    FakeMotionClock clock;
+    auto motion = context.motion();
+    ASSERT_TRUE(motion.setMotionClock(&clock));
+    auto root = context.authoring().rootBuilder().createRoot();
+    ASSERT_TRUE(root);
+    auto updater = context.authoring().treeUpdater(*root);
+    ASSERT_TRUE(updater);
+    auto panel = UI::makePanelElement(fixedSize(20.0F, 10.0F));
+    panel.visual.boxPaint = UI::makeSolidBox(UI::rgba8(0, 0, 0, 255));
+    const auto node = updater->createElement(root->rootNodeId(), panel);
+    ASSERT_TRUE(node);
+    auto publication = context.publication();
+    const auto commit = [&] { return publication.commitLayout({.width = 80.0F, .height = 60.0F}); };
+    ASSERT_TRUE(commit());
+
+    const auto frame = [](float time, u8 red) {
+        return UI::UIKeyframe{time, UI::UIKeyframeValue::Color(UI::rgba8(red, 0, 0, 255))};
+    };
+    const std::array original{frame(0.0F, 0), frame(1.0F, 80)};
+    const std::array replacement{frame(0.0F, 120), frame(1.0F, 200)};
+    const auto property = UI::UIAnimatableProperty::BackgroundColor;
+    const std::array tracks{UI::UITimelineTrackDesc{*node, property, original}};
+    const std::array nextTracks{UI::UITimelineTrackDesc{*node, property, replacement}};
+    const UI::UITimelineDesc next{.duration = Core::Duration{1.0}, .tracks = nextTracks};
+    const auto timeline = motion.createTimeline({.duration = Core::Duration{1.0}, .tracks = tracks});
+    ASSERT_TRUE(timeline);
+    ASSERT_TRUE(motion.playTimeline(*timeline));
+    ASSERT_TRUE(commit());
+    ASSERT_TRUE(updater->setBoxPaint(root->rootNodeId(), UI::makeSolidBox(UI::rgba8(1, 2, 3, 255))));
+    ASSERT_EQ(context.statistics().dirtyQueuePendingCount, 1U);
+
+    const std::array repeated{nextTracks[0], nextTracks[0]};
+    const auto invalid = motion.replaceTimeline(*timeline, {.duration = next.duration, .tracks = repeated});
+    ASSERT_FALSE(invalid);
+    EXPECT_EQ(invalid.error().code, UI::UIErrorCode::InvalidStyle);
+    const auto blocked = motion.replaceTimeline(*timeline, next);
+    ASSERT_FALSE(blocked);
+    EXPECT_EQ(blocked.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(context.statistics().dirtyQueuePendingCount, 1U);
+    EXPECT_EQ(context.statistics().motion.activeTimelineCount, 1U);
+    EXPECT_EQ(context.statistics().motion.timelineCancelCount, 0U);
+    ASSERT_TRUE(commit());
+
+    const auto expectRed = [&](u8 red) {
+        ASSERT_TRUE(commit());
+        const auto* paint = findSolidPaint(publication.committedPaint(), *node);
+        ASSERT_NE(paint, nullptr);
+        EXPECT_EQ(paint->solidFill.red, red);
+    };
+    clock.advance(Core::Duration{0.5});
+    ASSERT_TRUE(motion.sampleMotion(clock.now()));
+    expectRed(40);
+    ASSERT_TRUE(motion.replaceTimeline(*timeline, next));
+    EXPECT_EQ(context.statistics().motion.activeTimelineCount, 0U);
+    EXPECT_EQ(context.statistics().motion.timelineCancelCount, 1U);
+    expectRed(80);
+    ASSERT_TRUE(motion.playTimeline(*timeline));
+    clock.advance(Core::Duration{0.5});
+    ASSERT_TRUE(motion.sampleMotion(clock.now()));
+    expectRed(160);
+}
+
 TEST(UIMotionTests, TimelineReplaceCapacityFailurePreservesActiveDefinitionAtomically)
 {
     UI::UIContextCapacityConfig config{

@@ -63,9 +63,34 @@ class UIKeyframeTimelineStorage final {
         std::pmr::memory_resource& resource);
 
     [[nodiscard]] Core::Result<UITimelineId> create(const UITimelineDesc& desc);
-    [[nodiscard]] Core::Status preflightReplace(
-        UITimelineId timeline, const UITimelineDesc& desc) const;
-    [[nodiscard]] Core::Status replace(UITimelineId timeline, const UITimelineDesc& desc);
+
+    // Only the old active definition needs dirty entries. Reserve them after
+    // validating the replacement, with no fallible work left before commit.
+    template <typename MarkActiveDirty>
+    [[nodiscard]] Core::Status replace(
+        UITimelineId timeline, const UITimelineDesc& desc, MarkActiveDirty&& markActiveDirty)
+    {
+        const auto active = isActive(timeline);
+        if (!active)
+        {
+            return Core::failure(active.error());
+        }
+        const TimelineSlot& slot = timelines_[timeline.index()];
+        if (Core::Status status = validateDefinition(desc, slot.trackCount, slot.keyframeCount); !status)
+        {
+            return status;
+        }
+        if (*active)
+        {
+            if (Core::Status status = markActiveDirty(); !status)
+            {
+                return status;
+            }
+        }
+        commitReplacement(timeline.index(), desc);
+        return Core::success();
+    }
+
     [[nodiscard]] Core::Status preflightPlay(UITimelineId timeline) const;
     [[nodiscard]] Core::Status play(UITimelineId timeline, Core::MonotonicTimePoint now);
     [[nodiscard]] Core::Status snapToFinal(UITimelineId timeline) noexcept;
@@ -162,19 +187,15 @@ class UIKeyframeTimelineStorage final {
         bool occupied = false;
     };
 
-    struct DefinitionCounts final {
-        usize tracks = 0;
-        usize keyframes = 0;
-    };
-
     struct SampledTrack final {
         TrackPresentation presentation{};
         usize segmentCount = 0;
     };
 
-    [[nodiscard]] Core::Result<DefinitionCounts> validateDefinition(
+    [[nodiscard]] Core::Status validateDefinition(
         const UITimelineDesc& desc, usize reclaimTracks = 0,
-        usize reclaimKeyframes = 0) const;
+        usize reclaimKeyframes = 0);
+    void commitReplacement(u32 timelineIndex, const UITimelineDesc& desc) noexcept;
     [[nodiscard]] TimelineSlot* resolve(UITimelineId timeline) noexcept;
     [[nodiscard]] const TimelineSlot* resolve(UITimelineId timeline) const noexcept;
     [[nodiscard]] UITimelineId idFor(u32 timelineIndex) const noexcept;
@@ -212,6 +233,7 @@ class UIKeyframeTimelineStorage final {
     std::pmr::vector<KeyframeSlot> keyframes_;
     std::pmr::vector<u32> activeTimelineIndices_;
     std::pmr::vector<OwnerSlots> ownerTracksByNode_;
+    std::pmr::vector<u16> definitionPropertyMasks_;
     std::pmr::vector<Target> lastTargets_;
     std::pmr::vector<u32> candidateTrackIndices_;
     std::pmr::vector<u32> candidateCompletedTimelineIndices_;

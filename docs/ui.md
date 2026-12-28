@@ -597,6 +597,11 @@ definition/track/keyframe/active-index 容量和 owner conflict，再原子发�
 retarget；active cancel/destroy 与 reduced-motion play 落 final target，inactive cancel 为 no-op，inactive
 destroy 只释放 definition。不同 Context、stale generation、direct/Style transition owner 冲突均 fail closed。
 
+创建和替换时间轴时，先校验节点所属窗口、Context 和代际，再用每个节点槽预留的 2 字节属性掩码检查重复绑定。
+掩码独立于播放中的属性占用表，成功或失败都只清理本次已检查的轨道对应的槽。定义校验的开销与轨道数和
+关键帧数之和成正比。替换时只校验一次新定义，随后为仍在播放的旧定义登记脏节点。若登记失败，原动画继续
+播放。成功时旧动画落到最终值，新定义沿用原 ID，等待下一次 play。
+
 每条轨道从上次成功采样的区间开始查找。连续向前播放时，同一区间只检查一次，跨过的区间按需向前遍历。
 `lastSampledKeyframeSegmentCount` 统计本次实际检查的区间总数，直接读取末帧时为零。时间回退到当前区间
 起点或更早时从头定位，内部关键帧仍归入以它结束的区间。重新播放时从首段开始，retarget 先按旧时间轴
