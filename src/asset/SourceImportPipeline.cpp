@@ -672,9 +672,9 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
         result.objectsCooked = static_cast<Core::u32>(dirtyRequest.assets.size());
         result.cookedPayloadBytes = cookedPayloadBytes(dirtyRequest);
         result.stageCreated = true;
-        auto staged = cookAndStageIncrementalCatalogPackage(
+        auto staged = Detail::cookAndStageIncrementalCatalogPackage(
             request.stageCatalogRootUtf8, request.baselineCatalogRootUtf8, loaded->catalog,
-            composed->retainedAssetIds, dirtyRequest, request.stageConfig);
+            composed->retainedAssetIds, dirtyRequest, request.stageConfig, cancellation);
         if (!staged)
         {
             return Core::failure(std::move(staged.error()));
@@ -756,7 +756,7 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
     result.unitsRecooked = static_cast<Core::u32>(request.units.size());
     result.cookedPayloadBytes = cookedPayloadBytes(cookRequest);
     result.stageCreated = true;
-    auto staged = cookAndStageCatalogPackage(targetRoot, cookRequest, request.stageConfig);
+    auto staged = Detail::cookAndStageCatalogPackage(targetRoot, cookRequest, request.stageConfig, cancellation);
     if (!staged)
     {
         return Core::failure(std::move(staged.error()));

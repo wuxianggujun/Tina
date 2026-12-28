@@ -267,6 +267,108 @@ TEST(SourceImportPipelineTests, IncrementalTextureImportRetainsPriorPngAndMapsOu
     std::filesystem::remove_all(workRoot, error);
 }
 
+// The manifest allocator is called both when checking the in-memory graph and when
+// opening the published stage. Only the latter has a package at the fresh path.
+class CancelOnStageOpen final : public std::pmr::memory_resource {
+  public:
+    explicit CancelOnStageOpen(const std::filesystem::path& stageRoot)
+        : m_package(stageRoot / DefaultCatalogPackageRelativePath) {}
+
+    Core::CancellationSignal signal;
+
+  private:
+    void* do_allocate(Core::usize bytes, Core::usize alignment) override
+    {
+        if (std::filesystem::is_regular_file(m_package)) signal.requestCancellation();
+        return std::pmr::new_delete_resource()->allocate(bytes, alignment);
+    }
+
+    void do_deallocate(void* pointer, Core::usize bytes, Core::usize alignment) override
+    {
+        std::pmr::new_delete_resource()->deallocate(pointer, bytes, alignment);
+    }
+
+    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override
+    {
+        return this == &other;
+    }
+
+    std::filesystem::path m_package;
+};
+
+TEST(SourceImportPipelineTests, FullAndIncrementalStageCancellationPrecedesObjectBudgetFailure)
+{
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / "tina_pipeline_cancel_stage_open";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    ASSERT_TRUE(fs::create_directories(root / "Source"));
+    writePngFixture(root / "Source" / "first.png");
+    {
+        std::ofstream recipe(root / "Source" / "larger.recipe");
+        recipe << "platform WindowsX64\n"
+                  "texture2d 010000000000000000000000000000a4 2 1 FF0000FF 00FF00FF\n";
+        ASSERT_TRUE(recipe.good());
+    }
+    const auto sourceRoot = toUtf8(root / "Source");
+    const auto first = toUtf8(root / "Source" / "first.png");
+    const auto larger = toUtf8(root / "Source" / "larger.recipe");
+    const std::array units{
+        SourceImportPipelineUnit{.kind = SourceImportPipelineUnitKind::Texture, .sourceUtf8Path = first},
+        SourceImportPipelineUnit{.kind = SourceImportPipelineUnitKind::CatalogRecipe, .sourceUtf8Path = larger},
+    };
+    const auto baseline = toUtf8(root / "baseline");
+    const auto state = toUtf8(root / "baseline.tmeta");
+    SourceImportPipelineRequest request{
+        .sourceRootUtf8 = sourceRoot,
+        .targetPlatform = AssetFormat::TargetPlatform::WindowsX64,
+        .units = std::span{units}.first(1),
+        .baselineCatalogRootUtf8 = baseline,
+        .baselineStateUtf8Path = state,
+    };
+    auto& config = request.stageConfig.validation;
+    config.manifest.catalog.memoryResource = std::pmr::new_delete_resource();
+    config.validation.file.memoryResource = std::pmr::new_delete_resource();
+    config.validation.verifyTypedPayload = true;
+    auto initial = executeSourceImportPipeline(request);
+    ASSERT_TRUE(initial) << initial.error().message;
+    ASSERT_TRUE(initial->catalog.entry(0));
+    config.validation.file.maxFileBytes = initial->catalog.entry(0)->cookedFileBytes;
+    initial->catalog = {};
+    request.units = units;
+
+    const auto missing = toUtf8(root / "missing");
+    const auto missingState = toUtf8(root / "missing.tmeta");
+    for (const bool incremental : {false, true})
+    {
+        const auto stage = root / (incremental ? "incremental" : "full");
+        SCOPED_TRACE(toUtf8(stage));
+        const auto stageRoot = toUtf8(stage);
+        const auto stageState = stageRoot + ".tmeta";
+        CancelOnStageOpen memory(stage);
+        auto candidate = request;
+        candidate.baselineCatalogRootUtf8 = incremental ? baseline : missing;
+        candidate.baselineStateUtf8Path = incremental ? state : missingState;
+        candidate.stageCatalogRootUtf8 = stageRoot;
+        candidate.stageStateUtf8Path = stageState;
+        candidate.stageConfig.validation.manifest.catalog.memoryResource = &memory;
+        auto cancelled = executeSourceImportPipeline(candidate, Core::CancellationToken{memory.signal});
+        EXPECT_TRUE(memory.signal.cancellationRequested());
+        ASSERT_FALSE(cancelled);
+        EXPECT_EQ(cancelled.error().code, AssetErrorCode::SourceImportCancelled);
+        EXPECT_FALSE(fs::exists(stageState));
+
+        // Reopen the private package without cancellation. The larger object still fails.
+        auto reopen = config;
+        reopen.objectValidation = CatalogObjectValidation::OnOpen;
+        auto rejected = openCatalogPackage(stageRoot, reopen);
+        ASSERT_FALSE(rejected);
+        EXPECT_EQ(rejected.error().code, Core::CoreErrorCode::CapacityExceeded);
+    }
+    fs::remove_all(root, ec);
+    EXPECT_FALSE(ec);
+}
+
 TEST(SourceImportPipelineTests, ReplacesOldRecipeShaderInNewStageAndKeepsBaseline)
 {
     const auto root = std::filesystem::temp_directory_path() / "tina_pipeline_shader_version";

@@ -51,4 +51,15 @@ namespace Tina::Asset::Detail {
     std::string_view recipeUtf8Path, const SourceImportCaptureConfig* captureConfig,
     Core::CancellationToken cancellation);
 
+// Borrow the token only for this synchronous stage. Direct cooker calls pass an empty token.
+[[nodiscard]] Core::Result<CatalogSnapshot> cookAndStageCatalogPackage(
+    std::string_view stagingRootUtf8, const CatalogCookRequest& request,
+    CatalogPackageStageConfig config, Core::CancellationToken cancellation);
+
+[[nodiscard]] Core::Result<CatalogSnapshot> cookAndStageIncrementalCatalogPackage(
+    std::string_view stagingRootUtf8, std::string_view baselineRootUtf8,
+    const CatalogSnapshot& baseline, std::span<const Core::AssetId> cleanAssetIds,
+    const CatalogCookRequest& dirtyRequest, CatalogPackageStageConfig config,
+    Core::CancellationToken cancellation);
+
 } // namespace Tina::Asset::Detail

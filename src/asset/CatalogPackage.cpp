@@ -1,6 +1,7 @@
 #include <tina/asset/CatalogPackage.hpp>
 
 #include "CatalogPackagePath.hpp"
+#include "CatalogPackageValidator.hpp"
 #include <tina/asset/AssetErrors.hpp>
 
 #include <new>
@@ -10,6 +11,13 @@
 namespace Tina::Asset {
 
 Core::Result<CatalogSnapshot> openCatalogPackage(std::string_view catalogRootUtf8, CatalogPackageOpenConfig config)
+{
+    return Detail::CatalogPackageValidator::open(catalogRootUtf8, config, {});
+}
+
+Core::Result<CatalogSnapshot> Detail::CatalogPackageValidator::open(std::string_view catalogRootUtf8,
+                                                                   CatalogPackageOpenConfig config,
+                                                                   Core::CancellationToken cancellation)
 {
     if (config.manifest.catalog.memoryResource == nullptr || config.manifest.maxFileBytes == 0 ||
         config.manifest.maxFileBytes > AssetFormat::Wire::MaxManifestFileBytes)
@@ -34,7 +42,7 @@ Core::Result<CatalogSnapshot> openCatalogPackage(std::string_view catalogRootUtf
         {
             if (config.validation.file.memoryResource == nullptr)
                 config.validation.file.memoryResource = config.manifest.catalog.memoryResource;
-            auto status = validateCatalogPackage(*snapshot, config.validation);
+            auto status = validate(*snapshot, config.validation, cancellation);
             if (!status) return Core::failure(std::move(status.error()).withContext("openCatalogPackage", "validate"));
         }
         return std::move(*snapshot);

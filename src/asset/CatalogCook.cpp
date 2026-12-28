@@ -4,6 +4,7 @@
 #include "core/io/PathUtil.hpp"
 #include "AudioCook.hpp"
 #include "BitmapFontCook.hpp"
+#include "CatalogPackageValidator.hpp"
 #include "SourceImportCook.hpp"
 #include <tina/asset_format/BitmapFontPayload.hpp>
 
@@ -1682,6 +1683,32 @@ catch (const std::bad_alloc&)
     return Core::failure(AssetErrorCode::AllocationFailed, "catalog cook allocation failed");
 }
 
+[[nodiscard]] Core::Result<CatalogSnapshot> publishAndValidateStage(
+    std::string_view operation, std::string_view stagingRootUtf8, std::span<const std::byte> manifest,
+    std::span<const CatalogPackageObjectBlob> objects, CatalogPackageOpenConfig config,
+    Core::CancellationToken cancellation)
+{
+    if (auto stopped = Detail::checkStopped(cancellation); !stopped)
+        return Core::failure(std::move(stopped.error()).withContext(operation, "createStage"));
+    if (auto created = createFreshStageRoot(stagingRootUtf8); !created)
+        return Core::failure(std::move(created.error()).withContext(operation, "createStage"));
+
+    auto published = publishCatalogPackage(stagingRootUtf8, DefaultCatalogPackageRelativePath, manifest, objects);
+    if (!published)
+        return Core::failure(std::move(published.error()).withContext(operation, "publish"));
+
+    // The stage owner handles rollback, including a cancellation during the atomic write.
+    if (auto stopped = Detail::checkStopped(cancellation); !stopped)
+        return Core::failure(std::move(stopped.error()).withContext(operation, "validate"));
+    config.packageRelativePath = DefaultCatalogPackageRelativePath;
+    config.objectValidation = CatalogObjectValidation::OnOpen;
+    config.validation.verifyContent = true;
+    auto catalog = Detail::CatalogPackageValidator::open(stagingRootUtf8, config, cancellation);
+    if (!catalog)
+        return Core::failure(std::move(catalog.error()).withContext(operation, "validate"));
+    return catalog;
+}
+
 } // namespace
 
 Core::Result<CatalogCookResult> cookCatalogPackage(const CatalogCookRequest& request)
@@ -1709,6 +1736,13 @@ Core::Result<CatalogSnapshot>
 cookAndStageCatalogPackage(std::string_view stagingRootUtf8, const CatalogCookRequest& request,
                            CatalogPackageStageConfig config)
 {
+    return Detail::cookAndStageCatalogPackage(stagingRootUtf8, request, config, {});
+}
+
+Core::Result<CatalogSnapshot> Detail::cookAndStageCatalogPackage(
+    std::string_view stagingRootUtf8, const CatalogCookRequest& request,
+    CatalogPackageStageConfig config, Core::CancellationToken cancellation)
+{
     if (config.validation.manifest.catalog.memoryResource == nullptr)
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig,
@@ -1721,27 +1755,8 @@ cookAndStageCatalogPackage(std::string_view stagingRootUtf8, const CatalogCookRe
         return Core::failure(std::move(package.error()).withContext("cookAndStageCatalogPackage", "cook"));
     }
 
-    if (Core::Status created = createFreshStageRoot(stagingRootUtf8); !created)
-    {
-        return Core::failure(std::move(created.error()).withContext("cookAndStageCatalogPackage", "createStage"));
-    }
-
-    auto published = publishCatalogPackage(stagingRootUtf8, DefaultCatalogPackageRelativePath,
-                                           package->summary.manifestBytes, package->objectViews);
-    if (!published)
-    {
-        return Core::failure(std::move(published.error()).withContext("cookAndStageCatalogPackage", "publish"));
-    }
-
-    config.validation.packageRelativePath = DefaultCatalogPackageRelativePath;
-    config.validation.objectValidation = Tina::Asset::CatalogObjectValidation::OnOpen;
-    config.validation.validation.verifyContent = true;
-    auto catalog = openCatalogPackage(stagingRootUtf8, config.validation);
-    if (!catalog)
-    {
-        return Core::failure(std::move(catalog.error()).withContext("cookAndStageCatalogPackage", "validate"));
-    }
-    return std::move(*catalog);
+    return publishAndValidateStage("cookAndStageCatalogPackage", stagingRootUtf8, package->summary.manifestBytes,
+                                   package->objectViews, config.validation, cancellation);
 }
 
 Core::Result<CatalogSnapshot>
@@ -1751,6 +1766,16 @@ cookAndStageIncrementalCatalogPackage(std::string_view stagingRootUtf8,
                                       std::span<const Core::AssetId> cleanAssetIds,
                                       const CatalogCookRequest& dirtyRequest,
                                       CatalogPackageStageConfig config)
+{
+    return Detail::cookAndStageIncrementalCatalogPackage(stagingRootUtf8, baselineRootUtf8, baseline,
+                                                        cleanAssetIds, dirtyRequest, config, {});
+}
+
+Core::Result<CatalogSnapshot> Detail::cookAndStageIncrementalCatalogPackage(
+    std::string_view stagingRootUtf8, std::string_view baselineRootUtf8,
+    const CatalogSnapshot& baseline, std::span<const Core::AssetId> cleanAssetIds,
+    const CatalogCookRequest& dirtyRequest, CatalogPackageStageConfig config,
+    Core::CancellationToken cancellation)
 {
     if (config.validation.manifest.catalog.memoryResource == nullptr)
     {
@@ -2007,29 +2032,8 @@ cookAndStageIncrementalCatalogPackage(std::string_view stagingRootUtf8,
                 "cookAndStageIncrementalCatalogPackage", "validateDependencies"));
         }
 
-        if (Core::Status created = createFreshStageRoot(stagingRootUtf8); !created)
-        {
-            return Core::failure(std::move(created.error()).withContext(
-                "cookAndStageIncrementalCatalogPackage", "createStage"));
-        }
-        auto published = publishCatalogPackage(stagingRootUtf8, DefaultCatalogPackageRelativePath,
-                                               *manifestBytes, objectViews);
-        if (!published)
-        {
-            return Core::failure(std::move(published.error()).withContext(
-                "cookAndStageIncrementalCatalogPackage", "publish"));
-        }
-
-        config.validation.packageRelativePath = DefaultCatalogPackageRelativePath;
-        config.validation.objectValidation = Tina::Asset::CatalogObjectValidation::OnOpen;
-        config.validation.validation.verifyContent = true;
-        auto catalog = openCatalogPackage(stagingRootUtf8, config.validation);
-        if (!catalog)
-        {
-            return Core::failure(std::move(catalog.error()).withContext(
-                "cookAndStageIncrementalCatalogPackage", "validate"));
-        }
-        return std::move(*catalog);
+        return publishAndValidateStage("cookAndStageIncrementalCatalogPackage", stagingRootUtf8,
+                                       *manifestBytes, objectViews, config.validation, cancellation);
     } catch (const std::bad_alloc&)
     {
         return Core::failure(AssetErrorCode::AllocationFailed,
