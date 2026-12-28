@@ -204,12 +204,13 @@ TEST(SourceImportPipelineTests, IncrementalTextureImportRetainsPriorPngAndMapsOu
 
     ASSERT_TRUE(std::filesystem::create_directories(workRoot / "stage", error));
     ASSERT_FALSE(error);
+    // Request the new texture first, opposite to the retained-first composition order.
     const std::array secondUnits{
-        firstUnits.front(),
         SourceImportPipelineUnit{
             .kind = SourceImportPipelineUnitKind::Texture,
             .sourceUtf8Path = secondPathUtf8,
         },
+        firstUnits.front(),
     };
     auto second = executeSourceImportPipeline(SourceImportPipelineRequest{
         .sourceRootUtf8 = sourceRoot,
@@ -226,6 +227,10 @@ TEST(SourceImportPipelineTests, IncrementalTextureImportRetainsPriorPngAndMapsOu
     EXPECT_EQ(second->objectsReused, 1U);
     EXPECT_EQ(second->objectsCooked, 1U);
     ASSERT_EQ(second->unitOutputs.size(), 2U);
+    EXPECT_EQ(second->unitOutputs[0].sourceUtf8Path, secondPathUtf8);
+    EXPECT_EQ(second->unitOutputs[1].sourceUtf8Path, firstPathUtf8);
+    EXPECT_NE(second->unitOutputs[0].unitId, first->unitOutputs[0].unitId);
+    EXPECT_EQ(second->unitOutputs[1].unitId, first->unitOutputs[0].unitId);
 
     std::set<Core::AssetId> assetIds;
     for (const auto& unit : second->unitOutputs)
@@ -239,6 +244,7 @@ TEST(SourceImportPipelineTests, IncrementalTextureImportRetainsPriorPngAndMapsOu
         }
         EXPECT_TRUE(kinds.contains(AssetFormat::AssetKind::Texture2D));
     }
+    EXPECT_EQ(second->unitOutputs[1].outputs[0].assetId, first->unitOutputs[0].outputs[0].assetId);
 
     ASSERT_TRUE(std::filesystem::create_directories(workRoot / "empty-stage", error));
     ASSERT_FALSE(error);

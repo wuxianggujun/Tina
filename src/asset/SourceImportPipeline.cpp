@@ -358,8 +358,14 @@ makeResultBase(const SourceImportPipelineRequest& request,
 
 [[nodiscard]] Core::Result<std::vector<SourceImportPipelineUnitOutput>>
 collectUnitOutputsFromCandidate(const SourceImportPipelineRequest& request,
-                                const SourceImportCandidate& candidate)
+                                const SourceImportCandidate& candidate,
+                                std::span<const SourceImportUnitProbeDesc> descriptions = {})
 {
+    if (!descriptions.empty() && descriptions.size() != request.units.size())
+    {
+        return Core::failure(AssetErrorCode::InvalidCatalogConfig,
+                             "source import output mapping descriptions are inconsistent");
+    }
     std::map<AssetFormat::SourceImportUnitId, const SourceImportCapturedUnit*> candidateUnits;
     for (const auto& unit : candidate.units)
     {
@@ -367,15 +373,28 @@ collectUnitOutputsFromCandidate(const SourceImportPipelineRequest& request,
     }
     std::vector<SourceImportPipelineUnitOutput> outputs;
     outputs.reserve(request.units.size());
-    for (const auto& requestedUnit : request.units)
+    for (Core::usize index = 0; index < request.units.size(); ++index)
     {
-        auto description = makeProbeDesc(requestedUnit, request.sourceRootUtf8,
-                                         request.targetPlatform);
-        if (!description)
+        const auto& requestedUnit = request.units[index];
+        // Probes follow request order. Composition groups retained units before
+        // recooked units, so still match the candidate by identity, not position.
+        AssetFormat::SourceImportUnitId expectedId{};
+        if (!descriptions.empty())
         {
-            return Core::failure(std::move(description.error()));
+            expectedId = descriptions[index].expected.unitId;
         }
-        const auto candidateUnit = candidateUnits.find(description->expected.unitId);
+        else
+        {
+            // No usable baseline: there was no probe before cooking.
+            auto description = makeProbeDesc(requestedUnit, request.sourceRootUtf8,
+                                             request.targetPlatform);
+            if (!description)
+            {
+                return Core::failure(std::move(description.error()));
+            }
+            expectedId = description->expected.unitId;
+        }
+        const auto candidateUnit = candidateUnits.find(expectedId);
         if (candidateUnit == candidateUnits.end())
         {
             return Core::failure(AssetErrorCode::InvalidCatalogConfig,
@@ -625,7 +644,7 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
         {
             return Core::failure(std::move(composed.error()));
         }
-        auto unitOutputs = collectUnitOutputsFromCandidate(request, composed->candidate);
+        auto unitOutputs = collectUnitOutputsFromCandidate(request, composed->candidate, descriptions);
         if (!unitOutputs)
         {
             return Core::failure(std::move(unitOutputs.error()));

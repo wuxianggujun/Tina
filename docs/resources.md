@@ -280,6 +280,9 @@ ownership，同时拥有精确的 fully validated `CatalogSnapshot`。它同步�
 取消、验证、容量或 IO 失败不发布部分结果。EditorApp worker 只适配该 API，owner thread 通过
 `reloadPreparedCatalog()` 移交同一 snapshot，并独立决定何时提交 tool-cache baseline。
 
+`unitOutputs` 保留请求顺序和原始路径。合并候选时，保留项可能排在重烘焙项之前，输出按 `UnitId` 匹配。
+已有基线并完成探测的批次直接使用本次探测的标识，首次导入或基线失效时从请求计算标识。探测结果不跨批复用。
+
 ## 身份、视图与所有权
 
 `AssetId` 是 Catalog 内的逻辑身份，不等于文件路径或 `ContentHash`。recipe 使用显式 canonical ID；media importer
