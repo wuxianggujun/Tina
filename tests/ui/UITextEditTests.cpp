@@ -1058,6 +1058,48 @@ TEST_F(UITextEditTest, PaintPublishesSelectionPreeditAndCaretAtTheEditPosition)
     EXPECT_EQ(*context->publication().committedTextInputCaretRect(), preeditCaret->worldRect);
 }
 
+TEST_F(UITextEditTest, EmptyFieldKeepsBackgroundCaretAndPreeditAcrossFocusChanges)
+{
+    const UI::UINodeId field = createTextEdit();
+    ASSERT_TRUE(field.hasValue());
+    constexpr auto background = UI::rgb(0x203040);
+    assertOk(updater.setBoxPaint(field, UI::makeSolidBox(background)));
+    assertOk(updater.setTextStyle(field, {.color = UI::rgb(0xFFFFFF, 0)}));
+    publishLayout();
+    ASSERT_EQ(context->publication().committedPaint().size(), 1U);
+    EXPECT_FALSE(context->publication().committedTextInputCaretRect());
+
+    assertOk(context->input().requestFocus(field));
+    publishLayout();
+    ASSERT_EQ(context->publication().committedPaint().size(), 2U);
+    const auto caret = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(caret);
+    EXPECT_EQ(context->publication().committedPaint().entries().back().worldRect, *caret);
+
+    ASSERT_TRUE(context->text().routeTextComposition(
+        window, Platform::PlatformFrameId{1}, 1, "X", 1, Platform::TextCompositionStage::Started));
+    publishLayout();
+    const auto entries = context->publication().committedPaint().entries();
+    ASSERT_EQ(entries.size(), 3U);
+    EXPECT_EQ(entries[0].solidFill, UI::premultiply(background));
+    EXPECT_EQ(entries[1].kind, UI::UICommittedPaintKind::Glyph);
+    EXPECT_EQ(entries[1].solidFill, UI::premultiply(UI::rgb(0x00B4FF)));
+    EXPECT_GT(entries[2].worldRect.x, caret->x);
+    EXPECT_EQ(context->publication().committedTextInputCaretRect(), entries[2].worldRect);
+
+    ASSERT_TRUE(context->text().routeTextComposition(
+        window, Platform::PlatformFrameId{2}, 2, "", 0, Platform::TextCompositionStage::Cancelled));
+    publishLayout();
+    EXPECT_EQ(context->publication().committedPaint().size(), 2U);
+    EXPECT_EQ(context->publication().committedTextInputCaretRect(), caret);
+
+    assertOk(context->input().clearFocus());
+    publishLayout();
+    ASSERT_EQ(context->publication().committedPaint().size(), 1U);
+    EXPECT_EQ(context->publication().committedPaint().entries().front().solidFill, UI::premultiply(background));
+    EXPECT_FALSE(context->publication().committedTextInputCaretRect());
+}
+
 TEST_F(UITextEditTest, CommittedCaretClearsForFocusVisibilityCollapseAndFullClip)
 {
     const UI::UINodeId textEdit = createTextEdit(80.0F, 24.0F);

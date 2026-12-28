@@ -504,6 +504,39 @@ TEST_F(UIPopupDropdownTest, DisableAndDestroyClosePopupAndCleanSelection)
     EXPECT_FALSE(updater.isDropdownOpen(tree.dropdown).value());
 }
 
+TEST_F(UIPopupDropdownTest, SelectedTextPaintsWithoutLocalPlaceholderAndClearsWithSelection)
+{
+    const DropdownTree tree = createDropdownTree(updater, root.rootNodeId());
+    constexpr u32 TextColor = 0x2968C2;
+    assertOk(updater.setText(tree.dropdown, ""));
+    assertOk(updater.setTextStyle(tree.dropdown, {.color = UI::rgb(TextColor)}));
+
+    const auto expectGlyphs = [&](usize expectedCount, u8 alpha = 255) {
+        assertOk(context->publication().commitLayout({.width = 180.0F, .height = 180.0F}));
+        usize count = 0;
+        for (const auto& entry : context->publication().committedPaint().entries())
+        {
+            if (entry.node == tree.dropdown && entry.kind == UI::UICommittedPaintKind::Glyph)
+            {
+                EXPECT_EQ(entry.solidFill, UI::premultiply(UI::rgb(TextColor, alpha)));
+                ++count;
+            }
+        }
+        EXPECT_EQ(count, expectedCount);
+    };
+
+    expectGlyphs(0);
+    assertOk(updater.setDropdownSelectedItem(tree.dropdown, tree.firstItem));
+    expectGlyphs(5); // First
+    assertOk(updater.setDropdownSelectedItem(tree.dropdown, tree.secondItem));
+    expectGlyphs(6); // Second
+    assertOk(updater.setEnabled(tree.dropdown, false));
+    expectGlyphs(6, 140);
+    assertOk(updater.setEnabled(tree.dropdown, true));
+    assertOk(updater.setDropdownSelectedItem(tree.dropdown, {}));
+    expectGlyphs(0);
+}
+
 TEST_F(UIPopupDropdownTest, ThemeAndSemanticsExposeComboListValueAndSelection)
 {
     const DropdownTree tree = createDropdownTree(updater, root.rootNodeId());

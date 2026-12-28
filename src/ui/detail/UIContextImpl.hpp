@@ -684,15 +684,9 @@ struct UIContext::Impl final {
     resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEntry, bool applyDisabledOpacity) const;
 
 
-    [[nodiscard]] Detail::UITextEditPaintState resolveTextEditPaintState(
-        UINodeId node, bool applyDisabledOpacity, bool useCandidateVisualState) const noexcept;
-
-
-    // Both the counting and the appending paint pass must observe the same
-    // available width, so the content box is injected here instead of at each
-    // call site. ADR 0022: truncation reads the one committed content
-    // placement and never re-derives geometry from worldRect + padding.
-    [[nodiscard]] Detail::UITextEditPaintState resolveTextEditPaintStateFor(
+    // Preflight and emission share the displayed text, focus and committed
+    // content width (ADR 0022). An empty focused field still owns a caret.
+    [[nodiscard]] std::optional<Detail::UITextEditPaintState> resolveTextEditPaintStateFor(
         const UICommittedLayoutEntry& layoutEntry, bool applyDisabledOpacity,
         bool useCandidateVisualState) const noexcept;
 

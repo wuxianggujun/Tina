@@ -675,13 +675,18 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
     return batch;
 }
 
-[[nodiscard]] Detail::UITextEditPaintState UIContext::Impl::resolveTextEditPaintState(
-    UINodeId node, bool applyDisabledOpacity, bool useCandidateVisualState) const noexcept
+[[nodiscard]] std::optional<Detail::UITextEditPaintState> UIContext::Impl::resolveTextEditPaintStateFor(
+    const UICommittedLayoutEntry& layoutEntry, bool applyDisabledOpacity, bool useCandidateVisualState) const noexcept
 {
+    const UINodeId node = layoutEntry.node;
     const u32 nodeIndex = node.index();
-    const NodeRecord* record = recordByIndex(nodeIndex);
-    const bool focused = record != nullptr && record->kind == BuiltinElementKind::TextEdit &&
-                         isNodeEnabled(node) && textInputFocus == node && isLiveTextEdit(textInputFocus);
+    const bool focused = textInputFocus == node && isLiveTextEdit(node) && isNodeEnabled(node);
+    const std::string_view presentedText = presentationTextViewFor(nodeIndex);
+    if (presentedText.empty() && !focused)
+    {
+        return std::nullopt;
+    }
+
     const WidgetTextState* textState =
         nodeIndex < textStatesByIndex.size() ? &textStatesByIndex[nodeIndex] : nullptr;
     const UITextStyle style = textState != nullptr ? textState->style : UITextStyle{};
@@ -693,13 +698,14 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         {
             textColor = premultiply(motionPresentation.textColor);
         }
-        else if (applyDisabledOpacity && nodeIndex < localTextColorCacheByIndex.size())
-        {
-            textColor = widgetPaintColor(node, localTextColorCacheByIndex[nodeIndex]);
-        }
         else
         {
-            textColor = premultiply(style.color);
+            // A Dropdown may display its selected option without owning a
+            // placeholder. Its local color cache is empty in that case.
+            textColor = applyDisabledOpacity && textState->hasContent && nodeIndex < localTextColorCacheByIndex.size()
+                            ? localTextColorCacheByIndex[nodeIndex]
+                            : premultiply(style.color);
+            if (applyDisabledOpacity) { textColor = widgetPaintColor(node, textColor); }
         }
         if (motionPresentation.hasOpacity ||
             (nodeIndex < presentationOpacityValidByNodeIndex.size() &&
@@ -733,7 +739,7 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
     return Detail::UITextEditPaintState{
         .focused = focused,
         .preeditActive = preeditActive,
-        .committedText = presentationTextViewFor(nodeIndex),
+        .committedText = presentedText,
         .selection = focused && textInputState != nullptr ? textInputState->selection : UITextSelection{},
         .caretAffinity = nodeIndex < textEditCaretAffinityByNodeIndex.size()
                              ? textEditCaretAffinityByNodeIndex[nodeIndex]
@@ -758,6 +764,9 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         .textLineClamp = textState != nullptr
                              ? textState->lineClamp
                              : UITextLineClamp{},
+        .availableWidth = layoutEntry.contentPlacement.contentBox.width,
+        .intrinsicWidth = layoutEntry.contentPlacement.hasIntrinsicContent
+                              ? layoutEntry.contentPlacement.intrinsicSize.width : 0.0F,
         .multilineEnabled = multilineEnabled,
         .wrapMode = nodeIndex < textEditMultilineByNodeIndex.size()
                         ? textEditMultilineByNodeIndex[nodeIndex].wrapMode
@@ -771,23 +780,6 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         .scrollY = nodeIndex < scrollYByNodeIndex.size()
                        ? scrollYByNodeIndex[nodeIndex] : 0.0F,
     };
-}
-
-// Both the counting and the appending paint pass must observe the same
-// available width, so the content box is injected here instead of at each
-// call site. ADR 0022: truncation reads the one committed content
-// placement and never re-derives geometry from worldRect + padding.
-[[nodiscard]] Detail::UITextEditPaintState UIContext::Impl::resolveTextEditPaintStateFor(
-    const UICommittedLayoutEntry& layoutEntry, bool applyDisabledOpacity,
-    bool useCandidateVisualState) const noexcept
-{
-    Detail::UITextEditPaintState state = resolveTextEditPaintState(
-        layoutEntry.node, applyDisabledOpacity, useCandidateVisualState);
-    state.availableWidth = layoutEntry.contentPlacement.contentBox.width;
-    state.intrinsicWidth = layoutEntry.contentPlacement.hasIntrinsicContent
-                               ? layoutEntry.contentPlacement.intrinsicSize.width
-                               : 0.0F;
-    return state;
 }
 
 [[nodiscard]] Core::Result<usize> UIContext::Impl::countPaintEntries(
@@ -812,10 +804,10 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
                               ++paintEntryCount;
                           });
     }
-    UICommittedLayoutEntry textLayoutEntry = layoutEntry;
+    std::optional<UICommittedLayoutEntry> splitLayout;
     if (const UIImageContent* image = imageContentStorage.get(nodeIndex); image != nullptr)
     {
-        const auto placement = splitCollectionImage(textLayoutEntry);
+        const auto placement = splitCollectionImage(splitLayout.emplace(layoutEntry));
         const UIStraightSrgba8Color tint = resolvedImageTintColor(nodeIndex, *image);
         if (tint.alpha != 0 && placement.contentBox.width > 0.0F && placement.contentBox.height > 0.0F)
         {
@@ -828,11 +820,13 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         return Core::failure(controlPaintBatch.error());
     }
     paintEntryCount += controlPaintBatch->size();
-    auto textCount = Detail::UITextEditPaintEmitter::countEntries(textPaintScratch,
-        resolveTextEditPaintStateFor(
-            textLayoutEntry, false, source.useCandidateTextEditVisualState));
-    if (!textCount) { return Core::failure(textCount.error()); }
-    paintEntryCount += *textCount;
+    if (const auto state = resolveTextEditPaintStateFor(
+            splitLayout ? *splitLayout : layoutEntry, false, source.useCandidateTextEditVisualState))
+    {
+        auto textCount = Detail::UITextEditPaintEmitter::countEntries(textPaintScratch, *state);
+        if (!textCount) { return Core::failure(textCount.error()); }
+        paintEntryCount += *textCount;
+    }
     return paintEntryCount;
 }
 
@@ -941,10 +935,10 @@ Core::Status UIContext::Impl::appendTextGlyphPaints(std::pmr::vector<UICommitted
                            const UICommittedLayoutEntry& textLayoutEntry, u32& nextPaintOrdinal,
                            bool useCandidateTextEditVisualState) noexcept
 {
-    const auto appended = Detail::UITextEditPaintEmitter::append(textPaintScratch,
-        output, textLayoutEntry, nextPaintOrdinal,
-        resolveTextEditPaintStateFor(
-            textLayoutEntry, true, useCandidateTextEditVisualState));
+    const auto state = resolveTextEditPaintStateFor(textLayoutEntry, true, useCandidateTextEditVisualState);
+    if (!state) { return Core::success(); }
+    const auto appended = Detail::UITextEditPaintEmitter::append(
+        textPaintScratch, output, textLayoutEntry, nextPaintOrdinal, *state);
     if (!appended) { return Core::failure(appended.error()); }
     const auto& caretGeometry = *appended;
     if (caretGeometry.has_value() && caretGeometry->effectiveClip.width > 0.0F &&
@@ -1081,10 +1075,10 @@ void UIContext::Impl::appendImagePaint(std::pmr::vector<UICommittedPaintEntry>& 
             output, layoutEntry.node, layoutEntry.effectiveClip,
             nextPaintOrdinal);
     }
-    UICommittedLayoutEntry textLayoutEntry = layoutEntry;
+    std::optional<UICommittedLayoutEntry> splitLayout;
     if (const auto* image = imageContentStorage.get(nodeIndex))
     {
-        const auto imagePlacement = splitCollectionImage(textLayoutEntry);
+        const auto imagePlacement = splitCollectionImage(splitLayout.emplace(layoutEntry));
         appendImagePaint(output, layoutEntry, imagePlacement, *image, nextPaintOrdinal);
     }
     if (!collectionItem)
@@ -1093,8 +1087,8 @@ void UIContext::Impl::appendImagePaint(std::pmr::vector<UICommittedPaintEntry>& 
             output, layoutEntry.node, layoutEntry.effectiveClip,
             nextPaintOrdinal);
     }
-    if (auto status = appendTextGlyphPaints(
-        output, textLayoutEntry, nextPaintOrdinal, source.useCandidateTextEditVisualState); !status) { return status; }
+    if (auto status = appendTextGlyphPaints(output, splitLayout ? *splitLayout : layoutEntry,
+            nextPaintOrdinal, source.useCandidateTextEditVisualState); !status) { return status; }
     for (usize paintEntryIndex = firstPaintEntry;
          paintEntryIndex < output.size(); ++paintEntryIndex)
     {

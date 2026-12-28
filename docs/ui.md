@@ -486,6 +486,9 @@ Layout/Hit dirty。绘制缓存直接从 dirty queue 查找变化节点，先校
 绘制快照的容量预检仍遍历全部布局项，按绘制顺序给非零计数的可见项各置一位。位图借用本轮布局结束后的
 工作区，每次构建重新初始化。预检成功后，组装阶段按位图顺序只访问这些布局项，保留弹层顺序和连续的绘制序号。
 预检失败时不写候选绘制缓冲，重试时重新计数。即使只有一个节点的 hover/pressed 状态变化，完整发布仍有线性成本。
+预检和组装都先读取节点实际显示的文本。没有显示文本且未获得文本输入焦点时，跳过文字绘制状态准备和字形处理，
+背景、图像与控件图元照常绘制。空 TextEdit 获得焦点后仍发布光标和输入法预编辑文本。Dropdown 没有占位文字时，
+选中项仍使用 Dropdown 自身的文字样式与禁用透明度。只有带图像的节点才复制布局项来分配图文区域。
 Style/Motion/Image 扩展必须沿用现有 counter/high-water，并由 `UI-PERF-001` 分别测量
 clean commit、局部 dirty、active Motion 与 DisplayList 构建；口径见[性能与内存](performance-memory.md)和
 [UI 框架设计](ui-framework.md#性能模型与合入门槛)。
