@@ -50,6 +50,7 @@ tina_add_runtime_module(tina_core
     hash/ContentHashDigest.cpp
     hash/ContentHashStream.hpp
     io/ApplicationPaths.cpp
+    io/AtomicWrite.hpp
     io/ContentRoot.cpp
     io/PackageFile.cpp
     io/PathUtil.cpp

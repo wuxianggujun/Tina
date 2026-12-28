@@ -178,6 +178,7 @@ add_executable(tina_package_tests
     core/header_isolation/WriteFileHeader.cpp
 )
 target_compile_features(tina_package_tests PRIVATE cxx_std_23)
+target_include_directories(tina_package_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(tina_package_tests PRIVATE Tina::ProjectOptions Tina::GameSDK tina_test_main)
 set_target_properties(tina_package_tests PROPERTIES CXX_EXTENSIONS OFF)
 

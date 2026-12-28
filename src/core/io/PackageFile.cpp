@@ -1,6 +1,8 @@
 #include <tina/core/io/PackageFile.hpp>
 
+#include "AtomicWrite.hpp"
 #include "PathUtil.hpp"
+#include "core/hash/ContentHashStream.hpp"
 
 #include <tina/core/hash/ContentHashDigest.hpp>
 #include <tina/core/io/WriteFile.hpp>
@@ -237,6 +239,19 @@ bool verifyEntry(const Detail::PackageStorage& storage, usize index, std::span<c
     }
 }
 
+[[nodiscard]] Result<ContentHash> digestForWrite(std::span<const std::byte> bytes,
+                                                Detail::AtomicWriteCheckpoint& checkpoint)
+{
+    if (!checkpoint) return digestContentHashV1(bytes);
+    return Detail::digestContentHashStreamV1(bytes.size(), Detail::AtomicWriteChunkBytes,
+        [&](usize count) -> Result<std::span<const std::byte>> {
+            if (auto status = checkpoint("hash"); !status) return failure(std::move(status.error()));
+            const auto chunk = bytes.first(count);
+            bytes = bytes.subspan(count);
+            return chunk;
+        });
+}
+
 } // namespace
 
 Result<PackageReader> PackageReader::Open(std::string_view utf8Path, PackageOpenConfig config)
@@ -384,9 +399,19 @@ Result<std::pmr::vector<std::byte>> PackageReader::readFile(
 Status writePackageFile(std::string_view utf8Path, std::span<const PackageWriteEntry> entries,
                          PackageWriteConfig config)
 {
+    return Detail::writePackageFile(utf8Path, entries, config, {});
+}
+
+Status Detail::writePackageFile(std::string_view utf8Path, std::span<const PackageWriteEntry> entries,
+                                PackageWriteConfig config, AtomicWriteCheckpoint checkpoint)
+{
     TINA_TRACE_ZONE("Package.Write");
     try
     {
+        if (checkpoint)
+        {
+            if (auto status = checkpoint("sort"); !status) return status;
+        }
         std::vector<PackageWriteEntry> sorted(entries.begin(), entries.end());
         std::sort(sorted.begin(), sorted.end(), [](const auto& left, const auto& right) { return left.path < right.path; });
         if (sorted.size() > (MaxSize - PackageWire::HeaderBytes - 15) / PackageWire::EntryBytes)
@@ -394,6 +419,10 @@ Status writePackageFile(std::string_view utf8Path, std::span<const PackageWriteE
         u64 namesBytes = 0;
         for (usize i = 0; i < sorted.size(); ++i)
         {
+            if (checkpoint)
+            {
+                if (auto status = checkpoint("paths"); !status) return status;
+            }
             if (!validVirtualPath(sorted[i].path)) return failure(CoreErrorCode::InvalidArgument, "invalid package virtual path");
             if (i != 0 && sorted[i].path == sorted[i - 1].path)
                 return failure(CoreErrorCode::AlreadyExists, "duplicate package virtual path");
@@ -426,16 +455,16 @@ Status writePackageFile(std::string_view utf8Path, std::span<const PackageWriteE
             writeLe(metadata, record + 8, item.path.size());
             writeLe(metadata, record + 16, dataCursor);
             writeLe(metadata, record + 24, item.bytes.size());
-            const auto digest = digestContentHashV1(item.bytes);
-            if (!digest) return failure(digest.error());
+            auto digest = digestForWrite(item.bytes, checkpoint);
+            if (!digest) return failure(std::move(digest.error()));
             std::memcpy(metadata.data() + record + 32, digest->bytes().data(), 16);
             std::memcpy(metadata.data() + PackageWire::HeaderBytes + static_cast<usize>(nameCursor), item.path.data(), item.path.size());
             nameCursor += item.path.size();
             dataCursor += item.bytes.size();
         }
         writeLe(metadata, 32, dataCursor);
-        const auto digest = digestContentHashV1(std::span<const std::byte>(metadata).subspan(PackageWire::HeaderBytes));
-        if (!digest) return failure(digest.error());
+        auto digest = digestForWrite(std::span<const std::byte>(metadata).subspan(PackageWire::HeaderBytes), checkpoint);
+        if (!digest) return failure(std::move(digest.error()));
         std::memcpy(metadata.data() + 48, digest->bytes().data(), 16);
 
         const std::array<std::byte, PackageWire::DataAlignment> padding{};
@@ -445,12 +474,17 @@ Status writePackageFile(std::string_view utf8Path, std::span<const PackageWriteE
         dataCursor = metadata.size();
         for (const auto& item : sorted)
         {
+            if (checkpoint)
+            {
+                if (auto status = checkpoint("segments"); !status) return status;
+            }
             const auto paddingBytes = static_cast<usize>(aligned(dataCursor) - dataCursor);
             if (paddingBytes != 0) parts.emplace_back(padding.data(), paddingBytes);
             parts.push_back(item.bytes);
             dataCursor = aligned(dataCursor) + item.bytes.size();
         }
-        return writeFileParts(utf8Path, parts, WriteFileConfig{.atomicReplace = true, .createParents = config.createParents});
+        return Detail::writeFileParts(utf8Path, parts,
+            WriteFileConfig{.atomicReplace = true, .createParents = config.createParents}, std::move(checkpoint));
     }
     catch (const std::bad_alloc&) { return failure(CoreErrorCode::OutOfMemory, "package writer metadata allocation failed"); }
 }

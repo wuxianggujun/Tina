@@ -1,12 +1,14 @@
 #include <tina/asset/CatalogPackagePublish.hpp>
 
 #include "CatalogPackagePath.hpp"
+#include "CatalogPackagePublisher.hpp"
 #include <tina/asset/CatalogPackage.hpp>
 #include <tina/asset/AssetErrors.hpp>
 
 #include <new>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace Tina::Asset {
@@ -15,6 +17,15 @@ Core::Status publishCatalogPackage(std::string_view catalogRootUtf8, std::string
                                     std::span<const std::byte> manifestBytes,
                                     std::span<const CatalogPackageObjectBlob> objects,
                                     CatalogPackagePublishConfig config)
+{
+    return Detail::publishCatalogPackage(catalogRootUtf8, packageRelativePath, manifestBytes, objects, config, {});
+}
+
+Core::Status Detail::publishCatalogPackage(std::string_view catalogRootUtf8, std::string_view packageRelativePath,
+                                           std::span<const std::byte> manifestBytes,
+                                           std::span<const CatalogPackageObjectBlob> objects,
+                                           CatalogPackagePublishConfig config,
+                                           Core::Detail::AtomicWriteCheckpoint checkpoint)
 {
     if (manifestBytes.empty())
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "manifest bytes must be non-empty");
@@ -29,6 +40,10 @@ Core::Status publishCatalogPackage(std::string_view catalogRootUtf8, std::string
         entries.push_back({CatalogManifestVirtualPath, manifestBytes});
         for (const auto& object : objects)
         {
+            if (checkpoint)
+            {
+                if (auto status = checkpoint("artifacts"); !status) return status;
+            }
             if (!object.assetId || object.bytes.empty())
                 return Core::failure(AssetErrorCode::InvalidCatalogConfig, "object blob requires id and bytes");
             auto artifact = AssetFormat::makeCookedArtifactPath(object.assetKind, object.assetId);
@@ -36,7 +51,8 @@ Core::Status publishCatalogPackage(std::string_view catalogRootUtf8, std::string
             paths.emplace_back(artifact->view());
             entries.push_back({paths.back(), object.bytes});
         }
-        return Core::writePackageFile(Core::Detail::pathToUtf8(path->fullPath), entries, config.write);
+        return Core::Detail::writePackageFile(Core::Detail::pathToUtf8(path->fullPath), entries, config.write,
+                                              std::move(checkpoint));
     }
     catch (const std::bad_alloc&) { return Core::failure(AssetErrorCode::AllocationFailed, "catalog publication metadata allocation failed"); }
     catch (const std::system_error& error) {

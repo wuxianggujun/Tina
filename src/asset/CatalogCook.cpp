@@ -4,6 +4,7 @@
 #include "core/io/PathUtil.hpp"
 #include "AudioCook.hpp"
 #include "BitmapFontCook.hpp"
+#include "CatalogPackagePublisher.hpp"
 #include "CatalogPackageValidator.hpp"
 #include "SourceImportCook.hpp"
 #include <tina/asset_format/BitmapFontPayload.hpp>
@@ -1693,11 +1694,16 @@ catch (const std::bad_alloc&)
     if (auto created = createFreshStageRoot(stagingRootUtf8); !created)
         return Core::failure(std::move(created.error()).withContext(operation, "createStage"));
 
-    auto published = publishCatalogPackage(stagingRootUtf8, DefaultCatalogPackageRelativePath, manifest, objects);
+    auto published = Detail::publishCatalogPackage(stagingRootUtf8, DefaultCatalogPackageRelativePath,
+        manifest, objects, {}, [cancellation](std::string_view phase) -> Core::Status {
+            if (auto stopped = Detail::checkStopped(cancellation); !stopped)
+                return Core::failure(std::move(stopped.error()).withContext("publishCatalogPackage", phase));
+            return Core::success();
+        });
     if (!published)
         return Core::failure(std::move(published.error()).withContext(operation, "publish"));
 
-    // The stage owner handles rollback, including a cancellation during the atomic write.
+    // Cancellation can race the atomic replacement. Only the stage owner can roll back a complete package.
     if (auto stopped = Detail::checkStopped(cancellation); !stopped)
         return Core::failure(std::move(stopped.error()).withContext(operation, "validate"));
     config.packageRelativePath = DefaultCatalogPackageRelativePath;

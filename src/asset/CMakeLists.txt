@@ -93,6 +93,7 @@ set(TINA_ASSET_SOURCES
     CatalogPackageWatcher.cpp
     CatalogPackageLoad.cpp
     CatalogPackagePublish.cpp
+    CatalogPackagePublisher.hpp
     CatalogPackageSummary.cpp
     CatalogPackageValidation.cpp
     CatalogSnapshot.cpp

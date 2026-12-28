@@ -2,6 +2,7 @@
 #include <tina/core/base/Types.hpp>
 #include <tina/core/base/ScopeExit.hpp>
 
+#include "AtomicWrite.hpp"
 #include "PathUtil.hpp"
 
 #include <tina/core/text/Utf8.hpp>
@@ -145,8 +146,20 @@ Status writeFile(std::string_view utf8Path, std::span<const std::byte> bytes, Wr
 
 Status writeFileParts(std::string_view utf8Path, std::span<const std::span<const std::byte>> parts,
                       WriteFileConfig config)
+{
+    return Detail::writeFileParts(utf8Path, parts, config, {});
+}
+
+Status Detail::writeFileParts(std::string_view utf8Path, std::span<const std::span<const std::byte>> parts,
+                              WriteFileConfig config, AtomicWriteCheckpoint checkpoint)
 try
 {
+    if (checkpoint)
+    {
+        if (!config.atomicReplace)
+            return failure(CoreErrorCode::InvalidArgument, "cancellable writes require atomic replacement");
+        if (auto status = checkpoint("open"); !status) return status;
+    }
     if (const auto status = validateUtf8Path(utf8Path); !status)
     {
         return status;
@@ -162,6 +175,8 @@ try
         }
     }
 
+    constexpr auto maxWrite = static_cast<usize>((std::numeric_limits<std::streamsize>::max)());
+    const auto chunkBytes = checkpoint ? (std::min)(maxWrite, AtomicWriteChunkBytes) : maxWrite;
     bool ownsTempFile = false;
     const auto writeTo = [&](const std::filesystem::path& path) -> Status {
         const auto exclusive = config.atomicReplace ? std::ios::noreplace : std::ios::openmode{};
@@ -175,7 +190,11 @@ try
         {
             while (!bytes.empty())
             {
-                const auto count = (std::min)(bytes.size(), static_cast<usize>((std::numeric_limits<std::streamsize>::max)()));
+                if (checkpoint)
+                {
+                    if (auto status = checkpoint("write"); !status) return status;
+                }
+                const auto count = (std::min)(bytes.size(), chunkBytes);
                 output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(count));
                 if (!output) return failure(CoreErrorCode::Io, "failed to write complete file contents");
                 bytes = bytes.subspan(count);
@@ -207,6 +226,11 @@ try
         return status;
     }
 
+    // The stream has closed. A failed final check still owns only the temporary file.
+    if (checkpoint)
+    {
+        if (auto status = checkpoint("replace"); !status) return status;
+    }
     if (auto status = replaceFileAtomically(tempPath, finalPath); !status)
     {
         return status;

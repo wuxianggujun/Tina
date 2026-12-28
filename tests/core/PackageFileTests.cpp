@@ -2,6 +2,8 @@
 #include <tina/core/io/ReadFile.hpp>
 #include <tina/core/hash/ContentHashDigest.hpp>
 
+#include "core/io/AtomicWrite.hpp"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -186,6 +188,71 @@ TEST_F(PackageFileTests, PinsSurviveMoveDestructionAndAtomicReplacement)
     }
     EXPECT_TRUE(std::ranges::equal(oldView.bytes(), first));
     oldView = {};
+}
+
+TEST_F(PackageFileTests, StoppingDuringHashWriteOrReplacementPreservesOldPackageAndAllowsRetry)
+{
+    const std::array initial{PackageWriteEntry{"item", first}};
+    const auto original = archive(initial);
+    auto reader = PackageReader::Open(path);
+    ASSERT_TRUE(reader);
+    auto pinned = reader->viewFile("item");
+    ASSERT_TRUE(pinned);
+
+    Bytes payload(2 * Detail::AtomicWriteChunkBytes + 17, std::byte{0x35});
+    payload.back() = std::byte{0x7f};
+    const std::array replacement{PackageWriteEntry{"item", payload}};
+    const auto readCurrent = [&] {
+        auto result = readFile(path, {.memoryResource = std::pmr::new_delete_resource()});
+        EXPECT_TRUE(result);
+        return result ? Bytes(result->begin(), result->end()) : Bytes{};
+    };
+
+    // One object plus the index would need only two hashes/writes without chunking.
+    for (const std::string_view stopAt : {"hash", "write", "replace"})
+    {
+        SCOPED_TRACE(stopAt);
+        usize calls = 0;
+        const auto status = Detail::writePackageFile(path, replacement, {}, [&](std::string_view phase) -> Status {
+            if (phase == stopAt && ++calls == (phase == "replace" ? 1U : 3U))
+                return failure(CoreErrorCode::Timeout, phase);
+            return success();
+        });
+        ASSERT_FALSE(status);
+        EXPECT_EQ(status.error().code, CoreErrorCode::Timeout);
+        EXPECT_EQ(status.error().message, stopAt);
+        EXPECT_EQ(readCurrent(), original);
+        EXPECT_TRUE(std::ranges::equal(pinned->bytes(), first));
+        for (const auto& entry : std::filesystem::directory_iterator(root))
+            EXPECT_EQ(utf8(entry.path()), path);
+    }
+
+    ASSERT_TRUE(Detail::writePackageFile(path, replacement, {}, [](std::string_view) { return success(); }));
+    const auto chunked = readCurrent();
+    EXPECT_EQ(chunked, archive(replacement));
+    EXPECT_TRUE(std::ranges::equal(pinned->bytes(), first));
+}
+
+TEST_F(PackageFileTests, StoppedFirstWriteLeavesNoPackageAndCannotTruncateAnExistingFile)
+{
+    const auto stop = [](std::string_view phase) -> Status {
+        if (phase == "replace") return failure(CoreErrorCode::Timeout, "stop before replacement");
+        return success();
+    };
+    const std::array entries{PackageWriteEntry{"item", first}};
+    const auto status = Detail::writePackageFile(path, entries, {}, stop);
+    ASSERT_FALSE(status);
+    EXPECT_EQ(status.error().code, CoreErrorCode::Timeout);
+    EXPECT_TRUE(std::filesystem::is_empty(root));
+
+    ASSERT_TRUE(writePackageFile(path, entries));
+    const std::array parts{std::span<const std::byte>{second}};
+    const auto rejected = Detail::writeFileParts(path, parts, {.atomicReplace = false}, stop);
+    ASSERT_FALSE(rejected);
+    EXPECT_EQ(rejected.error().code, CoreErrorCode::InvalidArgument);
+    auto reader = PackageReader::Open(path);
+    ASSERT_TRUE(reader);
+    EXPECT_EQ(reader->getFileSize("item"), first.size());
 }
 
 TEST_F(PackageFileTests, MemoryPackageOwnsStorageAndSupportsConcurrentReaders)
