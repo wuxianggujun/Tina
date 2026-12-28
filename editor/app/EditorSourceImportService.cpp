@@ -1096,6 +1096,7 @@ Core::Status EditorSourceImportService::poll()
         .copiedFileCount = result->copiedFileCount,
         .reusedFileCount = result->reusedFileCount,
         .unitOutputs = std::move(result->unitOutputs),
+        .history = std::move(result->history),
         .files = result->files,
         .browser = std::move(result->browser),
     });

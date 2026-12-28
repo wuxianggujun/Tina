@@ -1531,7 +1531,8 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     publishedProjectCatalog_.reset();
     sourceImportExpanded_ = false;
     projectAssetUiDirty_ = true;
-    setAssetImportHistory(sourceImportUnitOutputs_, EditorAssetImportStatus::Committed);
+    assetImportHistory_ = buildAssetImportHistory(sourceImportUnitOutputs_);
+    activeImportStatus_ = EditorAssetImportStatus::Committed;
     sourceImportRetry_ = {};
     sourceImportLastFailed_ = false;
     sourceImportFailureMessageUtf8_.clear();

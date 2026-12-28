@@ -67,7 +67,8 @@ EditorAssetImportStatus EditorWorkspaceState::projectAssetImportStatus(
     Tina::Core::AssetId assetId) const noexcept
 {
     const auto* entry = findImportHistory(assetId);
-    return entry ? entry->status : EditorAssetImportStatus::Ready;
+    if (!entry) return EditorAssetImportStatus::Ready;
+    return entry->active ? activeImportStatus_ : EditorAssetImportStatus::Committed;
 }
 
 std::string_view EditorWorkspaceState::projectAssetImportStatusLabel(
@@ -94,22 +95,18 @@ std::string_view EditorWorkspaceState::projectAssetImportStatusLabel(
     }
 }
 
-static void buildAssetImportHistory(
-    std::vector<EditorAssetImportHistoryEntry>& history,
-    std::span<const Tina::Asset::SourceImportPipelineUnitOutput> outputs,
-    EditorAssetImportStatus status,
-    std::span<const Tina::EditorApp::Detail::EditorSourceImportUnit> intendedUnits = {},
-    Tina::Core::AssetId renamed = {}) noexcept
+std::vector<EditorAssetImportHistoryEntry> EditorWorkspaceState::buildAssetImportHistory(
+    std::span<const Asset::SourceImportPipelineUnitOutput> outputs,
+    const SourceImportRetry* preparing) noexcept
 {
-    // Every input is a complete mapping for one Catalog. No previous batch's
-    // transient output IDs may survive in the projection.
-    history.clear();
+    std::vector<EditorAssetImportHistoryEntry> history;
     try {
-        const bool preparing = status == EditorAssetImportStatus::Preparing;
         std::vector<std::string_view> paths;
+        Core::AssetId renamed{};
         if (preparing) {
-            paths.reserve(intendedUnits.size());
-            for (const auto& unit : intendedUnits) paths.emplace_back(unit.sourcePathUtf8);
+            renamed = preparing->renameAssetId;
+            paths.reserve(preparing->units.size());
+            for (const auto& unit : preparing->units) paths.emplace_back(unit.sourcePathUtf8);
             std::ranges::sort(paths);
         }
         Tina::Core::usize count = 0;
@@ -121,28 +118,23 @@ static void buildAssetImportHistory(
                 paths, std::string_view{unitOutput.sourceUtf8Path});
             for (const auto& output : unitOutput.outputs) {
                 const bool active = intended || output.assetId == renamed;
-                history.push_back({output.assetId, index,
-                    active ? status : EditorAssetImportStatus::Committed, active});
+                history.push_back({output.assetId, index, active});
             }
         }
         std::ranges::sort(history, {}, &EditorAssetImportHistoryEntry::assetId);
     } catch (const std::bad_alloc&) {
-        history.clear();
         // History is a UI projection. A failed best-effort update must not
         // interrupt the transactional import that owns the Catalog snapshot.
+        return {};
     }
+    return history;
 }
 
-void EditorWorkspaceState::setAssetImportHistory(
-    std::span<const Asset::SourceImportPipelineUnitOutput> outputs, EditorAssetImportStatus status) noexcept
+void EditorWorkspaceState::adoptSourceImportOutputs(Detail::EditorSourceImportReadyStage& ready) noexcept
 {
-    buildAssetImportHistory(assetImportHistory_, outputs, status);
-}
-
-void EditorWorkspaceState::setCurrentImportAssetHistory(
-    EditorAssetImportStatus status) noexcept
-{
-    for (auto& entry : assetImportHistory_) if (entry.active) entry.status = status;
+    sourceImportUnitOutputs_ = std::move(ready.unitOutputs);
+    assetImportHistory_ = std::move(ready.history);
+    activeImportStatus_ = EditorAssetImportStatus::ReadyToCommit;
 }
 
 void EditorWorkspaceState::clearAssetImportHistory() noexcept
@@ -359,7 +351,12 @@ Detail::EditorSourceImportWorker EditorWorkspaceState::makeWorkspaceSourceImport
         const Detail::EditorSourceImportRequest& request, std::stop_token stop)
         -> Core::Result<Detail::EditorSourceImportWorkResult> {
         auto result = cook(request, stop);
-        if (!result || !result->stageCreated) return result;
+        if (!result) return result;
+        if (stop.stop_requested()) return Core::failure(Asset::AssetErrorCode::SourceImportCancelled);
+        // Even clean reuse returns mappings in the requested unit order. Build
+        // their reverse lookup before the owner can see either half of the pair.
+        result->history = buildAssetImportHistory(result->unitOutputs);
+        if (!result->stageCreated) return result;
         auto browser = createProjectAssetBrowser(result->catalog, result->unitOutputs,
                                                   request.assetMetadata, request.sourceRootUtf8, stop);
         if (!browser) return Core::failure(std::move(browser.error()).withContext(
@@ -457,7 +454,7 @@ try {
     input.selectedPathsUtf8 = retry.files.pathsUtf8;
     input.selectedAudioStorage = retry.files.audioStorage;
     input.assetMetadata.assign(metadata.begin(), metadata.end());
-    buildAssetImportHistory(history, outputs, EditorAssetImportStatus::Preparing, retry.units, retry.renameAssetId);
+    history = buildAssetImportHistory(outputs, &retry);
 
     if (stop.stop_requested()) return Core::failure(Asset::AssetErrorCode::SourceImportCancelled);
     failurePrefix = "Source import transaction failed: ";
@@ -527,6 +524,7 @@ try {
     }
     sourceImportPendingAuthoringRootUtf8_ = std::move(startup->authoringRootUtf8);
     assetImportHistory_ = std::move(startup->history);
+    activeImportStatus_ = EditorAssetImportStatus::Preparing;
     sourceImportUiRefreshPending_ = true;
     sourceImportOverlayPrepared_ = false;
     counters_.sourceImportAuthoredObjectsPreserved = 0;
@@ -845,7 +843,7 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
         if (auto status = reportAuthoringFailure(prefix, error); !status) {
             return Tina::Core::failure(std::move(status.error()));
         }
-        setCurrentImportAssetHistory(EditorAssetImportStatus::Error);
+        activeImportStatus_ = EditorAssetImportStatus::Error;
         ++counters_.sourceImportFailures;
         counters_.sourceImportRunning = false;
         counters_.sourceImportReady = false;
@@ -1059,8 +1057,7 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
     projectAssets_ = std::move(*browser);
     ++inspectorTools_.catalog;
     browser.reset();
-    sourceImportUnitOutputs_ = std::move(ready.unitOutputs);
-    setAssetImportHistory(sourceImportUnitOutputs_, EditorAssetImportStatus::ReadyToCommit);
+    adoptSourceImportOutputs(ready);
     const bool keepAssetInspector = assetInspectorActive_ && previousSelection &&
                                     projectAssets_.selectedAssetId() == previousSelection;
     if (!documentRefreshPending) {
@@ -1092,7 +1089,7 @@ auto EditorWorkspaceState::finalizeSourceImport(
     const auto statistics = ready.statistics;
     // A live reload already transferred these mappings to the Browser. Clean
     // reuse is the only case in which Ready still owns them.
-    if (!stageCreated) sourceImportUnitOutputs_ = std::move(ready.unitOutputs);
+    if (!stageCreated) adoptSourceImportOutputs(ready);
     // Ingress owns the actual project destination, including collision suffixes.
     // Resolve it before commitReady releases that owner. Never guess by basename.
     std::optional<ViewportImagePlacement> placement;
@@ -1146,8 +1143,7 @@ auto EditorWorkspaceState::finalizeSourceImport(
     counters_.sourceImportReady = false;
     counters_.sourceImportIntendedUnits = sourceImportUnits_.size();
     ++counters_.sourceImportCompletions;
-    if (stageCreated) setCurrentImportAssetHistory(EditorAssetImportStatus::Committed);
-    else setAssetImportHistory(sourceImportUnitOutputs_, EditorAssetImportStatus::Committed);
+    activeImportStatus_ = EditorAssetImportStatus::Committed;
     finishSourceImportProfile();
     return Tina::Core::success();
 }
@@ -1210,7 +1206,7 @@ void EditorWorkspaceState::updateSourceImportProgress()
     if (phase == sourceImportObservedPhase_) return;
     sourceImportObservedPhase_ = phase;
     sourceImportUiRefreshPending_ = true;
-    setCurrentImportAssetHistory(assetImportStatusForPhase(phase));
+    activeImportStatus_ = assetImportStatusForPhase(phase);
     switch (phase) {
     case Phase::Preparing:
         authoringFeedback_ =
@@ -1251,7 +1247,9 @@ Core::Status EditorWorkspaceState::finishSourceImportCancellation(Core::Status r
         sourceImportFailureMessageUtf8_.clear();
         authoringFeedback_ = "Source import cancelled. Previous Catalog preserved";
     }
-    setAssetImportHistory(sourceImportUnitOutputs_, EditorAssetImportStatus::Committed);
+    // Cancellation never installs the candidate. The old index still maps
+    // every retained output, including inactive entries omitted by the request.
+    activeImportStatus_ = EditorAssetImportStatus::Committed;
     sourceImportRetry_ = {};
     sourceImportObservedPhase_ = Detail::EditorSourceImportPhase::Idle;
     sourceImportLastFailed_ = !rollback;
@@ -1365,7 +1363,7 @@ auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
         return Tina::Core::success();
     }
     if (sourceImportState() == State::Failed) {
-        setCurrentImportAssetHistory(EditorAssetImportStatus::Error);
+        activeImportStatus_ = EditorAssetImportStatus::Error;
         const auto* failure = sourceImportService_.failure();
         if (failure == nullptr) {
             return Tina::Core::failure(
@@ -1431,7 +1429,7 @@ auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
         sourceImportUiRefreshPending_ = true;
         // The old Catalog is still visible and can survive a rejection. Keep
         // its inactive entries until the new snapshot is actually installed.
-        setCurrentImportAssetHistory(EditorAssetImportStatus::ReadyToCommit);
+        activeImportStatus_ = EditorAssetImportStatus::ReadyToCommit;
     }
     if (options_.profileUi && !sourceImportProfileWorkerSampled_) {
         const EditorProcessMemorySnapshot processMemory =
@@ -1452,7 +1450,7 @@ auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
     if (!sourceImportPublishPending_) {
         auto committed = commitSourceImportCatalog(*ready);
         if (!committed) {
-            setCurrentImportAssetHistory(EditorAssetImportStatus::Error);
+            activeImportStatus_ = EditorAssetImportStatus::Error;
             return Tina::Core::failure(std::move(committed.error()));
         }
         if (!*committed) return Tina::Core::success();
@@ -1476,7 +1474,7 @@ auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
         if (retryPublish && sourceImportFailureMessageUtf8_ == status.error().message) {
             return Tina::Core::success();
         }
-        setCurrentImportAssetHistory(EditorAssetImportStatus::Error);
+        activeImportStatus_ = EditorAssetImportStatus::Error;
         if (fileDropFeedbackState_ == FileDropFeedbackState::Processing) {
             setFileDropFeedback(FileDropFeedbackState::Failed, status.error().message);
         }

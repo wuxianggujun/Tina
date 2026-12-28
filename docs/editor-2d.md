@@ -465,7 +465,7 @@ All/Images/Models/Scenes/Audio/Animation/Other 类型过滤、stable item key、
 真实 cooked 缩略图，Grid 把 48 logical px 预览放在名称上方，List 把 40 logical px 预览放在名称左侧；选中背景先于
 图片绘制，不会再遮住预览。Mesh/Audio/World/Prefab/TileMap/Animation 使用稳定类型 icon fallback。缩略图 resolve 失败只把本项标为
 `Missing`，不改变 Catalog 或 authoring bytes；Importing/Ready/Error 状态现在按稳定 AssetId 保留导入历史：已知 source mapping 的资源逐项显示
-`Preparing`、`Copying`、`Cooking`、`Ready` 或 `Error`。新输出在候选包通过验证后补入历史，未受本批次影响的资源保持 Ready。
+`Preparing`、`Copying`、`Cooking`、`Ready` 或 `Error`。参与本批的资源共享一个阶段状态，其余已导入资源保持 Ready。等待切换时仍按旧来源查找，取消后直接恢复已提交状态。
 网格下固定高度的 selected-asset summary 保存完整 canonical AssetId，空间不足时仅在绘制阶段以 ellipsis 截断。Project Open 保留
 FolderOpen，打开当前 Asset 使用 divider 后的 ArrowRight，两个命令不再共享图形。Project Assets 同时提供 Breadcrumb、Start Center、
 无资源 EmptyState、导入 Activity 文本、失败 InlineCallout、Retry/Open Output；Project Assets anchored 右键菜单和按 AssetId 双击打开均已接线，Locate/Copy 类平台能力在当前平台层缺失时显式禁用。
@@ -567,7 +567,9 @@ Editor 在项目日志和候选归属记录写入后改名，以原 AssetId 重�
 检查协作取消，不为几十张图片派生无界 per-file 线程，也不接触 UI、Render 或 `AssetSystem`；pipeline 把精确的 fully
 validated owning `CatalogSnapshot` 交给合并阶段。烘焙临时内存释放后，同一导入线程根据最终快照构建 Project Assets 索引，
 包括来源文件名、相对文件夹、切片标签、编辑资源元数据和依赖关系。它在处理来源和条目之间检查取消请求。已开始的单次文件操作和最终模型排序仍需返回。
-Ready 同时持有快照和自有数据的索引。`CleanReuse` 继续使用现有列表，不构建候选索引。owner thread 在下一安全帧携带当前 Sprite/Mesh/Shader participant 调用
+导入线程还根据最终输出生成按 AssetId 排序的来源索引。Ready 同时持有输出与索引，工作区在切换时一起接管。
+`CleanReuse` 沿用现有资源列表，但来源单元顺序可能改变，因此仍在后台生成匹配的来源索引，复核成功后一起接管。
+owner thread 在下一安全帧携带当前 Sprite/Mesh/Shader participant 调用
 `reloadPreparedCatalog()`。主线程核对新来源包、可选编辑包和状态文件的身份、大小和修改时间，避免重复解码包内容。
 对本批直接选中的 Source 原文件（含自动扫描新增项），编辑器在预检时记录文件身份、大小和修改时间。后台处理结束和 Ready 提交前，
 原文件与本批新建或复用的外部媒体项目副本一起复核。发现文件被删除、替换或修改时放弃本批候选，保留已有 Catalog 和用户文件。

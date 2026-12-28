@@ -28,6 +28,14 @@ struct EditorAssetMetadataRecord final {
     std::string folderPathUtf8{};
 };
 
+// Sorted by AssetId. The index refers only to the unitOutputs it travels with.
+// Active entries share one workspace status for the whole batch.
+struct EditorAssetImportHistoryEntry final {
+    Core::AssetId assetId{};
+    Core::u32 mappingIndex = 0;
+    bool active = true;
+};
+
 enum class EditorSourceImportUnitKind : Core::u8 {
     CatalogRecipe = 0,
     Gltf = 1,
@@ -112,8 +120,9 @@ struct EditorSourceImportWorkResult final {
     Core::u32 copiedFileCount = 0;
     Core::u32 reusedFileCount = 0;
     std::vector<Asset::SourceImportPipelineUnitOutput> unitOutputs{};
+    std::vector<EditorAssetImportHistoryEntry> history{};
     EditorImportStageFiles files{};
-    // The workspace worker builds an owning index only for a replacement Catalog.
+    // Only a replacement Catalog needs a new Project Assets model.
     std::optional<Editor::ProjectAssetBrowserModel> browser{};
 };
 
@@ -131,6 +140,7 @@ struct EditorSourceImportReadyStage final {
     Core::u32 copiedFileCount = 0;
     Core::u32 reusedFileCount = 0;
     std::vector<Asset::SourceImportPipelineUnitOutput> unitOutputs{};
+    std::vector<EditorAssetImportHistoryEntry> history{};
     EditorImportStageFiles files{};
     std::optional<Editor::ProjectAssetBrowserModel> browser{};
 };

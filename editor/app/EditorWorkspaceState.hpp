@@ -410,6 +410,7 @@ using Tina::Core::Detail::pathIsSameOrDescendant;
 using Tina::Core::Detail::pathsReferToSameLocation;
 using Tina::Core::Detail::pathToUtf8;
 
+using Detail::EditorAssetImportHistoryEntry;
 using Detail::EditorAssetMetadataRecord;
 
 inline constexpr Tina::Core::u32 EditorAssetMetadataCapacity = 4096U;
@@ -3203,9 +3204,7 @@ enum class FileDropFeedbackState : u8 {
     Failed,
 };
 
-// Per-AssetId import history kept by the active Editor project. The source
-// preflight and import service own phase transitions; this is only the owner-thread
-// projection used by Project Assets and the source-import grid.
+// The owner projects the current batch phase onto active AssetIds only.
 enum class EditorAssetImportStatus : u8 {
     Ready = 0,
     Preparing,
@@ -3215,13 +3214,6 @@ enum class EditorAssetImportStatus : u8 {
     ReadyToCommit,
     Committed,
     Error,
-};
-
-struct EditorAssetImportHistoryEntry final {
-    Tina::Core::AssetId assetId{};
-    u32 mappingIndex = 0;
-    EditorAssetImportStatus status = EditorAssetImportStatus::Ready;
-    bool active = false;
 };
 
 struct ViewportImagePlacement final {
@@ -4278,7 +4270,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
         assetMetadata_ = std::move(assetResources_.initialAssetMetadata);
         if (assetResources_.initialImportRecovered) ++counters_.sourceImportRecoveries;
         sourceImportUnitOutputs_ = std::move(assetResources_.initialSourceImportUnitOutputs);
-        setAssetImportHistory(sourceImportUnitOutputs_, EditorAssetImportStatus::Committed);
+        assetImportHistory_ = buildAssetImportHistory(sourceImportUnitOutputs_);
         sourceImportStartPending_ = options_.sourceImport.importOnStart;
         if (options_.sourceImport.intendedUnits.empty()) {
             sourceImportUnits_ = std::move(assetResources_.initialSourceImportUnits);
@@ -4903,9 +4895,10 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] const EditorAssetImportHistoryEntry* findImportHistory(Tina::Core::AssetId assetId) const noexcept;
     [[nodiscard]] std::string_view
     projectAssetImportStatusLabel(Tina::Core::AssetId assetId) const noexcept;
-    void setAssetImportHistory(std::span<const Asset::SourceImportPipelineUnitOutput> outputs,
-                               EditorAssetImportStatus status) noexcept;
-    void setCurrentImportAssetHistory(EditorAssetImportStatus status) noexcept;
+    [[nodiscard]] static std::vector<EditorAssetImportHistoryEntry> buildAssetImportHistory(
+        std::span<const Asset::SourceImportPipelineUnitOutput> outputs,
+        const SourceImportRetry* preparing = nullptr) noexcept;
+    void adoptSourceImportOutputs(Detail::EditorSourceImportReadyStage& ready) noexcept;
     void pruneAssetImportHistoryToCatalog() noexcept;
     void clearAssetImportHistory() noexcept;
     void cleanupOwnedSourceImportStage(std::string_view catalogRootUtf8) noexcept;
@@ -5495,6 +5488,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::vector<Tina::Asset::SourceImportPipelineUnitOutput>
         sourceImportUnitOutputs_{};
     std::vector<EditorAssetImportHistoryEntry> assetImportHistory_{};
+    EditorAssetImportStatus activeImportStatus_ = EditorAssetImportStatus::Committed;
     SourceImportRetry sourceImportRetry_{};
     // While staging, project switching and Catalog replacement are blocked.
     // Join before destroying the immutable project, metadata, retry or service.
