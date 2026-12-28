@@ -13,6 +13,7 @@
 #include <tina/asset_format/AudioClipPayload.hpp>
 #include <tina/asset_format/Texture2DPayload.hpp>
 #include <tina/core/io/WriteFile.hpp>
+#include "../../src/asset/SourceImportCook.hpp"
 #include "support/AudioFixtures.hpp"
 #include "support/ImageFixtures.hpp"
 
@@ -417,6 +418,41 @@ TEST_F(MediaCookTests, EveryAudioCodecUsesTheSameRecipeAndDirectCookerWithUtf8Pa
         EXPECT_EQ(payload->sampleRate, 48000U);
         EXPECT_EQ(payload->frameCount, 4800U);
     }
+}
+
+TEST_F(MediaCookTests, CancelledStreamCookLeavesCacheEmptyAndRecipeRetryMatchesDirect)
+{
+    cacheRootUtf8();
+    const auto path = writeSource("audio/theme.wav", Tests::readAudioFixture("tone.wav"));
+    constexpr std::string_view recipe = "platform WindowsX64\n"
+        "audioclip 12345678901234567890123456789012 file audio/theme.wav stream\n";
+    const auto recipePath = writeSource("theme.recipe", std::as_bytes(std::span{recipe}));
+    const auto directory = root_ / "derived";
+    ASSERT_TRUE(std::filesystem::create_directory(directory));
+    const auto cache = toUtf8(directory);
+    auto config = captureConfig();
+    config.derivedCacheRootUtf8 = cache;
+    constexpr auto platform = AssetFormat::TargetPlatform::WindowsX64;
+    constexpr auto storage = AssetFormat::AudioClipStorage::EncodedStream;
+    Core::CancellationSignal stop;
+    stop.requestCancellation();
+    const Core::CancellationToken token{stop};
+    auto direct = Detail::cookAudioSource(path, platform, config, {}, storage, token);
+    ASSERT_FALSE(direct);
+    EXPECT_EQ(direct.error().code, AssetErrorCode::SourceImportCancelled);
+    auto fromRecipe = Detail::loadCatalogCookRecipeFileInternal(recipePath, &config, token);
+    ASSERT_FALSE(fromRecipe);
+    EXPECT_EQ(fromRecipe.error().code, AssetErrorCode::SourceImportCancelled);
+    EXPECT_TRUE(std::filesystem::is_empty(directory));
+
+    auto retry = cookAudioFileToCatalogSourceResult(path, platform, config, {}, storage);
+    ASSERT_TRUE(retry) << retry.error().message;
+    ASSERT_FALSE(std::filesystem::is_empty(directory));
+    auto recipeRetry = loadCatalogCookRecipeSourceFile(recipePath, config);
+    ASSERT_TRUE(recipeRetry) << recipeRetry.error().message;
+    ASSERT_EQ(retry->request.assets.size(), 1U);
+    ASSERT_EQ(recipeRetry->request.assets.size(), 1U);
+    EXPECT_EQ(retry->request.assets.front().payload, recipeRetry->request.assets.front().payload);
 }
 
 TEST_F(MediaCookTests, EncodedStreamCatalogIsMuchSmallerThanMemoryPcm)

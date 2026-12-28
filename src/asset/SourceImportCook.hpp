@@ -1,0 +1,31 @@
+#pragma once
+
+#include <tina/asset/AssetErrors.hpp>
+#include <tina/asset/CatalogCook.hpp>
+#include <tina/asset_format/AudioClipPayload.hpp>
+#include <tina/core/base/CancellationSignal.hpp>
+
+namespace Tina::Asset::Detail {
+
+[[nodiscard]] inline Core::Status checkStopped(Core::CancellationToken cancellation)
+{
+    if (cancellation.cancellationRequested())
+    {
+        return Core::failure(AssetErrorCode::SourceImportCancelled,
+                             "source import pipeline was cancelled");
+    }
+    return Core::success();
+}
+
+// Only the synchronous pipeline owns a cancellation scope. Standalone cooks
+// use the same implementations with an empty token.
+[[nodiscard]] Core::Result<CatalogCookSourceResult> cookAudioSource(
+    std::string_view audioUtf8Path, AssetFormat::TargetPlatform targetPlatform,
+    SourceImportCaptureConfig captureConfig, Core::AssetId stableAssetId,
+    AssetFormat::AudioClipStorage storage, Core::CancellationToken cancellation) noexcept;
+
+[[nodiscard]] Core::Result<CatalogCookSourceResult> loadCatalogCookRecipeFileInternal(
+    std::string_view recipeUtf8Path, const SourceImportCaptureConfig* captureConfig,
+    Core::CancellationToken cancellation);
+
+} // namespace Tina::Asset::Detail

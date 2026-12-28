@@ -162,8 +162,10 @@ import settings，避免 rename 造成引用断裂。改名前写入项目日志
 操作方法见 [编辑器资源流程](editor-2d.md#自动导入切片和发布)。Catalog/output ownership 仍负责检测任何重复 ID 并原子拒绝候选。后台
 `EditorSourceImportService` 接收 dialog-owned path batch，在同一 `jthread` 中完成物理路径预检、外部文件复制与分块内容校验、
 intended-set merge，再调用共享 `executeSourceImportPipeline()`。主线程负责事务记录、发布前复核和指针切换。worker 不触碰
-UI/Render/AssetSystem。服务公开 `Preparing` / `Copying` / `Cooking` / `ReadyToCommit` / `Failed` 批级 phase；单批最多
-4096 unit，协作取消在文件循环、每个 64 KiB 比较块以及 Asset pipeline 阶段之间检查，不为每个文件创建无界线程。dirty/added unit
+UI/Render/AssetSystem。服务公开 `Preparing` / `Copying` / `Cooking` / `ReadyToCommit` / `Cancelling` / `Failed` 批级 phase。单批最多
+4096 unit，在文件循环、每个 64 KiB 比较块和 Asset pipeline 阶段之间检查取消。首次与增量导入流式音频时，独立文件和 recipe 中的
+`audioclip … file … stream` 共用同一个取消信号。编码每次读取最多 960 帧，回读校验每次读取最多 4096 帧，读取前检查取消。
+取消返回 `SourceImportCancelled`，丢弃未完成的码流，不能将取消当作 EOF 或把部分结果写入派生缓存。dirty/added unit
 生成此前不存在且 fully validated 的 fresh stage，clean unit 复用 baseline，removed unit 不进入候选；pipeline 同时返回
 与该来源阶段精确对应的 owning、完整验证 `CatalogSnapshot`。后台按 AssetId 将 Prefab2D 和 NavigationGrid2D 的已保存改动
 合入新编辑快照。新来源与编辑对象相同则复用来源条目，同一 ID 的不同修改或删除、编辑依赖失效均拒绝更新。

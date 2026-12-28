@@ -1,8 +1,10 @@
 #include "AudioCook.hpp"
 
+#include "SourceImportCook.hpp"
+#include "audio/encode/OpusOggEncode.hpp"
+
 #include <tina/asset/AssetErrors.hpp>
 #include <tina/asset_format/AudioClipPayload.hpp>
-#include <tina/audio/AudioEncode.hpp>
 #include <tina/core/io/ReadFile.hpp>
 
 #include <algorithm>
@@ -34,12 +36,14 @@ constexpr Core::u64 SeekWindowFrames = 256;
     return Core::success();
 }
 
-[[nodiscard]] Core::Result<Core::u32> drainAndCount(Audio::AudioDecoder& decoder, Core::u32 channels)
+[[nodiscard]] Core::Result<Core::u32> drainAndCount(Audio::AudioDecoder& decoder, Core::u32 channels,
+                                                   Core::CancellationToken cancellation)
 {
     std::array<float, 4096 * 2> block{};
     Core::u64 frames = 0;
     for (;;)
     {
+        if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
         auto read = decoder.readPcm(std::span<float>{block}.first(4096U * channels));
         if (!read) { return Core::failure(std::move(read.error())); }
         if (*read == 0) { break; }
@@ -77,8 +81,9 @@ constexpr Core::u64 SeekWindowFrames = 256;
 }
 
 [[nodiscard]] Core::Status proveExactSeek(std::span<const std::byte> encoded, Core::u32 channels,
-                                          Core::u32 frameCount)
+                                          Core::u32 frameCount, Core::CancellationToken cancellation)
 {
+    if (auto status = checkStopped(cancellation); !status) return status;
     auto decoder = Audio::AudioDecoder::open(encoded);
     if (!decoder) { return Core::failure(std::move(decoder.error())); }
     const auto window = static_cast<Core::u64>((std::min)(SeekWindowFrames, static_cast<Core::u64>(frameCount)));
@@ -93,6 +98,7 @@ constexpr Core::u64 SeekWindowFrames = 256;
     auto middle = readExactWindow(*decoder, channels, window);
     if (!middle) { return Core::failure(std::move(middle.error())); }
 
+    if (auto status = checkStopped(cancellation); !status) return status;
     auto replay = Audio::AudioDecoder::open(encoded);
     if (!replay) { return Core::failure(std::move(replay.error())); }
     if (auto status = replay->seekFrame(0); !status) { return status; }
@@ -107,9 +113,11 @@ constexpr Core::u64 SeekWindowFrames = 256;
 
 } // namespace
 
-Core::Result<std::vector<std::byte>> cookAudioClipPayload(std::span<const std::byte> encoded,
-                                                          AssetFormat::AudioClipStorage storage)
+Core::Result<std::vector<std::byte>> cookAudioClipPayload(
+    std::span<const std::byte> encoded, AssetFormat::AudioClipStorage storage,
+    Core::CancellationToken cancellation)
 {
+    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
     if (storage == AssetFormat::AudioClipStorage::MemoryPcm)
     {
         Audio::AudioDecodeConfig config;
@@ -154,25 +162,31 @@ Core::Result<std::vector<std::byte>> cookAudioClipPayload(std::span<const std::b
             return Core::failure(std::move(decoder.error()).withContext("cookAudioClipPayload", "downmixStream"));
         }
     }
-    auto opus = Audio::encodeOpusOggFromDecoder(*decoder);
+    auto opus = Audio::Detail::encodeOpusStream(*decoder, {}, cancellation);
     if (!opus)
     {
+        if (opus.error().code == Audio::Detail::EncodeCancelled)
+        {
+            opus.error().code = AssetErrorCode::SourceImportCancelled;
+        }
         return Core::failure(std::move(opus.error()).withContext("cookAudioClipPayload", "encodeOpus"));
     }
+    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
     auto cookedDecoder = Audio::AudioDecoder::open(*opus);
     if (!cookedDecoder)
     {
         return Core::failure(std::move(cookedDecoder.error()).withContext("cookAudioClipPayload", "openOpus"));
     }
-    auto frameCount = drainAndCount(*cookedDecoder, cookedDecoder->channels());
+    auto frameCount = drainAndCount(*cookedDecoder, cookedDecoder->channels(), cancellation);
     if (!frameCount)
     {
         return Core::failure(std::move(frameCount.error()).withContext("cookAudioClipPayload", "validateStream"));
     }
-    if (auto status = proveExactSeek(*opus, cookedDecoder->channels(), *frameCount); !status)
+    if (auto status = proveExactSeek(*opus, cookedDecoder->channels(), *frameCount, cancellation); !status)
     {
         return Core::failure(std::move(status.error()).withContext("cookAudioClipPayload", "seekGold"));
     }
+    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
     return AssetFormat::writeAudioClipPayloadBytes({
         .channels = static_cast<Core::u16>(cookedDecoder->channels()),
         .sampleRate = cookedDecoder->sampleRate(),

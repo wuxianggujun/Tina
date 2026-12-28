@@ -1,4 +1,4 @@
-#include <tina/audio/AudioEncode.hpp>
+#include "OpusOggEncode.hpp"
 
 #include "../decode/OggValidation.hpp"
 #include <tina/audio/AudioErrors.hpp>
@@ -214,6 +214,12 @@ encodeFrames(OpusEncoder& encoder, Core::u32 channels, Core::u16 preSkip, ReadPc
 
 Core::Result<std::vector<std::byte>> encodeOpusOggFromDecoder(AudioDecoder& decoder,
                                                               OpusEncodeConfig config) noexcept
+{
+    return Detail::encodeOpusStream(decoder, config, {});
+}
+
+Core::Result<std::vector<std::byte>> Detail::encodeOpusStream(
+    AudioDecoder& decoder, OpusEncodeConfig config, Core::CancellationToken cancellation) noexcept
 try
 {
     const auto channels = decoder.channels();
@@ -245,7 +251,15 @@ try
         lookahead = 384;
     }
     return encodeFrames(*owner.encoder, channels, static_cast<Core::u16>(lookahead),
-                        [&decoder](std::span<float> out) { return decoder.readPcm(out); });
+                        [&decoder, cancellation](std::span<float> out) -> Core::Result<Core::u64> {
+                            // A stop must propagate as an error. Returning zero would flush a
+                            // valid-looking, truncated stream at the next packet boundary.
+                            if (cancellation.cancellationRequested())
+                            {
+                                return Core::failure(EncodeCancelled, "Opus stream encoding was cancelled");
+                            }
+                            return decoder.readPcm(out);
+                        });
 }
 catch (const std::bad_alloc&)
 {

@@ -6,6 +6,7 @@
 #include <tina/asset/CatalogPackage.hpp>
 #include <tina/asset/CatalogPackageChangeDetector.hpp>
 #include <tina/asset/MediaCook.hpp>
+#include "SourceImportCook.hpp"
 #include "SourceImportExecutor.hpp"
 #include <tina/asset/SourceImportPlan.hpp>
 #include <tina/asset_format/AssetFormatErrors.hpp>
@@ -40,15 +41,7 @@ struct BaselineLoadResult final {
     CatalogSnapshot catalog{};
 };
 
-[[nodiscard]] Core::Status checkStopped(const Core::CancellationToken cancellation)
-{
-    if (cancellation.cancellationRequested())
-    {
-        return Core::failure(AssetErrorCode::SourceImportCancelled,
-                             "source import pipeline was cancelled");
-    }
-    return Core::success();
-}
+using Detail::checkStopped;
 
 [[nodiscard]] Core::Result<std::filesystem::path> resolvePipelinePath(std::string_view utf8Path)
 {
@@ -283,23 +276,24 @@ makeProbeDesc(const SourceImportPipelineUnit& unit, std::string_view sourceRoot,
 }
 
 [[nodiscard]] Core::Result<CatalogCookSourceResult>
-cookUnit(const SourceImportPipelineUnit& unit, std::string_view sourceRoot,
-         AssetFormat::TargetPlatform targetPlatform, std::string_view derivedCacheRoot)
+cookUnit(const SourceImportPipelineUnit& unit, const SourceImportPipelineRequest& request,
+         Core::CancellationToken cancellation)
 {
-    const SourceImportCaptureConfig capture{.sourceRootUtf8 = sourceRoot, .derivedCacheRootUtf8 = derivedCacheRoot};
+    const SourceImportCaptureConfig capture{.sourceRootUtf8 = request.sourceRootUtf8,
+                                            .derivedCacheRootUtf8 = request.derivedCacheRootUtf8};
     switch (unit.kind)
     {
     case SourceImportPipelineUnitKind::CatalogRecipe:
-        return loadCatalogCookRecipeSourceFile(unit.sourceUtf8Path, capture);
+        return Detail::loadCatalogCookRecipeFileInternal(unit.sourceUtf8Path, &capture, cancellation);
     case SourceImportPipelineUnitKind::Gltf:
-        return cookGltfFileToCatalogSourceResult(unit.sourceUtf8Path, targetPlatform,
+        return cookGltfFileToCatalogSourceResult(unit.sourceUtf8Path, request.targetPlatform,
                                                  capture, unit.gltfIds);
     case SourceImportPipelineUnitKind::Texture:
-        return cookTextureFileToCatalogSourceResult(unit.sourceUtf8Path, targetPlatform,
+        return cookTextureFileToCatalogSourceResult(unit.sourceUtf8Path, request.targetPlatform,
                                                     capture, unit.mediaAssetId, unit.texture);
     case SourceImportPipelineUnitKind::Audio:
-        return cookAudioFileToCatalogSourceResult(unit.sourceUtf8Path, targetPlatform,
-                                                  capture, unit.mediaAssetId, unit.audioStorage);
+        return Detail::cookAudioSource(unit.sourceUtf8Path, request.targetPlatform, capture,
+                                       unit.mediaAssetId, unit.audioStorage, cancellation);
     }
     return Core::failure(AssetErrorCode::InvalidCatalogConfig,
                          "source import unit kind is unsupported");
@@ -611,8 +605,7 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
             {
                 return Core::failure(std::move(status.error()));
             }
-            auto cooked = cookUnit(request.units[index], request.sourceRootUtf8,
-                                   request.targetPlatform, request.derivedCacheRootUtf8);
+            auto cooked = cookUnit(request.units[index], request, cancellation);
             if (!cooked)
             {
                 return Core::failure(std::move(cooked.error()));
@@ -707,7 +700,7 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
         {
             return Core::failure(std::move(status.error()));
         }
-        auto cooked = cookUnit(unit, request.sourceRootUtf8, request.targetPlatform, request.derivedCacheRootUtf8);
+        auto cooked = cookUnit(unit, request, cancellation);
         if (!cooked)
         {
             return Core::failure(std::move(cooked.error()));

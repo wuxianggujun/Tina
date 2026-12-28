@@ -1,6 +1,7 @@
 #include <tina/audio/AudioEncode.hpp>
 #include <tina/audio/AudioErrors.hpp>
 
+#include "../../src/audio/encode/OpusOggEncode.hpp"
 #include "support/AudioFixtures.hpp"
 #include <gtest/gtest.h>
 
@@ -9,6 +10,23 @@
 
 namespace Tina::Audio {
 namespace {
+
+TEST(AudioEncodeTests, CancelledStreamDoesNotConsumePcmOrReportEof)
+{
+    const auto source = Tests::readAudioFixture("tone.wav");
+    auto decoder = AudioDecoder::open(source, {.outputSampleRate = 48000});
+    ASSERT_TRUE(decoder) << decoder.error().message;
+    Core::CancellationSignal stop;
+    stop.requestCancellation();
+    auto cancelled = Detail::encodeOpusStream(*decoder, {}, Core::CancellationToken{stop});
+    ASSERT_FALSE(cancelled);
+    EXPECT_EQ(cancelled.error().code, Detail::EncodeCancelled);
+    EXPECT_EQ(decoder->cursorFrame(), 0U);
+
+    auto retry = encodeOpusOggFromDecoder(*decoder);
+    ASSERT_TRUE(retry) << retry.error().message;
+    EXPECT_EQ(decoder->cursorFrame(), decoder->frameCount());
+}
 
 TEST(AudioEncodeTests, WavFixtureTranscodesToSeekableOpus)
 {

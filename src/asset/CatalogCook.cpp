@@ -4,6 +4,7 @@
 #include "core/io/PathUtil.hpp"
 #include "AudioCook.hpp"
 #include "BitmapFontCook.hpp"
+#include "SourceImportCook.hpp"
 #include <tina/asset_format/BitmapFontPayload.hpp>
 
 #include <tina/asset/AssetErrors.hpp>
@@ -120,6 +121,7 @@ struct IncrementalCookEntry final {
 struct RecipeSourceCaptureContext final {
     SourceImportCandidate& candidate;
     const SourceImportCaptureConfig& config;
+    Core::CancellationToken cancellation;
 };
 
 [[nodiscard]] Core::Status captureRecipeDependencyBytes(const RecipeSourceCaptureContext* capture,
@@ -1045,7 +1047,8 @@ parseAudioClipInline(const std::vector<std::string>& tokens,
             return Core::failure(std::move(captured.error()).withContext(
                 "parseAudioClipInline", "captureAudio"));
         }
-        auto payload = Detail::cookAudioClipPayload(*bytes, storage);
+        auto payload = Detail::cookAudioClipPayload(
+            *bytes, storage, sourceCapture ? sourceCapture->cancellation : Core::CancellationToken{});
         if (!payload)
         {
             return Core::failure(std::move(payload.error()).withContext("parseAudioClipInline", "decodeAudio"));
@@ -3420,9 +3423,11 @@ finalizeCatalogRecipeSourceImports(SourceImportCandidate candidate,
     }
 }
 
-[[nodiscard]] Core::Result<CatalogCookSourceResult>
-loadCatalogCookRecipeFileInternal(std::string_view recipeUtf8Path,
-                                  const SourceImportCaptureConfig* captureConfig)
+} // namespace
+
+Core::Result<CatalogCookSourceResult> Detail::loadCatalogCookRecipeFileInternal(
+    std::string_view recipeUtf8Path, const SourceImportCaptureConfig* captureConfig,
+    Core::CancellationToken cancellation)
 {
     if (auto validated = validateRecipeSourcePath(captureConfig, recipeUtf8Path); !validated)
     {
@@ -3452,7 +3457,7 @@ loadCatalogCookRecipeFileInternal(std::string_view recipeUtf8Path,
                 "loadCatalogCookRecipeFileInternal", "captureRecipe"));
         }
         primarySourceIndex = *captured;
-        sourceCapture.emplace(RecipeSourceCaptureContext{sourceImports, *captureConfig});
+        sourceCapture.emplace(RecipeSourceCaptureContext{sourceImports, *captureConfig, cancellation});
     }
 
     try
@@ -3501,8 +3506,6 @@ loadCatalogCookRecipeFileInternal(std::string_view recipeUtf8Path,
     }
 }
 
-} // namespace
-
 Core::Result<CatalogCookRequest> parseCatalogCookRecipe(std::string_view recipeText,
                                                          std::string_view baseDirectoryUtf8)
 {
@@ -3511,7 +3514,7 @@ Core::Result<CatalogCookRequest> parseCatalogCookRecipe(std::string_view recipeT
 
 Core::Result<CatalogCookRequest> loadCatalogCookRecipeFile(std::string_view recipeUtf8Path)
 {
-    auto result = loadCatalogCookRecipeFileInternal(recipeUtf8Path, nullptr);
+    auto result = Detail::loadCatalogCookRecipeFileInternal(recipeUtf8Path, nullptr, {});
     if (!result)
     {
         return Core::failure(std::move(result.error()));
@@ -3556,7 +3559,7 @@ Core::Result<CatalogCookSourceResult>
 loadCatalogCookRecipeSourceFile(std::string_view recipeUtf8Path,
                                 SourceImportCaptureConfig captureConfig)
 {
-    return loadCatalogCookRecipeFileInternal(recipeUtf8Path, &captureConfig);
+    return Detail::loadCatalogCookRecipeFileInternal(recipeUtf8Path, &captureConfig, {});
 }
 
 } // namespace Tina::Asset

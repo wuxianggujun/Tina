@@ -147,6 +147,7 @@ Later 项进入 Now 前必须先补清楚产品场景、容量边界、失败语
 
 | 阶段/任务 | 完成结果 |
 | --- | --- |
+| AUDIO-IMPORT-CANCEL-001 | 取消长音频导入时，后台在 Opus 编码和回读校验的分块边界停止，随后回滚并释放项目锁。见 [验收记录](testing.md#流式音频导入取消实测) |
 | EDITOR-CANCEL-LATENCY-001 | 点击取消后可继续查看原场景。后台完成文件清理和事务回滚后恢复导入、切换项目和 Play。退出仍需等待后台任务结束。见 [取消验收记录](testing.md#editor-导入取消实测) |
 | RENDER-002-TRANSPARENT | Material/Scene/Prefab/RenderScene/Null/bgfx 的显式 `Opaque`/`Blend` 与统一 static/skinned back-to-front 全序已贯通；pass 固定 CSM×4→Spot→Point×6→Opaque3D→Transparent3D→Sprite2D→UI。2026-08-15 schema 16 集中 Windows gate 的11个 GoogleTest executable、300帧主 sample、透明 on/off RGB 差分及既有 IBL/skin-animation/point-shadow A/B 全部通过，raw capture 已回收 |
 | 3D-SKIN-001 | A1-A4 已关闭：SkinnedMesh/AnimationClip3D wire/cook/typed、joint remap、`SkinnedMeshRenderer3D`/`Animator3D` CPU pose、packet-local palette 与 bgfx GPU skinning 贯通。2026-08-14 schema 15 集中 gate 的11个 GoogleTest executable 全部 exit 0；300帧固定 total/static/skinned mesh=`3/2/1`、joints=`2`、skinned Prefab instances=`3`、pose changes=`300`、packet fingerprint changes=`299`；30帧 skin on/off fingerprint 各自稳定且跨模式不同，RGB L1 达到门槛 |

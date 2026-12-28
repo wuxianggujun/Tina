@@ -3,6 +3,7 @@
 
 #include "AudioCook.hpp"
 #include "DerivedAssetId.hpp"
+#include "SourceImportCook.hpp"
 #include "TextureImport.hpp"
 #include "stb_image.h"
 
@@ -84,7 +85,8 @@ public:
     }
 
     template<class Validate, class Cook>
-    Core::Result<std::vector<std::byte>> obtain(Validate validate, Cook cook) const
+    Core::Result<std::vector<std::byte>> obtain(Validate validate, Cook cook,
+                                               Core::CancellationToken cancellation = {}) const
     {
         if (path_.empty()) return cook();
         {
@@ -99,6 +101,8 @@ public:
         }
         auto payload = cook();
         if (payload) {
+            if (auto status = Detail::checkStopped(cancellation); !status)
+                return Core::failure(std::move(status.error()));
             const Core::PackageWriteEntry entry{key_, *payload};
             (void)Core::writePackageFile(path_, std::span{&entry, 1U}, {.createParents = false});
         }
@@ -374,6 +378,14 @@ cookAudioFileToCatalogSourceResult(std::string_view audioUtf8Path,
                                    SourceImportCaptureConfig captureConfig,
                                    Core::AssetId stableAssetId,
                                    AssetFormat::AudioClipStorage storage) noexcept
+{
+    return Detail::cookAudioSource(audioUtf8Path, targetPlatform, captureConfig, stableAssetId, storage, {});
+}
+
+Core::Result<CatalogCookSourceResult> Detail::cookAudioSource(
+    std::string_view audioUtf8Path, AssetFormat::TargetPlatform targetPlatform,
+    SourceImportCaptureConfig captureConfig, Core::AssetId stableAssetId,
+    AssetFormat::AudioClipStorage storage, Core::CancellationToken cancellation) noexcept
 try
 {
     auto capture = captureMediaPrimarySource(audioUtf8Path, targetPlatform, captureConfig,
@@ -383,6 +395,7 @@ try
         return Core::failure(std::move(capture.error()).withContext(
             "cookAudioFileToCatalogSourceResult", "primarySource"));
     }
+    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
     const auto& idSeed = capture->result.sourceImports.sources[capture->primarySourceIndex].path;
     auto contract = currentAudioSourceImportContract(idSeed, stableAssetId, storage);
     if (!contract) return Core::failure(std::move(contract.error()));
@@ -390,7 +403,7 @@ try
     auto clipPayload = cache.obtain([&](auto bytes) {
         auto view = AssetFormat::parseAudioClipPayload(bytes);
         return view && view->storage == storage;
-    }, [&]() { return Detail::cookAudioClipPayload(capture->sourceBytes, storage); });
+    }, [&]() { return cookAudioClipPayload(capture->sourceBytes, storage, cancellation); }, cancellation);
     if (!clipPayload)
     {
         return Core::failure(std::move(clipPayload.error()).withContext(

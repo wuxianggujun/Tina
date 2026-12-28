@@ -2,6 +2,7 @@
 
 #include <tina/asset_format/AudioClipPayload.hpp>
 #include <tina/audio/AudioDecode.hpp>
+#include <tina/core/base/CancellationSignal.hpp>
 #include <tina/core/error/Result.hpp>
 
 #include <cstddef>
@@ -32,7 +33,7 @@ inline constexpr Core::u64 MaxAudioSourceFileBytes = Audio::AudioDecodeConfig{}.
 }
 
 [[nodiscard]] Core::Result<std::vector<std::byte>>
-cookAudioClipPayload(std::span<const std::byte> encoded,
-                     AssetFormat::AudioClipStorage storage = AssetFormat::AudioClipStorage::MemoryPcm);
+cookAudioClipPayload(std::span<const std::byte> encoded, AssetFormat::AudioClipStorage storage,
+                     Core::CancellationToken cancellation);
 
 } // namespace Tina::Asset::Detail
