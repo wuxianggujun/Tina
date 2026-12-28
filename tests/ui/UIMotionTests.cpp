@@ -5,6 +5,8 @@
 #include <tina/core/time/MonotonicClock.hpp>
 #include <tina/ui/UI.hpp>
 
+#include "detail/UIMotionTrackStorage.hpp"
+
 #include <chrono>
 #include <memory>
 #include <memory_resource>
@@ -451,6 +453,126 @@ TEST(UIMotionTests, CapacityFailureLeavesExistingTracksIntact)
     ASSERT_FALSE(overflow.has_value());
     EXPECT_EQ(overflow.error().code, UI::UIErrorCode::CapacityExceeded);
     EXPECT_EQ(context->statistics().motion.activeTrackCount, 1U);
+}
+
+TEST(UIMotionTests, NodeTracksRecycleMiddleAndHeadSlotsWithoutAliasingGenerations)
+{
+    auto context = createMotionContext();
+    ASSERT_NE(context, nullptr);
+    auto root = context->authoring().rootBuilder().createRoot();
+    ASSERT_TRUE(root.has_value());
+    auto updater = context->authoring().treeUpdater(*root);
+    ASSERT_TRUE(updater.has_value());
+    const auto other = root->rootNodeId();
+    const auto panel = UI::makePanelElement(fixedSize(10.0F, 10.0F));
+    const auto node = updater->createElement(other, panel);
+    ASSERT_TRUE(node.has_value());
+
+    using Property = UI::UIAnimatableProperty;
+    CountingMemoryResource resource;
+    UI::Detail::UIMotionTrackStorage storage(8, 4, resource);
+    const usize allocations = resource.allocationCalls();
+    const auto start = UI::rgba8(40, 60, 80);
+    const auto target = UI::rgba8(200, 160, 120);
+    const UI::UITransitionSpec opacity{.property = Property::Opacity, .duration = Core::Duration{1.0}};
+    const UI::UITransitionSpec border{.property = Property::BorderColor, .duration = Core::Duration{1.0}};
+    ASSERT_TRUE(storage.reservePersistent(*node, Property::BackgroundColor));
+    ASSERT_TRUE(storage.beginOrRetargetScalar(*node, Property::Opacity, 1.0F, 0.0F, opacity, {}));
+    ASSERT_TRUE(storage.beginOrRetargetScalar(other, Property::Opacity, 0.5F, 0.0F, opacity, {}));
+    ASSERT_TRUE(storage.beginOrRetargetColor(*node, Property::BorderColor, start, target, border, {}));
+    ASSERT_EQ(storage.availableCount(), 0U);
+
+    // Retarget at capacity, then move the middle slot to the other node.
+    ASSERT_TRUE(storage.beginOrRetargetScalar(*node, Property::Opacity, 0.75F, 0.0F, opacity, {}));
+    EXPECT_FLOAT_EQ(storage.presentationFor(*node).opacity, 0.75F);
+    EXPECT_EQ(storage.activeCount(), 3U);
+    storage.cancelActiveProperty(*node, Property::Opacity);
+    ASSERT_TRUE(storage.beginOrRetargetColor(other, Property::BorderColor, target, start, border, {}));
+    const auto remaining = storage.presentationFor(*node);
+    EXPECT_FALSE(remaining.hasOpacity);
+    EXPECT_FALSE(remaining.hasBackgroundColor);
+    EXPECT_TRUE(remaining.hasBorderColor);
+    EXPECT_EQ(remaining.borderColor, start);
+    EXPECT_TRUE(storage.hasPersistentReservation(*node, Property::BackgroundColor));
+    EXPECT_EQ(storage.presentationFor(other).borderColor, target);
+    EXPECT_FLOAT_EQ(storage.presentationFor(other).opacity, 0.5F);
+
+    storage.releaseNode(*node);
+    EXPECT_EQ(storage.availableCount(), 2U);
+    EXPECT_EQ(storage.reservedCount(), 0U);
+    ASSERT_TRUE(updater->destroy(*node));
+    const auto replacement = updater->createElement(other, panel);
+    ASSERT_TRUE(replacement.has_value());
+    ASSERT_EQ(replacement->index(), node->index());
+    ASSERT_NE(replacement->generation(), node->generation());
+    ASSERT_TRUE(storage.beginOrRetargetScalar(*replacement, Property::Opacity, 0.25F, 1.0F, opacity, {}));
+    EXPECT_FALSE(storage.presentationFor(*node).hasOpacity);
+    EXPECT_FALSE(storage.hasTrack(*node, Property::Opacity));
+    const auto stale = storage.reservePersistent(*node, Property::BackgroundColor);
+    ASSERT_FALSE(stale);
+    EXPECT_EQ(stale.error().code, UI::UIErrorCode::InvalidNode);
+    storage.releaseNode(*node);
+    EXPECT_FLOAT_EQ(storage.presentationFor(*replacement).opacity, 0.25F);
+    storage.releaseProperty(other, Property::BorderColor);
+    EXPECT_FALSE(storage.presentationFor(other).hasBorderColor);
+    EXPECT_TRUE(storage.presentationFor(other).hasOpacity);
+    storage.snapAllActive();
+    EXPECT_EQ(storage.lastCompleted().size(), 2U);
+    EXPECT_EQ(storage.availableCount(), storage.capacity());
+    EXPECT_EQ(resource.allocationCalls(), allocations);
+}
+
+TEST(UIMotionTests, ReservedStyleCandidatesAreVisibleWithoutActiveTracksAndRetryPerNode)
+{
+    auto context = createMotionContext();
+    ASSERT_NE(context, nullptr);
+    auto root = context->authoring().rootBuilder().createRoot();
+    ASSERT_TRUE(root.has_value());
+    auto updater = context->authoring().treeUpdater(*root);
+    ASSERT_TRUE(updater.has_value());
+    const auto other = root->rootNodeId();
+    const auto node = updater->createElement(other, UI::makePanelElement(fixedSize(10.0F, 10.0F)));
+    ASSERT_TRUE(node.has_value());
+
+    FakeMotionClock clock;
+    CountingMemoryResource resource;
+    UI::Detail::UIMotionTrackStorage storage(8, 2, resource);
+    const UI::UITransitionSpec spec{.property = UI::UIAnimatableProperty::BackgroundColor,
+                                    .duration = Core::Duration{1.0}};
+    const auto start = UI::rgba8(20, 0, 0);
+    const auto target = UI::rgba8(100, 0, 0);
+    ASSERT_TRUE(storage.reservePersistent(*node, spec.property));
+    ASSERT_TRUE(storage.reservePersistent(other, spec.property));
+    const usize allocations = resource.allocationCalls();
+    storage.ensureCandidateTransaction();
+    ASSERT_TRUE(storage.activateReservedStyleColor(*node, start, target, spec, clock.now()));
+    ASSERT_EQ(storage.activeCount(), 0U);
+    EXPECT_TRUE(storage.presentationFor(*node).hasBackgroundColor);
+    EXPECT_EQ(storage.presentationFor(*node).backgroundColor, start);
+    EXPECT_FALSE(storage.presentationFor(other).hasBackgroundColor);
+    storage.rollbackCandidateSample();
+    EXPECT_FALSE(storage.presentationFor(*node).hasBackgroundColor);
+
+    clock.advance(Core::Duration{0.5});
+    storage.beginCandidateSample(clock.now());
+    EXPECT_EQ(storage.lastSampledCount(), 0U);
+    EXPECT_EQ(storage.presentationFor(*node).backgroundColor, start);
+    storage.commitCandidateSample();
+    ASSERT_EQ(storage.activeCount(), 1U);
+    clock.advance(Core::Duration{0.5});
+    storage.beginCandidateSample(clock.now());
+    EXPECT_EQ(storage.presentationFor(*node).backgroundColor, UI::rgba8(60, 0, 0));
+    ASSERT_TRUE(storage.activateReservedStyleColor(*node, target, start, spec, clock.now()));
+    EXPECT_EQ(storage.presentationFor(*node).backgroundColor, target);
+    EXPECT_FALSE(storage.presentationFor(other).hasBackgroundColor);
+    storage.discardCandidateSample();
+    EXPECT_EQ(storage.presentationFor(*node).backgroundColor, start);
+    storage.releaseAllPersistentReservations(spec.property);
+    EXPECT_EQ(storage.availableCount(), 1U);
+    clock.advance(Core::Duration{0.5});
+    EXPECT_EQ(storage.sample(clock.now()), 0U);
+    EXPECT_EQ(storage.availableCount(), storage.capacity());
+    EXPECT_EQ(resource.allocationCalls(), allocations);
 }
 
 TEST(UIMotionTests, DirectMotionCompletionDoesNotConsumeDirtyQueueCapacity)

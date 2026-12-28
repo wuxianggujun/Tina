@@ -19,7 +19,7 @@ UIContext::Impl::Impl(Platform::WindowId owner, UIContextCapacityConfig capaciti
                             .maxRulesPerBucket = capacities.styleRulesPerBucketCapacity,
                         },
                         allocationLedger->resource()),
-      motionTrackStorage(capacities.motionTrackCapacity, allocationLedger->resource()),
+      motionTrackStorage(capacities.nodeCapacity, capacities.motionTrackCapacity, allocationLedger->resource()),
       timelineStorage(capacities.nodeCapacity, capacities.timelineCapacity,
                       capacities.timelineTrackCapacity, capacities.timelineKeyframeCapacity,
                       capacities.activeTimelineCapacity, allocationLedger->resource()),

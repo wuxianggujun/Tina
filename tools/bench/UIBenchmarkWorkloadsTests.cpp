@@ -213,6 +213,32 @@ TEST(UIBenchmarkWorkloadsTests, MotionZeroActiveAddsNoExtraDirty)
     EXPECT_EQ(firstChecksum, secondChecksum);
 }
 
+TEST(UIBenchmarkWorkloadsTests, MotionRetargetsSparseAndFullPoolsWithoutGrowingOrRebuildingLayout)
+{
+    for (const u64 seed : {1U, 2U})
+    {
+        SCOPED_TRACE(seed);
+        const u64 tracks = seed == 1U ? 64U : 1024U;
+        const std::string report = runUIWorkload(MotionWorkload, 2, seed);
+        const auto expectCount = [&report](const std::string& name, u64 expected) {
+            const std::string field = "\"" + name + "\":";
+            const usize at = report.find(field);
+            ASSERT_NE(at, std::string::npos) << name;
+            const usize begin = at + field.size();
+            const usize end = report.find_first_not_of("0123456789", begin);
+            EXPECT_EQ(report.substr(begin, end - begin), std::to_string(expected)) << name;
+        };
+        expectCount("active_motion_tracks", tracks);
+        expectCount("track_high_water", tracks);
+        expectCount("sampled_tracks", 2 * tracks);
+        expectCount("active_tracks_sum", 2 * tracks);
+        expectCount("layout_passes", 0);
+        expectCount("hit_rebuilds", 0);
+        expectCount("paint_snapshot_rebuilds", 2);
+        expectCount("delta", 0);
+    }
+}
+
 TEST(UIBenchmarkWorkloadsTests, TimelineMotionZeroActiveKeepsCleanSnapshots)
 {
     // seed % 3 == 0 -> zero active tracks/timelines.

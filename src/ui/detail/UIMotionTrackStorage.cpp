@@ -3,6 +3,7 @@
 #include <tina/ui/UIErrors.hpp>
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 
 namespace Tina::UI::Detail {
@@ -61,21 +62,21 @@ Core::Status validateTransitionSpec(
     return validateSpec(spec, expectedProperty);
 }
 
-UIMotionTrackStorage::UIMotionTrackStorage(usize trackCapacity, std::pmr::memory_resource& resource)
-    : tracks_(&resource), freeList_(&resource), availableCount_(trackCapacity),
+UIMotionTrackStorage::UIMotionTrackStorage(usize nodeCapacity, usize trackCapacity,
+                                           std::pmr::memory_resource& resource)
+    : tracks_(&resource), firstSlotByNodeIndex_(&resource), availableCount_(trackCapacity),
       lastCompleted_(&resource), candidateStyleActivationSlots_(&resource)
 {
     tracks_.resize(trackCapacity);
-    freeList_.resize(trackCapacity, InvalidSlot);
+    firstSlotByNodeIndex_.resize(nodeCapacity, InvalidSlot);
     lastCompleted_.reserve(trackCapacity);
     candidateStyleActivationSlots_.reserve(trackCapacity);
     if (trackCapacity == 0) {
         return;
     }
     for (usize index = 0; index + 1U < trackCapacity; ++index) {
-        freeList_[index] = static_cast<u32>(index + 1U);
+        tracks_[index].nextSlot = static_cast<u32>(index + 1U);
     }
-    freeList_[trackCapacity - 1U] = InvalidSlot;
     freeHead_ = 0;
 }
 
@@ -114,14 +115,39 @@ usize UIMotionTrackStorage::lastSampledCount() const noexcept
     return lastSampledCount_;
 }
 
-u32 UIMotionTrackStorage::allocateSlot() noexcept
+bool UIMotionTrackStorage::acceptsNode(UINodeId node) const noexcept
 {
-    if (freeHead_ == InvalidSlot) {
-        return InvalidSlot;
+    if (!node.hasValue() || node.index() >= firstSlotByNodeIndex_.size()) {
+        return false;
     }
+    // The chain belongs to one full ID, including window and generation.
+    const u32 first = firstSlotByNodeIndex_[node.index()];
+    return first == InvalidSlot || tracks_[first].node == node;
+}
+
+Core::Result<u32> UIMotionTrackStorage::acquireSlot(UINodeId node, UIAnimatableProperty property)
+{
+    if (const Track* existing = findOccupied(node, property)) {
+        discardCandidateSample();
+        return static_cast<u32>(existing - tracks_.data());
+    }
+    if (!acceptsNode(node)) {
+        return Core::failure(UIErrorCode::InvalidNode, "UI motion slot requires a matching node");
+    }
+    if (freeHead_ == InvalidSlot) {
+        return Core::failure(UIErrorCode::CapacityExceeded,
+                             "UI motion track capacity has been exhausted");
+    }
+    discardCandidateSample();
     const u32 slot = freeHead_;
-    freeHead_ = freeList_[slot];
-    freeList_[slot] = InvalidSlot;
+    Track& track = tracks_[slot];
+    freeHead_ = track.nextSlot;
+    track.occupied = true;
+    track.node = node;
+    track.property = property;
+    track.valueKind = valueKindForProperty(property);
+    track.nextSlot = firstSlotByNodeIndex_[node.index()];
+    firstSlotByNodeIndex_[node.index()] = slot;
     --availableCount_;
     return slot;
 }
@@ -132,16 +158,23 @@ void UIMotionTrackStorage::freeSlot(u32 slotIndex) noexcept
     {
         return;
     }
-    if (tracks_[slotIndex].active)
+    Track& track = tracks_[slotIndex];
+    if (track.active)
     {
         unlinkActive(slotIndex);
     }
-    if (tracks_[slotIndex].persistentReservation && reservedCount_ > 0)
+    if (track.persistentReservation && reservedCount_ > 0)
     {
         --reservedCount_;
     }
-    tracks_[slotIndex] = {};
-    freeList_[slotIndex] = freeHead_;
+    u32* link = &firstSlotByNodeIndex_[track.node.index()];
+    while (*link != slotIndex) {
+        assert(*link != InvalidSlot);
+        link = &tracks_[*link].nextSlot;
+    }
+    *link = track.nextSlot;
+    track = {};
+    track.nextSlot = freeHead_;
     freeHead_ = slotIndex;
     ++availableCount_;
 }
@@ -191,15 +224,8 @@ void UIMotionTrackStorage::linkActive(u32 slotIndex) noexcept
 const UIMotionTrackStorage::Track*
 UIMotionTrackStorage::findActive(UINodeId node, UIAnimatableProperty property) const noexcept
 {
-    for (u32 slot = activeHead_; slot != InvalidSlot;) {
-        const Track& track = tracks_[slot];
-        const u32 next = track.nextActive;
-        if (track.node == node && track.property == property) {
-            return &track;
-        }
-        slot = next;
-    }
-    return nullptr;
+    const Track* track = findOccupied(node, property);
+    return track != nullptr && track->active ? track : nullptr;
 }
 
 UIMotionTrackStorage::Track*
@@ -212,10 +238,15 @@ UIMotionTrackStorage::findActive(UINodeId node, UIAnimatableProperty property) n
 const UIMotionTrackStorage::Track* UIMotionTrackStorage::findOccupied(UINodeId node,
                                                                       UIAnimatableProperty property) const noexcept
 {
-    const auto iterator = std::find_if(tracks_.begin(), tracks_.end(), [node, property](const Track& track) {
-        return track.occupied && track.node == node && track.property == property;
-    });
-    return iterator == tracks_.end() ? nullptr : &*iterator;
+    if (!acceptsNode(node)) {
+        return nullptr;
+    }
+    for (u32 slot = firstSlotByNodeIndex_[node.index()]; slot != InvalidSlot; slot = tracks_[slot].nextSlot) {
+        if (tracks_[slot].property == property) {
+            return &tracks_[slot];
+        }
+    }
+    return nullptr;
 }
 
 UIMotionTrackStorage::Track* UIMotionTrackStorage::findOccupied(UINodeId node, UIAnimatableProperty property) noexcept
@@ -239,36 +270,17 @@ Core::Status UIMotionTrackStorage::beginOrRetargetCommon(
                              "UI motion property value kind mismatch");
     }
 
-    if (Track* existing = findOccupied(node, property); existing != nullptr) {
-        discardCandidateSample();
-        existing = findOccupied(node, property);
-        existing->startTime = now;
-        existing->duration = spec.duration;
-        existing->delay = spec.delay;
-        existing->easing = spec.easing;
-        existing->completionMode = CompletionMode::CommitProperty;
-        linkActive(static_cast<u32>(existing - tracks_.data()));
-        outTrack = existing;
-        return Core::success();
+    const auto slot = acquireSlot(node, property);
+    if (!slot) {
+        return Core::failure(slot.error());
     }
-
-    if (freeHead_ == InvalidSlot) {
-        return Core::failure(UIErrorCode::CapacityExceeded,
-                             "UI motion track capacity has been exhausted");
-    }
-    discardCandidateSample();
-    const u32 slot = allocateSlot();
-    Track& track = tracks_[slot];
-    track = {};
-    track.occupied = true;
-    track.node = node;
-    track.property = property;
-    track.valueKind = kind;
+    Track& track = tracks_[*slot];
     track.startTime = now;
     track.duration = spec.duration;
     track.delay = spec.delay;
     track.easing = spec.easing;
-    linkActive(slot);
+    track.completionMode = CompletionMode::CommitProperty;
+    linkActive(*slot);
     outTrack = &track;
     return Core::success();
 }
@@ -340,34 +352,16 @@ Core::Status UIMotionTrackStorage::reservePersistent(UINodeId node, UIAnimatable
     {
         return Core::failure(UIErrorCode::InvalidStyle, "UI motion reservation requires a paint-only property");
     }
-    if (Track* existing = findOccupied(node, property); existing != nullptr)
-    {
-        discardCandidateSample();
-        existing = findOccupied(node, property);
-        if (!existing->persistentReservation)
-        {
-            existing->persistentReservation = true;
-            ++reservedCount_;
-            reservedHighWater_ = (std::max)(reservedHighWater_, reservedCount_);
-        }
-        return Core::success();
+    const auto slot = acquireSlot(node, property);
+    if (!slot) {
+        return Core::failure(slot.error());
     }
-
-    if (freeHead_ == InvalidSlot)
-    {
-        return Core::failure(UIErrorCode::CapacityExceeded, "UI motion track capacity has been exhausted");
+    Track& track = tracks_[*slot];
+    if (!track.persistentReservation) {
+        track.persistentReservation = true;
+        ++reservedCount_;
+        reservedHighWater_ = (std::max)(reservedHighWater_, reservedCount_);
     }
-    discardCandidateSample();
-    const u32 slot = allocateSlot();
-    Track& track = tracks_[slot];
-    track = {};
-    track.node = node;
-    track.property = property;
-    track.valueKind = valueKindForProperty(property);
-    track.occupied = true;
-    track.persistentReservation = true;
-    ++reservedCount_;
-    reservedHighWater_ = (std::max)(reservedHighWater_, reservedCount_);
     return Core::success();
 }
 
@@ -410,7 +404,6 @@ Core::Status UIMotionTrackStorage::activateReservedStyleColor(UINodeId node, UIS
         return Core::success();
     }
     discardCandidateSample();
-    track = findOccupied(node, UIAnimatableProperty::BackgroundColor);
     track->startColor = start;
     track->targetColor = target;
     track->presentationColor = start;
@@ -442,7 +435,6 @@ void UIMotionTrackStorage::releasePersistentReservation(UINodeId node, UIAnimata
         return;
     }
     discardCandidateSample();
-    track = findOccupied(node, property);
     track->persistentReservation = false;
     if (reservedCount_ > 0)
     {
@@ -484,7 +476,6 @@ void UIMotionTrackStorage::cancelActiveProperty(UINodeId node, UIAnimatablePrope
         return;
     }
     discardCandidateSample();
-    track = findOccupied(node, property);
     const u32 slot = static_cast<u32>(track - tracks_.data());
     if (track->active)
     {
@@ -538,34 +529,24 @@ void UIMotionTrackStorage::snapAllActive() noexcept
 
 void UIMotionTrackStorage::releaseNode(UINodeId node) noexcept
 {
-    if (!node.hasValue()) {
+    if (!acceptsNode(node)) {
         return;
     }
     discardCandidateSample();
-    for (u32 slot = 0; slot < tracks_.size(); ++slot)
-    {
-        Track& track = tracks_[slot];
-        if (track.occupied && track.node == node)
-        {
-            freeSlot(slot);
-        }
+    const u32& head = firstSlotByNodeIndex_[node.index()];
+    while (head != InvalidSlot) {
+        freeSlot(head);
     }
 }
 
 void UIMotionTrackStorage::releaseProperty(UINodeId node, UIAnimatableProperty property) noexcept
 {
-    if (!node.hasValue())
-    {
+    if (!node.hasValue()) {
         return;
     }
     discardCandidateSample();
-    for (u32 slot = 0; slot < tracks_.size(); ++slot)
-    {
-        Track& track = tracks_[slot];
-        if (track.occupied && track.node == node && track.property == property)
-        {
-            freeSlot(slot);
-        }
+    if (const Track* track = findOccupied(node, property)) {
+        freeSlot(static_cast<u32>(track - tracks_.data()));
     }
 }
 
@@ -769,25 +750,27 @@ UIMotionTrackStorage::NodePresentation
 UIMotionTrackStorage::presentationFor(UINodeId node) const noexcept
 {
     NodePresentation presentation{};
-    if (!node.hasValue()) {
+    const bool hasCandidateStyles = candidateSamplePending_ && !candidateStyleActivationSlots_.empty();
+    if ((activeHead_ == InvalidSlot && !hasCandidateStyles) || !acceptsNode(node)) {
         return presentation;
     }
-    for (u32 slot = activeHead_; slot != InvalidSlot;) {
+    for (u32 slot = firstSlotByNodeIndex_[node.index()]; slot != InvalidSlot; slot = tracks_[slot].nextSlot) {
         const Track& track = tracks_[slot];
-        const u32 next = track.nextActive;
-        if (track.node != node) {
-            slot = next;
+        // The pending style wins even before activation or when retargeting an active background.
+        if (hasCandidateStyles && track.hasCandidateStyleActivation) {
+            presentation.hasBackgroundColor = true;
+            presentation.backgroundColor = track.candidateStyleStartColor;
+            continue;
+        }
+        if (!track.active) {
             continue;
         }
         switch (track.property) {
         case UIAnimatableProperty::BackgroundColor:
             presentation.hasBackgroundColor = true;
-            presentation.backgroundColor =
-                candidateSamplePending_ && track.hasCandidateStyleActivation
-                    ? track.candidateStyleStartColor
-                : candidateSamplePending_ && track.hasCandidatePresentation
-                    ? track.candidatePresentationColor
-                    : track.presentationColor;
+            presentation.backgroundColor = candidateSamplePending_ && track.hasCandidatePresentation
+                                               ? track.candidatePresentationColor
+                                               : track.presentationColor;
             break;
         case UIAnimatableProperty::BorderColor:
             presentation.hasBorderColor = true;
@@ -825,24 +808,6 @@ UIMotionTrackStorage::presentationFor(UINodeId node) const noexcept
             // Direct UI-MOTION-001 tracks remain paint-only. Layout properties
             // are owned exclusively by keyframe timelines.
             break;
-        }
-        slot = next;
-    }
-    if (candidateSamplePending_)
-    {
-        for (const u32 slot : candidateStyleActivationSlots_)
-        {
-            if (slot >= tracks_.size())
-            {
-                continue;
-            }
-            const Track& track = tracks_[slot];
-            if (track.occupied && track.hasCandidateStyleActivation &&
-                track.node == node)
-            {
-                presentation.hasBackgroundColor = true;
-                presentation.backgroundColor = track.candidateStyleStartColor;
-            }
         }
     }
     return presentation;

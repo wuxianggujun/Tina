@@ -19,7 +19,8 @@ namespace Tina::UI::Detail {
     UIAnimatableProperty expectedProperty) noexcept;
 
 // Fixed-capacity active transition store. One track per (node, property).
-// Sampling only walks the compact active list (O(M)).
+// Sampling walks the active list. Node queries walk only that node's occupied
+// slots, including inactive reservations with a pending style activation.
 
 class UIMotionTrackStorage final {
   public:
@@ -76,6 +77,8 @@ class UIMotionTrackStorage final {
         bool hasCandidateStyleActivation = false;
         u32 nextActive = InvalidSlot;
         u32 prevActive = InvalidSlot;
+        // A slot is either on the free list or in one node's property list.
+        u32 nextSlot = InvalidSlot;
     };
 
     struct Completed final {
@@ -104,7 +107,7 @@ class UIMotionTrackStorage final {
         Scalar2 visualOffset{};
     };
 
-    UIMotionTrackStorage(usize trackCapacity, std::pmr::memory_resource& resource);
+    UIMotionTrackStorage(usize nodeCapacity, usize trackCapacity, std::pmr::memory_resource& resource);
 
     [[nodiscard]] usize capacity() const noexcept;
     [[nodiscard]] usize availableCount() const noexcept;
@@ -157,11 +160,12 @@ class UIMotionTrackStorage final {
     [[nodiscard]] NodePresentation presentationFor(UINodeId node) const noexcept;
 
   private:
+    [[nodiscard]] bool acceptsNode(UINodeId node) const noexcept;
     [[nodiscard]] const Track* findOccupied(UINodeId node, UIAnimatableProperty property) const noexcept;
     [[nodiscard]] Track* findOccupied(UINodeId node, UIAnimatableProperty property) noexcept;
     void unlinkActive(u32 slotIndex) noexcept;
     void linkActive(u32 slotIndex) noexcept;
-    [[nodiscard]] u32 allocateSlot() noexcept;
+    [[nodiscard]] Core::Result<u32> acquireSlot(UINodeId node, UIAnimatableProperty property);
     void freeSlot(u32 slotIndex) noexcept;
     [[nodiscard]] Core::Status beginOrRetargetCommon(
         UINodeId node, UIAnimatableProperty property, ValueKind kind,
@@ -169,7 +173,7 @@ class UIMotionTrackStorage final {
         Track*& outTrack);
 
     std::pmr::vector<Track> tracks_;
-    std::pmr::vector<u32> freeList_;
+    std::pmr::vector<u32> firstSlotByNodeIndex_;
     u32 freeHead_ = InvalidSlot;
     usize availableCount_ = 0;
     u32 activeHead_ = InvalidSlot;
