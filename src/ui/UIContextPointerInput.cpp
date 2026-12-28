@@ -777,6 +777,16 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     const u64 currentButtonRouteSerial = ++buttonRouteSerial;
     const u64 registrationSerialBoundary = routedPointerListenerRegistry.registrationSerial();
     UIRoutedPointerEvent routedEvent = Detail::UIRoutedPointerEventAccess::Create(input);
+    // Ignore-policy transient chrome still blocks drops onto lower controls.
+    const bool blocked = activeMenuChromeOccludesPhysicalTarget ||
+                         (pointInsideActivePopup && !pointTargetsActivePopup) ||
+                         dismissActivePopupOnPrimaryDown || dismissActiveMenuOnPrimaryDown ||
+                         transientOverlayBarrierAtRouteStart;
+    const Detail::UIPointerHitPath hitPath{
+        entries, blocked ? InvalidUIHitEntryIndex : result.pointQuery.target.hitEntryIndex,
+        hit.activeModalEntryIndex(), this,
+        [](const void* context, UINodeId node) noexcept { return static_cast<const Impl*>(context)->isNodeEnabled(node); }};
+    Detail::UIRoutedPointerEventAccess::setHitPath(routedEvent, hitPath);
     Detail::UIRoutedPointerEventAccess::setPointerCaptureRoute(routedEvent, result.routedThroughPointerCapture);
     ++routeDispatchDepth;
     auto dispatchCleanup = Core::makeScopeExit([this]() noexcept { finishRoutedPointerDispatch(); });

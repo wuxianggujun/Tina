@@ -2,6 +2,7 @@ set(TINA_UI_PUBLIC_HEADERS
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UI.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIControlBinding.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIDockLayout.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UIDragDrop.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIPropertyGrid.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UISelection.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIShortcut.hpp
@@ -90,6 +91,7 @@ tina_add_runtime_module(tina_ui
     UIAuthoring.cpp
     UIControlBinding.cpp
     UIDockLayout.cpp
+    UIDragDrop.cpp
     UIPropertyGrid.cpp
     UIShortcut.cpp
     UITrackEditor.cpp

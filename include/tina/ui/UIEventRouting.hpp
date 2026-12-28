@@ -25,6 +25,7 @@ class UIContext;
 namespace Detail {
 
 class UIRoutedPointerEventAccess;
+struct UIPointerHitPath;
 
 } // namespace Detail
 
@@ -224,6 +225,7 @@ class UIRoutedPointerEvent final {
     }
 
     UIPointerInputEvent m_input{};
+    const Detail::UIPointerHitPath* m_hitPath = nullptr;
     UILogicalRect m_currentRect{};
     UIEventPhase m_currentPhase = UIEventPhase::Target;
     UINodeId m_currentNode{};
@@ -248,6 +250,16 @@ class UIRoutedPointerEventAccess final {
     [[nodiscard]] static constexpr UIRoutedPointerEvent Create(UIPointerInputEvent input) noexcept
     {
         return UIRoutedPointerEvent(std::move(input));
+    }
+
+    static constexpr void setHitPath(UIRoutedPointerEvent& event, const UIPointerHitPath& path) noexcept
+    {
+        event.m_hitPath = &path;
+    }
+
+    [[nodiscard]] static constexpr const UIPointerHitPath* hitPath(const UIRoutedPointerEvent& event) noexcept
+    {
+        return event.m_hitPath;
     }
 
     static constexpr void setCurrentRect(UIRoutedPointerEvent& event, UILogicalRect rect) noexcept

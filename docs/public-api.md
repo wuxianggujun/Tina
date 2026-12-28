@@ -751,6 +751,11 @@ UIRoutedPointerEvent 的 currentRect 和 localPosition 取自当前监听节点�
 UIListViewDataSource 与 UITreeViewDataSource 的 multiSelection 是可选的独占借用，绑定或清除时重置。
 setListViewSelectedIndex、setTreeViewSelectedIndex 及键盘导航可传 UISelectionMode。详见 [控件说明](ui.md#属性编辑停靠与画布交互)。
 
+`UIDragDrop.hpp` 提供同一 UI 根内的跨控件拖放。控制器的 `bind(tree, source, config)` 借用已有节点，
+用四个监听槽接收输入，支持普通和 Runtime tree updater。按下时复制 `UIDragPayload` 的非零类型与稳定键，
+每次移动和松手都沿已提交的物理命中路径验证目标。宿主用 `preview()` 绘制反馈，仅在 Drop 提交业务修改。
+参见[跨控件拖放](ui.md#同一棵-ui-树内的跨控件拖放)。
+
 `UIDockLayout::saveLayout(output)` 返回实际字节数，`MaxLayoutBytes` 可容纳任意有效布局。
 缓冲区过小时返回 `CapacityExceeded` 并保留输出。`restoreLayout(bytes)` 只接受完整的 TDCK schema 1
 小端快照，按稳定键恢复同一组面板。`resetLayout()` 恢复本次构建的初始顺序和激活项。

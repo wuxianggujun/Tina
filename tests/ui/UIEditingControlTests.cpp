@@ -14,6 +14,7 @@
 #include <memory_resource>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace Tina::Tests {
 namespace {
@@ -700,6 +701,248 @@ TEST_F(UIEditingControlTest, ShortcutCapturesOneChordAndBreadcrumbNavigatesBySta
     send(Kind::ButtonUp, target);
     EXPECT_EQ(destination, 32u);
     EXPECT_FALSE(tree.requestFocus(crumbs->items[2]));
+}
+
+class UIDragDropTest : public UIEditingControlTest {
+  protected:
+    void SetUp() override
+    {
+        UIEditingControlTest::SetUp();
+        const auto box = [](float x) {
+            auto layout = fixed(120, 50);
+            layout.placement = UILayoutPlacement::Overlay;
+            layout.overlay.offset = {UILayoutLength::Px(x), UILayoutLength::Px(10)};
+            return layout;
+        };
+        source = tree.createElement(root.rootNodeId(), makeButtonElement("Item", box(10))).value();
+        first = tree.createElement(root.rootNodeId(), makePanelElement(box(200))).value();
+        child = tree.createElement(first, makeButtonElement("Child", fixed(60, 40))).value();
+        second = tree.createElement(root.rootNodeId(), makeButtonElement("Second", box(400))).value();
+        ok(tree.setButtonAction(source, UIButtonActionCallback{[this](const UIButtonActionEvent&) noexcept { ++clicks; }}));
+        phases.reserve(32);
+        ok(binding.bind(tree, source, config()));
+        commit();
+    }
+
+    UIDragDropConfig config()
+    {
+        return {.state = this,
+            .pick = [](const void* data, const UIRoutedPointerEvent&) noexcept {
+                return UIDragPayload{7, static_cast<const UIDragDropTest*>(data)->key};
+            },
+            .accept = [](const void* data, const UIDragPreview& item) noexcept {
+                const auto& self = *static_cast<const UIDragDropTest*>(data);
+                return self.allowed && (item.target == self.first || item.target == self.second);
+            },
+            .notify = [](void* data, UIDragPhase phase, const UIDragPreview& item) noexcept {
+                auto& self = *static_cast<UIDragDropTest*>(data);
+                self.phases.push_back(phase);
+                if (phase == UIDragPhase::Leave) self.left = item.target;
+                if (phase == UIDragPhase::Drop) self.dropped = item;
+            }};
+    }
+
+    UINodeId source{}, first{}, child{}, second{}, left{};
+    u64 key = 42;
+    bool allowed = true;
+    unsigned clicks = 0;
+    std::vector<UIDragPhase> phases;
+    UIDragPreview dropped{};
+    UIDragDrop binding;
+};
+
+TEST_F(UIDragDropTest, ShortPressStillClicksButCrossingThresholdSuppressesActivationEvenAfterReturning)
+{
+    const auto start = point(source);
+    send(Kind::ButtonDown, start);
+    send(Kind::Move, point(source, 8));
+    EXPECT_EQ(binding.preview(), nullptr);
+    send(Kind::ButtonUp, start);
+    EXPECT_EQ(clicks, 1u);
+    EXPECT_TRUE(phases.empty());
+    send(Kind::ButtonDown, start);
+    send(Kind::Move, point(source, 9));
+    ASSERT_NE(binding.preview(), nullptr);
+    EXPECT_FALSE(binding.preview()->target);
+    send(Kind::ButtonUp, start);
+    EXPECT_EQ(phases, (std::vector{UIDragPhase::Start, UIDragPhase::Cancel}));
+    EXPECT_EQ(clicks, 1u);
+    EXPECT_FALSE(tree.isButtonPressed(source).value());
+    EXPECT_EQ(binding.preview(), nullptr);
+    key = 0;
+    send(Kind::ButtonDown, start);
+    send(Kind::ButtonUp, start);
+    EXPECT_EQ(clicks, 2u);
+    EXPECT_EQ(phases.size(), 2u);
+}
+
+TEST_F(UIDragDropTest, CapturedDragFindsParentUnderPointerAndResolvesNewTargetOnRelease)
+{
+    const auto start = point(source);
+    send(Kind::ButtonDown, start);
+    key = 99;
+    send(Kind::Move, point(child));
+    EXPECT_EQ(context->input().pointerCapture(Platform::PrimaryPointerId), source);
+    ASSERT_NE(binding.preview(), nullptr);
+    EXPECT_EQ(binding.preview()->target, first);
+    EXPECT_EQ(binding.preview()->origin, start);
+    EXPECT_EQ(binding.preview()->targetRect, tree.committedLayoutRect(first).value());
+    send(Kind::Move, point(child, 12));
+    send(Kind::ButtonUp, point(second), Button::Primary, {.control = true});
+    EXPECT_EQ(phases, (std::vector{UIDragPhase::Start, UIDragPhase::Enter, UIDragPhase::Over,
+                                UIDragPhase::Leave, UIDragPhase::Enter, UIDragPhase::Drop}));
+    EXPECT_EQ(left, first);
+    EXPECT_EQ(dropped.payload, (UIDragPayload{7, 42}));
+    EXPECT_EQ(dropped.source, source);
+    EXPECT_EQ(dropped.target, second);
+    EXPECT_EQ(dropped.position, point(second));
+    EXPECT_TRUE(dropped.modifiers.control);
+    EXPECT_EQ(binding.preview(), nullptr);
+    EXPECT_FALSE(context->input().pointerCapture(Platform::PrimaryPointerId));
+    EXPECT_EQ(clicks, 0u);
+}
+
+TEST_F(UIDragDropTest, RevalidatesBusinessRulesAndNeverDropsThroughDisabledOrStaleChildren)
+{
+    const auto target = point(child);
+    for (int scenario = 0; scenario < 3; ++scenario)
+    {
+        phases.clear();
+        send(Kind::ButtonDown, point(source));
+        send(Kind::Move, target);
+        ASSERT_NE(binding.preview(), nullptr);
+        ASSERT_EQ(binding.preview()->target, first);
+        if (scenario == 0) allowed = false;
+        if (scenario == 1) ok(tree.setEnabled(child, false));
+        if (scenario == 2)
+        {
+            ok(tree.destroy(child));
+            // No layout commit. The physical hit still contains the old generation.
+            auto replacement = tree.createElement(first, makeButtonElement("New", fixed(60, 40)));
+            ASSERT_TRUE(replacement);
+            EXPECT_NE(*replacement, child);
+        }
+        send(Kind::ButtonUp, target);
+        EXPECT_EQ(phases, (std::vector{UIDragPhase::Start, UIDragPhase::Enter, UIDragPhase::Leave, UIDragPhase::Cancel}));
+        EXPECT_FALSE(dropped.target);
+        EXPECT_EQ(binding.preview(), nullptr);
+        allowed = true;
+        if (scenario == 1) ok(tree.setEnabled(child, true));
+    }
+}
+
+TEST_F(UIDragDropTest, PointerAndWindowCancellationLeaveOnceAndAllowNewPress)
+{
+    for (int scenario = 0; scenario < 3; ++scenario)
+    {
+        phases.clear();
+        send(Kind::ButtonDown, point(source));
+        send(Kind::Move, point(second));
+        ok(context->input().cancelPointerInteraction(window, 1));
+        ASSERT_NE(binding.preview(), nullptr);
+        EXPECT_EQ(binding.preview()->target, second);
+        if (scenario == 0) ok(context->input().cancelPointerInteraction(window, Platform::PrimaryPointerId));
+        if (scenario == 1) ok(context->input().cancelPointerInteraction(window));
+        if (scenario == 2) ok(tree.setEnabled(source, false));
+        EXPECT_EQ(binding.preview(), nullptr);
+        EXPECT_FALSE(context->input().pointerCapture(Platform::PrimaryPointerId));
+        ok(context->input().cancelPointerInteraction(window));
+        EXPECT_EQ(phases, (std::vector{UIDragPhase::Start, UIDragPhase::Enter, UIDragPhase::Leave, UIDragPhase::Cancel}));
+        EXPECT_FALSE(dropped.target);
+        if (scenario == 2) ok(tree.setEnabled(source, true));
+    }
+    phases.clear();
+    send(Kind::ButtonDown, point(source));
+    send(Kind::ButtonUp, point(second));
+    EXPECT_EQ(phases, (std::vector{UIDragPhase::Start, UIDragPhase::Enter, UIDragPhase::Drop}));
+}
+
+TEST_F(UIDragDropTest, DisablingSecondSourceCancelsOnlyItsFingerAndKeepsTheFirstDragAlive)
+{
+    UIDragDrop other;
+    ok(other.bind(tree, second, config()));
+    send(Kind::ButtonDown, point(source));
+    send(Kind::Move, point(child));
+    send(Kind::ButtonDown, point(second), Button::Primary, {}, 0, 1);
+    send(Kind::Move, point(child), Button::Primary, {}, 0, 1);
+    ASSERT_NE(binding.preview(), nullptr);
+    ASSERT_NE(other.preview(), nullptr);
+    ASSERT_EQ(other.preview()->pointer, 1);
+    phases.clear();
+    ok(tree.setEnabled(second, false));
+    EXPECT_EQ(other.preview(), nullptr);
+    EXPECT_FALSE(context->input().pointerCapture(1));
+    EXPECT_NE(binding.preview(), nullptr);
+    EXPECT_EQ(context->input().pointerCapture(Platform::PrimaryPointerId), source);
+    EXPECT_EQ(phases, (std::vector{UIDragPhase::Leave, UIDragPhase::Cancel}));
+    send(Kind::ButtonUp, point(child));
+    EXPECT_EQ(dropped.source, source);
+    EXPECT_EQ(dropped.target, first);
+}
+
+TEST_F(UIDragDropTest, RepeatedTargetSwitchesReuseContextStorageAndListeners)
+{
+    const auto a = point(child);
+    const auto b = point(second);
+    send(Kind::ButtonDown, point(source));
+    send(Kind::Move, a);
+    const auto before = context->statistics();
+    for (usize i = 0; i < 2048; ++i)
+    {
+        phases.clear();
+        send(Kind::Move, i % 2 == 0 ? b : a);
+        ASSERT_NE(binding.preview(), nullptr);
+        ASSERT_EQ(binding.preview()->target, i % 2 == 0 ? second : first);
+    }
+    send(Kind::ButtonUp, a);
+    const auto after = context->statistics();
+    EXPECT_EQ(dropped.target, first);
+    EXPECT_EQ(after.pmrAllocationCount, before.pmrAllocationCount);
+    EXPECT_EQ(after.pmrCurrentBytes, before.pmrCurrentBytes);
+    EXPECT_EQ(after.routedPointerListenerHighWater, before.routedPointerListenerHighWater);
+}
+
+TEST_F(UIDragDropTest, DelegatedSourceCannotStartThroughModalAndWorksAfterDismissal)
+{
+    UIDragDrop delegated;
+    ok(delegated.bind(tree, root.rootNodeId(), config()));
+    auto modal = tree.createElement(root.rootNodeId(), makeModalElement(fixed(160, 60))).value();
+    auto button = tree.createElement(modal, makeButtonElement("Modal", fixed(100, 40))).value();
+    ok(tree.setButtonAction(button, UIButtonActionCallback{[this](const UIButtonActionEvent&) noexcept { ++clicks; }}));
+    commit();
+    ASSERT_EQ(context->input().activeModal(), modal);
+    send(Kind::ButtonDown, point(button));
+    send(Kind::Move, point(button, 20));
+    EXPECT_EQ(delegated.preview(), nullptr);
+    send(Kind::ButtonUp, point(button));
+    EXPECT_EQ(clicks, 1u);
+    EXPECT_TRUE(phases.empty());
+    ok(tree.destroy(modal));
+    commit();
+    drag(point(child), point(second));
+    EXPECT_EQ(dropped.source, root.rootNodeId());
+    EXPECT_EQ(dropped.target, second);
+}
+
+TEST_F(UIDragDropTest, BindingFailurePreservesBorrowedNodeAndRollsBackListeners)
+{
+    auto small = UIContext::Create(window, {.nodeCapacity = 8, .rootCapacity = 1,
+        .routePathCapacity = 8, .routedPointerListenerCapacity = 3});
+    ASSERT_TRUE(small);
+    auto owner = (*small)->authoring().rootBuilder().createRoot().value();
+    auto updater = (*small)->authoring().treeUpdater(owner).value();
+    auto node = updater.createElement(owner.rootNodeId(), makeButtonElement()).value();
+    UIDragDrop other;
+    auto invalid = config();
+    invalid.threshold = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_FALSE(other.bind(updater, node, invalid));
+    auto status = other.bind(updater, node, config());
+    ASSERT_FALSE(status);
+    EXPECT_EQ(status.error().code, UIErrorCode::CapacityExceeded);
+    EXPECT_EQ((*small)->statistics().activeRoutedPointerListenerCount, 0u);
+    EXPECT_EQ((*small)->liveNodeCount(), 2u);
+    EXPECT_FALSE(binding.bind(tree, second, config()));
+    EXPECT_EQ(context->statistics().activeRoutedPointerListenerCount, 4u);
 }
 
 TEST_F(UIEditingControlTest, FailedListenerReservationAndInvalidInputLeaveNoSubtree)

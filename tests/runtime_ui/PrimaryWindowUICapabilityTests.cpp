@@ -4,6 +4,7 @@
 #include <tina/runtime/RuntimeErrors.hpp>
 #include <tina/ui/UIAuthoring.hpp>
 #include <tina/ui/UIContext.hpp>
+#include <tina/ui/UIDragDrop.hpp>
 #include <tina/ui/UIInputRouter.hpp>
 #include <tina/ui/UIMotionController.hpp>
 #include <tina/ui/UIPublicationPipeline.hpp>
@@ -2600,6 +2601,54 @@ TEST_F(PrimaryWindowUICapabilityTest, ButtonActionWrongKindFailureIsStickyAndPre
     auto finish = state.finishPhase(*epoch, CapabilityPhase::GameStateEnter);
     ASSERT_FALSE(finish.has_value());
     EXPECT_EQ(finish.error().code, wrongKind.error().code);
+}
+
+TEST_F(PrimaryWindowUICapabilityTest, DragDropUsesOnlyTheLiveUpdaterForRegistrationAndRoutesAfterThePhase)
+{
+    CapabilityState state;
+    const auto epoch = state.beginGameStateEnterPhase(context.get()).value();
+    auto builder = state.rootBuilder(epoch).value();
+    auto root = builder.createRoot().value();
+    auto tree = builder.treeUpdater(root).value();
+    UI::UILayoutStyle layout;
+    layout.size = {UI::UILayoutLength::Px(200), UI::UILayoutLength::Px(60)};
+    ASSERT_TRUE(tree.setLayoutStyle(root.rootNodeId(), layout));
+    layout.size.width = UI::UILayoutLength::Px(80);
+    layout.placement = UI::UILayoutPlacement::Overlay;
+    auto source = tree.createElement(root.rootNodeId(), UI::makeButtonElement("From", layout)).value();
+    layout.overlay.offset.x = UI::UILayoutLength::Px(100);
+    auto target = tree.createElement(root.rootNodeId(), UI::makeButtonElement("To", layout)).value();
+
+    UI::UINodeId received{};
+    UI::UIDragDropConfig config{.state = &received,
+        .pick = [](const void*, const UI::UIRoutedPointerEvent&) noexcept { return UI::UIDragPayload{1, 2}; },
+        .accept = [](const void*, const UI::UIDragPreview& item) noexcept { return item.target != item.source; },
+        .notify = [](void* data, UI::UIDragPhase phase, const UI::UIDragPreview& item) noexcept {
+            if (phase == UI::UIDragPhase::Drop) *static_cast<UI::UINodeId*>(data) = item.target;
+        }};
+    UI::UIDragDrop drag;
+    ASSERT_TRUE(drag.bind(tree, source, config));
+    ASSERT_TRUE(state.finishPhase(epoch, CapabilityPhase::GameStateEnter));
+    UI::UIDragDrop expired;
+    auto status = expired.bind(tree, target, config);
+    ASSERT_FALSE(status);
+    EXPECT_EQ(status.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
+    EXPECT_EQ(context->statistics().activeRoutedPointerListenerCount, 4u);
+    ASSERT_TRUE(context->publication().commitLayout({200, 60}));
+    using Kind = UI::UIRoutedPointerEventKind;
+    auto down = context->input().routePointerInput({.platformFrame = {1}, .sourceSequence = 1, .window = window,
+                                                  .kind = Kind::ButtonDown, .position = {10, 10}});
+    ASSERT_TRUE(down);
+    EXPECT_TRUE(down->consumed);
+    EXPECT_TRUE(down->claimedPointerButtons.test(static_cast<usize>(Platform::PointerButton::Primary)));
+    auto up = context->input().routePointerInput({.platformFrame = {2}, .sourceSequence = 2, .window = window,
+                                                .kind = Kind::ButtonUp, .position = {110, 10}});
+    ASSERT_TRUE(up);
+    EXPECT_TRUE(up->consumed);
+    EXPECT_TRUE(up->routedThroughPointerCapture);
+    EXPECT_EQ(up->routedTarget.node, source);
+    EXPECT_EQ(up->pointQuery.target.node, target);
+    EXPECT_EQ(received, target);
 }
 
 TEST_F(PrimaryWindowUICapabilityTest, RoutedPointerListenerSurvivesItsRegistrationPhase)

@@ -2812,7 +2812,9 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
     }
     if (!enabled && isAnyPointerCapturedInSubtree(node))
     {
-        dispatchPointerCancelForCurrentCapture();
+        // The active pointer can belong to a different drag. Notify each
+        // affected holder before its capture is cleared by the disable.
+        dispatchPointerCancelForSubtree(node);
         if (!contains(node))
         {
             return Core::success();

@@ -936,6 +936,55 @@ Ctrl 或 Super 切换，Shift 扩展，二者组合追加连续范围。范围�
 canvasCommandCapacity 和 paintSnapshotCapacity，多个密集画布共用一个上下文时要为总量预留空间。
 控件本身不持有地图、场景或动画文档，宿主通过稳定键同步数据和撤销历史。
 
+### 同一棵 UI 树内的跨控件拖放
+
+用 `UIDragDrop::bind(tree, source, config)` 绑定已有的按钮、列表或自定义拖动手柄。
+普通 UITreeUpdater 和 Runtime 的 PrimaryWindowUITreeUpdater 共用这个入口。每个控制器占用四个监听槽，
+跟踪一个指针。注册失败时已申请的槽位会退回，源节点及其子树保留。控制器和回调状态要保持地址稳定，
+并存活到手势完成。拖动结束后销毁控制器会解除监听。
+
+- 主键按下时 `pick` 可从 event.targetNode() 解析具体行。返回非零的类型和稳定键，控制器复制这两个值，
+  后续不依赖行节点是否复用。返回空载荷会放行原有输入。可在列表容器上绑定一次，避免给每行注册监听。
+- 按下时捕获指针，移动距离达到 threshold（默认 4 个逻辑像素）才发出 Start。未达阈值时保留原有点击。
+  已开始拖动后，即使指针回到原按钮再松开也不会额外触发点击。源控件应为点击控件或专用手柄，
+  对自身处理平移、选区或调值的区域，在 pick 中返回空载荷。
+- 移动和松手都复用本次路由的物理命中。在同一根节点和模态范围内，从命中节点向上查找，
+  只对位置落在边框和有效裁剪内的候选调用 `accept`。第一个接受的节点成为目标，失效或禁用的节点阻断查找。
+  目标变化先 Leave 后 Enter，继续在同一目标上移动发出 Over。没有目标时 preview() 仍可读到指针位置。
+- 松手时重新校验，成功只发一次 Drop。目标拒绝且没有其他接收方、移出范围或收到 PointerCancel 时，
+  先离开原目标再发 Cancel。没有开始的手势不会发出拖放通知。只在 Drop 提交业务变更，取消时丢弃预览即可。
+
+预览数据由控制器提供，宿主负责外观。以背包物品拖到装备槽为例，可以在输入后按如下方式刷新界面。
+预览图层和装饰子节点应使用 `UIPointerHitPolicy::Ignore`，让指针仍能命中下面的槽位。
+
+```cpp
+struct InventoryDrag {
+    Tina::UI::UIDragDrop drag;
+    Tina::UI::UINodeId slot{};
+    Tina::u64 itemKey = 0;
+    Tina::u64 equipped = 0;
+
+    Tina::Core::Status bind(Tina::UI::UITreeUpdater& tree, Tina::UI::UINodeId icon)
+    {
+        using namespace Tina::UI;
+        return drag.bind(tree, icon, {
+            .state = this,
+            .pick = [](const void* state, const UIRoutedPointerEvent&) noexcept {
+                return UIDragPayload{1, static_cast<const InventoryDrag*>(state)->itemKey};
+            },
+            .accept = [](const void* state, const UIDragPreview& item) noexcept {
+                return item.payload.type == 1 && item.target == static_cast<const InventoryDrag*>(state)->slot;
+            },
+            .notify = [](void* state, UIDragPhase phase, const UIDragPreview& item) noexcept {
+                if (phase == UIDragPhase::Drop) static_cast<InventoryDrag*>(state)->equipped = item.payload.key;
+            }});
+    }
+};
+```
+
+回调内仅读取候选、记录结果或更新宿主数据。树修改放在输入分发之后。此时读取 `drag.preview()`，
+非空时用 position 放置图标、用 targetRect 高亮已接受的目标，空时隐藏预览。不要跨事件保存该指针。
+
 ### 保存和恢复停靠布局
 
 `UIDockLayout` 按面板的非零稳定键保存分组、分隔方向和比例、标签顺序及各组的当前标签。

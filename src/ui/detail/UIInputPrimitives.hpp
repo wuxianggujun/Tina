@@ -11,6 +11,16 @@
 
 namespace Tina::UI::Detail {
 
+// Borrowed for one dispatch. Capture redirects the route, but a drag still
+// needs the physical leaf and its ancestors from the original point query.
+struct UIPointerHitPath final {
+    std::span<const UICommittedHitEntry> entries;
+    u32 leaf;
+    u32 modal;
+    const void* context;
+    bool (*enabled)(const void*, UINodeId) noexcept;
+};
+
 [[nodiscard]] constexpr bool isValidPointerHitPolicy(
     UIPointerHitPolicy policy) noexcept
 {

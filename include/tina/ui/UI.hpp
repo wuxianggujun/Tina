@@ -18,6 +18,7 @@
 #include <tina/ui/UIContent.hpp>
 #include <tina/ui/UIControlBinding.hpp>
 #include <tina/ui/UIDockLayout.hpp>
+#include <tina/ui/UIDragDrop.hpp>
 #include <tina/ui/UIPropertyGrid.hpp>
 #include <tina/ui/UISelection.hpp>
 #include <tina/ui/UIShortcut.hpp>

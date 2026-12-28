@@ -122,6 +122,7 @@ add_executable(tina_ui_tests
     header_isolation/UITilePaletteHeader.cpp
     header_isolation/UIControlBindingHeader.cpp
     header_isolation/UIDockLayoutHeader.cpp
+    header_isolation/UIDragDropHeader.cpp
     header_isolation/UIPropertyGridHeader.cpp
     header_isolation/UISelectionHeader.cpp
     header_isolation/UIShortcutHeader.cpp
