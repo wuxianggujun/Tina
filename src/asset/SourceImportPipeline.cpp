@@ -559,8 +559,9 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
             }
             descriptions.push_back(std::move(*description));
         }
-        auto batch = Detail::probeSourceImportUnits(baseline.metadata, baseline.revision,
-                                                    descriptions, cancellation);
+        // The factories just normalized these paths and derived their contracts.
+        auto batch = Detail::probePreparedSourceImportUnits(
+            baseline.metadata, baseline.revision, descriptions, cancellation);
         if (!batch)
         {
             return Core::failure(std::move(batch.error()));

@@ -364,10 +364,10 @@ TEST(SourceImportProbeTests, CancelledBatchSkipsMissingSourcesAndRemovalOnlyWork
     Core::CancellationSignal signal;
     const Core::CancellationToken token{signal};
     signal.requestCancellation();
-    auto cancelled = Detail::probeSourceImportUnits(*baseline, revision(), descriptions, token);
+    auto cancelled = Detail::probePreparedSourceImportUnits(*baseline, revision(), descriptions, token);
     ASSERT_FALSE(cancelled.has_value());
     EXPECT_EQ(cancelled.error().code, AssetErrorCode::SourceImportCancelled);
-    auto removed = Detail::probeSourceImportUnits(*baseline, revision(), {}, token);
+    auto removed = Detail::probePreparedSourceImportUnits(*baseline, revision(), {}, token);
     ASSERT_FALSE(removed.has_value());
     EXPECT_EQ(removed.error().code, AssetErrorCode::SourceImportCancelled);
 
@@ -375,6 +375,68 @@ TEST(SourceImportProbeTests, CancelledBatchSkipsMissingSourcesAndRemovalOnlyWork
     auto retry = probeSourceImportUnits(*baseline, revision(), descriptions);
     ASSERT_FALSE(retry.has_value());
     EXPECT_EQ(retry.error().code, AssetErrorCode::CatalogFileLoadFailed);
+}
+
+TEST(SourceImportProbeTests, PublicBatchRechecksMutableDescriptionsBeforeRevisionAndSourceReads)
+{
+    const auto root = std::filesystem::temp_directory_path() / "tina_source_probe_external";
+    ASSERT_FALSE(std::filesystem::exists(root));
+    auto first = makeTextureSourceImportProbeDesc(toUtf8(root), toUtf8(root / "first.png"));
+    auto last = makeTextureSourceImportProbeDesc(toUtf8(root), toUtf8(root / "last.png"));
+    ASSERT_TRUE(first && last);
+    const auto bytes = makeMetadata(first->expected, {
+        SourceSpec{.path = "first.png", .consumedBytes = {std::byte{'p'}}, .primary = true},
+    });
+    auto baseline = AssetFormat::parseSourceImportMetadataView(bytes);
+    ASSERT_TRUE(baseline.has_value()) << baseline.error().message;
+
+    std::array descriptions{*first, *last};
+    auto missing = probeSourceImportUnits(*baseline, revision(), descriptions);
+    ASSERT_FALSE(missing.has_value());
+    EXPECT_EQ(missing.error().code, AssetErrorCode::CatalogFileLoadFailed);
+
+    const auto expectInvalid = [&] {
+        for (const auto current : {revision(), revision(71U)})
+        {
+            auto result = probeSourceImportUnits(*baseline, current, descriptions);
+            ASSERT_FALSE(result.has_value());
+            EXPECT_EQ(result.error().code, AssetErrorCode::InvalidCatalogConfig);
+        }
+    };
+    descriptions.back().normalizedPrimarySourcePath = "other.png";
+    expectInvalid();
+    descriptions.back() = *last;
+    descriptions.back().primarySourceUtf8Path = toUtf8(root / ".." / "last.png");
+    expectInvalid();
+    descriptions.back() = *last;
+    descriptions.back().sourceRootUtf8.push_back('\0');
+    expectInvalid();
+    descriptions.back() = *last;
+    descriptions.back().primarySourceUtf8Path.push_back('\xFF');
+    expectInvalid();
+    descriptions.back() = *first;
+    expectInvalid();
+}
+
+TEST(SourceImportProbeTests, PreparedBatchRejectsDuplicateLocatorsBeforeOpeningMissingSource)
+{
+    const auto root = std::filesystem::temp_directory_path() / "tina_source_probe_duplicate";
+    ASSERT_FALSE(std::filesystem::exists(root));
+    auto first = makeTextureSourceImportProbeDesc(toUtf8(root), toUtf8(root / "sprite.png"));
+    auto alias = makeTextureSourceImportProbeDesc(
+        toUtf8(root), toUtf8(root / "images" / ".." / "sprite.png"));
+    ASSERT_TRUE(first && alias);
+    ASSERT_EQ(first->expected.unitId, alias->expected.unitId);
+    const auto bytes = makeMetadata(first->expected, {
+        SourceSpec{.path = "sprite.png", .consumedBytes = {std::byte{'p'}}, .primary = true},
+    });
+    auto baseline = AssetFormat::parseSourceImportMetadataView(bytes);
+    ASSERT_TRUE(baseline.has_value()) << baseline.error().message;
+
+    const std::array descriptions{*first, *alias};
+    auto result = Detail::probePreparedSourceImportUnits(*baseline, revision(), descriptions, {});
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code, AssetErrorCode::InvalidCatalogConfig);
 }
 
 TEST(SourceImportProbeTests, BatchKeepsMatchingUnitCleanAndCountsRemovedUnits)

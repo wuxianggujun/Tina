@@ -682,21 +682,36 @@ probeSourceImportUnits(const AssetFormat::SourceImportMetadataView& baseline,
                        AssetFormat::SourceImportManifestRevision currentCatalogRevision,
                        std::span<const SourceImportUnitProbeDesc> descs)
 {
-    return Detail::probeSourceImportUnits(baseline, currentCatalogRevision, descs, {});
+    try
+    {
+        if (!baseline || !validCatalogRevision(currentCatalogRevision))
+        {
+            return Core::failure(AssetErrorCode::InvalidCatalogConfig,
+                                 "source import batch probe input is invalid");
+        }
+        // Public descriptions are mutable, even when originally produced by a factory.
+        // Recheck the entire set before checking for duplicates or opening any source.
+        for (const auto& desc : descs)
+        {
+            if (auto status = validateProbeDesc(desc); !status)
+            {
+                return Core::failure(std::move(status.error()));
+            }
+        }
+    } catch (const std::bad_alloc&)
+    {
+        return Core::failure(AssetErrorCode::AllocationFailed,
+                             "source import batch probe allocation failed");
+    }
+    return Detail::probePreparedSourceImportUnits(baseline, currentCatalogRevision, descs, {});
 }
 
 Core::Result<SourceImportBatchProbeResult>
-Detail::probeSourceImportUnits(const AssetFormat::SourceImportMetadataView& baseline,
-                               AssetFormat::SourceImportManifestRevision currentCatalogRevision,
-                               std::span<const SourceImportUnitProbeDesc> descs,
-                               Core::CancellationToken cancellation)
+Detail::probePreparedSourceImportUnits(
+    const AssetFormat::SourceImportMetadataView& baseline,
+    AssetFormat::SourceImportManifestRevision currentCatalogRevision,
+    std::span<const SourceImportUnitProbeDesc> descs, Core::CancellationToken cancellation)
 {
-    if (!baseline || !validCatalogRevision(currentCatalogRevision))
-    {
-        return Core::failure(AssetErrorCode::InvalidCatalogConfig,
-                             "source import batch probe input is invalid");
-    }
-
     try
     {
         std::vector<AssetFormat::SourceImportUnitId> expectedIds;
@@ -705,10 +720,6 @@ Detail::probeSourceImportUnits(const AssetFormat::SourceImportMetadataView& base
         {
             if (auto stopped = checkStopped(cancellation); !stopped)
                 return Core::failure(std::move(stopped.error()));
-            if (const auto status = validateProbeDesc(desc); !status)
-            {
-                return Core::failure(status.error());
-            }
             expectedIds.push_back(desc.expected.unitId);
         }
         if (auto stopped = checkStopped(cancellation); !stopped)

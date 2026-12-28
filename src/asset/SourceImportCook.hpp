@@ -20,9 +20,9 @@ namespace Tina::Asset::Detail {
     return Core::success();
 }
 
-// Only the synchronous pipeline owns a cancellation scope. Standalone probes and cooks
-// use the same implementations with an empty token.
-[[nodiscard]] Core::Result<SourceImportBatchProbeResult> probeSourceImportUnits(
+// Requires a validated baseline and revision. Descriptions must come straight from
+// the probe factories or pass validateProbeDesc first. Never trust a caller's locator.
+[[nodiscard]] Core::Result<SourceImportBatchProbeResult> probePreparedSourceImportUnits(
     const AssetFormat::SourceImportMetadataView& baseline,
     AssetFormat::SourceImportManifestRevision currentCatalogRevision,
     std::span<const SourceImportUnitProbeDesc> descs, Core::CancellationToken cancellation);
