@@ -185,17 +185,29 @@ makeProbeDesc(std::string_view sourceRootUtf8,
     return Core::success();
 }
 
-[[nodiscard]] Core::Result<std::filesystem::path>
-canonicalSourceRoot(std::string_view sourceRootUtf8)
+// Borrowed only while probing the caller's descriptions. Each opened file still
+// has to prove containment against the physical root, even on a cache hit.
+struct ProbeRoot final {
+    std::string_view utf8{};
+    std::filesystem::path requested{};
+    std::filesystem::path containment{};
+};
+
+[[nodiscard]] Core::Result<ProbeRoot> resolveProbeRoot(std::string_view sourceRootUtf8)
 {
+    const auto requested = Core::Detail::pathFromUtf8Bytes(sourceRootUtf8);
     std::error_code errorCode;
-    auto root = std::filesystem::canonical(Core::Detail::pathFromUtf8Bytes(sourceRootUtf8), errorCode);
+    auto root = std::filesystem::canonical(requested, errorCode);
     if (errorCode || !std::filesystem::is_directory(root, errorCode) || errorCode)
     {
         return Core::failure(AssetErrorCode::CatalogFileLoadFailed,
                              "failed to resolve source import authoring root");
     }
-    return GltfDetail::snapshotContainmentPath(std::move(root));
+    return ProbeRoot{
+        .utf8 = sourceRootUtf8,
+        .requested = std::filesystem::absolute(requested).lexically_normal(),
+        .containment = GltfDetail::snapshotContainmentPath(std::move(root)),
+    };
 }
 
 struct FingerprintProbe final {
@@ -486,24 +498,12 @@ makeAudioSourceImportProbeDesc(std::string_view sourceRootUtf8,
                          stableAssetId, storage);
 }
 
-Core::Result<SourceImportProbeResult>
-probeSourceImportUnit(const AssetFormat::SourceImportMetadataView& baseline,
-                      AssetFormat::SourceImportManifestRevision currentCatalogRevision,
-                      const SourceImportUnitProbeDesc& desc)
+namespace {
+
+[[nodiscard]] Core::Result<SourceImportProbeResult>
+probeValidatedUnit(const AssetFormat::SourceImportMetadataView& baseline,
+                   const SourceImportUnitProbeDesc& desc, ProbeRoot& root)
 {
-    if (!baseline || !validCatalogRevision(currentCatalogRevision))
-    {
-        return Core::failure(AssetErrorCode::InvalidCatalogConfig,
-                             "source import probe baseline or Catalog revision is invalid");
-    }
-    if (const auto status = validateProbeDesc(desc); !status)
-    {
-        return Core::failure(status.error());
-    }
-    if (baseline.header().manifestRevision != currentCatalogRevision)
-    {
-        return dirty(SourceImportProbeReason::CatalogRevisionChanged);
-    }
     const auto unitIndex = baseline.findUnit(desc.expected.unitId);
     if (!unitIndex)
     {
@@ -561,17 +561,29 @@ probeSourceImportUnit(const AssetFormat::SourceImportMetadataView& baseline,
         return dirty(SourceImportProbeReason::PrimarySourceChanged);
     }
 
+    const SourceImportProbeResult clean{
+        .state = SourceImportProbeState::Clean,
+        .reason = SourceImportProbeReason::None,
+        .cleanUnitCount = 1U,
+        .cleanObjectCount = unit->outputCount,
+    };
     try
     {
-        auto sourceRoot = canonicalSourceRoot(desc.sourceRootUtf8);
-        if (!sourceRoot)
+        // Resolve lazily: contract mismatches must not touch the filesystem.
+        // A public batch can mix roots, so key reuse on the exact input bytes.
+        if (root.utf8 != desc.sourceRootUtf8)
         {
-            return Core::failure(std::move(sourceRoot.error()).withContext(
-                "probeSourceImportUnit", "sourceRoot"));
+            auto resolved = resolveProbeRoot(desc.sourceRootUtf8);
+            if (!resolved)
+            {
+                return Core::failure(std::move(resolved.error()).withContext(
+                    "probeSourceImportUnit", "sourceRoot"));
+            }
+            root = std::move(*resolved);
         }
         const auto requestedPrimary = std::filesystem::absolute(
             Core::Detail::pathFromUtf8Bytes(desc.primarySourceUtf8Path)).lexically_normal();
-        auto primaryProbe = probeFingerprint(*primarySource, requestedPrimary, *sourceRoot);
+        auto primaryProbe = probeFingerprint(*primarySource, requestedPrimary, root.containment);
         if (!primaryProbe)
         {
             return Core::failure(std::move(primaryProbe.error()));
@@ -580,13 +592,15 @@ probeSourceImportUnit(const AssetFormat::SourceImportMetadataView& baseline,
         {
             return dirty(*primaryProbe->dirtyReason);
         }
+        if (unit->inputCount == 1U)
+        {
+            return clean;
+        }
 
         const std::filesystem::path secondaryRoot =
             desc.expected.importerKind == SourceImporterKind::Gltf
                 ? primaryProbe->snapshot.finalPath.parent_path()
-                : *sourceRoot;
-        const std::filesystem::path requestedRoot = std::filesystem::absolute(
-            Core::Detail::pathFromUtf8Bytes(desc.sourceRootUtf8)).lexically_normal();
+                : root.containment;
         for (Core::u32 inputIndex = 0; inputIndex < unit->inputCount; ++inputIndex)
         {
             const auto input = baseline.unitInputForUnit(*unitIndex, inputIndex);
@@ -602,7 +616,7 @@ probeSourceImportUnit(const AssetFormat::SourceImportMetadataView& baseline,
                                      "source import probe secondary source is missing");
             }
             const auto requestedPath =
-                (requestedRoot / Core::Detail::pathFromUtf8Bytes(*path)).lexically_normal();
+                (root.requested / Core::Detail::pathFromUtf8Bytes(*path)).lexically_normal();
             auto sourceProbe = probeFingerprint(*source, requestedPath, secondaryRoot);
             if (!sourceProbe)
             {
@@ -623,12 +637,31 @@ probeSourceImportUnit(const AssetFormat::SourceImportMetadataView& baseline,
                              "source import probe filesystem operation failed");
     }
 
-    return SourceImportProbeResult{
-        .state = SourceImportProbeState::Clean,
-        .reason = SourceImportProbeReason::None,
-        .cleanUnitCount = 1U,
-        .cleanObjectCount = unit->outputCount,
-    };
+    return clean;
+}
+
+} // namespace
+
+Core::Result<SourceImportProbeResult>
+probeSourceImportUnit(const AssetFormat::SourceImportMetadataView& baseline,
+                      AssetFormat::SourceImportManifestRevision currentCatalogRevision,
+                      const SourceImportUnitProbeDesc& desc)
+{
+    if (!baseline || !validCatalogRevision(currentCatalogRevision))
+    {
+        return Core::failure(AssetErrorCode::InvalidCatalogConfig,
+                             "source import probe baseline or Catalog revision is invalid");
+    }
+    if (const auto status = validateProbeDesc(desc); !status)
+    {
+        return Core::failure(status.error());
+    }
+    if (baseline.header().manifestRevision != currentCatalogRevision)
+    {
+        return dirty(SourceImportProbeReason::CatalogRevisionChanged);
+    }
+    ProbeRoot root;
+    return probeValidatedUnit(baseline, desc, root);
 }
 
 Core::Result<SourceImportBatchProbeResult>
@@ -684,9 +717,11 @@ probeSourceImportUnits(const AssetFormat::SourceImportMetadataView& baseline,
             }
         }
 
+        // All descriptions and the revision were checked before the first read.
+        ProbeRoot root;
         for (const auto& desc : descs)
         {
-            auto unit = probeSourceImportUnit(baseline, currentCatalogRevision, desc);
+            auto unit = probeValidatedUnit(baseline, desc, root);
             if (!unit)
             {
                 return Core::failure(std::move(unit.error()));
