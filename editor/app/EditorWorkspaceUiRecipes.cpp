@@ -500,6 +500,7 @@ Core::Result<EditorEmptyStateParts> EditorEmptyState::Build(
     titleLayout.flexItem.shrink = 0.0F;
     UI::UIElementDescriptor title = UI::makeLabelElement(desc.title, titleLayout);
     title.textStyle = desc.titleStyle;
+    title.textWrapMode = UI::UITextWrapMode::NoWrap;
     title.contentAlignment.horizontal = UI::UIAxisAlignment::Center;
     auto titleNode = transaction.createElement(parts.root, title);
     if (!titleNode) {
@@ -527,8 +528,9 @@ Core::Result<EditorEmptyStateParts> EditorEmptyState::Build(
         actionLayout.minMax.maxWidth = UI::UILayoutLength::Percent(100.0F);
         actionLayout.padding = UI::UIEdgeSpacing::HorizontalVertical(theme.spacing.space4, 0.0F);
         actionLayout.flexItem.shrink = 0.0F;
-        auto action = transaction.createElement(
-            parts.root, UI::makeButtonElement(desc.actionLabel, actionLayout));
+        auto button = UI::makeButtonElement(desc.actionLabel, actionLayout);
+        button.textWrapMode = UI::UITextWrapMode::NoWrap;
+        auto action = transaction.createElement(parts.root, button);
         if (!action) {
             return Core::failure(action.error());
         }

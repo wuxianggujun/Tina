@@ -329,6 +329,8 @@ Null device 同理只接受 `Automatic`——它不实现任何图形 API，接�
 OpenGLES。
 
 桌面的 `Automatic` 由 bgfx 对已编入的后端评分。当前 Windows 多后端构建优先尝试 D3D12，其次是 D3D11。
+主交换链沿用 `bgfx::Init` 初始化的颜色、深度和缓冲数。窗口绑定只提供原生窗口与显示句柄，平台策略再覆盖尺寸与呈现参数。
+单独构造的 `bgfx::SwapChain` 默认格式为 `Count`，直接用它覆盖主链会使 D3D 在创建交换链前读取无效格式。
 `TINA_BGFX_D3D11_ONLY=ON` 的发行包固定使用 D3D11。复查历史 D3D11 像素基线时应核实实际后端。
 
 **已知限制（本机实测）：** Windows 上显式 Vulkan 可正常初始化并提交帧（124 帧、3 张贴图 upload/bind/

@@ -1038,7 +1038,11 @@ class BgfxRenderDevice final : public IRenderDevice {
         init.type = renderer;
         init.fallback = automatic;
         init.platformData = binding.platformData;
-        swapChain_ = binding.swapChain;
+        // A standalone SwapChain uses Count sentinels. The primary chain needs
+        // Init's concrete formats before D3D indexes its DXGI format table.
+        swapChain_ = init.swapChain;
+        swapChain_.nwh = binding.swapChain.nwh;
+        swapChain_.ndt = binding.swapChain.ndt;
         swapChain_.width = initialBackbuffer.width;
         swapChain_.height = initialBackbuffer.height;
         swapChain_.flags |= surfaceFlags;
