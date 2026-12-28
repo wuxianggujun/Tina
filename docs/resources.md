@@ -46,9 +46,9 @@ Catalog package
 ### 映射、校验与异步预算
 
 文件包已使用 Windows 只读文件映射 / POSIX `mmap`，不是把整个包复制进 heap。`PackageFileView` pin 不可变
-storage；同一 storage+entry 的 payload 摘要只计算一次，并发首读合流，失败同样缓存。每次读仍校验调用方的
+storage。同一条目的并发首读共用一次完整校验，摘要匹配和不匹配的结果都会缓存。每次读仍校验调用方的
 `maxBytes`。原子替换后的新映射独立校验，不复用旧包结果；`PackageReader::statistics()` 记录校验次数/字节/cache hit，
-不代表 OS 物理读盘量、working set 或签名认证。
+不代表 OS 物理读盘量、working set 或签名认证。校验字节数包含取消前已经处理的块。校验次数和失败次数只计完整的摘要比较。
 
 `CatalogPackageOpenConfig::objectValidation` 统一为 `OnDemand`（默认）/`OnOpen`。前者在打开时验证 metadata
 和 manifest，首次加载时验证 object；Cooker、显式 validate 和 reload 候选仍完整校验。旧 bool 入口删除。
@@ -294,8 +294,12 @@ ownership，同时拥有精确的 fully validated `CatalogSnapshot`。它同步�
 
 管线在校验已有 Catalog 时，每个对象开始前、内容校验成功后进入类型解析前，以及每张位图字体贴图加载前都会检查取消。
 最后一个对象完成后和空包也会在记录校验级别前检查。观察到取消时返回带有 `executeSourceImportPipeline/validateBaseline`
-上下文的 `SourceImportCancelled`，保留原有校验级别，不再扫描剩余对象或写入新阶段。已开始的单次对象加载、摘要验证或
-类型解析仍须等待返回。直接调用 `validateCatalogPackage()` 的行为不变。
+上下文的 `SourceImportCancelled`，保留原有校验级别，不再扫描剩余对象或写入新阶段。
+
+校验已有包、增量组装时加载复用对象、回读新包时，管线会在每个包条目摘要块（`packageHash`）和 cooked 载荷摘要块（`cookedHash`）
+开始前检查取消。每块最多 1 MiB，位图字体的贴图遵循同一规则。中断包条目摘要会丢弃部分结果，唤醒其他读取者重新校验。
+等待其他线程完成首读的导入也可以单独取消（`packageWait`），不影响正在校验的线程。若只中断载荷摘要，重试仍可复用已经完成的包条目校验。
+当前块、映射缺页和类型解析仍须等待返回。直接调用 `validateCatalogPackage()` 和普通运行时读取继续使用整段摘要。
 
 首次导入和增量烘焙在创建候选目录前、整理包条目时、计算摘要和写入临时文件期间检查取消。每次最多处理 1 MiB 的对象或索引数据，
 按原顺序计算同一份摘要。临时文件关闭后、原子替换前再检查一次。在替换前观察到取消时，写入方只清除自己创建的临时文件，

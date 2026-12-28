@@ -2,6 +2,10 @@
 #include <tina/asset/AssetErrors.hpp>
 #include <tina/core/trace/Trace.hpp>
 
+#include "CookedAssetLoader.hpp"
+#include "asset_format/CookedAssetVerification.hpp"
+#include "core/io/PackageFileAccess.hpp"
+
 #include <algorithm>
 #include <memory>
 #include <utility>
@@ -10,7 +14,8 @@ namespace Tina::Asset {
 namespace {
 
 Core::Result<AssetFormat::CookedAssetView> parseFile(std::span<const std::byte> bytes,
-                                                    CookedAssetFileLoadConfig config)
+                                                    CookedAssetFileLoadConfig config,
+                                                    Core::Detail::HashCheckpoint* checkpoint)
 {
     TINA_TRACE_ZONE("Asset.ParseAndVerifyCooked");
     if (config.maxFileBytes == 0 || config.maxFileBytes > AssetFormat::Wire::MaxCookedFileBytes)
@@ -21,7 +26,7 @@ Core::Result<AssetFormat::CookedAssetView> parseFile(std::span<const std::byte> 
     if (!view) return Core::failure(std::move(view.error()).withContext("CookedAssetFile", "parse"));
     if (config.verifyContentHash)
     {
-        auto status = AssetFormat::verifyCookedAssetContentHash(*view);
+        auto status = AssetFormat::Detail::verifyCookedAssetContentHash(*view, checkpoint);
         if (!status) return Core::failure(std::move(status.error()).withContext("CookedAssetFile", "verify"));
     }
     return *view;
@@ -80,7 +85,7 @@ CookedAssetFile& CookedAssetFile::operator=(CookedAssetFile&& other) noexcept
 Core::Result<CookedAssetFile> makeCookedAssetFileFromBytes(std::pmr::vector<std::byte> bytes,
                                                           CookedAssetFileLoadConfig config)
 {
-    auto view = parseFile(bytes, config);
+    auto view = parseFile(bytes, config, nullptr);
     if (!view) return Core::failure(std::move(view.error()));
     return CookedAssetFile(std::move(bytes), *view);
 }
@@ -88,7 +93,13 @@ Core::Result<CookedAssetFile> makeCookedAssetFileFromBytes(std::pmr::vector<std:
 Core::Result<CookedAssetFile> makeCookedAssetFileFromPackageView(Core::PackageFileView bytes,
                                                                 CookedAssetFileLoadConfig config)
 {
-    auto view = parseFile(bytes.bytes(), config);
+    return Detail::CookedAssetLoader::fromPackageView(std::move(bytes), config, nullptr);
+}
+
+Core::Result<CookedAssetFile> Detail::CookedAssetLoader::fromPackageView(
+    Core::PackageFileView bytes, CookedAssetFileLoadConfig config, Core::Detail::HashCheckpoint* checkpoint)
+{
+    auto view = parseFile(bytes.bytes(), config, checkpoint);
     if (!view) return Core::failure(std::move(view.error()));
     return CookedAssetFile(std::move(bytes), *view);
 }
@@ -118,6 +129,12 @@ Core::Result<CookedAssetFile> loadCookedAssetFile(std::string_view utf8Path, Coo
 Core::Result<CookedAssetFile> loadCookedAssetFromCatalog(const CatalogSnapshot& catalog, Core::AssetId assetId,
                                                         CookedAssetFileLoadConfig config)
 {
+    return Detail::CookedAssetLoader::fromCatalog(catalog, assetId, config, nullptr);
+}
+
+Core::Result<CookedAssetFile> Detail::CookedAssetLoader::fromCatalog(const CatalogSnapshot& catalog,
+    Core::AssetId assetId, CookedAssetFileLoadConfig config, Core::Detail::HashCheckpoint* checkpoint)
+{
     if (!catalog || !assetId)
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "catalog snapshot and asset id are required");
     const auto index = catalog.find(assetId);
@@ -128,9 +145,10 @@ Core::Result<CookedAssetFile> loadCookedAssetFromCatalog(const CatalogSnapshot& 
     if (!entry) return Core::failure(AssetErrorCode::InvalidCatalogConfig, "catalog entry missing after find");
     auto artifact = AssetFormat::makeCookedArtifactPath(entry->assetKind, entry->assetId);
     if (!artifact) return Core::failure(std::move(artifact.error()));
-    auto bytes = catalog.packageReader().viewFile(artifact->view(), config.maxFileBytes);
+    auto bytes = Core::Detail::PackageFileAccess::viewFile(catalog.packageReader(), artifact->view(),
+                                                          config.maxFileBytes, checkpoint);
     if (!bytes) return Core::failure(std::move(bytes.error()).withContext("loadCookedAssetFromCatalog", artifact->view()));
-    auto asset = makeCookedAssetFileFromPackageView(std::move(*bytes), config);
+    auto asset = fromPackageView(std::move(*bytes), config, checkpoint);
     if (!asset) return Core::failure(std::move(asset.error()));
     if (auto status = asset->validateCatalogEntry(catalog, *index); !status) return Core::failure(std::move(status.error()));
     return std::move(*asset);

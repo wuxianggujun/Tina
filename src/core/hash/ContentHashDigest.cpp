@@ -88,4 +88,28 @@ Result<ContentHash> Detail::digestContentHashStreamV1(
     return encodeXxh3_128LittleEndian(XXH3_128bits_digest(&state));
 }
 
+Result<ContentHash> Detail::digestContentHashCheckedV1(
+    std::span<const std::byte> bytes, HashCheckpoint* checkpoint, std::string_view phase, usize* processedBytes)
+{
+    if (processedBytes) *processedBytes = 0;
+    if (!checkpoint || !*checkpoint || bytes.size() <= HashChunkBytes)
+    {
+        if (checkpoint && *checkpoint)
+        {
+            if (auto status = (*checkpoint)(phase); !status) return failure(std::move(status.error()));
+        }
+        if (processedBytes) *processedBytes = bytes.size();
+        return digestContentHashV1(bytes);
+    }
+
+    return digestContentHashStreamV1(bytes.size(), HashChunkBytes,
+        [&](usize count) -> Result<std::span<const std::byte>> {
+            if (auto status = (*checkpoint)(phase); !status) return failure(std::move(status.error()));
+            const auto chunk = bytes.first(count);
+            bytes = bytes.subspan(count);
+            if (processedBytes) *processedBytes += count;
+            return chunk;
+        });
+}
+
 } // namespace Tina::Core

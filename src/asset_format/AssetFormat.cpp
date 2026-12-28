@@ -3,8 +3,11 @@
 #include <tina/asset_format/AssetFormatErrors.hpp>
 #include <tina/core/hash/ContentHashDigest.hpp>
 
+#include "CookedAssetVerification.hpp"
+
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 namespace Tina::AssetFormat {
 namespace {
@@ -595,6 +598,12 @@ Core::Result<CookedArtifactPath> makeCookedArtifactPath(AssetKind assetKind, Cor
 
 Core::Status verifyCookedAssetContentHash(const CookedAssetView& asset)
 {
+    return Detail::verifyCookedAssetContentHash(asset, nullptr);
+}
+
+Core::Status Detail::verifyCookedAssetContentHash(const CookedAssetView& asset,
+                                                  Core::Detail::HashCheckpoint* checkpoint)
+{
     if (!asset)
     {
         return Core::failure(AssetFormatErrorCode::InvalidHeader, "cooked asset view is empty");
@@ -604,10 +613,10 @@ Core::Status verifyCookedAssetContentHash(const CookedAssetView& asset)
         return Core::failure(AssetFormatErrorCode::UnsupportedValue, "unsupported cooked content hash algorithm");
     }
 
-    const auto digest = Core::digestContentHashV1(asset.payload());
+    auto digest = Core::Detail::digestContentHashCheckedV1(asset.payload(), checkpoint, "cookedHash");
     if (!digest)
     {
-        return Core::failure(digest.error());
+        return Core::failure(std::move(digest.error()));
     }
     if (*digest != asset.header().contentHash)
     {

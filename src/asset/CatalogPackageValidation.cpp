@@ -1,6 +1,7 @@
 #include <tina/asset/CatalogPackageValidation.hpp>
 
 #include "CatalogPackageValidator.hpp"
+#include "CookedAssetLoader.hpp"
 #include "SourceImportCook.hpp"
 
 #include <tina/asset/AssetErrors.hpp>
@@ -26,6 +27,15 @@ namespace {
 
 } // namespace
 
+Core::Detail::HashCheckpoint Detail::importValidationCheckpoint(Core::CancellationToken cancellation)
+{
+    return [cancellation](std::string_view phase) -> Core::Status {
+        if (auto stopped = checkStopped(cancellation); !stopped)
+            return Core::failure(std::move(stopped.error()).withContext("validateCatalogPackage", phase));
+        return Core::success();
+    };
+}
+
 Core::Status validateCatalogPackage(CatalogSnapshot& catalog, CatalogPackageValidationConfig config)
 {
     return Detail::CatalogPackageValidator::validate(catalog, config, {});
@@ -33,7 +43,7 @@ Core::Status validateCatalogPackage(CatalogSnapshot& catalog, CatalogPackageVali
 
 Core::Status Detail::CatalogPackageValidator::validate(CatalogSnapshot& catalog,
                                                        CatalogPackageValidationConfig config,
-                                                       Core::CancellationToken cancellation)
+                                                       Core::Detail::HashCheckpoint checkpoint)
 {
     if (!catalog)
     {
@@ -50,12 +60,15 @@ Core::Status Detail::CatalogPackageValidator::validate(CatalogSnapshot& catalog,
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "invalid content verification file config");
     }
     config.file.verifyContentHash = true;
+    const auto check = [&](std::string_view phase) {
+        return checkpoint ? checkpoint(phase) : Core::success();
+    };
 
     try
     {
         for (Core::u32 entryIndex = 0; entryIndex < catalog.entryCount(); ++entryIndex)
         {
-            if (auto stopped = checkStopped(cancellation); !stopped) return stopped;
+            if (auto stopped = check("entry"); !stopped) return stopped;
             const auto entry = catalog.entry(entryIndex);
             if (!entry)
             {
@@ -87,14 +100,14 @@ Core::Status Detail::CatalogPackageValidator::validate(CatalogSnapshot& catalog,
             }
 
             // Full validation must not be weakened by the nested file config.
-            auto asset = loadCookedAssetFromCatalog(catalog, entry->assetId, config.file);
+            auto asset = CookedAssetLoader::fromCatalog(catalog, entry->assetId, config.file, &checkpoint);
             if (!asset)
             {
                 return Core::failure(withEntryContext(std::move(asset.error()), *entry, "content"));
             }
             if (config.verifyTypedPayload)
             {
-                if (auto stopped = checkStopped(cancellation); !stopped) return stopped;
+                if (auto stopped = check("typedPayload"); !stopped) return stopped;
                 if (entry->assetKind == AssetFormat::AssetKind::Shader)
                 {
                     auto typed = parseShaderFromCooked(*asset);
@@ -139,8 +152,9 @@ Core::Status Detail::CatalogPackageValidator::validate(CatalogSnapshot& catalog,
                     Core::u64 pixelBytes = 0;
                     for (Core::usize pageIndex = 0; pageIndex < typed->textureIds.size(); ++pageIndex)
                     {
-                        if (auto stopped = checkStopped(cancellation); !stopped) return stopped;
-                        auto page = loadCookedAssetFromCatalog(catalog, typed->textureIds[pageIndex], config.file);
+                        if (auto stopped = check("bitmapFontPage"); !stopped) return stopped;
+                        auto page = CookedAssetLoader::fromCatalog(catalog, typed->textureIds[pageIndex],
+                                                                   config.file, &checkpoint);
                         if (!page) return Core::failure(withEntryContext(page.error(), *entry, "bitmapFontPage"));
                         auto texture = parseTexture2DFromCooked(*page);
                         if (!texture) return Core::failure(withEntryContext(texture.error(), *entry, "bitmapFontPage"));
@@ -269,7 +283,7 @@ Core::Status Detail::CatalogPackageValidator::validate(CatalogSnapshot& catalog,
             }
         }
         // Also covers cancellation during the last object and a package with no entries.
-        if (auto stopped = checkStopped(cancellation); !stopped) return stopped;
+        if (auto stopped = check("complete"); !stopped) return stopped;
     } catch (const std::bad_alloc&)
     {
         return Core::failure(AssetErrorCode::AllocationFailed, "catalog package validation allocation failed");

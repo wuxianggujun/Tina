@@ -1,9 +1,10 @@
 #include <tina/core/io/PackageFile.hpp>
 
 #include "AtomicWrite.hpp"
+#include "PackageFileAccess.hpp"
 #include "PathUtil.hpp"
-#include "core/hash/ContentHashStream.hpp"
 
+#include <tina/core/base/ScopeExit.hpp>
 #include <tina/core/hash/ContentHashDigest.hpp>
 #include <tina/core/io/WriteFile.hpp>
 #include <tina/core/text/Utf8.hpp>
@@ -13,10 +14,12 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cstring>
 #include <limits>
 #include <new>
 #include <system_error>
+#include <thread>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -196,7 +199,8 @@ Status validateStorage(Detail::PackageStorage& storage, PackageOpenConfig config
     return success();
 }
 
-bool verifyEntry(const Detail::PackageStorage& storage, usize index, std::span<const std::byte> bytes)
+Result<bool> verifyEntry(const Detail::PackageStorage& storage, usize index, std::span<const std::byte> bytes,
+                         Detail::HashCheckpoint* checkpoint)
 {
     using Verification = Detail::PackageStorage::Verification;
     auto& state = storage.verification[index];
@@ -210,46 +214,40 @@ bool verifyEntry(const Detail::PackageStorage& storage, usize index, std::span<c
         }
         if (observed == Verification::Checking)
         {
-            state.wait(Verification::Checking, std::memory_order_acquire);
+            if (checkpoint && *checkpoint)
+            {
+                // atomic::wait cannot be interrupted by this caller's cancellation signal.
+                if (auto status = (*checkpoint)("packageWait"); !status) return failure(std::move(status.error()));
+                std::this_thread::sleep_for(std::chrono::milliseconds{1});
+            }
+            else
+            {
+                state.wait(Verification::Checking, std::memory_order_acquire);
+            }
             observed = state.load(std::memory_order_acquire);
             continue;
         }
         if (!state.compare_exchange_weak(observed, Verification::Checking,
                                          std::memory_order_acq_rel, std::memory_order_acquire))
         { continue; }
-        try
-        {
-            TINA_TRACE_ZONE("Package.VerifyPayload");
-            const auto digest = digestContentHashV1(bytes);
-            const bool valid = digest && *digest == readHash(storage.bytes, recordOffset(index) + 32);
-            storage.validationPasses.fetch_add(1, std::memory_order_relaxed);
-            storage.validationBytes.fetch_add(bytes.size(), std::memory_order_relaxed);
-            if (!valid) { storage.validationFailures.fetch_add(1, std::memory_order_relaxed); }
-            state.store(valid ? Verification::Verified : Verification::Rejected, std::memory_order_release);
+        // Only a complete digest can publish a verdict. Cancellation or an exception
+        // returns ownership to the waiting readers without poisoning this mapping.
+        auto verdict = Verification::Unknown;
+        usize processed = 0;
+        auto release = makeScopeExit([&]() noexcept {
+            storage.validationBytes.fetch_add(processed, std::memory_order_relaxed);
+            state.store(verdict, std::memory_order_release);
             state.notify_all();
-            return valid;
-        }
-        catch (...)
-        {
-            // Allocation/diagnostic failure must not strand other readers in Checking.
-            state.store(Verification::Unknown, std::memory_order_release);
-            state.notify_all();
-            throw;
-        }
-    }
-}
-
-[[nodiscard]] Result<ContentHash> digestForWrite(std::span<const std::byte> bytes,
-                                                Detail::AtomicWriteCheckpoint& checkpoint)
-{
-    if (!checkpoint) return digestContentHashV1(bytes);
-    return Detail::digestContentHashStreamV1(bytes.size(), Detail::AtomicWriteChunkBytes,
-        [&](usize count) -> Result<std::span<const std::byte>> {
-            if (auto status = checkpoint("hash"); !status) return failure(std::move(status.error()));
-            const auto chunk = bytes.first(count);
-            bytes = bytes.subspan(count);
-            return chunk;
         });
+        TINA_TRACE_ZONE("Package.VerifyPayload");
+        auto digest = Detail::digestContentHashCheckedV1(bytes, checkpoint, "packageHash", &processed);
+        if (!digest) return failure(std::move(digest.error()));
+        const bool valid = *digest == readHash(storage.bytes, recordOffset(index) + 32);
+        storage.validationPasses.fetch_add(1, std::memory_order_relaxed);
+        if (!valid) storage.validationFailures.fetch_add(1, std::memory_order_relaxed);
+        verdict = valid ? Verification::Verified : Verification::Rejected;
+        return valid;
+    }
 }
 
 } // namespace
@@ -369,19 +367,28 @@ PackageReadStatistics PackageReader::statistics() const noexcept
 
 Result<PackageFileView> PackageReader::viewFile(std::string_view path, u64 maxBytes) const
 {
+    return Detail::PackageFileAccess::viewFile(*this, path, maxBytes, nullptr);
+}
+
+Result<PackageFileView> Detail::PackageFileAccess::viewFile(const PackageReader& reader, std::string_view path,
+                                                           u64 maxBytes, HashCheckpoint* checkpoint)
+{
     TINA_TRACE_ZONE("Package.View");
-    const auto index = find(path);
+    const auto index = reader.find(path);
     if (!index) return failure(CoreErrorCode::NotFound, "virtual file not found in package");
+    const auto& storage = reader.m_storage;
     const auto record = recordOffset(*index);
-    const auto size = readLe(m_storage->bytes, record + 24);
+    const auto size = readLe(storage->bytes, record + 24);
     if (maxBytes != 0 && size > maxBytes)
         return failure(CoreErrorCode::CapacityExceeded, "virtual file exceeds configured byte budget");
-    const auto bytes = m_storage->bytes.subspan(static_cast<usize>(readLe(m_storage->bytes, record + 16)),
-                                                static_cast<usize>(size));
-    if (!verifyEntry(*m_storage, *index, bytes))
+    const auto bytes = storage->bytes.subspan(static_cast<usize>(readLe(storage->bytes, record + 16)),
+                                              static_cast<usize>(size));
+    auto verified = verifyEntry(*storage, *index, bytes, checkpoint);
+    if (!verified) return failure(std::move(verified.error()));
+    if (!*verified)
         return failure(CoreErrorCode::InvalidArgument, "package payload digest mismatch");
     PackageFileView result;
-    result.m_storage = m_storage;
+    result.m_storage = storage;
     result.m_bytes = bytes;
     return result;
 }
@@ -455,7 +462,7 @@ Status Detail::writePackageFile(std::string_view utf8Path, std::span<const Packa
             writeLe(metadata, record + 8, item.path.size());
             writeLe(metadata, record + 16, dataCursor);
             writeLe(metadata, record + 24, item.bytes.size());
-            auto digest = digestForWrite(item.bytes, checkpoint);
+            auto digest = digestContentHashCheckedV1(item.bytes, &checkpoint, "hash");
             if (!digest) return failure(std::move(digest.error()));
             std::memcpy(metadata.data() + record + 32, digest->bytes().data(), 16);
             std::memcpy(metadata.data() + PackageWire::HeaderBytes + static_cast<usize>(nameCursor), item.path.data(), item.path.size());
@@ -463,7 +470,8 @@ Status Detail::writePackageFile(std::string_view utf8Path, std::span<const Packa
             dataCursor += item.bytes.size();
         }
         writeLe(metadata, 32, dataCursor);
-        auto digest = digestForWrite(std::span<const std::byte>(metadata).subspan(PackageWire::HeaderBytes), checkpoint);
+        auto digest = digestContentHashCheckedV1(
+            std::span<const std::byte>(metadata).subspan(PackageWire::HeaderBytes), &checkpoint, "hash");
         if (!digest) return failure(std::move(digest.error()));
         std::memcpy(metadata.data() + 48, digest->bytes().data(), 16);
 

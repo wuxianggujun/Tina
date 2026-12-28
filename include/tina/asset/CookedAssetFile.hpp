@@ -18,6 +18,8 @@
 
 namespace Tina::Asset {
 
+namespace Detail { struct CookedAssetLoader; }
+
 struct CookedAssetFileLoadConfig final {
     AssetFormat::CookedAssetLimits assetLimits{};
     // Package views do not copy payloads or inherit the loose-file 256 MiB read limit.
@@ -58,8 +60,7 @@ class CookedAssetFile final {
   private:
     friend Core::Result<CookedAssetFile> makeCookedAssetFileFromBytes(std::pmr::vector<std::byte>,
                                                                       CookedAssetFileLoadConfig);
-    friend Core::Result<CookedAssetFile> makeCookedAssetFileFromPackageView(Core::PackageFileView,
-                                                                         CookedAssetFileLoadConfig);
+    friend struct Detail::CookedAssetLoader;
 
     CookedAssetFile(std::pmr::vector<std::byte> bytes, AssetFormat::CookedAssetView view) noexcept;
     CookedAssetFile(Core::PackageFileView bytes, AssetFormat::CookedAssetView view) noexcept;

@@ -3,6 +3,7 @@
 #include <tina/core/hash/ContentHashDigest.hpp>
 
 #include "core/io/AtomicWrite.hpp"
+#include "core/io/PackageFileAccess.hpp"
 
 #include <gtest/gtest.h>
 
@@ -12,6 +13,7 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <limits>
 #include <string>
 #include <thread>
@@ -277,6 +279,93 @@ TEST_F(PackageFileTests, MemoryPackageOwnsStorageAndSupportsConcurrentReaders)
     EXPECT_EQ(statistics.payloadValidationBytes, first.size());
     EXPECT_EQ(statistics.payloadValidationCacheHits, 4U * 512U - 1U);
     EXPECT_EQ(statistics.payloadValidationFailures, 0U);
+}
+
+TEST_F(PackageFileTests, StoppingValidatorOrWaiterAllowsAnotherReaderToFinish)
+{
+    using namespace std::chrono_literals;
+    const Bytes payload(2 * Detail::HashChunkBytes + 13, std::byte{0x37});
+    const std::array entries{PackageWriteEntry{"item", payload}};
+    auto reader = PackageReader::FromMemory(archive(entries));
+    ASSERT_TRUE(reader);
+
+    // Keep the first reader inside Checking until a second reader has stopped
+    // waiting and a third is ready to take over the interrupted digest.
+    std::promise<void> checking, takeOver;
+    auto started = checking.get_future();
+    auto resume = takeOver.get_future();
+    auto owner = std::async(std::launch::async, [&, copy = *reader] {
+        usize chunks = 0;
+        Detail::HashCheckpoint stop = [&](std::string_view phase) -> Status {
+            if (phase != "packageHash" || ++chunks != 2) return success();
+            checking.set_value();
+            if (resume.wait_for(5s) != std::future_status::ready)
+                return failure(CoreErrorCode::Internal, "reader did not arrive");
+            return failure(CoreErrorCode::Timeout, "stop owner");
+        };
+        return Detail::PackageFileAccess::viewFile(copy, "item", 0, &stop);
+    });
+    ASSERT_EQ(started.wait_for(5s), std::future_status::ready);
+
+    usize waits = 0;
+    Detail::HashCheckpoint stopWaiting = [&](std::string_view phase) -> Status {
+        if (phase == "packageWait" && ++waits == 2) return failure(CoreErrorCode::Timeout, "stop waiter");
+        return success();
+    };
+    auto stopped = Detail::PackageFileAccess::viewFile(*reader, "item", 0, &stopWaiting);
+    ASSERT_FALSE(stopped);
+    EXPECT_EQ(stopped.error().message, "stop waiter");
+    EXPECT_EQ(reader->statistics().payloadValidationPasses, 0U);
+
+    auto ordinary = std::async(std::launch::async, [copy = *reader] { return copy.viewFile("item"); });
+    bool waiting = false;
+    Detail::HashCheckpoint ready = [&](std::string_view phase) -> Status {
+        if (phase == "packageWait" && !waiting) { waiting = true; takeOver.set_value(); }
+        return success();
+    };
+    auto retry = Detail::PackageFileAccess::viewFile(*reader, "item", 0, &ready);
+    auto interrupted = owner.get();
+    ASSERT_FALSE(interrupted);
+    EXPECT_EQ(interrupted.error().message, "stop owner");
+    ASSERT_TRUE(retry);
+    auto concurrent = ordinary.get();
+    ASSERT_TRUE(concurrent);
+    EXPECT_TRUE(std::ranges::equal(retry->bytes(), payload));
+    EXPECT_EQ(concurrent->bytes().data(), retry->bytes().data());
+    const auto stats = reader->statistics();
+    EXPECT_EQ(stats.payloadValidationPasses, 1U);
+    EXPECT_EQ(stats.payloadValidationFailures, 0U);
+    EXPECT_EQ(stats.payloadValidationBytes, Detail::HashChunkBytes + payload.size());
+    EXPECT_EQ(stats.payloadValidationCacheHits, 1U);
+}
+
+TEST_F(PackageFileTests, StoppedDigestCannotHideCorruptionOrCacheAnIncompleteVerdict)
+{
+    const Bytes payload(Detail::HashChunkBytes + 1, std::byte{0x37});
+    const std::array entries{PackageWriteEntry{"item", payload}};
+    auto bytes = archive(entries);
+    ASSERT_GT(bytes.size(), payload.size());
+    bytes.back() ^= std::byte{1};
+    auto reader = PackageReader::FromMemory(std::move(bytes));
+    ASSERT_TRUE(reader);
+    usize chunks = 0;
+    Detail::HashCheckpoint stop = [&](std::string_view phase) -> Status {
+        if (++chunks == 2) return failure(CoreErrorCode::Timeout, phase);
+        return success();
+    };
+    auto interrupted = Detail::PackageFileAccess::viewFile(*reader, "item", 0, &stop);
+    ASSERT_FALSE(interrupted);
+    EXPECT_EQ(interrupted.error().code, CoreErrorCode::Timeout);
+    EXPECT_EQ(reader->statistics().payloadValidationBytes, Detail::HashChunkBytes);
+    EXPECT_EQ(reader->statistics().payloadValidationFailures, 0U);
+    auto retry = Detail::PackageFileAccess::viewFile(*reader, "item", 0, &stop);
+    ASSERT_FALSE(retry);
+    EXPECT_EQ(retry.error().code, CoreErrorCode::InvalidArgument);
+    EXPECT_FALSE(reader->viewFile("item"));
+    const auto stats = reader->statistics();
+    EXPECT_EQ(stats.payloadValidationPasses, 1U);
+    EXPECT_EQ(stats.payloadValidationFailures, 1U);
+    EXPECT_EQ(stats.payloadValidationCacheHits, 1U);
 }
 
 TEST_F(PackageFileTests, ReadsBeyondFormer64MiBMappingWindow)

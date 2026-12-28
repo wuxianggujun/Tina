@@ -96,6 +96,7 @@ set(TINA_ASSET_SOURCES
     CatalogPackagePublisher.hpp
     CatalogPackageSummary.cpp
     CatalogPackageValidation.cpp
+    CatalogPackageValidator.hpp
     CatalogSnapshot.cpp
     SourceImportCapture.cpp
     SourceImportExecutor.cpp
@@ -104,6 +105,7 @@ set(TINA_ASSET_SOURCES
     SourceImportProbe.cpp
     CookedAssetBatch.cpp
     CookedAssetFile.cpp
+    CookedAssetLoader.hpp
     CatalogPackagePath.hpp
 )
 

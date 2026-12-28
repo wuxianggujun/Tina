@@ -295,7 +295,8 @@ TEST(CatalogPackageValidationTests, CancelledImportSkipsPayloadAndRequiresComple
         CatalogPackageValidationConfig config{.file = {.memoryResource = &memory}, .verifyTypedPayload = true};
         Core::CancellationSignal signal;
         signal.requestCancellation();
-        auto cancelled = Detail::CatalogPackageValidator::validate(*catalog, config, Core::CancellationToken{signal});
+        auto cancelled = Detail::CatalogPackageValidator::validate(*catalog, config,
+            Detail::importValidationCheckpoint(Core::CancellationToken{signal}));
         ASSERT_FALSE(cancelled);
         EXPECT_EQ(cancelled.error().code, AssetErrorCode::SourceImportCancelled);
         EXPECT_EQ(catalog->packageReader().statistics().payloadValidationPasses, before.payloadValidationPasses);
@@ -307,8 +308,60 @@ TEST(CatalogPackageValidationTests, CancelledImportSkipsPayloadAndRequiresComple
         EXPECT_EQ(rejected.error().code, AssetErrorCode::InvalidCatalogConfig);
         ASSERT_TRUE(*catalog);
         Core::CancellationSignal retry;
-        ASSERT_TRUE(Detail::CatalogPackageValidator::validate(*catalog, config, Core::CancellationToken{retry}));
+        ASSERT_TRUE(Detail::CatalogPackageValidator::validate(*catalog, config,
+            Detail::importValidationCheckpoint(Core::CancellationToken{retry})));
         EXPECT_EQ(catalog->packageReader().statistics().payloadValidationPasses, before.payloadValidationPasses + 1U);
+        ASSERT_TRUE(system->bindCatalog(root, std::move(*catalog)));
+    }
+    TestSupport::removePackage(package);
+    EXPECT_EQ(memory.outstandingAllocations(), 0U);
+}
+
+TEST(CatalogPackageValidationTests, InterruptingEitherDigestRequiresCompleteRetryOnSameMapping)
+{
+    TrackingMemoryResource memory;
+    const auto id = TestSupport::assetId(1U);
+    const Bytes pixels(1024U * 768U * 4U, std::byte{0x35});
+    auto texture = AssetFormat::writeCookedTexture2DAssetRgba8(id, 1024, 768, pixels);
+    ASSERT_TRUE(texture);
+    const auto package = TestSupport::writeCookedPackage("tina_cancelled_single_object",
+        {{.assetId = id, .assetKind = AssetFormat::AssetKind::Texture2D, .cookedBytes = std::move(*texture)}});
+    const auto root = toUtf8(package.root);
+    {
+        auto catalog = openCatalogPackage(root, {.manifest = {.catalog = {.memoryResource = &memory}}});
+        ASSERT_TRUE(catalog);
+        const auto before = catalog->packageReader().statistics();
+        auto system = AssetSystem::Create({.memoryResource = &memory, .requireTypedPayloads = true});
+        ASSERT_TRUE(system);
+        CatalogPackageValidationConfig config{
+            .file = {.verifyContentHash = false, .memoryResource = &memory}, .verifyTypedPayload = true};
+        for (const std::string_view stopAt : {"packageHash", "cookedHash"})
+        {
+            SCOPED_TRACE(stopAt);
+            Core::CancellationSignal signal;
+            auto check = Detail::importValidationCheckpoint(Core::CancellationToken{signal});
+            Core::usize chunks = 0;
+            auto interrupted = Detail::CatalogPackageValidator::validate(*catalog, config,
+                [&](std::string_view phase) {
+                    if (phase == stopAt && ++chunks == 2) signal.requestCancellation();
+                    return check(phase);
+                });
+            ASSERT_FALSE(interrupted);
+            EXPECT_EQ(interrupted.error().code, AssetErrorCode::SourceImportCancelled);
+            ASSERT_FALSE(interrupted.error().context.empty());
+            EXPECT_EQ(interrupted.error().context.front().detail, stopAt);
+            const auto stats = catalog->packageReader().statistics();
+            EXPECT_EQ(stats.payloadValidationPasses, before.payloadValidationPasses + (stopAt == "cookedHash" ? 1U : 0U));
+            EXPECT_EQ(stats.payloadValidationFailures, 0U);
+            EXPECT_FALSE(system->bindCatalog(root, std::move(*catalog)));
+            ASSERT_TRUE(*catalog);
+        }
+        Core::CancellationSignal retry;
+        ASSERT_TRUE(Detail::CatalogPackageValidator::validate(*catalog, config,
+            Detail::importValidationCheckpoint(Core::CancellationToken{retry})));
+        const auto after = catalog->packageReader().statistics();
+        EXPECT_EQ(after.payloadValidationPasses, before.payloadValidationPasses + 1U);
+        EXPECT_EQ(after.payloadValidationCacheHits, before.payloadValidationCacheHits + 1U);
         ASSERT_TRUE(system->bindCatalog(root, std::move(*catalog)));
     }
     TestSupport::removePackage(package);
@@ -330,7 +383,8 @@ TEST(CatalogPackageValidationTests, CancelledEmptyBaselineDoesNotUpgradeContentV
         CatalogPackageValidationConfig config{.file = {.memoryResource = &memory}};
         Core::CancellationSignal signal;
         signal.requestCancellation();
-        auto cancelled = Detail::CatalogPackageValidator::validate(*catalog, config, Core::CancellationToken{signal});
+        auto cancelled = Detail::CatalogPackageValidator::validate(*catalog, config,
+            Detail::importValidationCheckpoint(Core::CancellationToken{signal}));
         ASSERT_FALSE(cancelled);
         EXPECT_EQ(cancelled.error().code, AssetErrorCode::SourceImportCancelled);
         auto rejected = system->reloadPreparedCatalog(root, std::move(*catalog));

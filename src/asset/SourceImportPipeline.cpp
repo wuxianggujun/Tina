@@ -503,7 +503,8 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
         auto validation = request.stageConfig.validation.validation;
         validation.verifyContent = true;
         validation.verifyTypedPayload = clean && validation.verifyTypedPayload;
-        if (auto status = Detail::CatalogPackageValidator::validate(loaded->catalog, validation, cancellation);
+        if (auto status = Detail::CatalogPackageValidator::validate(
+                loaded->catalog, validation, Detail::importValidationCheckpoint(cancellation));
             !status)
         {
             return Core::failure(std::move(status.error()).withContext(

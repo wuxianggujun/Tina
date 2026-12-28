@@ -6,6 +6,7 @@
 #include "BitmapFontCook.hpp"
 #include "CatalogPackagePublisher.hpp"
 #include "CatalogPackageValidator.hpp"
+#include "CookedAssetLoader.hpp"
 #include "SourceImportCook.hpp"
 #include <tina/asset_format/BitmapFontPayload.hpp>
 
@@ -1709,7 +1710,8 @@ catch (const std::bad_alloc&)
     config.packageRelativePath = DefaultCatalogPackageRelativePath;
     config.objectValidation = CatalogObjectValidation::OnOpen;
     config.validation.verifyContent = true;
-    auto catalog = Detail::CatalogPackageValidator::open(stagingRootUtf8, config, cancellation);
+    auto catalog = Detail::CatalogPackageValidator::open(stagingRootUtf8, config,
+                                                         Detail::importValidationCheckpoint(cancellation));
     if (!catalog)
         return Core::failure(std::move(catalog.error()).withContext(operation, "validate"));
     return catalog;
@@ -1863,6 +1865,7 @@ Core::Result<CatalogSnapshot> Detail::cookAndStageIncrementalCatalogPackage(
 
         auto cleanLoadConfig = config.validation.validation.file;
         cleanLoadConfig.verifyContentHash = true;
+        auto checkpoint = Detail::importValidationCheckpoint(cancellation);
         for (const Core::AssetId cleanAssetId : sortedCleanIds)
         {
             const auto entryIndex = baseline.find(cleanAssetId);
@@ -1878,8 +1881,8 @@ Core::Result<CatalogSnapshot> Detail::cookAndStageIncrementalCatalogPackage(
                                      "baseline catalog entry is missing after find");
             }
 
-            auto cleanObject = loadCookedAssetFromCatalog(baseline, cleanAssetId,
-                                                           cleanLoadConfig);
+            auto cleanObject = Detail::CookedAssetLoader::fromCatalog(baseline, cleanAssetId,
+                                                                      cleanLoadConfig, &checkpoint);
             if (!cleanObject)
             {
                 return Core::failure(std::move(cleanObject.error()).withContext(

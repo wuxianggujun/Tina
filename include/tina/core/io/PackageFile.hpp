@@ -43,7 +43,8 @@ struct PackageFileInfo final {
 };
 
 // Shared immutable-storage counters. A concurrent snapshot is observational,
-// not a transaction. Bytes count digest work, not heap/resident/physical IO.
+// not a transaction. Bytes include interrupted digest work, not heap/resident/physical IO.
+// Passes and failures count only completed comparisons.
 struct PackageReadStatistics final {
     u64 payloadValidationPasses = 0;
     u64 payloadValidationBytes = 0;
@@ -51,7 +52,10 @@ struct PackageReadStatistics final {
     u64 payloadValidationFailures = 0;
 };
 
-namespace Detail { struct PackageStorage; }
+namespace Detail {
+struct PackageStorage;
+struct PackageFileAccess;
+}
 
 // Copyable pin, not a borrowed window. Remains valid after the reader is moved/destroyed,
 // or the package path is atomically replaced. Empty files still have a valid pin.
@@ -62,6 +66,7 @@ class PackageFileView final {
 
   private:
     friend class PackageReader;
+    friend struct Detail::PackageFileAccess;
     std::shared_ptr<const Detail::PackageStorage> m_storage;
     std::span<const std::byte> m_bytes;
 };
@@ -93,6 +98,7 @@ class PackageReader final {
         std::string_view path, std::pmr::memory_resource* memoryResource, u64 maxBytes = 0) const;
 
   private:
+    friend struct Detail::PackageFileAccess;
     [[nodiscard]] std::optional<usize> find(std::string_view path) const noexcept;
     std::shared_ptr<const Detail::PackageStorage> m_storage;
 };

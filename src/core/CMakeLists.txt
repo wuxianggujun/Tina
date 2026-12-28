@@ -53,6 +53,7 @@ tina_add_runtime_module(tina_core
     io/AtomicWrite.hpp
     io/ContentRoot.cpp
     io/PackageFile.cpp
+    io/PackageFileAccess.hpp
     io/PathUtil.cpp
     io/PathUtil.hpp
     io/ReadFile.cpp

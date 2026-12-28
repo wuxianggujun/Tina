@@ -17,7 +17,7 @@ Core::Result<CatalogSnapshot> openCatalogPackage(std::string_view catalogRootUtf
 
 Core::Result<CatalogSnapshot> Detail::CatalogPackageValidator::open(std::string_view catalogRootUtf8,
                                                                    CatalogPackageOpenConfig config,
-                                                                   Core::CancellationToken cancellation)
+                                                                   Core::Detail::HashCheckpoint checkpoint)
 {
     if (config.manifest.catalog.memoryResource == nullptr || config.manifest.maxFileBytes == 0 ||
         config.manifest.maxFileBytes > AssetFormat::Wire::MaxManifestFileBytes)
@@ -42,7 +42,7 @@ Core::Result<CatalogSnapshot> Detail::CatalogPackageValidator::open(std::string_
         {
             if (config.validation.file.memoryResource == nullptr)
                 config.validation.file.memoryResource = config.manifest.catalog.memoryResource;
-            auto status = validate(*snapshot, config.validation, cancellation);
+            auto status = validate(*snapshot, config.validation, std::move(checkpoint));
             if (!status) return Core::failure(std::move(status.error()).withContext("openCatalogPackage", "validate"));
         }
         return std::move(*snapshot);
