@@ -1800,11 +1800,7 @@ namespace Tina::UI {
             const bool nextSelected = childIndex == radioButton.index();
             if (state.selected != nextSelected)
             {
-                if (!dirtyQueueStorage.isQueued(childIndex))
-                {
-                    dirtyQueueStorage.enqueue(idForIndex(childIndex));
-                }
-                dirtyQueueStorage.flags(childIndex) |= UIDirty::Paint | UIDirty::Semantics;
+                dirtyQueueStorage.enqueue(idForIndex(childIndex), UIDirty::Paint | UIDirty::Semantics);
                 state.selected = nextSelected;
             }
         }

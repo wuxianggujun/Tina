@@ -480,7 +480,9 @@ Popup pass 中延后，紧随其后按链序单独遍历。
 `lastLayoutPassCount/lastHitRebuildCount/lastPaintSnapshotRebuildCount` 均为零；paint-only 状态变化不会使
 Layout/Hit dirty。绘制缓存直接从 dirty queue 查找变化节点，先校验节点代际，再读取槽位上的脏标记。
 虚拟集合还会检查自身的行池，已单独标记 Paint 的行只刷新一次。焦点、悬停和按下状态仍检查上次与本次的交互节点。
-缓存刷新不遍历整份布局，也不改变绘制顺序。提交失败会保留队列供重试。
+缓存刷新不遍历整份布局，也不改变绘制顺序。节点的非空脏标记同时表示当前代已入队，重复写入合并到同一槽位。
+提交失败会保留队列供重试。提交成功后，空队列无需清理，稀疏队列只清零队内条目对应的标记。
+当队内节点 ID 的总字节数达到标记表大小时，改为连续清空标记表。两种路径都保留输入路由预留的槽位。
 当前 paint candidate 的容量校验与 committed snapshot 组装仍会线性遍历 layout/paint 数据，因此不能把一次局部 hover/pressed 更新描述为完整
 publication `O(1)`。Style/Motion/Image 扩展必须沿用现有 counter/high-water，并由 `UI-PERF-001` 分别测量
 clean commit、局部 dirty、active Motion 与 DisplayList 构建；口径见[性能与内存](performance-memory.md)和

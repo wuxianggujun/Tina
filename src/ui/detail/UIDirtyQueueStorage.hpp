@@ -33,7 +33,6 @@ class UIDirtyQueueStorage final {
     [[nodiscard]] usize occupiedSlotCount() const noexcept;
     [[nodiscard]] usize highWater() const noexcept;
 
-    [[nodiscard]] UIDirty& flags(u32 nodeIndex) noexcept;
     [[nodiscard]] UIDirty flags(u32 nodeIndex) const noexcept;
     [[nodiscard]] bool isQueued(u32 nodeIndex) const noexcept;
     [[nodiscard]] bool isReserved(u32 nodeIndex) const noexcept;
@@ -44,7 +43,9 @@ class UIDirtyQueueStorage final {
     [[nodiscard]] usize validCount(UIDirtyQueueEntryClassifier classifier) const noexcept;
 
     void reserve(u32 nodeIndex) noexcept;
-    void enqueue(UINodeId node);
+    // After capacity preflight, merge all writes through this entry point.
+    // A nonempty flag mask is also the current generation's queue membership.
+    void enqueue(UINodeId node, UIDirty dirty);
     // Borrowed until the next queue mutation. A destroyed node can still be
     // present alongside its replacement, so classify IDs before reading flags.
     [[nodiscard]] std::span<const UINodeId> queuedNodes() const noexcept;
@@ -53,13 +54,14 @@ class UIDirtyQueueStorage final {
     [[nodiscard]] std::span<const UINodeId> routeCandidates() const noexcept;
     void releaseRouteReservations() noexcept;
 
-    void clearQueuedDirtyState() noexcept;
+    // Successful publication only. Returns the number of flag slots written,
+    // counting repeated indices when stale generations remain in the queue.
+    usize clearQueuedDirtyState() noexcept;
 
   private:
     void consumeReservation(u32 nodeIndex) noexcept;
 
     std::pmr::vector<UIDirty> flagsByNodeIndex_;
-    std::pmr::vector<u8> queuedByNodeIndex_;
     std::pmr::vector<u8> reservedByNodeIndex_;
     std::pmr::vector<UINodeId> queue_;
     std::pmr::vector<UINodeId> routeCandidateScratch_;

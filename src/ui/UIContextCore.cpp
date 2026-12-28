@@ -1284,7 +1284,7 @@ void UIContext::Impl::markStructureChanged() noexcept
         // Never clear the current generation's side-state from the stale entry.
         return Detail::UIDirtyQueueEntryDisposition::DiscardStale;
     }
-    if (!contains(queued) || !dirtyQueueStorage.isQueued(index) || !anyDirty(dirtyQueueStorage.flags(index)))
+    if (!contains(queued) || !dirtyQueueStorage.isQueued(index))
     {
         return Detail::UIDirtyQueueEntryDisposition::DiscardCurrent;
     }
@@ -1478,16 +1478,12 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
     for (usize candidateIndex = 0; candidateIndex < layoutDirtyNodeCount; ++candidateIndex)
     {
         const u32 dirtyIndex = layoutOrderScratch[candidateIndex];
-        if (!dirtyQueueStorage.isQueued(dirtyIndex))
-        {
-            dirtyQueueStorage.enqueue(idForIndex(dirtyIndex));
-        }
         const bool directlyRequested = std::any_of(
             requestedLayoutNodes.begin(), requestedLayoutNodes.end(),
             [dirtyIndex](UINodeId requested) noexcept {
                 return requested.hasValue() && requested.index() == dirtyIndex;
             });
-        dirtyQueueStorage.flags(dirtyIndex) |= directlyRequested ? ChangedNodeDirty : AncestorDirty;
+        dirtyQueueStorage.enqueue(idForIndex(dirtyIndex), directlyRequested ? ChangedNodeDirty : AncestorDirty);
     }
     for (const UINodeId requested : requestedPaintNodes)
     {
@@ -1495,12 +1491,7 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
         {
             continue;
         }
-        const u32 dirtyIndex = requested.index();
-        if (!dirtyQueueStorage.isQueued(dirtyIndex))
-        {
-            dirtyQueueStorage.enqueue(requested);
-        }
-        dirtyQueueStorage.flags(dirtyIndex) |= UIDirty::Paint;
+        dirtyQueueStorage.enqueue(requested, UIDirty::Paint);
     }
     if (layoutDirtyNodeCount != 0)
     {
@@ -1544,9 +1535,8 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
         {
             return fail(UIErrorCode::CapacityExceeded, "UI dirty queue capacity has been exhausted");
         }
-        dirtyQueueStorage.enqueue(node);
     }
-    dirtyQueueStorage.flags(index) |= UIDirty::HitTest;
+    dirtyQueueStorage.enqueue(node, UIDirty::HitTest);
     phaseDirty |= PhaseHit;
     return Core::success();
 }
@@ -1679,12 +1669,7 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
         {
             continue;
         }
-        const u32 index = current->index();
-        if (!dirtyQueueStorage.isQueued(index))
-        {
-            dirtyQueueStorage.enqueue(*current);
-        }
-        dirtyQueueStorage.flags(index) |= UIDirty::Paint | UIDirty::Semantics;
+        dirtyQueueStorage.enqueue(*current, UIDirty::Paint | UIDirty::Semantics);
     }
     phaseDirty |= PhasePaint | PhaseSemantics;
     return Core::success();
@@ -1759,10 +1744,7 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
                             "UI dirty queue capacity has been exhausted");
             }
         }
-        if (!dirtyQueueStorage.isQueued(index)) {
-            dirtyQueueStorage.enqueue(node);
-        }
-        dirtyQueueStorage.flags(index) |= UIDirty::Paint;
+        dirtyQueueStorage.enqueue(node, UIDirty::Paint);
         phaseDirty |= PhasePaint;
         return Core::success();
     }

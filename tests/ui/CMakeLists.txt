@@ -72,6 +72,7 @@ add_executable(tina_ui_tests
     UIPointerRoutePathTests.cpp
     UIPointerCaptureTests.cpp
 
+    UIDirtyQueueStorageTests.cpp
     UIDirtySubtreeTests.cpp
     UILayoutTestSupport.hpp
     UILayoutLifecycleTests.cpp

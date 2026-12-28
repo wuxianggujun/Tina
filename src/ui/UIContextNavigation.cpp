@@ -1168,9 +1168,7 @@ namespace Tina::UI {
     {
         return dirty;
     }
-    const u32 index = scrollView.index();
-    dirtyQueueStorage.flags(index) |=
-        UIDirty::Arrange | UIDirty::Composite | UIDirty::Paint | UIDirty::Semantics;
+    dirtyQueueStorage.enqueue(scrollView, UIDirty::Arrange | UIDirty::Composite | UIDirty::Paint | UIDirty::Semantics);
     phaseDirty |= PhaseLayout | PhaseHit | PhasePaint | PhaseSemantics;
     return Core::success();
 }

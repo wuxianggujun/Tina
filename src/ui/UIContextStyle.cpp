@@ -1132,24 +1132,22 @@ void UIContext::Impl::publishThemeDirtyState() noexcept
         {
             continue;
         }
-        if (!dirtyQueueStorage.isQueued(index))
-        {
-            dirtyQueueStorage.enqueue(idForIndex(index));
-        }
+        UIDirty dirty = UIDirty::None;
         if ((staged & ThemeDirtyLayoutSelf) != 0)
         {
-            dirtyQueueStorage.flags(index) |= ChangedNodeLayoutDirty;
+            dirty |= ChangedNodeLayoutDirty;
             hasLayoutChange = true;
         } else if ((staged & ThemeDirtyLayoutAncestor) != 0)
         {
-            dirtyQueueStorage.flags(index) |= AncestorLayoutDirty;
+            dirty |= AncestorLayoutDirty;
             hasLayoutChange = true;
         }
         if ((staged & ThemeDirtyPaint) != 0)
         {
-            dirtyQueueStorage.flags(index) |= UIDirty::Paint | UIDirty::Semantics;
+            dirty |= UIDirty::Paint | UIDirty::Semantics;
             hasPaintChange = true;
         }
+        dirtyQueueStorage.enqueue(idForIndex(index), dirty);
     }
     if (hasLayoutChange)
     {
@@ -1348,11 +1346,7 @@ void UIContext::Impl::publishStyleColorTokenDirtyState(UIStyleTokenId token) noe
             {
                 continue;
             }
-            if (!dirtyQueueStorage.isQueued(index))
-            {
-                dirtyQueueStorage.enqueue(idForIndex(index));
-            }
-            dirtyQueueStorage.flags(index) |= UIDirty::Paint;
+            dirtyQueueStorage.enqueue(idForIndex(index), UIDirty::Paint);
             changed = true;
         }
     };
