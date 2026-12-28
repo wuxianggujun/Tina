@@ -12,7 +12,9 @@
 #include <tina/audio/AudioEngine.hpp>
 #include <tina/asset_format/AudioClipPayload.hpp>
 #include <tina/asset_format/Texture2DPayload.hpp>
+#include <tina/core/hash/ContentHashDigest.hpp>
 #include <tina/core/io/WriteFile.hpp>
+#include "../../src/asset/GltfFileSnapshot.hpp"
 #include "../../src/asset/SourceImportCook.hpp"
 #include "../../src/asset/TextureImport.hpp"
 #include "support/AudioFixtures.hpp"
@@ -253,6 +255,56 @@ TEST_F(MediaCookTests, CachedBc3CoversPartialBlocksAndRecoversFromDamagedPackage
     ASSERT_TRUE(changed);
     EXPECT_NE(changed->sourceImports.units.front().settingsHash, first->sourceImports.units.front().settingsHash);
     EXPECT_NE(changed->request.assets.front().payload, original);
+}
+
+TEST_F(MediaCookTests, MediaSnapshotRetainsAllChunksAndRecordsTheExactWholeFileDigest)
+{
+    cacheRootUtf8();
+    constexpr Core::usize chunk = 1024U * 1024U;
+    std::vector<std::byte> bytes(2U * chunk + 37U);
+    for (Core::usize i = 0; i < bytes.size(); ++i)
+        bytes[i] = static_cast<std::byte>((i + i / chunk * 19U) & 0xFFU);
+    const auto root = GltfDetail::snapshotContainmentPath(std::filesystem::canonical(root_));
+    const auto file = root_ / "audio/source.bin";
+    for (const auto size : {chunk - 1U, chunk, chunk + 1U, bytes.size()})
+    {
+        SCOPED_TRACE(size);
+        const auto input = std::span{bytes}.first(size);
+        const auto path = writeSource("audio/source.bin", input);
+        auto digest = Core::digestContentHashV1(input);
+        ASSERT_TRUE(digest);
+        auto snapshot = GltfDetail::readMediaFileSnapshot(file, root, size, {});
+        ASSERT_TRUE(snapshot) << snapshot.error().message;
+        EXPECT_TRUE(std::ranges::equal(snapshot->bytes, input));
+        EXPECT_EQ(snapshot->contentHash, *digest);
+
+        SourceImportCandidate candidate;
+        auto index = Detail::captureMediaSnapshot(candidate, captureConfig(), path, *snapshot);
+        ASSERT_TRUE(index);
+        ASSERT_EQ(candidate.sources.size(), 1U);
+        EXPECT_EQ(candidate.sources.front().fileBytes, size);
+        EXPECT_EQ(candidate.sources.front().contentHash, *digest);
+        EXPECT_EQ(candidate.sources.front().readExtent, AssetFormat::SourceImportReadExtent::WholeFile);
+        auto duplicate = captureSourceImportBytes(candidate, captureConfig(), path,
+                                                 AssetFormat::SourceImportReadExtent::WholeFile, input);
+        ASSERT_TRUE(duplicate);
+        EXPECT_EQ(*duplicate, *index);
+    }
+}
+
+TEST_F(MediaCookTests, CancelledAudioCookStopsBeforeOpeningAMissingSource)
+{
+    cacheRootUtf8();
+    const auto path = toUtf8(root_ / "audio/missing.wav");
+    Core::CancellationSignal stop;
+    stop.requestCancellation();
+    auto cancelled = Detail::cookAudioSource(path, AssetFormat::TargetPlatform::WindowsX64,
+        captureConfig(), {}, AssetFormat::AudioClipStorage::MemoryPcm, Core::CancellationToken{stop});
+    ASSERT_FALSE(cancelled);
+    EXPECT_EQ(cancelled.error().code, AssetErrorCode::SourceImportCancelled);
+    auto retry = cookAudioFileToCatalogSourceResult(path, AssetFormat::TargetPlatform::WindowsX64, captureConfig());
+    ASSERT_FALSE(retry);
+    EXPECT_EQ(retry.error().code, AssetErrorCode::CatalogFileLoadFailed);
 }
 
 TEST_F(MediaCookTests, CancelledTextureCookSkipsColdAndWarmCacheAndCanRetry)

@@ -5,10 +5,10 @@
 
 namespace Tina::Core::Detail {
 
-// Hash one logical byte sequence, reusing scratch. readExact must fill the entire
-// borrowed span or return an error. Neither the reader nor its buffer is retained.
+// Hash a logical byte sequence in order. readExact returns exactly the requested
+// bytes, valid until the next call. It can reuse scratch or fill a retained snapshot.
 [[nodiscard]] Result<ContentHash> digestContentHashStreamV1(
-    usize byteCount, std::span<std::byte> scratch,
-    MoveOnlyFunction<Status(std::span<std::byte>)> readExact);
+    usize byteCount, usize chunkBytes,
+    MoveOnlyFunction<Result<std::span<const std::byte>>(usize)> readExact);
 
 } // namespace Tina::Core::Detail

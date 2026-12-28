@@ -24,6 +24,11 @@ struct FileFingerprint final {
     Core::ContentHash contentHash{};
 };
 
+struct MediaFileSnapshot final {
+    std::vector<std::byte> bytes{};
+    Core::ContentHash contentHash{};
+};
+
 // GetFinalPathNameByHandleW returns extended-length paths (\\\\?\\C:\\... or
 // \\\\?\\UNC\\server\\share\\...). Convert a canonical authoring root to that same
 // representation before comparing it with a path obtained from the opened handle.
@@ -36,6 +41,11 @@ struct FileFingerprint final {
     const std::filesystem::path* containmentRoot,
     Tina::Core::u64 maxFileBytes,
     Tina::Core::u64 requestedBytes = 0) noexcept;
+
+// Retain the complete encoded file for decoding and hash those same chunks as they arrive.
+[[nodiscard]] Core::Result<MediaFileSnapshot> readMediaFileSnapshot(
+    const std::filesystem::path& requestedPath, const std::filesystem::path& containmentRoot,
+    Core::u64 maxFileBytes, Core::CancellationToken cancellation) noexcept;
 
 // Probe the same opened file without retaining its bytes. A size mismatch returns
 // the observed file size and no digest. A prefix may have unconsumed trailing bytes.

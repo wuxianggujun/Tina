@@ -465,6 +465,21 @@ template <class Snapshot, class ReadContents>
     }
 }
 
+constexpr Core::usize SourceChunkBytes = 1024U * 1024U;
+
+template <class ReadExact>
+[[nodiscard]] Core::Result<std::span<const std::byte>> readSourceChunk(
+    std::span<std::byte> chunk, const ReadExact& readExact, Core::CancellationToken cancellation)
+{
+    if (auto stopped = Detail::checkStopped(cancellation); !stopped)
+        return Core::failure(std::move(stopped.error()));
+    if (auto status = readExact(chunk); !status)
+        return Core::failure(std::move(status.error()));
+    if (auto stopped = Detail::checkStopped(cancellation); !stopped)
+        return Core::failure(std::move(stopped.error()));
+    return std::span<const std::byte>{chunk};
+}
+
 } // namespace
 
 Core::Result<FileSnapshot> readFileSnapshot(const std::filesystem::path& requestedPath,
@@ -479,6 +494,34 @@ Core::Result<FileSnapshot> readFileSnapshot(const std::filesystem::path& request
         });
 }
 
+Core::Result<MediaFileSnapshot> readMediaFileSnapshot(
+    const std::filesystem::path& requestedPath, const std::filesystem::path& containmentRoot,
+    Core::u64 maxFileBytes, Core::CancellationToken cancellation) noexcept
+{
+    std::vector<std::byte> bytes;
+    auto fingerprint = readSnapshot<FileFingerprint>(requestedPath, &containmentRoot, maxFileBytes, 0,
+        false, [&](FileFingerprint& result, Core::usize size, const auto& readExact) -> Core::Status {
+            if (auto stopped = Detail::checkStopped(cancellation); !stopped)
+                return stopped;
+            // Reserve once, but initialize and fill only the next part of the decoder's buffer.
+            bytes.reserve(size);
+            auto digest = Core::Detail::digestContentHashStreamV1(size, SourceChunkBytes,
+                [&](Core::usize count) -> Core::Result<std::span<const std::byte>> {
+                    if (auto stopped = Detail::checkStopped(cancellation); !stopped)
+                        return Core::failure(std::move(stopped.error()));
+                    bytes.resize(bytes.size() + count);
+                    return readSourceChunk(std::span{bytes}.last(count), readExact, cancellation);
+                });
+            if (!digest)
+                return Core::failure(std::move(digest.error()));
+            result.contentHash = *digest;
+            return Core::success();
+        });
+    if (!fingerprint)
+        return Core::failure(std::move(fingerprint.error()));
+    return MediaFileSnapshot{std::move(bytes), fingerprint->contentHash};
+}
+
 Core::Result<FileFingerprint> readFileFingerprint(
     const std::filesystem::path& requestedPath,
     const std::filesystem::path& containmentRoot,
@@ -491,14 +534,9 @@ Core::Result<FileFingerprint> readFileFingerprint(
             if (auto stopped = Detail::checkStopped(cancellation); !stopped)
                 return stopped;
 
-            constexpr Core::usize ChunkBytes = 1024U * 1024U;
-            std::vector<std::byte> buffer((std::min)(size, ChunkBytes));
-            const auto readChunk = [&](std::span<std::byte> chunk) -> Core::Status {
-                if (auto stopped = Detail::checkStopped(cancellation); !stopped)
-                    return stopped;
-                if (auto status = readExact(chunk); !status)
-                    return status;
-                return Detail::checkStopped(cancellation);
+            std::vector<std::byte> buffer((std::min)(size, SourceChunkBytes));
+            const auto readChunk = [&](Core::usize count) {
+                return readSourceChunk(std::span{buffer}.first(count), readExact, cancellation);
             };
 
             // Preserve read errors and the final identity check even on size drift.
@@ -506,14 +544,14 @@ Core::Result<FileFingerprint> readFileFingerprint(
             {
                 while (size != 0)
                 {
-                    const auto chunk = std::span{buffer}.first((std::min)(size, buffer.size()));
-                    if (auto status = readChunk(chunk); !status)
-                        return status;
-                    size -= chunk.size();
+                    const auto count = (std::min)(size, buffer.size());
+                    if (auto chunk = readChunk(count); !chunk)
+                        return Core::failure(std::move(chunk.error()));
+                    size -= count;
                 }
                 return Core::success();
             }
-            auto digest = Core::Detail::digestContentHashStreamV1(size, buffer, readChunk);
+            auto digest = Core::Detail::digestContentHashStreamV1(size, buffer.size(), readChunk);
             if (!digest)
                 return Core::failure(std::move(digest.error()));
             result.contentHash = *digest;

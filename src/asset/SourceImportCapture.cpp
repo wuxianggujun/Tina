@@ -1,5 +1,7 @@
 #include <tina/asset/SourceImportCapture.hpp>
 
+#include "GltfFileSnapshot.hpp"
+#include "SourceImportCook.hpp"
 #include "core/io/PathUtil.hpp"
 
 #include <tina/asset/AssetErrors.hpp>
@@ -115,11 +117,12 @@ Core::Result<std::string> normalizeSourceImportPath(const SourceImportCaptureCon
     }
 }
 
-Core::Result<Core::u32> captureSourceImportBytes(SourceImportCandidate& candidate,
-                                                const SourceImportCaptureConfig& config,
-                                                std::string_view sourceUtf8Path,
-                                                AssetFormat::SourceImportReadExtent readExtent,
-                                                std::span<const std::byte> consumedBytes)
+namespace {
+
+[[nodiscard]] Core::Result<Core::u32> captureSource(
+    SourceImportCandidate& candidate, const SourceImportCaptureConfig& config,
+    std::string_view sourceUtf8Path, AssetFormat::SourceImportReadExtent readExtent,
+    std::span<const std::byte> consumedBytes, Core::ContentHash digest)
 {
     if (config.maxSources == 0 || config.maxSources > AssetFormat::SourceImportWire::MaxSources)
     {
@@ -137,10 +140,14 @@ Core::Result<Core::u32> captureSourceImportBytes(SourceImportCandidate& candidat
     {
         return Core::failure(std::move(path.error()).withContext("captureSourceImportBytes", "path"));
     }
-    auto digest = Core::digestContentHashV1(consumedBytes);
-    if (!digest)
+    if (!digest.hasValue())
     {
-        return Core::failure(std::move(digest.error()).withContext("captureSourceImportBytes", "digest"));
+        auto computed = Core::digestContentHashV1(consumedBytes);
+        if (!computed)
+        {
+            return Core::failure(std::move(computed.error()).withContext("captureSourceImportBytes", "digest"));
+        }
+        digest = *computed;
     }
     if (consumedBytes.size() > (std::numeric_limits<Core::u64>::max)())
     {
@@ -155,7 +162,7 @@ Core::Result<Core::u32> captureSourceImportBytes(SourceImportCandidate& candidat
         {
             continue;
         }
-        if (existing.contentHash != *digest || existing.fileBytes != consumedBytes.size() ||
+        if (existing.contentHash != digest || existing.fileBytes != consumedBytes.size() ||
             existing.readExtent != readExtent)
         {
             return Core::failure(AssetErrorCode::InvalidCatalogConfig,
@@ -173,7 +180,7 @@ Core::Result<Core::u32> captureSourceImportBytes(SourceImportCandidate& candidat
     {
         candidate.sources.push_back(SourceImportCapturedSource{
             .path = std::move(*path),
-            .contentHash = *digest,
+            .contentHash = digest,
             .fileBytes = static_cast<Core::u64>(consumedBytes.size()),
             .readExtent = readExtent,
         });
@@ -183,6 +190,25 @@ Core::Result<Core::u32> captureSourceImportBytes(SourceImportCandidate& candidat
         return Core::failure(AssetErrorCode::AllocationFailed,
                              "source import capture allocation failed");
     }
+}
+
+} // namespace
+
+Core::Result<Core::u32> captureSourceImportBytes(SourceImportCandidate& candidate,
+                                                const SourceImportCaptureConfig& config,
+                                                std::string_view sourceUtf8Path,
+                                                AssetFormat::SourceImportReadExtent readExtent,
+                                                std::span<const std::byte> consumedBytes)
+{
+    return captureSource(candidate, config, sourceUtf8Path, readExtent, consumedBytes, {});
+}
+
+Core::Result<Core::u32> Detail::captureMediaSnapshot(
+    SourceImportCandidate& candidate, const SourceImportCaptureConfig& config,
+    std::string_view sourceUtf8Path, const GltfDetail::MediaFileSnapshot& snapshot)
+{
+    return captureSource(candidate, config, sourceUtf8Path, AssetFormat::SourceImportReadExtent::WholeFile,
+                         snapshot.bytes, snapshot.contentHash);
 }
 
 Core::Result<AssetFormat::SourceImportUnitId>

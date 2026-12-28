@@ -45,44 +45,45 @@ Result<ContentHash> digestContentHashV1(std::span<const std::byte> bytes)
 }
 
 Result<ContentHash> Detail::digestContentHashStreamV1(
-    usize byteCount, std::span<std::byte> scratch,
-    MoveOnlyFunction<Status(std::span<std::byte>)> readExact)
+    usize byteCount, usize chunkBytes,
+    MoveOnlyFunction<Result<std::span<const std::byte>>(usize)> readExact)
 {
     if (byteCount == 0)
     {
         return digestContentHashV1({});
     }
-    if (scratch.empty() || !readExact)
+    if (chunkBytes == 0 || !readExact)
     {
-        return failure(CoreErrorCode::InvalidArgument, "content hash stream needs a buffer and reader");
-    }
-    if (byteCount <= scratch.size())
-    {
-        const auto bytes = scratch.first(byteCount);
-        if (auto status = readExact(bytes); !status)
-        {
-            return failure(std::move(status.error()));
-        }
-        return digestContentHashV1(bytes);
+        return failure(CoreErrorCode::InvalidArgument, "content hash stream needs a chunk size and reader");
     }
 
+    const bool singleChunk = byteCount <= chunkBytes;
     XXH3_state_t state{};
-    if (XXH3_128bits_reset(&state) != XXH_OK)
+    if (!singleChunk && XXH3_128bits_reset(&state) != XXH_OK)
     {
         return failure(CoreErrorCode::Internal, "content hash stream initialization failed");
     }
     while (byteCount != 0)
     {
-        const auto chunk = scratch.first((std::min)(byteCount, scratch.size()));
-        if (auto status = readExact(chunk); !status)
+        const auto count = (std::min)(byteCount, chunkBytes);
+        auto chunk = readExact(count);
+        if (!chunk)
         {
-            return failure(std::move(status.error()));
+            return failure(std::move(chunk.error()));
         }
-        if (XXH3_128bits_update(&state, chunk.data(), chunk.size()) != XXH_OK)
+        if (chunk->size() != count)
+        {
+            return failure(CoreErrorCode::InvalidArgument, "content hash reader returned an unexpected byte count");
+        }
+        if (singleChunk)
+        {
+            return digestContentHashV1(*chunk);
+        }
+        if (XXH3_128bits_update(&state, chunk->data(), count) != XXH_OK)
         {
             return failure(CoreErrorCode::Internal, "content hash stream update failed");
         }
-        byteCount -= chunk.size();
+        byteCount -= count;
     }
     return encodeXxh3_128LittleEndian(XXH3_128bits_digest(&state));
 }

@@ -9,6 +9,10 @@
 
 #include <span>
 
+namespace Tina::Asset::GltfDetail {
+struct MediaFileSnapshot;
+}
+
 namespace Tina::Asset::Detail {
 
 [[nodiscard]] inline Core::Status checkStopped(Core::CancellationToken cancellation)
@@ -27,6 +31,11 @@ namespace Tina::Asset::Detail {
     const AssetFormat::SourceImportMetadataView& baseline,
     AssetFormat::SourceImportManifestRevision currentCatalogRevision,
     std::span<const SourceImportUnitProbeDesc> descs, Core::CancellationToken cancellation);
+
+// Only for a complete, unmodified snapshot returned by readMediaFileSnapshot.
+[[nodiscard]] Core::Result<Core::u32> captureMediaSnapshot(
+    SourceImportCandidate& candidate, const SourceImportCaptureConfig& config,
+    std::string_view sourceUtf8Path, const GltfDetail::MediaFileSnapshot& snapshot);
 
 [[nodiscard]] Core::Result<CatalogCookSourceResult> cookTextureSource(
     std::string_view imageUtf8Path, AssetFormat::TargetPlatform targetPlatform,

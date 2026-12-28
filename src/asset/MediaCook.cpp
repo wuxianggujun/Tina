@@ -122,8 +122,10 @@ private:
 captureMediaPrimarySource(std::string_view sourceUtf8Path,
                           AssetFormat::TargetPlatform targetPlatform,
                           const SourceImportCaptureConfig& captureConfig,
-                          Core::u64 maxFileBytes)
+                          Core::u64 maxFileBytes, Core::CancellationToken cancellation)
 {
+    if (auto status = Detail::checkStopped(cancellation); !status)
+        return Core::failure(std::move(status.error()));
     if (sourceUtf8Path.empty() || !Core::isStrictUtf8WithoutNul(sourceUtf8Path))
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig,
@@ -154,22 +156,25 @@ captureMediaPrimarySource(std::string_view sourceUtf8Path,
 
     MediaSourceCapture capture{};
     capture.result.sourceImports.targetPlatform = targetPlatform;
-    auto snapshot = GltfDetail::readFileSnapshot(requestedPath, &containmentRoot, maxFileBytes);
+    if (auto status = Detail::checkStopped(cancellation); !status)
+        return Core::failure(std::move(status.error()));
+    auto snapshot = GltfDetail::readMediaFileSnapshot(requestedPath, containmentRoot, maxFileBytes,
+                                                      cancellation);
     if (!snapshot)
     {
         return Core::failure(std::move(snapshot.error()).withContext(
             "captureMediaPrimarySource", "readSource"));
     }
-    capture.sourceBytes = std::move(snapshot->bytes);
-    auto sourceIndex = captureSourceImportBytes(capture.result.sourceImports, captureConfig,
-                                                sourceUtf8Path,
-                                                AssetFormat::SourceImportReadExtent::WholeFile,
-                                                capture.sourceBytes);
+    if (auto status = Detail::checkStopped(cancellation); !status)
+        return Core::failure(std::move(status.error()));
+    auto sourceIndex = Detail::captureMediaSnapshot(capture.result.sourceImports, captureConfig,
+                                                   sourceUtf8Path, *snapshot);
     if (!sourceIndex)
     {
         return Core::failure(std::move(sourceIndex.error()).withContext(
             "captureMediaPrimarySource", "capturePrimary"));
     }
+    capture.sourceBytes = std::move(snapshot->bytes);
     capture.primarySourceIndex = *sourceIndex;
     return capture;
 }
@@ -259,9 +264,8 @@ Core::Result<CatalogCookSourceResult> Detail::cookTextureSource(
     TextureImportSettings settings, Core::CancellationToken cancellation) noexcept
 try
 {
-    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
     auto capture = captureMediaPrimarySource(imageUtf8Path, targetPlatform, captureConfig,
-                                             MaxImageSourceFileBytes);
+                                             MaxImageSourceFileBytes, cancellation);
     if (!capture)
     {
         return Core::failure(std::move(capture.error()).withContext(
@@ -407,7 +411,7 @@ Core::Result<CatalogCookSourceResult> Detail::cookAudioSource(
 try
 {
     auto capture = captureMediaPrimarySource(audioUtf8Path, targetPlatform, captureConfig,
-                                             Detail::MaxAudioSourceFileBytes);
+                                             Detail::MaxAudioSourceFileBytes, cancellation);
     if (!capture)
     {
         return Core::failure(std::move(capture.error()).withContext(

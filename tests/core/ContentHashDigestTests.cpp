@@ -93,13 +93,13 @@ TEST(ContentHashDigestTests, StreamingMatchesOneShotAcrossChunkAndTailSizes)
             SCOPED_TRACE(::testing::Message() << "bytes=" << size << " capacity=" << capacity);
             std::vector<std::byte> scratch(capacity, std::byte{0xAA});
             usize offset = 0;
-            auto digest = Detail::digestContentHashStreamV1(size, scratch,
-                [&](std::span<std::byte> chunk) -> Status {
-                    if (chunk.empty() || chunk.size() > size - offset || chunk.data() != scratch.data())
+            auto digest = Detail::digestContentHashStreamV1(size, capacity,
+                [&](usize count) -> Result<std::span<const std::byte>> {
+                    if (count == 0 || count > size - offset || count > scratch.size())
                         return failure(CoreErrorCode::InvalidArgument);
-                    std::copy_n(payload.data() + offset, chunk.size(), chunk.data());
-                    offset += chunk.size();
-                    return success();
+                    std::copy_n(payload.data() + offset, count, scratch.data());
+                    offset += count;
+                    return std::span<const std::byte>{scratch}.first(count);
                 });
             ASSERT_TRUE(digest.has_value()) << digest.error().message;
             EXPECT_EQ(offset, size);
@@ -112,21 +112,38 @@ TEST(ContentHashDigestTests, StreamingStopsOnReaderFailureWithoutFinishingPartia
 {
     std::array<std::byte, 64> scratch{};
     u32 calls = 0;
-    const auto reader = [&](std::span<std::byte>) -> Status {
+    const auto reader = [&](usize count) -> Result<std::span<const std::byte>> {
         if (++calls == 2U)
             return failure(CoreErrorCode::Io, "second chunk failed");
-        return success();
+        return std::span<const std::byte>{scratch}.first(count);
     };
-    auto invalid = Detail::digestContentHashStreamV1(1, {}, reader);
+    auto invalid = Detail::digestContentHashStreamV1(1, 0, reader);
     ASSERT_FALSE(invalid.has_value());
     EXPECT_EQ(invalid.error().code, CoreErrorCode::InvalidArgument);
     EXPECT_EQ(calls, 0U);
 
-    auto result = Detail::digestContentHashStreamV1(256, scratch, reader);
+    auto result = Detail::digestContentHashStreamV1(256, scratch.size(), reader);
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error().code, CoreErrorCode::Io);
     EXPECT_EQ(result.error().message, "second chunk failed");
     EXPECT_EQ(calls, 2U);
+}
+
+TEST(ContentHashDigestTests, StreamingRejectsShortAndOversizedChunksIncludingTheTail)
+{
+    std::array<std::byte, 8> scratch{};
+    for (const usize total : {3U, 11U})
+    {
+        for (const usize returned : {0U, 2U, 4U})
+        {
+            auto digest = Detail::digestContentHashStreamV1(total, scratch.size(),
+                [&](usize count) -> Result<std::span<const std::byte>> {
+                    return std::span<const std::byte>{scratch}.first(count == 3U ? returned : count);
+                });
+            ASSERT_FALSE(digest);
+            EXPECT_EQ(digest.error().code, CoreErrorCode::InvalidArgument);
+        }
+    }
 }
 
 } // namespace
