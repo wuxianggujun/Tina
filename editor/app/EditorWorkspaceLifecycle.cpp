@@ -1151,7 +1151,11 @@ auto EditorWorkspaceState::extractRenderScene(Tina::RenderSceneExtractionContext
     if (catalogPreviewBlocked()) {
         return Tina::Core::success();
     }
-    if (!viewportNormalized_ || surfacePixelWidth_ == 0 || surfacePixelHeight_ == 0) {
+    if (!viewportNormalized_) {
+        ++counters_.gpuViewportLayoutSkips;
+        return Tina::Core::success();
+    }
+    if (surfacePixelWidth_ == 0 || surfacePixelHeight_ == 0) {
         return Tina::Core::success();
     }
     if (!previewWorld_.has_value()) {

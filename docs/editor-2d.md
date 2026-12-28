@@ -162,7 +162,9 @@ Editor 默认进入无帧数上限的交互模式，由主窗口关闭结束生�
 或帧预算不足都拒绝启动。正式短 smoke 统一使用 70 帧（Create Node picker 的打开与 Confirm 各占一帧）；新增阶段会选择内置 PointLight2D、展开 RGB Color Picker，
 等待 Inspector 自动滚动和目标控件几何 committed 后保留完整绘制帧，最后一帧继续确认最终 Hierarchy selection 已提交。
 单独传 `--frames=<N>` 只运行有限帧普通模式，其退出门禁只检查生命周期、UI、viewport、preview、document 与有限值等
-通用不变量；自动编辑目标与选择都从当前 hierarchy 的 stable ID 动态解析。
+通用不变量。普通模式下，`--frames=1` 可检查启动、视口布局、网格和退出。首帧场景提取早于首次
+`updateUI()`，报告用 `gpuViewportLayoutSkips` 记录因尚未取得视口布局而跳过的提取次数。若要检查实际的
+世界画面，至少运行两帧。自动编辑目标与选择都从当前 hierarchy 的 stable ID 动态解析。
 
 ## 文档规模与预览存储
 
@@ -656,7 +658,8 @@ Root floating Layout Debugger overlay (authored last so no chrome paints over it
 `renderExtractions`、2D `gpuViewportSprites=14`（2 World Sprite + 12 Tile sprites）或 3D
 `gpuViewportMeshes=3`、`gpuViewportReady=true`，以及 committed logical rect 和 normalized viewport。正式视口不再使用
 `600x360` preview 上限或在画布中放置 Scene/Entity/Cook 测试说明；中央 GPU 区域随 workspace 剩余空间伸展。
-`gpuViewportDocumentRevision` 还必须与最终 canonical document revision 一致。字段事务由 `inspectorTransactions`、
+实际运行两帧及以上时，`gpuViewportDocumentRevision` 还必须与最终 canonical document revision 一致。
+字段事务由 `inspectorTransactions`、
 `inspectorRejectedTransactions` 和当前动态 stable ID 对应的有限、正 scale 完整 TRS 取证；gizmo 由
 begin/preview/commit/cancel/reject counter 与有限且非 identity 的最终 delta 取证。Hierarchy 自动目标只记录运行时解析出的
 stable ID，并要求最终 key 与该 stable ID 一致、logical index 位于动态 item count 内。

@@ -610,6 +610,21 @@ static void writeRenderDiagnostics(Tina::Core::JsonWriter& writer,
         counters.selectedTransformScaleY > 0.0F &&
         counters.selectedTransformScaleZ > 0.0F;
     if (!options.autoDemo) {
+        // Extraction precedes the first updateUI that reads the committed viewport.
+        // Import can extend a one-frame request, so check the actual frame count.
+        if (counters.frameUpdates == 1U && counters.gpuViewportLayoutSkips == 1U) {
+            if (counters.gpuViewportDocumentRevision != 0U ||
+                counters.gpuViewportSprites != 0U || counters.gpuViewportMeshes != 0U ||
+                counters.tileMapEmittedSprites != 0U) {
+                return Tina::Core::failure(
+                    Tina::Core::CoreErrorCode::Internal,
+                    "Tina Editor reported world output before the viewport layout was available");
+            }
+        } else if (counters.gpuViewportDocumentRevision != counters.documentRevision) {
+            return Tina::Core::failure(
+                Tina::Core::CoreErrorCode::Internal,
+                "Tina Editor viewport revision does not match the final document revision");
+        }
         const bool sourceImportFinished =
             !options.sourceImport.importOnStart ||
             (counters.sourceImportStarts == 1U &&
@@ -660,7 +675,6 @@ static void writeRenderDiagnostics(Tina::Core::JsonWriter& writer,
                      : !counters.world3DWorkspaceReady) ||
             !viewportBoundsValid || !selectedTransformFinite ||
             counters.documentRevision == 0U ||
-            counters.gpuViewportDocumentRevision != counters.documentRevision ||
             counters.cookPreviewBytes == 0U ||
             !sourceImportFinished) {
             return Tina::Core::failure(
@@ -1873,6 +1887,7 @@ Tina::Core::Status validateEditorProjectWritePath(
     writer.member("workspaceSwitches", counters.workspaceSwitches);
     writer.member("world2DWorkspaceReady", counters.world2DWorkspaceReady);
     writer.member("world3DWorkspaceReady", counters.world3DWorkspaceReady);
+    writer.member("gpuViewportLayoutSkips", counters.gpuViewportLayoutSkips);
     writer.member("gpuViewportDocumentRevision", counters.gpuViewportDocumentRevision);
     writer.member("gpuViewportReady", counters.gpuViewportReady);
     writer.member("viewportLogicalX", counters.viewportLogicalX);

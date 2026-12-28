@@ -1000,6 +1000,10 @@ Project Browser/tabs 还要求 ready=`true/true`、visible assets 非零；自�
 `editorActionsReady=true`；2D 自动路径还要求 gameplay generation/records/bytes 非零、source revision 非零，3D
 对应四字段全为零；viewport 使用上一轮 committed
 layout，所以首帧不提交 world，窗口尺寸改变后下一帧跟随新 rect。
+普通模式的 2D/3D `--frames=1` 应报告 `frames=renderExtractions=gpuViewportLayoutSkips=1`，视口和网格
+已就绪，`documentRevision` 非零，`gpuViewportDocumentRevision`、Sprite、Mesh 和 Tile 输出均为零。
+只有实际只运行一帧且因缺少布局跳过提取时才校验这组零值。Catalog 阻塞不计入布局跳过次数。
+`--frames=2` 和因 `--import-on-start` 延长到多帧的运行仍须满足 `gpuViewportDocumentRevision=documentRevision`。
 不带 `--auto-demo` 就是默认人工操作模式；未打开项目时必须报告 `testFixtureCatalog=false` 且 Catalog
 entry/load/GPU/resolved 计数全为零。本切片不扩大到完整 product-2d gate。
 自动交互 smoke 必须消费 2D pan/anchored zoom 与 3D orbit/pan/dolly，且两个 workspace 都至少形成一个 navigation batch。

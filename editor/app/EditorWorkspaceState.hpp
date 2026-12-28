@@ -2182,6 +2182,7 @@ struct LifecycleCounters final {
     u64 sourceImportCatalogCommitFrame = 0;
     EditorFrameTimingStatistics sourceImportCatalogCommitTiming{};
     u64 renderExtractions = 0;
+    u64 gpuViewportLayoutSkips = 0;
     u64 gpuViewportSprites = 0;
     u64 gpuViewportMeshes = 0;
     u64 gpuViewportDocumentRevision = 0;
