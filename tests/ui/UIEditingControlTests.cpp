@@ -852,6 +852,385 @@ TEST_F(UIEditingControlTest, CanvasZoomPickCullingAndGraphConnectionsShareWorldT
     commit();
 }
 
+std::vector<std::string> graphTitles(UIContext& context)
+{
+    std::vector<std::string> titles;
+    for (const auto& entry : context.publication().committedSemantics().entries())
+        if (entry.role == UISemanticsRole::Label) titles.emplace_back(entry.name);
+    return titles;
+}
+
+TEST_F(UIEditingControlTest, GraphAtMaximumCapacityPansWithThreeReusedTitlesAndBoundedDrawing)
+{
+    constexpr usize Nodes = UIZoomCanvas::MaximumNodeCapacity;
+    constexpr usize Links = UIZoomCanvas::MaximumLinkCapacity;
+    UIZoomCanvas canvas;
+    ASSERT_TRUE(canvas.build(tree, root.rootNodeId(), {.size = {384, 96}, .view = {.pan = {-640, 0}}, .grid = 0,
+        .graph = {.nodes = Nodes, .links = Links, .titleBytes = Nodes * 12, .commands = 149}}));
+    EXPECT_EQ(canvas.graphCapacity().nodes, Nodes);
+    const auto title = [](usize key) { return "Node" + std::to_string(key); };
+    for (usize i = 0; i < Nodes; ++i)
+    {
+        const float x = static_cast<float>(128 * i + 16);
+        ASSERT_TRUE(canvas.addNode(tree, {i + 1, {x, 20, 80, 40}, 4, 1}, title(i + 1)));
+    }
+    for (usize key = 1; key <= Nodes; ++key)
+        for (u8 input = 0; input < 4; ++input)
+            ASSERT_TRUE(canvas.connect({key == 1 ? 2 : key - 1, key, 0, input}));
+    ASSERT_EQ(canvas.links().size(), Links);
+    EXPECT_EQ(context->liveNodeCount(), 2u);
+    const auto* nodes = canvas.nodes().data();
+    const auto* links = canvas.links().data();
+    ASSERT_TRUE(canvas.sync(tree));
+    commit();
+    EXPECT_EQ(graphTitles(*context), (std::vector<std::string>{"Node6", "Node7", "Node8"}));
+    const auto before = context->statistics();
+    const auto structure = context->publication().committedSemantics().structureRevision();
+    constexpr usize Steps = 512;
+    for (usize step = 1; step <= Steps; ++step)
+    {
+        const float x = static_cast<float>((5 + step * 31) * 128);
+        ASSERT_TRUE(canvas.setView({.pan = {-x, 0}}));
+        ASSERT_TRUE(canvas.sync(tree));
+        ASSERT_TRUE(context->publication().commitLayout({720, 640}));
+        const auto stats = canvas.graphViewStatistics();
+        EXPECT_EQ(stats.nodeCandidates, 3u);
+        EXPECT_LE(stats.linkCandidates, 24u);
+        EXPECT_EQ(stats.visibleNodes, 3u);
+        EXPECT_EQ(stats.visibleTitles, 3u);
+        EXPECT_EQ(stats.visibleLinks, 16u);
+        EXPECT_EQ(context->statistics().activeCanvasCommandCount, 149u);
+    }
+    const auto after = context->statistics();
+    EXPECT_EQ(after.pmrAllocationCount, before.pmrAllocationCount);
+    EXPECT_EQ(after.pmrCurrentBytes, before.pmrCurrentBytes);
+    EXPECT_EQ(context->liveNodeCount(), 5u);
+    EXPECT_EQ(context->publication().committedSemantics().structureRevision(), structure);
+    EXPECT_EQ(canvas.nodes().data(), nodes);
+    EXPECT_EQ(canvas.links().data(), links);
+    const usize first = 6 + Steps * 31;
+    EXPECT_EQ(graphTitles(*context), (std::vector<std::string>{title(first), title(first + 1), title(first + 2)}));
+}
+
+TEST_F(UIEditingControlTest, GraphValidatesBudgetsAndOwnsTitlesBeforeCreatingAnyLabels)
+{
+    UIZoomCanvas canvas;
+    UIZoomCanvasConfig config{.size = {200, 100}, .grid = 0};
+    for (const auto invalid : {UIGraphCapacity{.nodes = 0}, UIGraphCapacity{.nodes = UIZoomCanvas::MaximumNodeCapacity + 1},
+            UIGraphCapacity{.links = UIZoomCanvas::MaximumLinkCapacity + 1}, UIGraphCapacity{.titleBytes = 0},
+            UIGraphCapacity{.titleBytes = UIZoomCanvas::MaximumTitleBytes + 1}, UIGraphCapacity{.commands = 1},
+            UIGraphCapacity{.commands = UIZoomCanvas::MaximumGraphCommands + 1}})
+    {
+        config.graph = invalid;
+        EXPECT_FALSE(canvas.build(tree, root.rootNodeId(), config));
+        EXPECT_EQ(context->liveNodeCount(), 1u);
+    }
+    config.graph = {.nodes = 2, .links = 0, .titleBytes = 8, .commands = 8};
+    ASSERT_TRUE(canvas.build(tree, root.rootNodeId(), config));
+    const UIGraphNode first{1, {10, 10, 80, 30}};
+    const UIGraphNode second{2, {100, 10, 80, 30}};
+    const auto initial = canvas.revision();
+    for (auto text : {std::string_view{"A\0B", 3}, std::string_view{"\xc0\x80"}, std::string_view{"A\rB"}})
+    {
+        const auto failed = canvas.addNode(tree, first, text);
+        ASSERT_FALSE(failed);
+        EXPECT_EQ(failed.error().code, UIErrorCode::InvalidText);
+    }
+    EXPECT_EQ(canvas.revision(), initial);
+    std::string source = "Left";
+    ASSERT_TRUE(canvas.addNode(tree, first, source));
+    source.assign("Lost");
+    EXPECT_FALSE(canvas.addNode(tree, first, "A"));
+    EXPECT_FALSE(canvas.addNode(tree, second, "Right"));
+    ASSERT_TRUE(canvas.addNode(tree, second, "East"));
+    EXPECT_FALSE(canvas.addNode(tree, {3, {0, 0, 50, 40}}, "C"));
+    EXPECT_FALSE(canvas.connect({1, 2}));
+    EXPECT_EQ(context->liveNodeCount(), 2u);
+    const auto empty = context->statistics().textByteUsed;
+    ASSERT_TRUE(canvas.sync(tree));
+    commit();
+    EXPECT_EQ(graphTitles(*context), (std::vector<std::string>{"Left", "East"}));
+    EXPECT_EQ(context->statistics().textByteUsed, empty + 8);
+    ASSERT_TRUE(canvas.setView({.zoom = 0.25F}));
+    ASSERT_TRUE(canvas.sync(tree));
+    commit();
+    EXPECT_EQ(canvas.graphViewStatistics().visibleNodes, 2u);
+    EXPECT_EQ(canvas.graphViewStatistics().visibleTitles, 0u);
+    EXPECT_TRUE(graphTitles(*context).empty());
+    EXPECT_EQ(context->statistics().textByteUsed, empty);
+    ASSERT_TRUE(canvas.removeNode(tree, 1));
+    ASSERT_TRUE(canvas.addNode(tree, first, "West"));
+    ASSERT_TRUE(canvas.setView({}));
+    ASSERT_TRUE(canvas.sync(tree));
+    commit();
+    EXPECT_EQ(graphTitles(*context), (std::vector<std::string>{"East", "West"}));
+    EXPECT_EQ(context->liveNodeCount(), 4u);
+}
+
+TEST_F(UIEditingControlTest, GraphFullRewireSwapRemovalAndKeyReuseMaintainAdjacency)
+{
+    UIZoomCanvas canvas;
+    ASSERT_TRUE(canvas.build(tree, root.rootNodeId(), {.size = {500, 120}, .grid = 0,
+        .graph = {.nodes = 5, .links = 4}}));
+    constexpr u64 A = 1, B = (1ULL << 32) + 1, C = 3, D = 4, E = 5;
+    ASSERT_TRUE(canvas.addNode(tree, {A, {10, 10, 70, 40}}, "A"));
+    ASSERT_TRUE(canvas.addNode(tree, {B, {110, 10, 70, 40}}, "Beta"));
+    ASSERT_TRUE(canvas.addNode(tree, {C, {210, 10, 70, 40}, 2, 1}, "C"));
+    ASSERT_TRUE(canvas.addNode(tree, {D, {310, 10, 70, 40}}, "D"));
+    ASSERT_TRUE(canvas.addNode(tree, {E, {410, 10, 70, 40}}, "E"));
+    ASSERT_TRUE(canvas.connect({A, B}));
+    ASSERT_TRUE(canvas.connect({A, C}));
+    ASSERT_TRUE(canvas.connect({B, D}));
+    ASSERT_TRUE(canvas.connect({A, E}));
+    const auto revision = canvas.revision();
+    EXPECT_FALSE(canvas.connect({D, C, 0, 1}));
+    ASSERT_TRUE(canvas.connect({A, C}));
+    EXPECT_EQ(canvas.revision(), revision);
+    ASSERT_TRUE(canvas.connect({D, C}));
+    ASSERT_TRUE(canvas.disconnect(C, 0));
+    EXPECT_FALSE(canvas.disconnect(C, 0));
+    ASSERT_EQ(canvas.links()[1], (UIGraphLink{A, E}));
+    ASSERT_TRUE(canvas.connect({C, E}));
+    ASSERT_TRUE(canvas.connect({D, C, 0, 1}));
+    ASSERT_TRUE(canvas.removeNode(tree, B));
+    ASSERT_EQ(canvas.links().size(), 2u);
+    EXPECT_FALSE(canvas.portPosition(B, true, 0));
+    EXPECT_EQ(canvas.portPosition(E, false, 0).value(), (UILogicalPoint{410, 30}));
+    ASSERT_TRUE(canvas.addNode(tree, {B, {110, 10, 70, 40}}, "New"));
+    EXPECT_FALSE(canvas.disconnect(B, 0));
+    ASSERT_TRUE(canvas.disconnect(E, 0));
+    ASSERT_TRUE(canvas.connect({B, C}));
+    ASSERT_EQ(canvas.links().size(), 2u);
+    EXPECT_EQ(canvas.links()[0], (UIGraphLink{D, C, 0, 1}));
+    EXPECT_EQ(canvas.links()[1], (UIGraphLink{B, C}));
+    ASSERT_TRUE(canvas.sync(tree));
+    commit();
+    EXPECT_EQ(canvas.graphViewStatistics().visibleLinks, 2u);
+    EXPECT_EQ(graphTitles(*context), (std::vector<std::string>{"A", "C", "D", "E", "New"}));
+}
+
+TEST_F(UIEditingControlTest, GraphPicksTopmostAndRestoresAllIncidentLinksOnCancel)
+{
+    UIZoomCanvas canvas;
+    ASSERT_TRUE(canvas.build(tree, root.rootNodeId(), {.size = {240, 140}, .grid = 0}));
+    ASSERT_TRUE(canvas.addNode(tree, {1, {20, 20, 80, 40}}, "Back"));
+    ASSERT_TRUE(canvas.addNode(tree, {2, {48, 20, 80, 40}}, "Front"));
+    ASSERT_TRUE(canvas.addNode(tree, {3, {500, 10, 80, 40}}, "A"));
+    ASSERT_TRUE(canvas.addNode(tree, {4, {510, 60, 80, 40}}, "B"));
+    ASSERT_TRUE(canvas.connect({3, 2}));
+    ASSERT_TRUE(canvas.connect({2, 3}));
+    ASSERT_TRUE(canvas.connect({2, 4}));
+    ASSERT_TRUE(canvas.sync(tree));
+    commit();
+    drag({32, 38}, {32, 38});
+    EXPECT_EQ(canvas.selectedNode(), 1u);
+    send(Kind::ButtonDown, {70, 38});
+    EXPECT_EQ(canvas.selectedNode(), 2u);
+    send(Kind::Move, {470, 38});
+    EXPECT_EQ(canvas.portPosition(2, false, 0).value(), (UILogicalPoint{448, 40}));
+    EXPECT_FALSE(canvas.removeNode(tree, 2));
+    ASSERT_TRUE(canvas.sync(tree));
+    commit();
+    EXPECT_EQ(canvas.graphViewStatistics().visibleNodes, 1u);
+    EXPECT_EQ(canvas.graphViewStatistics().visibleLinks, 0u);
+    EXPECT_EQ(graphTitles(*context), (std::vector<std::string>{"Back"}));
+    ASSERT_TRUE(context->input().cancelPointerInteraction(window));
+    EXPECT_EQ(canvas.selectedNode(), 1u);
+    EXPECT_EQ(canvas.portPosition(2, false, 0).value(), (UILogicalPoint{48, 40}));
+    ASSERT_TRUE(canvas.sync(tree));
+    commit();
+    EXPECT_EQ(canvas.graphViewStatistics().visibleLinks, 3u);
+    EXPECT_EQ(graphTitles(*context), (std::vector<std::string>{"Back", "Front"}));
+    drag({70, 38}, {90, 48});
+    EXPECT_EQ(canvas.nodes()[1].bounds.origin(), (UILogicalPoint{68, 30}));
+}
+
+TEST_F(UIEditingControlTest, GraphKeepsReverseCrossingsAndScreenSizedHandlesAtMinimumZoom)
+{
+    UIZoomCanvas canvas;
+    ASSERT_TRUE(canvas.build(tree, root.rootNodeId(), {.size = {200, 96}, .grid = 0}));
+    ASSERT_TRUE(canvas.addNode(tree, {1, {250, 20, 40, 40}}, "Right"));
+    ASSERT_TRUE(canvas.addNode(tree, {2, {-100, 20, 40, 40}}, "Left"));
+    ASSERT_TRUE(canvas.connect({1, 2}));
+    ASSERT_TRUE(canvas.sync(tree));
+    commit();
+    EXPECT_EQ(canvas.graphViewStatistics().visibleNodes, 0u);
+    EXPECT_EQ(canvas.graphViewStatistics().visibleLinks, 1u);
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, 8u);
+    ASSERT_TRUE(canvas.removeNode(tree, 1));
+    ASSERT_TRUE(canvas.removeNode(tree, 2));
+    // Both endpoints end up at x = -6. The 32 px minimum handle bends the
+    // first half of the curve into view even though its world x span is zero.
+    ASSERT_TRUE(canvas.addNode(tree, {3, {-128, 160, 32, 160}}, "A"));
+    ASSERT_TRUE(canvas.addNode(tree, {4, {-96, 800, 32, 160}}, "B"));
+    ASSERT_TRUE(canvas.connect({3, 4}));
+    ASSERT_TRUE(canvas.setView({.zoom = 0.0625F}));
+    ASSERT_TRUE(canvas.sync(tree));
+    commit();
+    EXPECT_EQ(canvas.graphViewStatistics().visibleNodes, 0u);
+    EXPECT_EQ(canvas.graphViewStatistics().visibleLinks, 1u);
+    const auto entries = context->publication().committedPaint().entries();
+    EXPECT_TRUE(std::ranges::any_of(entries, [](const auto& e) {
+        return e.kind == UICommittedPaintKind::SolidLine && (e.lineStart.x > 0 || e.lineEnd.x > 0);
+    }));
+}
+
+TEST_F(UIEditingControlTest, GraphBudgetSeparatesPreviewAndRejectsOverflowBeforeChangingTitles)
+{
+    UIZoomCanvas canvas;
+    ASSERT_TRUE(canvas.build(tree, root.rootNodeId(), {.size = {200, 100}, .grid = 0, .graph = {.commands = 4}}));
+    ASSERT_TRUE(canvas.addNode(tree, {1, {10, 10, 80, 40}}, "One"));
+    ASSERT_TRUE(canvas.addNode(tree, {2, {230, 10, 80, 40}}, "Two"));
+    ASSERT_TRUE(canvas.sync(tree));
+    commit();
+    send(Kind::ButtonDown, {90, 30});
+    send(Kind::Move, {160, 50});
+    ASSERT_TRUE(canvas.sync(tree));
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, 12u);
+    ASSERT_TRUE(context->input().cancelPointerInteraction(window));
+    ASSERT_TRUE(canvas.sync(tree));
+    commit();
+    const auto revision = context->publication().committedPaint().paintRevision();
+    ASSERT_TRUE(canvas.connect({1, 2}));
+    EXPECT_FALSE(canvas.sync(tree));
+    ASSERT_TRUE(canvas.disconnect(2, 0));
+    ASSERT_TRUE(canvas.setView({.pan = {-60, 0}}));
+    auto failed = canvas.sync(tree);
+    ASSERT_FALSE(failed);
+    EXPECT_EQ(failed.error().code, UIErrorCode::CapacityExceeded);
+    commit();
+    EXPECT_EQ(context->publication().committedPaint().paintRevision(), revision);
+    EXPECT_EQ(graphTitles(*context), (std::vector<std::string>{"One"}));
+    EXPECT_EQ(canvas.graphViewStatistics().visibleTitles, 1u);
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, 4u);
+    ASSERT_TRUE(canvas.setView({.pan = {-220, 0}}));
+    ASSERT_TRUE(canvas.sync(tree));
+    commit();
+    EXPECT_EQ(graphTitles(*context), (std::vector<std::string>{"Two"}));
+}
+
+TEST_F(UIEditingControlTest, GraphRestoresCompactedTitlesAfterContextLimitsAndRetries)
+{
+    auto small = UIContext::Create(window, {.nodeCapacity = 4, .rootCapacity = 1,
+        .paintSnapshotCapacity = 64, .canvasCommandCapacity = 4,
+        .routePathCapacity = 4, .routedPointerListenerCapacity = 8, .textByteCapacity = 16});
+    ASSERT_TRUE(small) << small.error().message;
+    auto owner = (*small)->authoring().rootBuilder().createRoot().value();
+    auto updater = (*small)->authoring().treeUpdater(owner).value();
+    auto publication = (*small)->publication();
+    UIZoomCanvas canvas;
+    ASSERT_TRUE(canvas.build(updater, owner.rootNodeId(), {.size = {220, 90}, .grid = 0}));
+    ASSERT_TRUE(canvas.addNode(updater, {1, {10, 10, 80, 40}}, "Old"));
+    ASSERT_TRUE(canvas.sync(updater));
+    ASSERT_TRUE(publication.commitLayout({220, 90}));
+    const auto originalBytes = (*small)->statistics().textByteUsed;
+    const auto original = publication.committedSemantics().entries().back();
+    ASSERT_EQ(original.name, "Old");
+    const auto mustRollback = [&] {
+        const auto failed = canvas.sync(updater);
+        ASSERT_FALSE(failed);
+        EXPECT_EQ(failed.error().code, UIErrorCode::CapacityExceeded);
+        ASSERT_TRUE(publication.commitLayout({220, 90}));
+        EXPECT_EQ((*small)->liveNodeCount(), 3u);
+        EXPECT_EQ((*small)->statistics().textByteUsed, originalBytes);
+        EXPECT_EQ((*small)->statistics().activeCanvasCommandCount, 4u);
+        EXPECT_EQ(canvas.graphViewStatistics().visibleNodes, 1u);
+        EXPECT_EQ(graphTitles(**small), (std::vector<std::string>{"Old"}));
+        EXPECT_EQ(updater.text(original.node).value(), "Old");
+        EXPECT_EQ(updater.committedLayoutRect(original.node).value(), original.worldRect);
+    };
+    ASSERT_TRUE(canvas.removeNode(updater, 1));
+    ASSERT_TRUE(canvas.addNode(updater, {2, {30, 20, 80, 40}}, "Next"));
+    ASSERT_TRUE(canvas.addNode(updater, {3, {130, 20, 80, 40}}, "B"));
+    mustRollback(); // Context command pool, after creating both title slots.
+    ASSERT_TRUE(canvas.addNode(updater, {4, {40, 40, 80, 40}}, "C"));
+    mustRollback(); // Retained node pool, partway through growing the title pool.
+    ASSERT_TRUE(canvas.removeNode(updater, 4));
+    ASSERT_TRUE(canvas.removeNode(updater, 3));
+    ASSERT_TRUE(canvas.addNode(updater, {5, {310, 10, 80, 40}}, "Title exceeds text pool"));
+    ASSERT_TRUE(canvas.setView({.pan = {-300, 0}}));
+    mustRollback(); // Text pool, after the previous title was released.
+    ASSERT_TRUE(canvas.setView({}));
+    ASSERT_TRUE(canvas.sync(updater));
+    ASSERT_TRUE(publication.commitLayout({220, 90}));
+    EXPECT_EQ(graphTitles(**small), (std::vector<std::string>{"Next"}));
+    EXPECT_EQ(updater.text(original.node).value(), "Next");
+}
+
+TEST_F(UIEditingControlTest, GraphRestoresFragmentedTitleRangesAndRetriesAfterDirtyQueuePressure)
+{
+    auto small = UIContext::Create(window, {.nodeCapacity = 8, .rootCapacity = 1, .dirtyQueueCapacity = 4,
+        .paintSnapshotCapacity = 64, .canvasCommandCapacity = 8,
+        .routePathCapacity = 8, .routedPointerListenerCapacity = 8, .textByteCapacity = 32});
+    ASSERT_TRUE(small) << small.error().message;
+    auto& ui = **small;
+    auto owner = ui.authoring().rootBuilder().createRoot().value();
+    auto updater = ui.authoring().treeUpdater(owner).value();
+    auto publication = ui.publication();
+    UIZoomCanvas canvas;
+    ASSERT_TRUE(canvas.build(updater, owner.rootNodeId(), {.size = {240, 96}, .grid = 0}));
+    ASSERT_TRUE(canvas.addNode(updater, {1, {10, 10, 80, 40}}, "Old"));
+    ASSERT_TRUE(canvas.sync(updater));
+    ASSERT_TRUE(publication.commitLayout({240, 96}));
+    const auto first = publication.committedSemantics().entries().back().node;
+
+    // Three bytes, a permanent separator, nine bytes, then a full tail.
+    // The short replacement must never strand the nine-byte original.
+    UILayoutStyle hidden;
+    hidden.visibility = UIVisibility::Collapsed;
+    const auto separator = updater.createElement(owner.rootNodeId(), makeLabelElement("!", hidden)).value();
+    ASSERT_TRUE(canvas.addNode(updater, {2, {130, 10, 90, 40}}, "LongTitle"));
+    ASSERT_TRUE(canvas.sync(updater));
+    const auto available = ui.statistics().textByteCapacity - ui.statistics().textByteUsed;
+    ASSERT_GT(available, 0u);
+    const auto tail = updater.createElement(owner.rootNodeId(), makeLabelElement(std::string(available, 'x'), hidden)).value();
+    ASSERT_TRUE(publication.commitLayout({240, 96}));
+    const auto second = publication.committedSemantics().entries().back().node;
+    ASSERT_NE(first, second);
+    const auto a = updater.committedLayoutRect(first).value();
+    const auto b = updater.committedLayoutRect(second).value();
+    const auto revision = publication.committedPaint().paintRevision();
+    const auto full = ui.statistics();
+    ASSERT_EQ(full.textByteUsed, full.textByteCapacity);
+    ASSERT_EQ(full.activeCanvasCommandCount, 8u);
+
+    ASSERT_TRUE(canvas.addNode(updater, {3, {330, 20, 80, 40}, 0, 0}, "A"));
+    ASSERT_TRUE(canvas.addNode(updater, {4, {440, 20, 90, 40}}, "LongerName"));
+    ASSERT_TRUE(canvas.setView({.pan = {-300, 0}}));
+    const auto reject = [&] {
+        const auto before = ui.statistics();
+        const auto failed = canvas.sync(updater);
+        ASSERT_FALSE(failed);
+        EXPECT_EQ(failed.error().code, UIErrorCode::CapacityExceeded);
+        EXPECT_EQ(updater.text(first).value(), "Old");
+        EXPECT_EQ(updater.text(second).value(), "LongTitle");
+        EXPECT_EQ(ui.statistics().textByteUsed, before.textByteUsed);
+        EXPECT_EQ(ui.statistics().activeCanvasCommandCount, 8u);
+        ASSERT_TRUE(publication.commitLayout({240, 96}));
+        EXPECT_EQ(graphTitles(ui), (std::vector<std::string>{"Old", "LongTitle"}));
+        EXPECT_EQ(updater.committedLayoutRect(first).value(), a);
+        EXPECT_EQ(updater.committedLayoutRect(second).value(), b);
+    };
+    reject();
+    EXPECT_EQ(publication.committedPaint().paintRevision(), revision);
+    EXPECT_EQ(updater.text(separator).value(), "!");
+    EXPECT_EQ(updater.text(tail).value(), std::string(available, 'x'));
+
+    ASSERT_TRUE(updater.destroy(tail));
+    ASSERT_TRUE(updater.setText(separator, "?")); // One more dirty node than the batch permits.
+    reject();
+    EXPECT_EQ(updater.text(separator).value(), "?");
+    ASSERT_TRUE(canvas.sync(updater));
+    ASSERT_TRUE(publication.commitLayout({240, 96}));
+    EXPECT_EQ(graphTitles(ui), (std::vector<std::string>{"A", "LongerName"}));
+    EXPECT_EQ(updater.text(first).value(), "A");
+    EXPECT_EQ(updater.text(second).value(), "LongerName");
+    EXPECT_NE(updater.committedLayoutRect(first).value(), a);
+    EXPECT_NE(updater.committedLayoutRect(second).value(), b);
+    EXPECT_EQ(ui.statistics().activeCanvasCommandCount, 6u);
+    EXPECT_EQ(ui.statistics().textByteUsed, full.textByteUsed - available - 1);
+}
+
 struct CanvasChunkModel final {
     mutable usize calls = 0;
     mutable UICanvasChunkKey last{};

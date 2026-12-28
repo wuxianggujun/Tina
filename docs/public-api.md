@@ -762,6 +762,13 @@ setListViewSelectedIndex、setTreeViewSelectedIndex 及键盘导航可传 UISele
 `invalidateChunk(column, row)` 使用第 0 级坐标标记局部更新，`invalidate()` 刷新全部。普通 updater 和
 Runtime 仍共用原来的构建与同步接口。参见[地图分块](ui.md#缩放画布的地图分块)。
 
+`UIZoomCanvasConfig::graph` 使用 `UIGraphCapacity` 在构建时确定节点、连线、标题字节和可见图形命令预算。
+`graphCapacity()` 返回该配置。默认 32 个节点、64 条连线，上限分别为 `MaximumNodeCapacity`（16,384）和
+`MaximumLinkCapacity`（65,536）。`addNode` 复制标题，`sync` 按需创建并复用可见标题元素。
+`nodes()` 和 `links()` 返回完整模型。`graphViewStatistics()` 返回最后一次成功同步的 `UIGraphViewStatistics`，
+同步失败后模型编辑仍然有效。Runtime 继续通过 `addGraphNode`、`removeGraphNode` 和 `syncControl` 操作。
+参见[缩放画布的节点图](ui.md#缩放画布的节点图)。
+
 `UIDragDrop.hpp` 提供同一 UI 根内的跨控件拖放。控制器的 `bind(tree, source, config)` 借用已有节点，
 用四个监听槽接收输入，支持普通和 Runtime tree updater。按下时复制 `UIDragPayload` 的非零类型与稳定键，
 每次移动和松手都沿已提交的物理命中路径验证目标。宿主用 `preview()` 绘制反馈，仅在 Drop 提交业务修改。

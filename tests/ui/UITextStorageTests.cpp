@@ -105,6 +105,39 @@ TEST(UITextStorageTests, CoalescesReleasedBlocksAndRewindsBumpOffset)
     EXPECT_EQ(wholeArena->capacity, 12U);
 }
 
+TEST(UITextStorageTests, RestoresLentTitleRangesInsideMergedHolesInAnyOrder)
+{
+    ObservingMemoryResource resource;
+    UI::Detail::UITextStorage storage(24, 5, resource);
+    const auto allocations = resource.allocationCount();
+    const auto a = storage.allocate(3).value();
+    const auto b = storage.allocate(5).value();
+    const auto c = storage.allocate(4).value();
+    const auto gap = storage.allocate(3).value();
+    const auto tail = storage.allocate(9).value();
+    storage.write(a, "Old");
+    storage.write(b, "Title");
+    storage.write(c, "Node");
+    storage.write(tail, "LongTitle");
+    storage.release(gap);
+
+    for (const auto block : {a, b, c, tail}) storage.release(block);
+    const auto staged = storage.allocate(20).value();
+    EXPECT_FALSE(storage.allocate(5));
+    storage.release(staged);
+    for (const auto block : {tail, b, c, a}) storage.restoreReleased(block);
+
+    EXPECT_EQ(storage.used(), 21u);
+    EXPECT_EQ(storage.allocate(3).value(), gap);
+    storage.write(gap, "new");
+    EXPECT_EQ(storage.view(a, 3), "Old");
+    EXPECT_EQ(storage.view(b, 5), "Title");
+    EXPECT_EQ(storage.view(c, 4), "Node");
+    EXPECT_EQ(storage.view(tail, 9), "LongTitle");
+    EXPECT_FALSE(storage.allocate(1));
+    EXPECT_EQ(resource.allocationCount(), allocations);
+}
+
 TEST(UITextStorageTests, CapacityFailurePreservesStatistics)
 {
     UI::Detail::UITextStorage storage(8, 2, *std::pmr::get_default_resource());

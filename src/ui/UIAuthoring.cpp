@@ -1,6 +1,9 @@
 #include "detail/UIContextImpl.hpp"
+#include "detail/UIControlCanvas.hpp"
 
 #include <tina/ui/UIAuthoring.hpp>
+
+#include <cassert>
 
 namespace Tina::UI {
 
@@ -473,6 +476,93 @@ Core::Status UITreeUpdater::setCanvasCommands(UINodeId node, std::span<const UIC
         return fail(UIErrorCode::WrongContext, "UI tree updater is not bound to a context");
     }
     return m_context->m_impl->setCanvasCommandsFromUpdater(m_root, node, commands);
+}
+
+Core::Status UITreeUpdater::setLabeledCanvas(UINodeId canvas, std::span<const UICanvasCommand> commands,
+    std::span<Detail::UICanvasLabel> labels, std::span<UINodeId> dirtyScratch)
+{
+    if (labels.empty()) return setCanvasCommands(canvas, commands);
+    if (!m_context) return fail(UIErrorCode::WrongContext, "UI tree updater is not bound to a context");
+    auto& context = *m_context->m_impl;
+    if (auto status = context.ensureOwnerThread(); !status) return status;
+    context.drainDeferredRootDestroys();
+    if (!isAlive(canvas)) return fail(UIErrorCode::InvalidNode, "Canvas has expired");
+    assert(dirtyScratch.size() > labels.size());
+
+    // Only UIZoomCanvas supplies these distinct, private label children. Its
+    // model already validated the UTF-8 and bounded the projected pixel sizes.
+    usize changed = 0;
+    for (auto& label : labels)
+    {
+        const auto index = label.id.index();
+        const auto* record = context.contains(label.id) ? context.recordByIndex(index) : nullptr;
+        if (!record || record->parentIndex != canvas.index() || record->kind != Detail::BuiltinElementKind::Label)
+            return fail(UIErrorCode::InvalidNode, "Canvas title has expired");
+        const auto& text = context.textStatesByIndex[index];
+        label.textChanged = context.textViewFor(index) != label.title;
+        label.resized = label.textChanged && text.allocation.capacity != label.title.size();
+        label.replacement = {};
+        if (label.textChanged && !label.title.empty())
+        {
+            auto measured = context.measureWidgetText(label.title, text.style);
+            if (!measured) return Core::failure(measured.error());
+            context.textMetricsScratchByNodeIndex[index] = *measured;
+        }
+        const auto& layout = context.layoutStylesByIndex[index];
+        if (label.textChanged || layout.overlay.offset != label.offset || layout.size != label.size)
+            dirtyScratch[changed++] = label.id;
+    }
+    if (!changed) return setCanvasCommands(canvas, commands);
+    auto& storage = context.canvasCommandStorage;
+    const bool repaint = !storage.matches(canvas.index(), commands);
+    if (repaint)
+    {
+        if (auto status = storage.preflightReplace(canvas.index(), commands); !status) return status;
+        dirtyScratch[changed] = canvas;
+    }
+
+    // Lend the old ranges to the allocator without overwriting their bytes.
+    // Equal-size substitutions stay in place, even in a completely full pool.
+    auto& pool = context.textStorage;
+    for (const auto& label : labels)
+        if (label.resized) pool.release(context.textStatesByIndex[label.id.index()].allocation);
+    auto rollback = Core::makeScopeExit([&]() noexcept {
+        for (const auto& label : labels)
+            if (label.resized) pool.release(label.replacement);
+        for (const auto& label : labels)
+            if (label.resized) pool.restoreReleased(context.textStatesByIndex[label.id.index()].allocation);
+    });
+    for (auto& label : labels)
+    {
+        if (!label.resized || label.title.empty()) continue;
+        auto allocation = pool.allocate(static_cast<u32>(label.title.size()));
+        if (!allocation) return Core::failure(allocation.error());
+        label.replacement = *allocation;
+    }
+    if (auto status = context.markLayoutAndPaintDirtyBatch(dirtyScratch.first(changed),
+            dirtyScratch.first(changed + (repaint ? 1 : 0))); !status) return status;
+    if (repaint)
+        if (auto status = storage.replace(canvas.index(), commands); !status) return status;
+    rollback.release();
+
+    // No fallible work or callbacks after the canvas replacement.
+    for (const auto& label : labels)
+    {
+        const auto index = label.id.index();
+        auto& layout = context.layoutStylesByIndex[index];
+        layout.overlay.offset = label.offset;
+        layout.size = label.size;
+        layout.visibility = label.title.empty() ? UIVisibility::Collapsed : UIVisibility::Visible;
+        if (!label.textChanged) continue;
+        auto& text = context.textStatesByIndex[index];
+        if (label.resized) text.allocation = label.replacement;
+        pool.write(text.allocation, label.title);
+        text.length = static_cast<u32>(label.title.size());
+        text.hasContent = !label.title.empty();
+        text.metrics = text.hasContent ? context.textMetricsScratchByNodeIndex[index] : UITextMetrics{};
+        text.overflow = UITextOverflow::Ellipsis;
+    }
+    return Core::success();
 }
 
 Core::Status UITreeUpdater::setLayoutStyle(UINodeId node, const UILayoutStyle& style)

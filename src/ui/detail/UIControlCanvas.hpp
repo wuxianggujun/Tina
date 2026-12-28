@@ -1,12 +1,27 @@
 #pragma once
 
+#include "UITextStorage.hpp"
+
 #include <tina/ui/UIAuthoring.hpp>
 #include <tina/ui/UIErrors.hpp>
 
 #include <array>
 #include <cmath>
+#include <span>
 
 namespace Tina::UI::Detail {
+
+// Private, non-interactive overlay labels. The canvas owns the source strings
+// and slots. Text and geometry are staged together before changing the tree.
+struct UICanvasLabel final {
+    UINodeId id{};
+    std::string_view title{};
+    UIOverlayOffset offset{};
+    UILayoutSizeSpec size{};
+    UITextStorage::Allocation replacement{};
+    bool textChanged = false;
+    bool resized = false;
+};
 
 [[nodiscard]] inline bool validCanvasSize(UILogicalSize size) noexcept
 {
@@ -25,14 +40,14 @@ namespace Tina::UI::Detail {
     return descriptor;
 }
 
-template<usize N>
-struct ControlCanvas final {
-    std::array<UICanvasCommand, N> commands;
+template<class Storage>
+struct BasicControlCanvas final {
+    Storage commands;
     usize count = 0;
 
     void add(UICanvasCommand command) noexcept
     {
-        if (count < N) commands[count] = command;
+        if (count < commands.size()) commands[count] = command;
         ++count;
     }
     void rect(UILogicalRect bounds, UIStraightSrgba8Color color) noexcept
@@ -49,9 +64,13 @@ struct ControlCanvas final {
     }
     Core::Status publish(UITreeUpdater& tree, UINodeId node) const
     {
-        if (count > N) return Core::failure(UIErrorCode::CapacityExceeded, "Control canvas overflow");
+        if (count > commands.size()) return Core::failure(UIErrorCode::CapacityExceeded, "Control canvas overflow");
         return tree.setCanvasCommands(node, {commands.data(), count});
     }
 };
+
+template<usize N>
+using ControlCanvas = BasicControlCanvas<std::array<UICanvasCommand, N>>;
+using ControlCanvasView = BasicControlCanvas<std::span<UICanvasCommand>>;
 
 } // namespace Tina::UI::Detail

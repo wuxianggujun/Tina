@@ -3,6 +3,7 @@
 #include "UITextShapingClusters.hpp"
 #include <tina/ui/UIErrors.hpp>
 
+#include <array>
 #include <cmath>
 #include <new>
 #include <stdexcept>
@@ -53,15 +54,22 @@ try
         if (!scalars.empty()) { rightToLeft = scalars.front().paragraphRightToLeft; }
     }
 
+    // A short title can start overflowing on any pan or zoom. Keep its first
+    // 64 cluster boundaries local, including a separate empty-prefix slot.
+    // Longer lines reuse owner storage for the excess without a length limit.
+    std::array<usize, 65> localEnds;
+    localEnds[0] = 0;
+    usize boundaryCount = 1;
     scratch.clusterEnds.clear();
-    scratch.clusterEnds.push_back(0);
     usize byteOffset = 0;
     u32 codepointOffset = 0;
     UIGraphemeCluster cluster{};
     while (nextGraphemeCluster(text, byteOffset, codepointOffset, cluster))
     {
         extendTextShapingCluster(text, 0, 0, scalars, byteOffset, codepointOffset, cluster);
-        scratch.clusterEnds.push_back(cluster.endByte);
+        if (boundaryCount < localEnds.size()) localEnds[boundaryCount] = cluster.endByte;
+        else scratch.clusterEnds.push_back(cluster.endByte);
+        ++boundaryCount;
     }
 
     UITextStyle lineStyle = style;
@@ -78,12 +86,13 @@ try
     // Actual shaped prefix widths, with O(1) boundary lookup. Contextual widths
     // can be non-monotonic, so this is conservative, but every chosen cut fits.
     usize low = 0;
-    usize high = scratch.clusterEnds.size();
+    usize high = boundaryCount;
     usize bestBytes = 0;
     while (low < high)
     {
         const usize mid = low + (high - low) / 2;
-        const usize candidateBytes = scratch.clusterEnds[mid];
+        const usize candidateBytes = mid < localEnds.size() ? localEnds[mid]
+                                                            : scratch.clusterEnds[mid - localEnds.size()];
         auto width = measureWidth(source, text.substr(0, candidateBytes), lineStyle);
         if (!width) { return Core::failure(width.error()); }
         if (*width <= budget)

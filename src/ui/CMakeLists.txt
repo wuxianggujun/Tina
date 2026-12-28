@@ -97,6 +97,7 @@ tina_add_runtime_module(tina_ui
     UITrackEditor.cpp
     UIZoomCanvas.cpp
     detail/UIControlCanvas.hpp
+    detail/UIZoomCanvasGraph.hpp
     detail/UISelectionWriter.hpp
     UIContext.cpp
     UIContextApi.cpp

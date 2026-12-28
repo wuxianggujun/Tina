@@ -915,7 +915,7 @@ straight-alpha RGBA 在 shader 中 premultiply 后再应用 committed tint，继
 | 曲线 | UITrackKind::Curve | 横轴为时间，纵轴为 0 到 1。支持线性、保持、平滑插值，拖动可越过相邻点并重新排序。 |
 | 时间轴 | UITrackKind::Timeline | 顶部标尺拖动播放头，轨道间拖放关键帧，滚轮缩放，中键平移。最多 16 轨，共 10 万个键，同轨同一时间只能有一个键。 |
 | 缩放画布 | UIZoomCanvas::build | 滚轮锚定光标，拖动背景或中键平移，takePick 消费点击的世界坐标。draw 接收 visibleWorld 和最多 256 条命令，外部地图变化后调用 invalidate。 |
-| 节点和连线 | UIZoomCanvas::addNode | 32 节点、64 条连线，每节点各 4 个输入与输出。输出拖到输入即连接，重连覆盖原输入，右击输入断开。删除节点同步移除关联边。业务层决定端口类型和环路约束。 |
+| 节点和连线 | UIZoomCanvas::addNode | 默认 32 个节点、64 条连线，可在[构建时配置容量](#缩放画布的节点图)。每节点最多各 4 个输入与输出。输出拖到输入即连接，重连覆盖原输入，右击输入断开。删除节点同步移除关联边。业务层决定端口类型和环路约束。 |
 | 快捷键 | UITreeUpdater::buildShortcutField | 聚焦后输入组合键，Escape 取消，Tab 导航，单按 Delete 或 Backspace 清空。shortcutValue 返回键和修饰键，按键松开仍由 UI 消费。 |
 | 面包屑 | buildBreadcrumb | 最多 32 段，祖先为可聚焦按钮，回调传回稳定键。当前段只读。 |
 
@@ -961,6 +961,39 @@ return track.sync(tree);
 独立标记，密集轨道按时间分段，用短条表示段内首尾键的跨度。可见的选中键始终单独绘制。点击在每轨比较光标
 左右的真实键，只有 9 逻辑像素内的键参与命中。含网格、轨道分隔线和播放头，单个时间轴最多占 227 条画布命令。
 平移不移动键数组。插入、删除或跨越其他键的拖动仍需移动受影响的连续区间，最坏为线性成本。
+
+### 缩放画布的节点图
+
+`UIZoomCanvasConfig::graph` 分别限制整张图的节点数、连线数、UTF-8 标题总字节数和一次同步的图形命令数。
+默认值依次为 32、64、64 KiB 和 1,024。节点数可设为 1 至 16,384，连线数为 0 至 65,536，标题总量为
+1 字节至 16 MiB，命令数为 2 至 `UIZoomCanvas::MaximumGraphCommands`。只用地图或自定义绘制的画布无需分配图存储。
+
+```cpp
+UIZoomCanvasConfig config{.size = {640, 360}, .grid = 0,
+    .graph = {.nodes = 4096, .links = 8192, .titleBytes = 256 * 1024, .commands = 512}};
+if (auto status = canvas.build(tree, parent, config); !status) return status;
+if (auto status = canvas.addNode(tree, {1, {20, 40, 100, 40}}, "Input"); !status) return status;
+if (auto status = canvas.addNode(tree, {2, {240, 40, 100, 40}}, "Output"); !status) return status;
+if (auto status = canvas.connect({1, 2}); !status) return status;
+return canvas.sync(tree);
+```
+
+首次添加节点时一次预留模型、索引、绘制缓冲和 `titleBytes` 字节的标题池。已显示的文字由 UIContext 持有。
+`addNode` 复制非空 UTF-8 标题，拒绝 NUL 和回车符。节点键非零且唯一，重连已有输入
+无需额外连线槽。`nodes()` 和 `links()` 借用完整模型，编辑后重新获取视图，跨帧引用节点请保存键。
+
+节点按添加顺序绘制，命中按相反顺序查找。按世界坐标建立的包围盒树可以跳过整组屏外节点和连线，
+拖动只更新当前节点和它的关联边。空间上相邻的节点按顺序加入时更容易跳过整组。节点大量重叠或连续
+插入的节点相距很远时，查询最坏仍会遍历整棵树。删除会压缩标题和节点数组，并重建键与连线索引。
+
+每个可见节点占两条命令，每个端口再占一条，每条通过裁剪的连线最多占八条。拖线预览另留八条命令。
+分块、网格和自定义绘制另计，所有图层仍共用 UIContext 的命令池。`sync` 只为投影宽度至少 36、高度至少
+20 逻辑像素的可见节点生成标题。标题元素按同时显示数量的峰值复用，离屏时折叠多余元素并释放它们的文本。
+单行标题需要省略时，前 64 个字形簇的截断边界使用栈上空间，更长的标题会按需扩展并复用上下文缓冲。
+上下文需为标题元素和当前文字留出节点、文本及绘制空间。等长标题原地替换，变长时可复用旧文本空间。
+每条新标题需要一段连续空间。若分配或脏队列检查失败，控件保留上一轮图形、标题及其位置，解除容量限制后
+可直接重试 `sync`。`graphViewStatistics()` 记录上次成功同步时通过包围盒初筛的节点和连线数、实际提交的
+节点和连线数及显示的标题数。候选数只统计叶子，连线按控制点包围盒筛选，最终像素裁剪由绘制阶段完成。
 
 ### 缩放画布的地图分块
 

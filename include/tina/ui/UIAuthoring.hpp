@@ -48,6 +48,7 @@
 namespace Tina::UI::Detail {
 
 class UIContextLifetimeControl;
+struct UICanvasLabel;
 
 } // namespace Tina::UI::Detail
 
@@ -493,6 +494,10 @@ class UITreeUpdater final {
     friend class UIContext;
     friend class UIAuthoring;
     friend class UIPropertyGrid;
+    friend class UIZoomCanvas;
+
+    [[nodiscard]] Core::Status setLabeledCanvas(UINodeId canvas, std::span<const UICanvasCommand> commands,
+        std::span<Detail::UICanvasLabel> labels, std::span<UINodeId> dirtyScratch);
 
     // Non-owning observation keeps TextEdit callbacks available to the caller.
     enum class TextActivity : u8 { None, Changed, Submitted };

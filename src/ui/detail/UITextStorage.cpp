@@ -180,6 +180,46 @@ void UITextStorage::release(Allocation allocation) noexcept
     });
 }
 
+void UITextStorage::restoreReleased(Allocation allocation) noexcept
+{
+    if (!allocation.capacity) return;
+    const usize begin = allocation.offset;
+    const usize end = begin + allocation.capacity;
+    assert(end <= bytes_.size());
+    used_ += allocation.capacity;
+    // Releasing the tail can also have absorbed other free intervals. The
+    // blocks being restored need not be in address order.
+    if (begin >= bumpOffset_)
+    {
+        if (begin > bumpOffset_)
+            freeAllocations_.push_back({static_cast<u32>(bumpOffset_), static_cast<u32>(begin - bumpOffset_)});
+        bumpOffset_ = end;
+        return;
+    }
+
+    // Take the exact old range out of the coalesced hole. First-fit here
+    // could give a short string the only hole that fits a longer one.
+    const auto hole = std::find_if(freeAllocations_.begin(), freeAllocations_.end(), [=](Allocation block) {
+        return block.offset <= begin && static_cast<usize>(block.offset) + block.capacity >= end;
+    });
+    assert(hole != freeAllocations_.end());
+    const usize holeEnd = static_cast<usize>(hole->offset) + hole->capacity;
+    if (hole->offset < begin)
+    {
+        hole->capacity = static_cast<u32>(begin - hole->offset);
+        if (end < holeEnd) freeAllocations_.push_back({static_cast<u32>(end), static_cast<u32>(holeEnd - end)});
+    }
+    else if (end < holeEnd)
+    {
+        *hole = {static_cast<u32>(end), static_cast<u32>(holeEnd - end)};
+    }
+    else
+    {
+        *hole = freeAllocations_.back();
+        freeAllocations_.pop_back();
+    }
+}
+
 void UITextStorage::write(Allocation allocation, std::string_view text) noexcept
 {
     const usize offset = allocation.offset;

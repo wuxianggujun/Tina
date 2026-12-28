@@ -33,6 +33,24 @@ struct UIGraphLink final {
     auto operator<=>(const UIGraphLink&) const = default;
 };
 
+// Model storage and viewport drawing are budgeted independently. Titles are
+// copied into one UTF-8 arena. The preview cable has its own eight commands.
+struct UIGraphCapacity final {
+    usize nodes = 32;
+    usize links = 64;
+    usize titleBytes = 64 * 1024;
+    usize commands = 1024;
+};
+
+// Counts from the last successful sync, before clipping individual primitives.
+struct UIGraphViewStatistics final {
+    usize nodeCandidates = 0;
+    usize linkCandidates = 0;
+    usize visibleNodes = 0;
+    usize visibleLinks = 0;
+    usize visibleTitles = 0;
+};
+
 // A level L image covers 2^L by 2^L base chunks. Coordinates are signed
 // indices at that level, with the top-left corner of (0, 0) at world zero.
 struct UICanvasChunkKey final {
@@ -62,15 +80,19 @@ struct UIZoomCanvasConfig final {
                   std::span<UICanvasCommand> destination) noexcept = nullptr;
     // Optional image layer below the grid, custom commands and graph.
     UICanvasChunkSource chunks{};
+    // Fixed at build. A canvas without nodes needs no graph storage.
+    UIGraphCapacity graph{};
 };
 
 // Pan the background, zoom at the pointer, drag nodes or connect output to
 // input. A secondary click on an input disconnects it. One source per input.
 class UIZoomCanvas final : public UIControlBinding {
   public:
-    static constexpr usize NodeCapacity = 32;
-    static constexpr usize LinkCapacity = 64;
+    static constexpr usize MaximumNodeCapacity = 16'384;
+    static constexpr usize MaximumLinkCapacity = 65'536;
+    static constexpr usize MaximumTitleBytes = 16 * 1024 * 1024;
     static constexpr usize PortCapacity = 4;
+    static constexpr usize MaximumGraphCommands = MaximumNodeCapacity * (2 + 2 * PortCapacity) + 8 * MaximumLinkCapacity;
     static constexpr usize CustomCommandCapacity = 256;
     static constexpr usize ChunkCapacity = 256;
     UIZoomCanvas() noexcept;
@@ -89,27 +111,26 @@ class UIZoomCanvas final : public UIControlBinding {
     [[nodiscard]] Core::Status removeNode(UITreeUpdater& tree, u64 key);
     [[nodiscard]] Core::Status connect(UIGraphLink link);
     [[nodiscard]] Core::Status disconnect(u64 to, u8 input);
-    [[nodiscard]] std::span<const UIGraphNode> nodes() const noexcept { return {m_nodes.data(), m_count}; }
-    [[nodiscard]] std::span<const UIGraphLink> links() const noexcept { return {m_links.data(), m_linkCount}; }
+    [[nodiscard]] std::span<const UIGraphNode> nodes() const noexcept;
+    [[nodiscard]] std::span<const UIGraphLink> links() const noexcept;
+    [[nodiscard]] UIGraphCapacity graphCapacity() const noexcept { return m_config.graph; }
+    [[nodiscard]] UIGraphViewStatistics graphViewStatistics() const noexcept { return m_graphStats; }
     [[nodiscard]] u64 selectedNode() const noexcept { return m_selected; }
     [[nodiscard]] Core::Result<UILogicalPoint> portPosition(u64 key, bool output, u8 port) const;
 
   private:
     struct ChunkCache;
-    template<bool WithChunks>
-    [[nodiscard]] Core::Status publish(UITreeUpdater& tree);
-    [[nodiscard]] usize find(u64 key) const noexcept;
+    struct Graph;
+    [[nodiscard]] Core::Status publish(UITreeUpdater& tree, std::span<UICanvasCommand> commands);
+    [[nodiscard]] Core::Status publishGraph(UITreeUpdater& tree, std::span<UICanvasCommand> commands, usize prefix);
     [[nodiscard]] UILogicalRect localBounds(usize i) const noexcept;
     [[nodiscard]] UILogicalPoint portAt(usize i, bool output, u8 port) const noexcept;
     [[nodiscard]] bool hitPort(UILogicalPoint p, bool output, u64& key, u8& port) const noexcept;
     bool onPointer(const UIRoutedPointerEvent& event) noexcept override;
     UIZoomCanvasConfig m_config{};
     std::unique_ptr<ChunkCache> m_chunks;
-    std::array<UIGraphNode, NodeCapacity> m_nodes{};
-    std::array<UINodeId, NodeCapacity> m_titles{};
-    std::array<UIGraphLink, LinkCapacity> m_links{};
-    usize m_count = 0;
-    usize m_linkCount = 0;
+    std::unique_ptr<Graph> m_graph;
+    UIGraphViewStatistics m_graphStats{};
     u64 m_published = 0;
     u64 m_selected = 0;
     u64 m_startSelection = 0;

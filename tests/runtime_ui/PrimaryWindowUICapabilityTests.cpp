@@ -2435,6 +2435,60 @@ TEST_F(PrimaryWindowUICapabilityTest, TimelineWindowPublishesOnlyThroughALiveUpd
     EXPECT_EQ(track.sample(255)->key, 256u);
 }
 
+TEST_F(PrimaryWindowUICapabilityTest, GraphModelAndVisibleTitlesRespectUpdaterLifetime)
+{
+    auto created = UI::UIContext::Create(window, {.nodeCapacity = 8, .rootCapacity = 1,
+        .paintSnapshotCapacity = 64, .canvasCommandCapacity = 16, .routedPointerListenerCapacity = 8});
+    ASSERT_TRUE(created);
+    context = std::move(*created);
+    CapabilityState state;
+    auto epoch = state.beginGameStateEnterPhase(context.get());
+    ASSERT_TRUE(epoch);
+    auto builder = state.rootBuilder(*epoch);
+    ASSERT_TRUE(builder);
+    auto root = builder->createRoot();
+    ASSERT_TRUE(root);
+    auto tree = builder->treeUpdater(*root);
+    ASSERT_TRUE(tree);
+    UI::UIZoomCanvas canvas;
+    ASSERT_TRUE(tree->buildZoomCanvas(canvas, root->rootNodeId(), {.size = {192, 96}, .grid = 0,
+        .graph = {.nodes = 256, .links = 0, .commands = 8}}));
+    for (usize i = 0; i < 256; ++i)
+        ASSERT_TRUE(tree->addGraphNode(canvas, {i + 1, {static_cast<float>(96 * i + 8), 8, 80, 40}}, "Tile"));
+    EXPECT_EQ(context->liveNodeCount(), 2u);
+    ASSERT_TRUE(tree->syncControl(canvas));
+    ASSERT_TRUE(state.finishPhase(*epoch, CapabilityPhase::GameStateEnter));
+    ASSERT_TRUE(context->publication().commitLayout({192, 96}));
+    EXPECT_EQ(canvas.graphViewStatistics().visibleTitles, 2u);
+    EXPECT_EQ(context->liveNodeCount(), 4u);
+    ASSERT_TRUE(canvas.setView({.pan = {-24480, 0}}));
+    auto added = tree->addGraphNode(canvas, {257, {0, 0, 64, 32}}, "Stale");
+    auto removed = tree->removeGraphNode(canvas, 256);
+    auto synced = tree->syncControl(canvas);
+    ASSERT_FALSE(added);
+    ASSERT_FALSE(removed);
+    ASSERT_FALSE(synced);
+    EXPECT_EQ(added.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
+    EXPECT_EQ(removed.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
+    EXPECT_EQ(synced.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
+    EXPECT_EQ(canvas.nodes().size(), 256u);
+    EXPECT_EQ(canvas.graphViewStatistics().visibleTitles, 2u);
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, 8u);
+    auto next = state.beginUIUpdatePhase(context.get());
+    ASSERT_TRUE(next);
+    auto current = state.treeUpdater(*next, CapabilityPhase::UIUpdate, *root);
+    ASSERT_TRUE(current);
+    ASSERT_TRUE(current->removeGraphNode(canvas, 256));
+    ASSERT_TRUE(current->addGraphNode(canvas, {257, {24488, 8, 80, 40}}, "Last"));
+    ASSERT_TRUE(current->syncControl(canvas));
+    ASSERT_TRUE(state.finishPhase(*next, CapabilityPhase::UIUpdate));
+    ASSERT_TRUE(context->publication().commitLayout({192, 96}));
+    EXPECT_EQ(canvas.graphViewStatistics().visibleTitles, 1u);
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, 4u);
+    EXPECT_EQ(context->publication().committedSemantics().entries().back().name, "Last");
+    EXPECT_EQ(context->liveNodeCount(), 4u);
+}
+
 TEST_F(PrimaryWindowUICapabilityTest, CanvasChunksRefreshOnlyThroughALiveUpdater)
 {
     CapabilityState state;

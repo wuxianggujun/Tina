@@ -60,14 +60,29 @@ TEST(UITextLayoutMemoryTests, LineAndEllipsisGrowthFailuresAreExplicitAndRetryab
     const auto lines = layout.measure("A\nB", {}, nullptr, {}, {10.0F, UI::UITextWrapMode::Words});
     ASSERT_FALSE(lines);
     EXPECT_EQ(lines.error().code, Core::CoreErrorCode::OutOfMemory);
-    const auto clipped = UI::Detail::resolveTextTruncation(
+    // Short captions, including their first actual truncation, do not need
+    // heap scratch. Force the long-line path to exercise a real growth failure.
+    const auto shortTitle = UI::Detail::resolveTextTruncation(
         truncation, {}, "ABCD", {}, UI::UITextOverflow::Ellipsis, 20.0F, 0.0F);
+    ASSERT_TRUE(shortTitle);
+    EXPECT_TRUE(shortTitle->showEllipsis);
+    const std::string longTitle(128, 'A');
+    const UI::UITextStyle style{.logicalSize = 10.0F, .advanceScale = 0.5F};
+    const auto clipLong = [&] {
+        return UI::Detail::resolveTextTruncation(
+            truncation, {}, longTitle, style, UI::UITextOverflow::Ellipsis, 405.0F, 0.0F);
+    };
+    const auto clipped = clipLong();
     ASSERT_FALSE(clipped);
     EXPECT_EQ(clipped.error().code, Core::CoreErrorCode::OutOfMemory);
     resource.reject = false;
     EXPECT_TRUE(layout.measure("A\nB", {}, nullptr, {}, {10.0F, UI::UITextWrapMode::Words}));
-    EXPECT_TRUE(UI::Detail::resolveTextTruncation(
-        truncation, {}, "ABCD", {}, UI::UITextOverflow::Ellipsis, 20.0F, 0.0F));
+    const auto retried = clipLong();
+    ASSERT_TRUE(retried);
+    EXPECT_TRUE(retried->showEllipsis);
+    EXPECT_EQ(retried->visibleText, std::string_view(longTitle).substr(0, 80));
+    resource.reject = true;
+    EXPECT_TRUE(clipLong());
 }
 
 TEST(UITextLayoutMemoryTests, WrapAndClampNeverSplitALigatureSpanningSeveralGraphemes)
