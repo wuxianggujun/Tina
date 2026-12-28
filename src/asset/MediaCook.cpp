@@ -3,18 +3,19 @@
 
 #include "AudioCook.hpp"
 #include "DerivedAssetId.hpp"
+#include "MediaPayloadCache.hpp"
 #include "SourceImportCook.hpp"
 #include "TextureImport.hpp"
 #include "stb_image.h"
 
 #include <tina/asset/AssetErrors.hpp>
 #include <tina/asset/SourceImportProbe.hpp>
-#include <tina/core/io/PackageFile.hpp>
 #include <tina/asset_format/AudioClipPayload.hpp>
 #include <tina/asset_format/Texture2DPayload.hpp>
 #include <tina/core/text/Utf8.hpp>
 
 #include "GltfFileSnapshot.hpp"
+#include "asset_format/AudioClipVerification.hpp"
 #include "core/io/PathUtil.hpp"
 
 #include <cstddef>
@@ -58,64 +59,6 @@ struct MediaSourceCapture final {
     CatalogCookSourceResult result{};
     Core::u32 primarySourceIndex = 0;
     std::vector<std::byte> sourceBytes{};
-};
-
-// Only derived payloads live here. Source capture, the output identity and
-// dependency graph are always rebuilt from the current request. A missing,
-// damaged or unwritable cache must have the same behavior as a cold cook.
-class MediaPayloadCache final {
-public:
-    MediaPayloadCache(std::string_view root, const MediaSourceCapture& source,
-                      const SourceImportUnitContract& contract)
-    {
-        if (root.empty()) return;
-        const auto& imports = source.result.sourceImports;
-        key_ = std::to_string(static_cast<Core::u32>(contract.importerKind)) + "-" +
-               std::to_string(contract.importerVersion) + "-" +
-               std::to_string(static_cast<Core::u16>(imports.targetPlatform)) + "-";
-        constexpr char hex[] = "0123456789abcdef";
-        for (const auto& hash : {imports.sources[source.primarySourceIndex].contentHash, contract.settingsHash}) {
-            for (const auto b : hash.bytes()) {
-                const auto n = static_cast<Core::u8>(b);
-                key_ += hex[n >> 4U];
-                key_ += hex[n & 15U];
-            }
-        }
-        path_ = Core::Detail::pathToUtf8(Core::Detail::pathFromUtf8Bytes(root) / (key_ + ".pck"));
-    }
-
-    template<class Validate, class Cook>
-    Core::Result<std::vector<std::byte>> obtain(Validate validate, Cook cook,
-                                               Core::CancellationToken cancellation) const
-    {
-        if (auto status = Detail::checkStopped(cancellation); !status)
-            return Core::failure(std::move(status.error()));
-        if (path_.empty()) return cook();
-        {
-            auto reader = Core::PackageReader::Open(path_, {.maxMetadataBytes = 4096});
-            if (reader) {
-                auto file = reader->viewFile(key_, 128ULL * 1024ULL * 1024ULL);
-                if (file && validate(file->bytes())) {
-                    if (auto status = Detail::checkStopped(cancellation); !status)
-                        return Core::failure(std::move(status.error()));
-                    const auto bytes = file->bytes();
-                    return std::vector<std::byte>(bytes.begin(), bytes.end());
-                }
-            }
-        }
-        if (auto status = Detail::checkStopped(cancellation); !status)
-            return Core::failure(std::move(status.error()));
-        auto payload = cook();
-        if (payload) {
-            if (auto status = Detail::checkStopped(cancellation); !status)
-                return Core::failure(std::move(status.error()));
-            const Core::PackageWriteEntry entry{key_, *payload};
-            (void)Core::writePackageFile(path_, std::span{&entry, 1U}, {.createParents = false});
-        }
-        return payload;
-    }
-private:
-    std::string key_, path_;
 };
 
 [[nodiscard]] Core::Result<MediaSourceCapture>
@@ -305,8 +248,8 @@ try
                              "decoded image exceeds the configured pixel byte budget");
     }
 
-    const auto& idSeed = capture->result.sourceImports.sources[capture->primarySourceIndex].path;
-    auto contract = currentTextureSourceImportContract(idSeed, stableAssetId, settings);
+    const auto& primary = capture->result.sourceImports.sources[capture->primarySourceIndex];
+    auto contract = currentTextureSourceImportContract(primary.path, stableAssetId, settings);
     if (!contract) return Core::failure(std::move(contract.error()));
     if (headerWidth % settings.columns != 0 || headerHeight % settings.rows != 0) {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "Sprite grid must divide image dimensions exactly");
@@ -321,8 +264,8 @@ try
                               headerWidth >= 64 && headerHeight >= 64 && pixelBytes64 >= 256U * 256U * 4U;
         settings.compression = compress ? TextureImportCompression::Bc3 : TextureImportCompression::Rgba8;
     }
-    const MediaPayloadCache cache{captureConfig.derivedCacheRootUtf8, *capture, *contract};
-    auto texturePayload = cache.obtain([&](auto bytes) {
+    const MediaPayloadCache cache{captureConfig.derivedCacheRootUtf8, primary.contentHash, targetPlatform, *contract};
+    auto texturePayload = cache.obtain([&](auto bytes, auto&) {
         auto view = AssetFormat::parseTexture2DPayload(bytes);
         return view && view->width == headerWidth && view->height == headerHeight &&
                view->colorSpace == settings.colorSpace && view->sampler.minFilter == settings.filter &&
@@ -341,7 +284,7 @@ try
         return Detail::encodeImportedTexture(static_cast<Core::u16>(width), static_cast<Core::u16>(height),
             {reinterpret_cast<const std::byte*>(pixels.get()), static_cast<Core::usize>(pixelBytes64)},
             settings, cancellation);
-    }, cancellation);
+    }, mediaCacheCheckpoint(cancellation));
     if (!texturePayload)
     {
         return Core::failure(std::move(texturePayload.error()).withContext(
@@ -349,7 +292,7 @@ try
     }
 
     if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
-    auto derivedTextureId = deriveTextureMediaAssetId(idSeed);
+    auto derivedTextureId = deriveTextureMediaAssetId(primary.path);
     if (!derivedTextureId)
     {
         return Core::failure(std::move(derivedTextureId.error()));
@@ -418,21 +361,23 @@ try
             "cookAudioFileToCatalogSourceResult", "primarySource"));
     }
     if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
-    const auto& idSeed = capture->result.sourceImports.sources[capture->primarySourceIndex].path;
-    auto contract = currentAudioSourceImportContract(idSeed, stableAssetId, storage);
+    const auto& primary = capture->result.sourceImports.sources[capture->primarySourceIndex];
+    auto contract = currentAudioSourceImportContract(primary.path, stableAssetId, storage);
     if (!contract) return Core::failure(std::move(contract.error()));
-    const MediaPayloadCache cache{captureConfig.derivedCacheRootUtf8, *capture, *contract};
-    auto clipPayload = cache.obtain([&](auto bytes) {
-        auto view = AssetFormat::parseAudioClipPayload(bytes);
-        return view && view->storage == storage;
-    }, [&]() { return cookAudioClipPayload(capture->sourceBytes, storage, cancellation); }, cancellation);
+    const MediaPayloadCache cache{captureConfig.derivedCacheRootUtf8, primary.contentHash, targetPlatform, *contract};
+    auto clipPayload = cache.obtain([storage](auto bytes, auto& checkpoint) -> Core::Result<bool> {
+        auto view = AssetFormat::Detail::parseAudioClipPayload(bytes, &checkpoint);
+        if (!view) return Core::failure(std::move(view.error()));
+        return view->storage == storage;
+    }, [&]() { return cookAudioClipPayload(capture->sourceBytes, storage, cancellation); },
+        mediaCacheCheckpoint(cancellation));
     if (!clipPayload)
     {
         return Core::failure(std::move(clipPayload.error()).withContext(
             "cookAudioFileToCatalogSourceResult", "clipPayload"));
     }
 
-    auto derivedAudioId = deriveAudioMediaAssetId(idSeed);
+    auto derivedAudioId = deriveAudioMediaAssetId(primary.path);
     if (!derivedAudioId)
     {
         return Core::failure(std::move(derivedAudioId.error()));

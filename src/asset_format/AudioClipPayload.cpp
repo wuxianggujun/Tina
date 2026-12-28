@@ -3,10 +3,14 @@
 
 #include <tina/asset_format/AssetFormatErrors.hpp>
 
+#include "AudioClipVerification.hpp"
+
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 namespace Tina::AssetFormat {
 namespace {
@@ -192,6 +196,12 @@ Core::Result<std::vector<std::byte>> writeAudioClipPayloadBytes(const AudioClipP
 
 Core::Result<AudioClipPayloadView> parseAudioClipPayload(std::span<const std::byte> payload)
 {
+    return Detail::parseAudioClipPayload(payload, nullptr);
+}
+
+Core::Result<AudioClipPayloadView> Detail::parseAudioClipPayload(
+    std::span<const std::byte> payload, Core::Detail::HashCheckpoint* checkpoint)
+{
     if (payload.size() < AudioClipWire::HeaderBytes)
     {
         return Core::failure(AssetFormatErrorCode::InvalidLayout, "audio clip payload too short");
@@ -252,13 +262,24 @@ Core::Result<AudioClipPayloadView> parseAudioClipPayload(std::span<const std::by
         }
         const auto* samples = reinterpret_cast<const float*>(payload.data() + AudioClipWire::HeaderBytes);
         view.interleavedPcm = std::span<const float>{samples, sampleCount};
-        for (const float sample : view.interleavedPcm)
+        auto remaining = view.interleavedPcm;
+        while (!remaining.empty())
         {
-            if (!std::isfinite(sample))
+            auto count = remaining.size();
+            if (checkpoint && *checkpoint)
             {
-                return Core::failure(AssetFormatErrorCode::InvalidLayout,
-                                     "audio clip PCM samples must be finite");
+                if (auto status = (*checkpoint)("pcm"); !status) return Core::failure(std::move(status.error()));
+                count = (std::min)(count, Core::Detail::HashChunkBytes / sizeof(float));
             }
+            for (const float sample : remaining.first(count))
+            {
+                if (!std::isfinite(sample))
+                {
+                    return Core::failure(AssetFormatErrorCode::InvalidLayout,
+                                         "audio clip PCM samples must be finite");
+                }
+            }
+            remaining = remaining.subspan(count);
         }
         return view;
     }

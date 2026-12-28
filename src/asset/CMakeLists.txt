@@ -79,6 +79,8 @@ set(TINA_ASSET_SOURCES
     GltfFileSnapshot.cpp
     GltfCook.cpp
     MediaCook.cpp
+    MediaPayloadCache.cpp
+    MediaPayloadCache.hpp
     TextureImport.cpp
     BitmapFontCook.cpp
     BitmapFontCook.hpp

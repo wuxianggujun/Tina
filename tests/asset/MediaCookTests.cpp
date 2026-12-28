@@ -13,10 +13,13 @@
 #include <tina/asset_format/AudioClipPayload.hpp>
 #include <tina/asset_format/Texture2DPayload.hpp>
 #include <tina/core/hash/ContentHashDigest.hpp>
+#include <tina/core/io/PackageFile.hpp>
 #include <tina/core/io/WriteFile.hpp>
 #include "../../src/asset/GltfFileSnapshot.hpp"
+#include "../../src/asset/MediaPayloadCache.hpp"
 #include "../../src/asset/SourceImportCook.hpp"
 #include "../../src/asset/TextureImport.hpp"
+#include "../../src/asset_format/AudioClipVerification.hpp"
 #include "support/AudioFixtures.hpp"
 #include "support/ImageFixtures.hpp"
 
@@ -28,9 +31,12 @@
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace Tina::Asset {
@@ -255,6 +261,116 @@ TEST_F(MediaCookTests, CachedBc3CoversPartialBlocksAndRecoversFromDamagedPackage
     ASSERT_TRUE(changed);
     EXPECT_NE(changed->sourceImports.units.front().settingsHash, first->sourceImports.units.front().settingsHash);
     EXPECT_NE(changed->request.assets.front().payload, original);
+}
+
+TEST_F(MediaCookTests, InterruptedCacheHitNeverRecooksAndRetryChecksTheLastPcmSample)
+{
+    const auto directory = root_ / "derived";
+    ASSERT_TRUE(std::filesystem::create_directory(directory));
+    const auto contract = currentAudioSourceImportContract("audio/clip.wav");
+    ASSERT_TRUE(contract);
+    std::vector<float> samples(2U * Core::Detail::HashChunkBytes / sizeof(float) + 1U, 0.25F);
+    samples.back() = -0.75F;
+    const auto payload = AssetFormat::writeAudioClipPayloadBytes({
+        .frameCount = static_cast<Core::u32>(samples.size()), .interleavedPcm = samples});
+    ASSERT_TRUE(payload);
+    const auto hash = Core::digestContentHashV1(*payload);
+    ASSERT_TRUE(hash);
+    const Detail::MediaPayloadCache cache{toUtf8(directory), *hash, AssetFormat::TargetPlatform::WindowsX64, *contract};
+    auto validate = [](auto bytes, auto& checkpoint) -> Core::Result<bool> {
+        auto view = AssetFormat::Detail::parseAudioClipPayload(bytes, &checkpoint);
+        if (!view) return Core::failure(std::move(view.error()));
+        return view->storage == AssetFormat::AudioClipStorage::MemoryPcm;
+    };
+    int cooks = 0;
+    auto cook = [&] { ++cooks; return *payload; };
+    ASSERT_TRUE(cache.obtain(validate, cook, Detail::mediaCacheCheckpoint({})));
+    ASSERT_FALSE(std::filesystem::is_empty(directory));
+    const auto file = std::filesystem::directory_iterator(directory)->path();
+    const auto stamp = std::filesystem::last_write_time(file);
+    for (const std::string_view stopAt : {"packageHash", "pcm", "copy"})
+    {
+        SCOPED_TRACE(stopAt);
+        Core::CancellationSignal signal;
+        auto check = Detail::mediaCacheCheckpoint(Core::CancellationToken{signal});
+        int chunks = 0;
+        auto stopped = cache.obtain(validate, cook, [&](std::string_view phase) {
+            if (phase == stopAt && ++chunks == 2) signal.requestCancellation();
+            return check(phase);
+        });
+        ASSERT_FALSE(stopped);
+        EXPECT_EQ(stopped.error().code, AssetErrorCode::SourceImportCancelled);
+        ASSERT_FALSE(stopped.error().context.empty());
+        EXPECT_EQ(stopped.error().context.front().operation, "mediaPayloadCache");
+        EXPECT_EQ(stopped.error().context.front().detail, stopAt);
+        EXPECT_EQ(cooks, 1);
+        EXPECT_EQ(std::filesystem::last_write_time(file), stamp);
+    }
+    auto hit = cache.obtain(validate, cook, Detail::mediaCacheCheckpoint({}));
+    ASSERT_TRUE(hit);
+    EXPECT_EQ(*hit, *payload);
+    EXPECT_EQ(cooks, 1);
+
+    // A matching package digest cannot excuse a non-finite sample in the final partial chunk.
+    const float invalid = std::numeric_limits<float>::quiet_NaN();
+    std::memcpy(hit->data() + hit->size() - sizeof(float), &invalid, sizeof(float));
+    const auto key = toUtf8(file.stem());
+    const Core::PackageWriteEntry entry{key, *hit};
+    ASSERT_TRUE(Core::writePackageFile(toUtf8(file), std::span{&entry, 1U}));
+    auto repaired = cache.obtain(validate, cook, Detail::mediaCacheCheckpoint({}));
+    ASSERT_TRUE(repaired);
+    EXPECT_EQ(*repaired, *payload);
+    EXPECT_EQ(cooks, 2);
+}
+
+TEST_F(MediaCookTests, InterruptedCacheWriteLeavesPriorEntryIntactAndOrdinaryIoFailureIsOptional)
+{
+    const auto directory = root_ / "derived";
+    const auto contract = currentTextureSourceImportContract("textures/large.png");
+    ASSERT_TRUE(contract);
+    const std::vector<std::byte> bytes(2U * Core::Detail::HashChunkBytes + 13U, std::byte{0x36});
+    const auto hash = Core::digestContentHashV1(bytes);
+    ASSERT_TRUE(hash);
+    const Detail::MediaPayloadCache cache{toUtf8(directory), *hash, AssetFormat::TargetPlatform::WindowsX64, *contract};
+    auto miss = [](auto, auto&) { return false; };
+    auto cook = [&] { return bytes; };
+    auto noDirectory = cache.obtain(miss, cook, Detail::mediaCacheCheckpoint({}));
+    ASSERT_TRUE(noDirectory);
+    EXPECT_EQ(*noDirectory, bytes);
+    ASSERT_TRUE(std::filesystem::create_directory(directory));
+    ASSERT_TRUE(cache.obtain(miss, cook, Detail::mediaCacheCheckpoint({})));
+    ASSERT_FALSE(std::filesystem::is_empty(directory));
+    const auto file = std::filesystem::directory_iterator(directory)->path();
+    const auto stamp = std::filesystem::last_write_time(file);
+    auto replacement = bytes;
+    replacement.back() = std::byte{0x75};
+    for (const std::string_view stopAt : {"hash", "write", "replace"})
+    {
+        SCOPED_TRACE(stopAt);
+        Core::CancellationSignal signal;
+        auto check = Detail::mediaCacheCheckpoint(Core::CancellationToken{signal});
+        int chunks = 0;
+        // The first write is metadata. Stop after writing the first payload chunk.
+        const int stopOn = stopAt == "write" ? 3 : stopAt == "hash" ? 2 : 1;
+        auto stopped = cache.obtain(miss, [&] { return replacement; }, [&](std::string_view phase) {
+            if (phase == stopAt && ++chunks == stopOn) signal.requestCancellation();
+            return check(phase);
+        });
+        ASSERT_FALSE(stopped);
+        EXPECT_EQ(stopped.error().code, AssetErrorCode::SourceImportCancelled);
+        ASSERT_FALSE(stopped.error().context.empty());
+        EXPECT_EQ(stopped.error().context.front().detail, stopAt);
+        EXPECT_EQ(std::filesystem::last_write_time(file), stamp);
+        EXPECT_EQ(std::ranges::distance(std::filesystem::directory_iterator(directory)), 1);
+        auto kept = cache.obtain([](auto, auto&) { return true; }, [&] { return replacement; },
+                                 Detail::mediaCacheCheckpoint({}));
+        ASSERT_TRUE(kept);
+        EXPECT_EQ(*kept, bytes);
+    }
+    ASSERT_TRUE(cache.obtain(miss, [&] { return replacement; }, Detail::mediaCacheCheckpoint({})));
+    auto retry = cache.obtain([](auto, auto&) { return true; }, cook, Detail::mediaCacheCheckpoint({}));
+    ASSERT_TRUE(retry);
+    EXPECT_EQ(*retry, replacement);
 }
 
 TEST_F(MediaCookTests, MediaSnapshotRetainsAllChunksAndRecordsTheExactWholeFileDigest)
