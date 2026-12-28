@@ -1039,7 +1039,15 @@ Core::Status EditorWorkspaceState::updateSourceWatch() try
     sourceWatchWarning_.clear();
     auto& batch = **result;
     if (batch.added.empty() && (!batch.recheck || sourceImportUnits_.empty())) {
-        if (batch.manual) authoringFeedback_ = "No supported files found in Source";
+        if (batch.recheck && sourceImportLastFailed_ && sourceImportRetry_.files.fromWatch &&
+            sourceImportUnits_.empty() && !sourceImportRetry_.files.pathsUtf8.empty()) {
+            sourceImportRetry_ = {};
+            sourceImportLastFailed_ = false;
+            sourceImportFailureMessageUtf8_.clear();
+            sourceImportObservedPhase_ = Detail::EditorSourceImportPhase::Idle;
+            sourceImportUiRefreshPending_ = true;
+            authoringFeedback_ = "Failed inputs removed. Source is ready for new files";
+        } else if (batch.manual) authoringFeedback_ = "No supported files found in Source";
         return Core::success();
     }
     return startSourceImport(sourceImportUnits_, {.pathsUtf8 = std::move(batch.added), .fromWatch = true});

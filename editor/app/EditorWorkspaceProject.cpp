@@ -1517,6 +1517,45 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     return true;
 }
 
+// Source is the project input. A fresh checkout need not contain a generated
+// package. A project with tool state, however, may be in the middle of recovery.
+Core::Status prepareSourceOnlyProject(const Editor::EditorProjectWorkspace& workspace)
+{
+    namespace fs = std::filesystem;
+    using Core::Detail::pathFromUtf8Bytes;
+    const auto root = pathFromUtf8Bytes(workspace.projectRootUtf8());
+    const auto catalog = pathFromUtf8Bytes(workspace.cookedCatalogRootUtf8());
+    const auto package = catalog / Asset::DefaultCatalogPackageRelativePath;
+    const auto absent = [](const fs::path& path) { return fs::symlink_status(path).type() == fs::file_type::not_found; };
+    const bool newDirectory = absent(catalog);
+    if (!newDirectory) {
+        if (auto s = validatePhysicalProjectDirectory(catalog, "Catalog"); !s) return s;
+        if (!absent(package) || !fs::is_empty(catalog)) return Core::success();
+    }
+    if (!absent(root / ".tina")) {
+        if (!newDirectory) return Core::success();
+        return Core::failure(Core::CoreErrorCode::Io,
+            "Existing project state found. Restore its missing Catalog directory before opening");
+    }
+    if (auto s = validatePhysicalProjectDirectory(root, "projectRoot"); !s) return s;
+    if (auto s = validatePhysicalProjectDirectory(pathFromUtf8Bytes(workspace.sourceRootUtf8()), "Source"); !s) return s;
+    if (auto s = ensurePhysicalDirectory(catalog, fs::canonical(root), "Catalog"); !s) return s;
+    // Publish without replacing a package that another editor created after
+    // the preflight. Only clean up files in our own exclusive staging directory.
+    const auto staging = catalog / (".initial-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if (!fs::create_directory(staging)) return Core::failure(Core::CoreErrorCode::Io, "Catalog initialization is busy");
+    const auto staged = staging / Asset::DefaultCatalogPackageRelativePath;
+    auto cleanup = Core::makeScopeExit([&]() noexcept {
+        std::error_code ignored;
+        fs::remove(staged, ignored);
+        fs::remove(staging, ignored);
+    });
+    if (auto s = publishEmptyEditorCatalog(pathToUtf8(staging), workspace.targetPlatform()); !s) return s;
+    auto moved = Detail::moveSourceFile(staged, package);
+    if (!moved && moved.error().code != Core::CoreErrorCode::AlreadyExists) return moved;
+    return Core::success();
+}
+
 auto EditorWorkspaceState::initializeNewProjectAt(
     std::string_view projectRootUtf8)
     -> Tina::Core::Result<Tina::Editor::EditorProjectWorkspace>

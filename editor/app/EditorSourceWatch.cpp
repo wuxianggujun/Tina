@@ -133,7 +133,11 @@ struct EditorSourceWatch::Worker final {
         // A batch may have failed after discovery. Keep its other new files
         // until the committed metadata acknowledges them. An unchanged bad
         // batch stays idle until the next edit or an explicit rescan.
-        std::erase_if(pendingAdditions, [&](const auto& file) { return !current.contains(file); });
+        if (std::erase_if(pendingAdditions, [&](const auto& file) { return !current.contains(file); })) {
+            // Removing a malformed new file resolves that part of the batch.
+            // Resubmit edits to known inputs which it may have held back.
+            changes.recheck = true;
+        }
         for (const auto& [path, stamp] : current) {
             const auto old = accepted.find(path);
             const bool changed = old == accepted.end() || old->second != stamp;

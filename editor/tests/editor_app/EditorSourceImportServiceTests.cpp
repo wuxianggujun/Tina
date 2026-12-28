@@ -137,6 +137,13 @@ TEST_F(EditorSourceImportServiceTests, WatchDiscoversOnlyStableSupportedLocalFil
     ASSERT_TRUE(files);
     EXPECT_FALSE(files->manual);
     EXPECT_EQ(files->added.size(), 2U);
+    std::filesystem::remove(recipePath_);
+    std::filesystem::remove(sourceRoot_ / "icon.PNG");
+    watch.rescan();
+    files = next(false);
+    ASSERT_TRUE(files);
+    EXPECT_TRUE(files->recheck);
+    EXPECT_TRUE(files->added.empty());
     watch.reset();
 }
 

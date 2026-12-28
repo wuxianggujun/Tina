@@ -948,6 +948,10 @@ openExistingEditorProjectWorkspace(std::string_view projectRootUtf8)
                  std::pair{std::cref(sourceRoot), std::string_view{"sourceRoot"}},
                  std::pair{std::cref(catalogRoot), std::string_view{"cookedCatalogRoot"}},
              }) {
+            // Opening a folder with just Source is read-only until all project
+            // output paths and the pending document switch have been checked.
+            if (directory.first.get() == catalogRoot &&
+                std::filesystem::symlink_status(catalogRoot).type() == std::filesystem::file_type::not_found) continue;
             if (auto status = validatePhysicalProjectDirectory(directory.first.get(),
                                                                directory.second);
                 !status) {
@@ -1389,14 +1393,31 @@ restoreSourceImportUnits(
             // Renaming back to the original path can leave an explicit stable
             // ID equal to the derived ID. Only the saved settings distinguish them.
             const bool audio = expectedKind == Tina::AssetFormat::AssetKind::AudioClip;
-            if (!audio) {
+            bool matched = false;
+            // The validated metadata already identifies the common presets.
+            // Only custom samplers and sheets need a payload read on reopen.
+            if (!audio && !cell) {
+                for (const auto compression : {Asset::TextureImportCompression::Automatic,
+                                               Asset::TextureImportCompression::Rgba8,
+                                               Asset::TextureImportCompression::Bc3}) {
+                    auto preset = Asset::TextureImportSettings{.compression = compression};
+                    auto contract = Asset::currentTextureSourceImportContract(*primaryPath, mediaAssetId, preset);
+                    if (!contract) return Core::failure(std::move(contract.error()));
+                    if (contract->settingsHash == metadataUnit->settingsHash) {
+                        textureSettings = preset;
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (!audio && !matched) {
                 auto settings = Detail::readTextureImportSettings(catalog, output->assetId, cell,
                                                                    metadataUnit->outputCount - 1U);
                 if (!settings) return Core::failure(std::move(settings.error()));
                 textureSettings = *settings;
             }
-            bool matched = false;
             for (const auto id : {mediaAssetId, output->assetId}) {
+                if (matched) break;
                 // A 1px image encodes one level for either mipmap preference.
                 for (int attempt = 0; attempt < (audio ? 2 : 4); ++attempt) {
                     const auto storage = audio && attempt == 1 ? Storage::EncodedStream : Storage::MemoryPcm;
@@ -1754,6 +1775,8 @@ restoreSourceImportUnitOutputs(
     }
 }
 
+[[nodiscard]] Core::Status prepareSourceOnlyProject(const Editor::EditorProjectWorkspace& workspace);
+
 [[nodiscard]] inline Tina::Core::Result<ResolvedEditorProjectCatalog> resolveProjectCatalog(
     const Tina::Editor::EditorProjectWorkspace& workspace)
 try {
@@ -1765,6 +1788,7 @@ try {
         error.addContext("pendingSave", pathToUtf8(saving));
         return Tina::Core::failure(std::move(error));
     }
+    if (auto status = prepareSourceOnlyProject(workspace); !status) return Core::failure(std::move(status.error()));
     auto resolved = resolveProjectCatalogSnapshots(workspace);
     if (!resolved) return resolved;
     // Recovery may move a media file. Only the verified source manifest and

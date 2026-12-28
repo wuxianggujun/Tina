@@ -483,8 +483,8 @@ bounded strict UTF-8 absolute path，Source 与 Catalog 都严格位于 project 
 normalization。`CreateNewEditorProject()` 进一步创建或采用一个既有空 project root，建立默认 `Source/` 与 `Catalog/`
 目录，拒绝 symlink/junction/reparse root，核验最终物理 containment，并只按捕获的目录 identity 回滚本次事务创建的目录。
 EditorApp 的 Project `New` action 在 Windows 先选择空目录，再调用该 API，写零 entry 的 current-schema manifest，通过
-`publishCatalogPackage()` manifest-last 发布，并以 typed validation 重新打开磁盘 package。Project `Open` 要求所选 root
-包含物理 `Source/` 与 `Catalog/` 目录，拒绝 symlink/junction/reparse 布局并核验 final containment。New/Open 成功后只排队
+`publishCatalogPackage()` manifest-last 发布，并以 typed validation 重新打开磁盘 package。Project `Open` 要求所选目录下有物理 `Source/` 目录。
+首次打开时可自动创建 `Catalog/`。已存在的项目目录必须通过物理路径检查，拒绝符号链接、junction 和其他重解析点。New/Open 成功后只排队
 workspace，下一安全帧在 Render packet 建立前通过 `AssetSystem::reloadCatalog()` 的 Sprite/Mesh/Shader participant transaction
 验证并切换 live Catalog。commit 前脏 Catalog document 会阻止切换，其他动态 Catalog tab 在成功切换后失效；Browser
 只从 AssetSystem 已提交 snapshot 重建，固定 TileMap/Animation document 也从新 Catalog 重新打开。owning workspace、
@@ -496,7 +496,7 @@ Editor source import 已完成产品接线。自动化入口使用 strict UTF-8 
 `--import-recipe=<path>` / `--import-gltf=<path>` / `--import-texture=<path>` / `--import-audio=<path>` / `--import-audio-stream=<path>` 表达完整 intended unit 集；`--import-audio` 为 MemoryPcm，`--import-audio-stream` 为 EncodedStream。`--import-on-start` 在安全帧启动导入，
 `--project-root` 与 `--catalog-root` 互斥。Project Assets 标题栏的小 `+`（与 `File > Import Files...` 同一命令）可在 Windows
 原生对话框中一次批量选择 `.recipe` / `.gltf` / `.glb` / `.png` / `.jpg` / `.jpeg` /
-`.wav` / `.flac` / `.mp3` / `.ogg` / `.oga` / `.opus` 并加入同一 intended set（音频默认 MemoryPcm）；大小写不敏感。
+`.wav` / `.flac` / `.mp3` / `.ogg` / `.oga` / `.opus` 并加入同一批次。扩展名不区分大小写，新音频自动选择存储方式。
 `File > Import Stream Audio...` 与命令面板同名命令只导入音频并 cook 为 EncodedStream。
 每条选择记录按文件顺序携带音频模式。临时项目另存、Retry、指定资产 Reimport 和命令行启动都保留该选择。
 重开项目时，Editor 用项目中记录的主路径、资源身份和当前音频导入契约核对 settingsHash，恢复 PCM 或流式模式。
@@ -570,11 +570,15 @@ Prefab2D 和导航烘焙写入 `.tina/cache/authoring/stages/<stage>/catalog`。
 
 ### 自动导入、切片和发布
 
+首次打开项目时，可以直接选择含有 `Source/` 的父目录。没有 `.tina/` 记录且 `Catalog/` 缺失或为空时，编辑器自动初始化本机平台的基础包。
+打开项目、最近项目和 `--project-root` 共用这条流程。已有文件不会被初始化流程覆盖。存在编辑记录的项目沿用原有快照与恢复检查。
+常见的默认纹理设置由已绑定清单的导入元数据直接恢复，只有自定义采样设置与切片等情况需要额外读取纹理内容。
+
 交互模式下 File → Auto Import Source 默认勾选。把原文件放入项目的 Source，编辑器在后台按约 1.1 秒间隔检查文件身份、大小与修改时间。
 连续两次观察稳定后合并为一批导入。已登记的间接输入也参与监听。Play、未保存的资源文档和项目操作会推迟处理。
 丢失输入时保留现有资源和引用，恢复文件或移除导入后继续。编辑器关闭期间放入的旧时间戳文件可用 File → Scan Source Folder 主动补扫，
 此操作也会发现此前只从导入列表移除、仍留在 Source 中的文件。有限帧自动化按启动参数选择输入。
-自动批次失败后保持当前资源，修复源文件时会重试同批未入库的文件。手动导入失败时暂停监看，保留原有重试请求。
+自动批次失败后保持当前资源，修复源文件时会重试同批未入库的文件。移走出错的新文件后会重新检查其余变更。手动导入失败时暂停监看，保留原有重试请求。
 普通导入的新音频按声道数和帧数选择存储。解码后超过 16 MiB 或长度未知时转成流式 Opus，短音效保留 PCM。
 重新选择已有音频保留原存储设置。命令行的 --import-audio 和 --import-audio-stream 仍明确指定各自的存储模式。
 
