@@ -2395,6 +2395,47 @@ TEST_F(PrimaryWindowUICapabilityTest, EditingControlsShareTheTreePhaseAndRejectE
     EXPECT_EQ(canvas.nodes().size(), 1u);
 }
 
+TEST_F(PrimaryWindowUICapabilityTest, CanvasChunksRefreshOnlyThroughALiveUpdater)
+{
+    CapabilityState state;
+    auto epoch = state.beginGameStateEnterPhase(context.get());
+    ASSERT_TRUE(epoch);
+    auto builder = state.rootBuilder(*epoch);
+    ASSERT_TRUE(builder);
+    auto root = builder->createRoot();
+    ASSERT_TRUE(root);
+    auto tree = builder->treeUpdater(*root);
+    ASSERT_TRUE(tree);
+    struct Model { mutable usize calls = 0; mutable UI::UICanvasChunkKey last{}; } model;
+    UI::UIZoomCanvas canvas;
+    auto built = tree->buildZoomCanvas(canvas, root->rootNodeId(), {.size = {128, 64}, .grid = 0,
+        .chunks = {.chunkSize = 64, .state = &model,
+            .image = [](const void* opaque, UI::UICanvasChunkKey key) noexcept -> std::optional<UI::UIImageSource> {
+                const auto& data = *static_cast<const Model*>(opaque);
+                ++data.calls;
+                data.last = key;
+                return runtimeIconContent().source;
+            }}});
+    ASSERT_TRUE(built) << built.error().message;
+    ASSERT_EQ(model.calls, 2u);
+    ASSERT_TRUE(state.finishPhase(*epoch, CapabilityPhase::GameStateEnter));
+    ASSERT_TRUE(context->publication().commitLayout({128, 64}));
+
+    canvas.invalidateChunk(0, 0);
+    auto expired = tree->syncControl(canvas);
+    ASSERT_FALSE(expired);
+    EXPECT_EQ(expired.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
+    EXPECT_EQ(model.calls, 2u);
+    auto next = state.beginUIUpdatePhase(context.get());
+    ASSERT_TRUE(next);
+    auto current = state.treeUpdater(*next, CapabilityPhase::UIUpdate, *root);
+    ASSERT_TRUE(current);
+    ASSERT_TRUE(current->syncControl(canvas));
+    EXPECT_EQ(model.calls, 3u);
+    EXPECT_EQ(model.last, UI::UICanvasChunkKey{});
+    ASSERT_TRUE(state.finishPhase(*next, CapabilityPhase::UIUpdate));
+}
+
 TEST_F(PrimaryWindowUICapabilityTest, ButtonPaintFacadeRoundTripsAndExpiresWithPhase)
 {
     constexpr UI::UIButtonPaint ButtonPaint{

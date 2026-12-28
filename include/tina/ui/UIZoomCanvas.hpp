@@ -3,6 +3,8 @@
 #include <tina/ui/UIControlBinding.hpp>
 #include <tina/ui/UIPaint.hpp>
 
+#include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -31,6 +33,24 @@ struct UIGraphLink final {
     auto operator<=>(const UIGraphLink&) const = default;
 };
 
+// A level L image covers 2^L by 2^L base chunks. Coordinates are signed
+// indices at that level, with the top-left corner of (0, 0) at world zero.
+struct UICanvasChunkKey final {
+    i64 column = 0;
+    i64 row = 0;
+    u8 level = 0;
+    auto operator<=>(const UICanvasChunkKey&) const = default;
+};
+
+struct UICanvasChunkSource final {
+    float chunkSize = 256.0F; // Base edge in world units, [1, 1e9].
+    UIImageSampling sampling = UIImageSampling::Nearest;
+    const void* state = nullptr;
+    // Borrowed on the owner thread. A null callback disables the layer.
+    // Empty results are cached too. Supply overview images for higher levels.
+    std::optional<UIImageSource> (*image)(const void*, UICanvasChunkKey) noexcept = nullptr;
+};
+
 struct UIZoomCanvasConfig final {
     UILogicalSize size{640.0F, 360.0F};
     UICanvasView view{};
@@ -40,6 +60,8 @@ struct UIZoomCanvasConfig final {
     const void* state = nullptr;
     usize (*draw)(const void*, UICanvasView, UILogicalRect visibleWorld,
                   std::span<UICanvasCommand> destination) noexcept = nullptr;
+    // Optional image layer below the grid, custom commands and graph.
+    UICanvasChunkSource chunks{};
 };
 
 // Pan the background, zoom at the pointer, drag nodes or connect output to
@@ -50,9 +72,14 @@ class UIZoomCanvas final : public UIControlBinding {
     static constexpr usize LinkCapacity = 64;
     static constexpr usize PortCapacity = 4;
     static constexpr usize CustomCommandCapacity = 256;
+    static constexpr usize ChunkCapacity = 256;
+    UIZoomCanvas() noexcept;
+    ~UIZoomCanvas();
     [[nodiscard]] Core::Status build(UITreeUpdater& tree, UINodeId parent, const UIZoomCanvasConfig& config);
     [[nodiscard]] Core::Status sync(UITreeUpdater& tree);
-    void invalidate() noexcept { changed(); }
+    void invalidate() noexcept;
+    // Invalidate a base-level cell, including its visible overview if zoomed out.
+    void invalidateChunk(i64 column, i64 row) noexcept;
     [[nodiscard]] Core::Status setView(UICanvasView view);
     [[nodiscard]] Core::Status zoomAt(UILogicalPoint local, float zoom);
     [[nodiscard]] UICanvasView view() const noexcept { return m_config.view; }
@@ -68,6 +95,8 @@ class UIZoomCanvas final : public UIControlBinding {
     [[nodiscard]] Core::Result<UILogicalPoint> portPosition(u64 key, bool output, u8 port) const;
 
   private:
+    struct ChunkCache;
+    template<bool WithChunks>
     [[nodiscard]] Core::Status publish(UITreeUpdater& tree);
     [[nodiscard]] usize find(u64 key) const noexcept;
     [[nodiscard]] UILogicalRect localBounds(usize i) const noexcept;
@@ -75,6 +104,7 @@ class UIZoomCanvas final : public UIControlBinding {
     [[nodiscard]] bool hitPort(UILogicalPoint p, bool output, u64& key, u8& port) const noexcept;
     bool onPointer(const UIRoutedPointerEvent& event) noexcept override;
     UIZoomCanvasConfig m_config{};
+    std::unique_ptr<ChunkCache> m_chunks;
     std::array<UIGraphNode, NodeCapacity> m_nodes{};
     std::array<UINodeId, NodeCapacity> m_titles{};
     std::array<UIGraphLink, LinkCapacity> m_links{};

@@ -751,6 +751,11 @@ UIRoutedPointerEvent 的 currentRect 和 localPosition 取自当前监听节点�
 UIListViewDataSource 与 UITreeViewDataSource 的 multiSelection 是可选的独占借用，绑定或清除时重置。
 setListViewSelectedIndex、setTreeViewSelectedIndex 及键盘导航可传 UISelectionMode。详见 [控件说明](ui.md#属性编辑停靠与画布交互)。
 
+`UIZoomCanvas.hpp` 中的 `UIZoomCanvasConfig::chunks` 可选绑定 `UICanvasChunkSource`。宿主按
+`UICanvasChunkKey{column, row, level}` 返回图片描述或空值。画布缓存至多 256 个可见块，按缩放和视口选择层级。
+`invalidateChunk(column, row)` 使用第 0 级坐标标记局部更新，`invalidate()` 刷新全部。普通 updater 和
+Runtime 仍共用原来的构建与同步接口。参见[地图分块](ui.md#缩放画布的地图分块)。
+
 `UIDragDrop.hpp` 提供同一 UI 根内的跨控件拖放。控制器的 `bind(tree, source, config)` 借用已有节点，
 用四个监听槽接收输入，支持普通和 Runtime tree updater。按下时复制 `UIDragPayload` 的非零类型与稳定键，
 每次移动和松手都沿已提交的物理命中路径验证目标。宿主用 `preview()` 绘制反馈，仅在 Drop 提交业务修改。

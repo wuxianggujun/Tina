@@ -936,6 +936,37 @@ Ctrl 或 Super 切换，Shift 扩展，二者组合追加连续范围。范围�
 canvasCommandCapacity 和 paintSnapshotCapacity，多个密集画布共用一个上下文时要为总量预留空间。
 控件本身不持有地图、场景或动画文档，宿主通过稳定键同步数据和撤销历史。
 
+### 缩放画布的地图分块
+
+给 `UIZoomCanvasConfig::chunks` 提供 `image` 回调即可启用分块图层。画布依次绘制分块、网格、`draw`
+自定义内容和节点连线。分块不占用 `draw` 的 256 条命令额度，也不创建子节点。每个有图的可见块
+占一个上下文 Canvas 命令槽和一个图片绘制条目。相邻图片使用共享边界投影。无需网格时将 `grid` 设为零。
+
+例如，宿主的 `mapImages` 保存已生成的图集切片，按 `UICanvasChunkKey` 查找并返回
+`std::optional<UIImageSource>`。下面的配置将每个基础块的边长设为 128 个世界单位。
+
+```cpp
+UIZoomCanvasConfig config{.size = {640, 360}, .grid = 0};
+config.chunks = {
+    .chunkSize = 128,
+    .state = &mapImages,
+    .image = [](const void* data, UICanvasChunkKey key) noexcept {
+        return static_cast<const MapImages*>(data)->lookup(key);
+    },
+};
+```
+
+- 世界原点是第 0 列、第 0 行的左上角。列向右、行向下，允许负数。各块包含左边和上边，不含右边和下边。
+  `chunkSize` 是第 0 级的世界边长，范围为 1 到 10 亿。第 L 级的每一块覆盖 `2^L × 2^L` 个基础块。
+  例如第 2 级的列 -1 覆盖基础列 -4 到 -1。回调收到的列、行属于请求的层级。
+- 画布按视口大小和缩放选择满足预算的最细层级，每个方向为跨边界平移多留一块，最多查询 256 个可见块。
+  平移不改变层级。宿主提供各级概览图片，缺图时返回 `std::nullopt`。回调在 UI 线程执行，应只查询现有数据，
+  加载、生成概览和纹理管理由宿主负责。默认使用最近邻采样。
+- 只有启用分块的画布会在构建时分配两页定长缓存，保留上一轮成功同步的图片描述和空块，用另一页暂存本次结果。
+  同级视口重叠的部分复用缓存。图片就绪或地图变化时，在 UI 线程调用 `invalidateChunk(column, row)`，传入
+  **第 0 级**坐标。当前可见的上级块会一同失效，重复通知会合并，视口外的块下次进入时读取。
+  调用 `invalidate()` 可刷新全部可见块。图片描述无效或命令容量不足时，修正后直接再次调用 `sync(tree)`。
+
 ### 同一棵 UI 树内的跨控件拖放
 
 用 `UIDragDrop::bind(tree, source, config)` 绑定已有的按钮、列表或自定义拖动手柄。

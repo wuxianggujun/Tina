@@ -619,6 +619,229 @@ TEST_F(UIEditingControlTest, CanvasZoomPickCullingAndGraphConnectionsShareWorldT
     commit();
 }
 
+struct CanvasChunkModel final {
+    mutable usize calls = 0;
+    mutable UICanvasChunkKey last{};
+    std::optional<UICanvasChunkKey> hole;
+    u32 imageWidth = 16;
+    Core::AssetId texture = *Core::AssetId::fromBytes(Core::AssetId::Bytes{std::byte{0x46}});
+
+    UICanvasChunkSource source(float size) const
+    {
+        return {.chunkSize = size, .state = this,
+            .image = [](const void* state, UICanvasChunkKey key) noexcept -> std::optional<UIImageSource> {
+                const auto& model = *static_cast<const CanvasChunkModel*>(state);
+                ++model.calls;
+                model.last = key;
+                if (key == model.hole) return std::nullopt;
+                const u32 x = (static_cast<u32>(key.column) & 3u) * 16;
+                const u32 y = (static_cast<u32>(key.row) & 3u) * 16;
+                return UIImageSource{.texture = model.texture, .sourcePixels = {x, y, model.imageWidth, 16},
+                    .texturePixelExtent = {64, 64}, .intrinsicLogicalSize = {16, 16}};
+            }};
+    }
+};
+
+std::vector<UICommittedPaintEntry> chunkImages(UIContext& context)
+{
+    std::vector<UICommittedPaintEntry> images;
+    for (const auto& entry : context.publication().committedPaint().entries())
+        if (entry.kind == UICommittedPaintKind::Image) images.push_back(entry);
+    return images;
+}
+
+TEST_F(UIEditingControlTest, CanvasChunksCacheHolesAndReprojectOnlyTheVisibleWindow)
+{
+    CanvasChunkModel model;
+    model.hole = UICanvasChunkKey{};
+    UIZoomCanvas canvas;
+    ASSERT_TRUE(canvas.build(tree, root.rootNodeId(), {.size = {128, 64}, .grid = 0, .chunks = model.source(64)}));
+    commit();
+    ASSERT_TRUE(canvas.sync(tree));
+    EXPECT_EQ(model.calls, 2u);
+    ASSERT_EQ(chunkImages(*context).size(), 1u);
+    ASSERT_TRUE(canvas.setView({.pan = {32.5F, 0}}));
+    ASSERT_TRUE(canvas.sync(tree));
+    commit();
+    EXPECT_EQ(model.calls, 3u);
+    EXPECT_EQ(model.last, (UICanvasChunkKey{-1, 0, 0}));
+    auto images = chunkImages(*context);
+    ASSERT_EQ(images.size(), 2u);
+    EXPECT_EQ(images[0].worldRect, (UILogicalRect{-31.5F, 0, 64, 64}));
+    EXPECT_EQ(images[0].imageSource.sourcePixels.x, 48u);
+    EXPECT_EQ(images[1].imageSource.sourcePixels.x, 16u);
+    EXPECT_EQ(images[1].effectiveClip, (UILogicalRect{0, 0, 128, 64}));
+
+    const auto revision = canvas.revision();
+    canvas.invalidateChunk(2, 0);
+    EXPECT_EQ(canvas.revision(), revision);
+    model.hole.reset();
+    canvas.invalidateChunk(0, 0);
+    canvas.invalidateChunk(0, 0);
+    EXPECT_EQ(canvas.revision(), revision + 1);
+    ASSERT_TRUE(canvas.sync(tree));
+    commit();
+    EXPECT_EQ(model.calls, 4u);
+    EXPECT_EQ(model.last, UICanvasChunkKey{});
+    images = chunkImages(*context);
+    ASSERT_EQ(images.size(), 3u);
+    EXPECT_EQ(images[1].imageSampling, UIImageSampling::Nearest);
+    EXPECT_EQ(images[1].imageBoundsProjection, UICommittedImageBoundsProjection::SharedBoundary);
+    EXPECT_EQ(images[0].imageProjectionEnd.x, images[1].worldRect.x);
+    EXPECT_EQ(images[1].imageProjectionEnd.x, images[2].worldRect.x);
+
+    ASSERT_TRUE(canvas.setView({.pan = {-17.5F, 0}, .zoom = 1.5F}));
+    ASSERT_TRUE(canvas.sync(tree));
+    commit();
+    EXPECT_EQ(model.calls, 4u);
+    images = chunkImages(*context);
+    ASSERT_EQ(images.size(), 2u);
+    EXPECT_EQ(images[1].worldRect, (UILogicalRect{78.5F, 0, 96, 96}));
+    canvas.invalidate();
+    ASSERT_TRUE(canvas.sync(tree));
+    EXPECT_EQ(model.calls, 6u);
+}
+
+TEST_F(UIEditingControlTest, CanvasChunksSelectStableOverviewLevelsAndInvalidateNegativeParents)
+{
+    CanvasChunkModel model;
+    UIZoomCanvas canvas;
+    ASSERT_TRUE(canvas.build(tree, root.rootNodeId(), {.size = {512, 512}, .view = {.pan = {64, 64}},
+        .grid = 0, .chunks = model.source(16)}));
+    commit();
+    ASSERT_EQ(model.calls, 64u);
+    EXPECT_EQ(model.last, (UICanvasChunkKey{6, 6, 2}));
+    canvas.invalidateChunk(-1, -1);
+    canvas.invalidateChunk(-4, -4);
+    canvas.invalidateChunk(-5, -1);
+    ASSERT_TRUE(canvas.sync(tree));
+    EXPECT_EQ(model.calls, 65u);
+    EXPECT_EQ(model.last, (UICanvasChunkKey{-1, -1, 2}));
+    ASSERT_TRUE(canvas.setView({.pan = {63.5F, 64}}));
+    ASSERT_TRUE(canvas.sync(tree));
+    EXPECT_EQ(model.calls, 73u);
+    EXPECT_EQ(model.last, (UICanvasChunkKey{7, 6, 2}));
+
+    ASSERT_TRUE(canvas.setView({.pan = {64, 64}, .zoom = 2}));
+    ASSERT_TRUE(canvas.sync(tree));
+    EXPECT_EQ(model.calls, 137u);
+    EXPECT_EQ(model.last, (UICanvasChunkKey{6, 6, 1}));
+    ASSERT_TRUE(tree.setLayoutStyle(canvas.root(), fixed(128, 128)));
+    commit();
+    ASSERT_TRUE(canvas.sync(tree));
+    EXPECT_EQ(model.calls, 153u);
+    EXPECT_EQ(model.last, (UICanvasChunkKey{1, 1, 0}));
+}
+
+TEST_F(UIEditingControlTest, CanvasChunksLeaveTheGridCustomAndGraphBudgetsIndependent)
+{
+    CanvasChunkModel model;
+    UIZoomCanvas canvas;
+    ASSERT_TRUE(canvas.build(tree, root.rootNodeId(), {.size = {480, 480}, .view = {.pan = {0.5F, 0.5F}},
+        .draw = [](const void*, UICanvasView, UILogicalRect, std::span<UICanvasCommand> out) noexcept {
+            for (auto& command : out) command = {.bounds = {0, 0, 4, 4}, .color = rgb(0x247adf)};
+            return UIZoomCanvas::CustomCommandCapacity;
+        }, .chunks = model.source(32)}));
+    EXPECT_EQ(model.calls, UIZoomCanvas::ChunkCapacity);
+    ASSERT_TRUE(canvas.addNode(tree, {1, {12, 12, 80, 40}}, "Map"));
+    ASSERT_TRUE(canvas.sync(tree));
+    commit();
+    EXPECT_EQ(model.calls, UIZoomCanvas::ChunkCapacity);
+    const auto images = chunkImages(*context);
+    ASSERT_EQ(images.size(), UIZoomCanvas::ChunkCapacity);
+    const auto entries = context->publication().committedPaint().entries();
+    const auto grid = std::ranges::find(entries, UICommittedPaintKind::SolidLine, &UICommittedPaintEntry::kind);
+    ASSERT_NE(grid, entries.end());
+    EXPECT_LT(images.back().paintOrdinal, grid->paintOrdinal);
+    EXPECT_EQ(std::ranges::count(entries, premultiply(rgb(0x247adf)), &UICommittedPaintEntry::solidFill),
+              static_cast<isize>(UIZoomCanvas::CustomCommandCapacity));
+}
+
+TEST_F(UIEditingControlTest, CanvasChunksRollbackInvalidSourcesAndRetryFailedPublications)
+{
+    auto small = UIContext::Create(window, {.nodeCapacity = 8, .rootCapacity = 1,
+        .paintSnapshotCapacity = 16, .canvasCommandCapacity = 2,
+        .routePathCapacity = 8, .routedPointerListenerCapacity = 8});
+    ASSERT_TRUE(small);
+    auto owner = (*small)->authoring().rootBuilder().createRoot().value();
+    auto updater = (*small)->authoring().treeUpdater(owner).value();
+    CanvasChunkModel model;
+    UIZoomCanvas canvas;
+    UIZoomCanvasConfig config{.size = {128, 64}, .grid = 0, .chunks = model.source(0)};
+    const auto build = [&] { return canvas.build(updater, owner.rootNodeId(), config); };
+    EXPECT_FALSE(build());
+    config.chunks.chunkSize = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_FALSE(build());
+    config.chunks = model.source(64);
+    config.chunks.sampling = static_cast<UIImageSampling>(42);
+    EXPECT_FALSE(build());
+    EXPECT_EQ(model.calls, 0u);
+    config.chunks.sampling = UIImageSampling::Linear;
+    model.imageWidth = 0;
+    EXPECT_FALSE(build());
+    EXPECT_FALSE(canvas.root().hasValue());
+    EXPECT_EQ((*small)->liveNodeCount(), 1u);
+    EXPECT_EQ((*small)->statistics().activeRoutedPointerListenerCount, 0u);
+
+    model.imageWidth = 16;
+    ASSERT_TRUE(build());
+    auto publication = (*small)->publication();
+    ASSERT_TRUE(publication.commitLayout({128, 64}));
+    const auto revision = publication.committedPaint().paintRevision();
+    const auto baseline = model.calls;
+    ASSERT_TRUE(canvas.setView({.pan = {-1, 0}}));
+    auto full = canvas.sync(updater);
+    ASSERT_FALSE(full);
+    EXPECT_EQ(full.error().code, UIErrorCode::CapacityExceeded);
+    ASSERT_TRUE(publication.commitLayout({128, 64}));
+    EXPECT_EQ(publication.committedPaint().paintRevision(), revision);
+    ASSERT_TRUE(canvas.setView({}));
+    ASSERT_TRUE(canvas.sync(updater));
+    EXPECT_EQ(model.calls, baseline + 1);
+
+    model.imageWidth = 0;
+    canvas.invalidateChunk(1, 0);
+    auto invalid = canvas.sync(updater);
+    ASSERT_FALSE(invalid);
+    EXPECT_EQ(invalid.error().code, UIErrorCode::InvalidElementDescriptor);
+    model.imageWidth = 8;
+    ASSERT_TRUE(canvas.sync(updater));
+    ASSERT_TRUE(publication.commitLayout({128, 64}));
+    EXPECT_EQ(model.calls, baseline + 3);
+    const auto images = chunkImages(**small);
+    ASSERT_EQ(images.size(), 2u);
+    EXPECT_EQ(images[0].imageSource.sourcePixels.width, 16u);
+    EXPECT_EQ(images[1].imageSource.sourcePixels.width, 8u);
+    EXPECT_EQ(images[1].imageSampling, UIImageSampling::Linear);
+}
+
+TEST_F(UIEditingControlTest, CanvasChunksPanAcrossLargeCoordinatesWithoutGrowingContextStorage)
+{
+    CanvasChunkModel model;
+    UIZoomCanvas canvas;
+    ASSERT_TRUE(canvas.build(tree, root.rootNodeId(), {.size = {256, 128}, .view = {.pan = {1.0e9F, -1.0e9F}},
+        .grid = 0, .chunks = model.source(64)}));
+    commit();
+    ASSERT_EQ(model.calls, 8u);
+    EXPECT_EQ(model.last, (UICanvasChunkKey{-15624997, 15625001, 0}));
+    const auto before = context->statistics();
+    constexpr int Steps = 2048;
+    for (int i = 1; i <= Steps; ++i)
+    {
+        ASSERT_TRUE(canvas.setView({.pan = {1.0e9F - 64.0F * static_cast<float>(i), -1.0e9F}}));
+        ASSERT_TRUE(canvas.sync(tree));
+        ASSERT_TRUE(context->publication().commitLayout({720, 640}));
+    }
+    const auto after = context->statistics();
+    EXPECT_EQ(model.calls, 8u + 2u * Steps);
+    EXPECT_EQ(after.pmrAllocationCount, before.pmrAllocationCount);
+    EXPECT_EQ(after.pmrCurrentBytes, before.pmrCurrentBytes);
+    EXPECT_EQ(context->liveNodeCount(), 2u);
+    const auto images = chunkImages(*context);
+    ASSERT_EQ(images.size(), 8u);
+    EXPECT_EQ(images.back().worldRect, (UILogicalRect{192, 64, 64, 64}));
+}
+
 TEST_F(UIEditingControlTest, PrimaryPressInterruptsMiddlePanAndRetargetsWithoutLeavingStaleCapture)
 {
     UIZoomCanvas canvas;

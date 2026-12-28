@@ -1,8 +1,11 @@
 #include <tina/ui/UIZoomCanvas.hpp>
 #include "detail/UIControlCanvas.hpp"
+#include "detail/UIPropertyNormalization.hpp"
 
 #include <algorithm>
+#include <bitset>
 #include <cmath>
+#include <new>
 #include <utility>
 
 namespace Tina::UI {
@@ -71,15 +74,119 @@ UILogicalPoint UICanvasView::toLocal(UILogicalPoint p) const noexcept
     return {p.x * zoom + pan.x, p.y * zoom + pan.y};
 }
 
+// Cache just the last published rectangle. Its row-major offset is also a
+// constant-time lookup for the overlap with the next frame, including holes.
+struct UIZoomCanvas::ChunkCache final {
+    struct Page final {
+        i64 left = 0, top = 0, right = 0, bottom = 0;
+        u8 level = 0;
+        std::array<std::optional<UIImageSource>, ChunkCapacity> images{};
+
+        [[nodiscard]] usize index(i64 column, i64 row) const noexcept
+        {
+            if (column < left || column >= right || row < top || row >= bottom) return ChunkCapacity;
+            return static_cast<usize>((row - top) * (right - left) + column - left);
+        }
+    };
+
+    std::array<Page, 2> pages{};
+    usize current = 0;
+    std::bitset<ChunkCapacity> dirty{};
+
+    bool invalidate(i64 column, i64 row) noexcept
+    {
+        const auto& page = pages[current];
+        // Signed right shift rounds down, including for negative base cells.
+        const auto index = page.index(column >> page.level, row >> page.level);
+        if (index == ChunkCapacity || dirty[index]) return false;
+        dirty.set(index);
+        return true;
+    }
+
+    Core::Status stage(const UIZoomCanvasConfig& config, auto& canvas)
+    {
+        const auto& source = config.chunks;
+        const auto& old = pages[current];
+        auto& next = pages[1 - current];
+        const double width = config.size.width, height = config.size.height;
+        if (width > CoordinateLimit || height > CoordinateLimit)
+            return Core::failure(UIErrorCode::InvalidControlValue, "Chunked canvas exceeds coordinate range");
+
+        // Reserve one partially visible cell on each axis. The level therefore
+        // stays fixed while panning, even across an exact chunk boundary.
+        double step = static_cast<double>(source.chunkSize) * config.view.zoom;
+        next.level = 0;
+        while ((std::ceil(width / step) + 1) * (std::ceil(height / step) + 1) > ChunkCapacity)
+        {
+            step *= 2;
+            ++next.level;
+        }
+        // Compute the half-open viewport directly in double. At large pans
+        // adding the viewport width to a float world origin loses whole cells.
+        const double x = config.view.pan.x, y = config.view.pan.y;
+        next.left = static_cast<i64>(std::floor(-x / step));
+        next.top = static_cast<i64>(std::floor(-y / step));
+        next.right = static_cast<i64>(std::ceil((width - x) / step));
+        next.bottom = static_cast<i64>(std::ceil((height - y) / step));
+        if ((next.right - next.left) * (next.bottom - next.top) > static_cast<i64>(ChunkCapacity))
+            return Core::failure(UIErrorCode::CapacityExceeded, "Canvas chunk window exceeds cache capacity");
+        const auto edge = [step](i64 index, double pan) {
+            return static_cast<float>(std::fma(static_cast<double>(index), step, pan));
+        };
+        usize count = 0;
+        for (i64 row = next.top; row < next.bottom; ++row)
+        {
+            const float top = edge(row, y), bottom = edge(row + 1, y);
+            for (i64 column = next.left; column < next.right; ++column)
+            {
+                const auto index = old.index(column, row);
+                auto& image = next.images[count++];
+                if (old.level == next.level && index != ChunkCapacity && !dirty[index])
+                    image = old.images[index];
+                else
+                    image = source.image(source.state, {column, row, next.level});
+                if (!image) continue;
+
+                const float left = edge(column, x), right = edge(column + 1, x);
+                // A zero-inset slice emits one image with shared-boundary
+                // projection, avoiding cover rounding on adjacent chunks.
+                canvas.add({.kind = UICanvasCommandKind::NineSlice,
+                    .bounds = {left, top, right - left, bottom - top}, .color = rgb(0xffffff),
+                    .imageSource = *image, .imageSampling = source.sampling});
+            }
+        }
+        return Core::success();
+    }
+
+    void commit() noexcept
+    {
+        current = 1 - current;
+        dirty.reset();
+    }
+};
+
+UIZoomCanvas::UIZoomCanvas() noexcept = default;
+UIZoomCanvas::~UIZoomCanvas() = default;
+
 Core::Status UIZoomCanvas::build(UITreeUpdater& tree, UINodeId parent, const UIZoomCanvasConfig& config)
 {
     if (mounted() || !Detail::validCanvasSize(config.size) || !valid(config.view) ||
         !std::isfinite(config.grid) || config.grid < 0 || config.grid > CoordinateLimit)
         return Core::failure(UIErrorCode::InvalidControlValue, "Invalid canvas size, view or grid");
+    std::unique_ptr<ChunkCache> chunks;
+    if (config.chunks.image)
+    {
+        if (!(config.chunks.chunkSize >= 1 && config.chunks.chunkSize <= CoordinateLimit) ||
+            !Detail::isValidImageSampling(config.chunks.sampling))
+            return Core::failure(UIErrorCode::InvalidControlValue, "Invalid chunk size or sampling");
+        chunks.reset(new (std::nothrow) ChunkCache);
+        if (!chunks) return Core::failure(UIErrorCode::CapacityExceeded, "Canvas chunk cache allocation failed");
+    }
     auto root = tree.createElement(parent, Detail::controlCanvas(config.size, "Canvas"));
     if (!root) return Core::failure(root.error());
     if (auto status = bind(tree, *root, true); !status) return status;
     m_config = config;
+    m_chunks = std::move(chunks);
     m_selected = 0;
     m_count = m_linkCount = 0;
     m_pick.reset();
@@ -87,9 +194,21 @@ Core::Status UIZoomCanvas::build(UITreeUpdater& tree, UINodeId parent, const UIZ
     {
         rollbackMount(tree);
         m_config = {};
+        m_chunks.reset();
         return status;
     }
     return Core::success();
+}
+
+void UIZoomCanvas::invalidate() noexcept
+{
+    if (m_chunks) m_chunks->dirty.set();
+    changed();
+}
+
+void UIZoomCanvas::invalidateChunk(i64 column, i64 row) noexcept
+{
+    if (m_chunks && m_chunks->invalidate(column, row)) changed();
 }
 
 Core::Status UIZoomCanvas::setView(UICanvasView view)
@@ -337,14 +456,20 @@ Core::Status UIZoomCanvas::sync(UITreeUpdater& tree)
         changed();
     }
     if (m_published == revision()) return Core::success();
-    return publish(tree);
+    return m_chunks ? publish<true>(tree) : publish<false>(tree);
 }
 
+template<bool WithChunks>
 Core::Status UIZoomCanvas::publish(UITreeUpdater& tree)
 {
-    constexpr usize MaxCommands = CustomCommandCapacity + 128 + 8 * (LinkCapacity + 1) + NodeCapacity * (2 + 2 * PortCapacity);
+    constexpr usize MaxCommands = (WithChunks ? ChunkCapacity : 0) + CustomCommandCapacity +
+        128 + 8 * (LinkCapacity + 1) + NodeCapacity * (2 + 2 * PortCapacity);
     Detail::ControlCanvas<MaxCommands> canvas;
     const auto size = m_config.size;
+    if constexpr (WithChunks)
+    {
+        if (auto status = m_chunks->stage(m_config, canvas); !status) return status;
+    }
     if (m_config.grid > 0)
     {
         double spacing = static_cast<double>(m_config.grid) * view().zoom;
@@ -380,6 +505,7 @@ Core::Status UIZoomCanvas::publish(UITreeUpdater& tree)
     if (auto status = canvas.publish(tree, root()); !status) return status;
     for (usize i = 0; i < m_count; ++i)
         if (auto status = tree.setLayoutStyle(m_titles[i], titleLayout(localBounds(i), size)); !status) return status;
+    if constexpr (WithChunks) m_chunks->commit();
     m_published = revision();
     return Core::success();
 }
