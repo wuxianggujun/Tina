@@ -4,6 +4,10 @@
 #include <tina/core/error/Result.hpp>
 #include <tina/render/Texture2DFrameResourceResolver.hpp>
 #include <tina/ui/UIAuthoring.hpp>
+#include <tina/ui/UIDockLayout.hpp>
+#include <tina/ui/UIPropertyGrid.hpp>
+#include <tina/ui/UITrackEditor.hpp>
+#include <tina/ui/UIZoomCanvas.hpp>
 #include <tina/ui/UIButton.hpp>
 #include <tina/ui/UICheckbox.hpp>
 #include <tina/ui/UICollapsibleSection.hpp>
@@ -170,6 +174,30 @@ class PrimaryWindowUITreeUpdater final {
     buildSnackbarHost(UI::UINodeId parent, const UI::UISnackbarHostConfig& config);
     [[nodiscard]] Core::Result<UI::UINumberFieldParts>
     buildNumberField(UI::UINodeId parent, const UI::UINumberFieldConfig& config);
+    [[nodiscard]] Core::Result<UI::UINodeId> buildShortcutField(UI::UINodeId parent, UI::UIShortcut value = {}, UI::UILayoutStyle layout = {});
+    [[nodiscard]] Core::Result<UI::UIShortcut> shortcutValue(UI::UINodeId field);
+    [[nodiscard]] Core::Status setShortcutValue(UI::UINodeId field, UI::UIShortcut value);
+    [[nodiscard]] Core::Result<UI::UIBreadcrumbParts> buildBreadcrumb(UI::UINodeId parent, const UI::UIBreadcrumbConfig& config);
+    [[nodiscard]] Core::Status buildPropertyGrid(UI::UIPropertyGrid& grid, UI::UINodeId parent, std::span<const UI::UIProperty> rows,
+        UI::UILayoutStyle layout = {}, float labelWidth = 108.0F);
+    [[nodiscard]] Core::Status buildVectorField(UI::UIPropertyGrid& grid, UI::UINodeId parent,
+        const UI::UIVectorFieldConfig& config, UI::UILayoutStyle layout = {});
+    [[nodiscard]] Core::Status buildDragNumberField(UI::UIPropertyGrid& grid, UI::UINodeId parent,
+        const UI::UIDragNumberFieldConfig& config, UI::UILayoutStyle layout = {});
+    [[nodiscard]] Core::Status setPropertyValue(UI::UIPropertyGrid& grid, u64 key, u8 axis, float value);
+    [[nodiscard]] Core::Status commitPropertyText(UI::UIPropertyGrid& grid, u64 key, u8 axis);
+    [[nodiscard]] Core::Status buildDockLayout(UI::UIDockLayout& dock, UI::UINodeId parent,
+        std::span<const UI::UIDockPanel> panels, UI::UILogicalSize size);
+    [[nodiscard]] Core::Status buildTrackEditor(UI::UITrackEditor& track, UI::UINodeId parent,
+        const UI::UITrackConfig& config);
+    [[nodiscard]] Core::Status buildZoomCanvas(UI::UIZoomCanvas& canvas, UI::UINodeId parent,
+        const UI::UIZoomCanvasConfig& config);
+    [[nodiscard]] Core::Status addGraphNode(UI::UIZoomCanvas& canvas, UI::UIGraphNode node, std::string_view title);
+    [[nodiscard]] Core::Status removeGraphNode(UI::UIZoomCanvas& canvas, u64 key);
+    [[nodiscard]] Core::Status syncControl(UI::UIDockLayout& control);
+    [[nodiscard]] Core::Status syncControl(UI::UIPropertyGrid& control);
+    [[nodiscard]] Core::Status syncControl(UI::UITrackEditor& control);
+    [[nodiscard]] Core::Status syncControl(UI::UIZoomCanvas& control);
     [[nodiscard]] Core::Result<UI::UICollapsibleSectionParts>
     buildCollapsibleSection(UI::UINodeId parent,
                             const UI::UICollapsibleSectionConfig& config);
@@ -338,7 +366,8 @@ class PrimaryWindowUITreeUpdater final {
     [[nodiscard]] Core::Status setListViewPaint(UI::UINodeId listView, const UI::UIListViewPaint& paint);
     [[nodiscard]] Core::Result<UI::UIListViewPaint> listViewPaint(UI::UINodeId listView) const;
     [[nodiscard]] Core::Result<UI::UIListViewMetrics> listViewMetrics(UI::UINodeId listView) const;
-    [[nodiscard]] Core::Status setListViewSelectedIndex(UI::UINodeId listView, u64 logicalIndex);
+    [[nodiscard]] Core::Status setListViewSelectedIndex(UI::UINodeId listView, u64 logicalIndex,
+        UI::UISelectionMode mode = UI::UISelectionMode::Replace);
     [[nodiscard]] Core::Status clearListViewSelection(UI::UINodeId listView);
     [[nodiscard]] Core::Result<UI::UIListViewSelection> listViewSelection(UI::UINodeId listView) const;
     // Consumes a command activation, independently of the current selection.
@@ -409,7 +438,8 @@ class PrimaryWindowUITreeUpdater final {
     [[nodiscard]] Core::Result<UI::UITreeViewMetrics> treeViewMetrics(UI::UINodeId treeView) const;
     [[nodiscard]] Core::Result<UI::UINodeId>
     treeViewMaterializedItemNode(UI::UINodeId treeView, u64 logicalIndex) const;
-    [[nodiscard]] Core::Status setTreeViewSelectedIndex(UI::UINodeId treeView, u64 logicalIndex);
+    [[nodiscard]] Core::Status setTreeViewSelectedIndex(UI::UINodeId treeView, u64 logicalIndex,
+        UI::UISelectionMode mode = UI::UISelectionMode::Replace);
     [[nodiscard]] Core::Status clearTreeViewSelection(UI::UINodeId treeView);
     [[nodiscard]] Core::Result<UI::UITreeViewSelection> treeViewSelection(UI::UINodeId treeView) const;
     [[nodiscard]] Core::Result<UI::UITreeViewSelection> takeTreeViewActivation(UI::UINodeId treeView);

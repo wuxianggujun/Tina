@@ -16,6 +16,13 @@
 #include <tina/ui/UICommittedStructure.hpp>
 #include <tina/ui/UIComponentBuild.hpp>
 #include <tina/ui/UIContent.hpp>
+#include <tina/ui/UIControlBinding.hpp>
+#include <tina/ui/UIDockLayout.hpp>
+#include <tina/ui/UIPropertyGrid.hpp>
+#include <tina/ui/UISelection.hpp>
+#include <tina/ui/UIShortcut.hpp>
+#include <tina/ui/UITrackEditor.hpp>
+#include <tina/ui/UIZoomCanvas.hpp>
 #include <tina/ui/UIContext.hpp>
 #include <tina/ui/UIContextConfig.hpp>
 #include <tina/ui/UIContextStatistics.hpp>

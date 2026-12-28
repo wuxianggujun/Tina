@@ -110,7 +110,8 @@ namespace Tina::UI {
         entry.virtualItemKey = item.key;
         entry.virtualItemIndex = item.logicalIndex;
         entry.selected = item.bound && isSelectedListViewItem(node);
-        entry.focused = entry.enabled && entry.selected && defaultActionFocusButton == listViewForItem(node);
+        entry.focused = entry.enabled && entry.selected && defaultActionFocusButton == listViewForItem(node) &&
+                        listViewStatesByNodeIndex[defaultActionFocusButton.index()].selection.key == item.key;
     } else if (record->kind == BuiltinElementKind::VirtualGridView)
     {
         const VirtualGridViewLayoutScratch* layout =
@@ -185,7 +186,8 @@ namespace Tina::UI {
         entry.expandable = item.bound && item.expandable;
         entry.expanded = item.bound && item.expanded;
         entry.selected = item.bound && isSelectedTreeViewItem(node);
-        entry.focused = entry.enabled && entry.selected && defaultActionFocusButton == treeViewForItem(node);
+        entry.focused = entry.enabled && entry.selected && defaultActionFocusButton == treeViewForItem(node) &&
+                        treeViewStatesByNodeIndex[defaultActionFocusButton.index()].selection.key == item.key;
     }
 
     source.name = semanticsNameSourceFor(nodeIndex);

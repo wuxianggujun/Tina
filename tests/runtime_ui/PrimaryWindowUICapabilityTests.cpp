@@ -2345,6 +2345,55 @@ TEST_F(PrimaryWindowUICapabilityTest, RangeAndSelectionControlFacadesRoundTripAn
     EXPECT_EQ(expiredSelect.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
 }
 
+TEST_F(PrimaryWindowUICapabilityTest, EditingControlsShareTheTreePhaseAndRejectExpiredUpdates)
+{
+    auto created = UI::UIContext::Create(window, {.nodeCapacity = 48, .rootCapacity = 1,
+        .paintSnapshotCapacity = 512, .canvasCommandCapacity = 256,
+        .routePathCapacity = 48, .routedPointerListenerCapacity = 32});
+    ASSERT_TRUE(created) << created.error().message;
+    context = std::move(*created);
+    CapabilityState state;
+    auto epoch = state.beginGameStateEnterPhase(context.get());
+    ASSERT_TRUE(epoch);
+    auto builder = state.rootBuilder(*epoch);
+    ASSERT_TRUE(builder);
+    auto root = builder->createRoot();
+    ASSERT_TRUE(root);
+    auto tree = builder->treeUpdater(*root);
+    ASSERT_TRUE(tree);
+    UI::UIDockLayout dock;
+    UI::UIPropertyGrid grid;
+    UI::UITrackEditor track;
+    UI::UIZoomCanvas canvas;
+    const std::array panels{UI::UIDockPanel{1, "Map"}, UI::UIDockPanel{2, "Inspector"}};
+    ASSERT_TRUE(tree->buildDockLayout(dock, root->rootNodeId(), panels, {640, 400}));
+    ASSERT_TRUE(dock.dock(2, 1, UI::UIDockPlacement::Right));
+    const auto inspector = dock.panel(2)->content;
+    ASSERT_TRUE(tree->buildVectorField(grid, inspector, {.label = "Position"}, fixedSize(300, 32)));
+    ASSERT_TRUE(tree->setPropertyValue(grid, 1, 2, 7.5F));
+    ASSERT_TRUE(tree->buildTrackEditor(track, inspector, {.size = {300, 80}}));
+    ASSERT_TRUE(track.insert({.key = 42, .time = 0.5F, .value = 0.5F}));
+    ASSERT_TRUE(tree->buildZoomCanvas(canvas, dock.panel(1)->content, {.size = {300, 200}}));
+    ASSERT_TRUE(tree->addGraphNode(canvas, {1, {20, 30, 80, 40}}, "Tile"));
+    auto field = tree->buildShortcutField(inspector, {}, fixedSize(160, 28));
+    ASSERT_TRUE(field);
+    ASSERT_TRUE(tree->setShortcutValue(*field, {.key = Platform::Key::K, .modifiers = {.control = true}}));
+    EXPECT_EQ(tree->shortcutValue(*field)->key, Platform::Key::K);
+    ASSERT_TRUE(tree->syncControl(dock));
+    ASSERT_TRUE(tree->syncControl(grid));
+    ASSERT_TRUE(tree->syncControl(track));
+    ASSERT_TRUE(tree->syncControl(canvas));
+    ASSERT_TRUE(state.finishPhase(*epoch, CapabilityPhase::GameStateEnter));
+    ASSERT_TRUE(context->publication().commitLayout({640, 400}));
+    auto expired = tree->setPropertyValue(grid, 1, 2, 19);
+    ASSERT_FALSE(expired);
+    EXPECT_EQ(expired.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
+    EXPECT_EQ(grid.value(1, 2).value(), 7.5F);
+    EXPECT_FALSE(tree->syncControl(track));
+    EXPECT_FALSE(tree->removeGraphNode(canvas, 1));
+    EXPECT_EQ(canvas.nodes().size(), 1u);
+}
+
 TEST_F(PrimaryWindowUICapabilityTest, ButtonPaintFacadeRoundTripsAndExpiresWithPhase)
 {
     constexpr UI::UIButtonPaint ButtonPaint{

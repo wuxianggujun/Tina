@@ -320,6 +320,52 @@ class UITreeViewTest : public testing::Test {
     Platform::WindowId window{};
 };
 
+TEST_F(UITreeViewTest, MultiSelectionPreservesHiddenKeysAndUsesVisibleKeyboardRanges)
+{
+    auto context = createContext(window, ContextNodeCapacity);
+    ASSERT_NE(context, nullptr);
+    MutableTreeDataSource data;
+    UI::UIMultiSelection keys;
+    auto source = data.view();
+    source.multiSelection = &keys;
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    auto element = updater.createElement(root.rootNodeId(), UI::makeTreeViewElement({.materializedItemCapacity = 12},
+                                                                                   fixedSize(280, 200)));
+    ASSERT_TRUE(element);
+    const auto tree = *element;
+    assertOk(updater.setTreeViewDataSource(tree, source));
+    assertOk(context->publication().commitLayout({280, 200}));
+    assertOk(updater.requestFocus(tree));
+    assertOk(updater.setTreeViewSelectedIndex(tree, 1));
+    assertOk(updater.setTreeViewSelectedIndex(tree, 4, UI::UISelectionMode::Range));
+    ASSERT_EQ(keys.keys().size(), 3u);
+    EXPECT_TRUE(keys.contains(3));
+    EXPECT_FALSE(keys.contains(4));
+    assertOk(updater.setTreeViewItemExpanded(tree, 1, false));
+    assertOk(context->publication().commitLayout({280, 200}));
+    EXPECT_TRUE(keys.contains(3));
+    auto next = context->input().routeTreeViewCommand(UI::UITreeViewCommand::NextItem, true,
+                                                       UI::UISelectionMode::AddRange);
+    ASSERT_TRUE(next) << next.error().message;
+    EXPECT_EQ(next->selection.key, 7u);
+    EXPECT_EQ(keys.keys().size(), 4u);
+    EXPECT_TRUE(context->input().routeTreeViewCommand(UI::UITreeViewCommand::NextItem, false));
+    assertOk(updater.setTreeViewItemExpanded(tree, 1, true));
+    assertOk(updater.setTreeViewSelectedIndex(tree, 2, UI::UISelectionMode::Toggle));
+    EXPECT_FALSE(keys.contains(3));
+    assertOk(updater.setTreeViewSelectedIndex(tree, 0));
+    assertOk(updater.setTreeViewSelectedIndex(tree, 2, UI::UISelectionMode::Toggle));
+    assertOk(updater.setTreeViewSelectedIndex(tree, 5, UI::UISelectionMode::Toggle));
+    assertOk(updater.setTreeViewItemExpanded(tree, 1, false));
+    assertOk(updater.setTreeViewSelectedIndex(tree, 3, UI::UISelectionMode::Toggle));
+    EXPECT_TRUE(keys.contains(3));
+    EXPECT_FALSE(keys.contains(7));
+    EXPECT_EQ(updater.treeViewSelection(tree)->key, 1u);
+    assertOk(updater.clearTreeViewDataSource(tree));
+    EXPECT_TRUE(keys.keys().empty());
+}
+
 TEST_F(UITreeViewTest, VirtualizesOneHundredThousandItemsWithFixedNodePool)
 {
     constexpr u32 RowCapacity = 12;

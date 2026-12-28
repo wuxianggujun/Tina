@@ -1,4 +1,5 @@
 #include "detail/UIContextImpl.hpp"
+#include "detail/UISelectionWriter.hpp"
 
 #include <utility>
 
@@ -72,10 +73,12 @@ namespace Tina::UI {
     }
     const ListViewItemState& itemState = listViewItemStatesByNodeIndex[item.index()];
     const ListViewState& listState = listViewStatesByNodeIndex[listView.index()];
+    if (const auto* multi = listState.dataSource.multiSelection)
+        return itemState.bound && itemState.enabled && multi->contains(itemState.key);
     return itemState.bound && listState.selection.hasValue() && itemState.key == listState.selection.key;
 }
 
-[[nodiscard]] Core::Status UIContext::Impl::selectCommittedListViewItem(UINodeId item)
+[[nodiscard]] Core::Status UIContext::Impl::selectCommittedListViewItem(UINodeId item, UISelectionMode mode)
 {
     const UINodeId listView = listViewForItem(item);
     if (!listView.hasValue() || item.index() >= listViewItemStatesByNodeIndex.size() ||
@@ -93,7 +96,7 @@ namespace Tina::UI {
         .key = itemState.committedKey,
         .logicalIndex = itemState.committedLogicalIndex,
     };
-    if (selection == listState.selection)
+    if (selection == listState.selection && listState.dataSource.multiSelection == nullptr)
     {
         return Core::success();
     }
@@ -101,7 +104,9 @@ namespace Tina::UI {
     {
         return dirty;
     }
-    listState.selection = selection;
+    auto changed = Detail::UISelectionWriter::apply(listState, selection, mode);
+    if (!changed && changed.error().code == UIErrorCode::CapacityExceeded) return Core::success();
+    if (!changed) return Core::failure(changed.error());
     return Core::success();
 }
 
@@ -421,10 +426,12 @@ namespace Tina::UI {
     }
     const TreeViewItemState& itemState = treeViewItemStatesByNodeIndex[item.index()];
     const TreeViewState& treeState = treeViewStatesByNodeIndex[treeView.index()];
+    if (const auto* multi = treeState.dataSource.multiSelection)
+        return itemState.bound && itemState.enabled && multi->contains(itemState.key);
     return itemState.bound && treeState.selection.hasValue() && itemState.key == treeState.selection.key;
 }
 
-[[nodiscard]] Core::Status UIContext::Impl::selectCommittedTreeViewItem(UINodeId item)
+[[nodiscard]] Core::Status UIContext::Impl::selectCommittedTreeViewItem(UINodeId item, UISelectionMode mode)
 {
     const UINodeId treeView = treeViewForItem(item);
     if (!treeView.hasValue() || item.index() >= treeViewItemStatesByNodeIndex.size() ||
@@ -443,7 +450,7 @@ namespace Tina::UI {
         .logicalIndex = itemState.committedLogicalIndex,
         .level = itemState.committedLevel,
     };
-    if (selection == treeState.selection)
+    if (selection == treeState.selection && treeState.dataSource.multiSelection == nullptr)
     {
         return Core::success();
     }
@@ -451,7 +458,9 @@ namespace Tina::UI {
     {
         return dirty;
     }
-    treeState.selection = selection;
+    auto changed = Detail::UISelectionWriter::apply(treeState, selection, mode);
+    if (!changed && changed.error().code == UIErrorCode::CapacityExceeded) return Core::success();
+    if (!changed) return Core::failure(changed.error());
     return Core::success();
 }
 
@@ -952,7 +961,9 @@ namespace Tina::UI {
         return dirty;
     }
     ListViewState& state = listViewStatesByNodeIndex[listView.index()];
+    Detail::UISelectionWriter::clear(state.dataSource.multiSelection);
     state.dataSource = source;
+    Detail::UISelectionWriter::clear(source.multiSelection);
     state.selection = {};
     state.pendingActivation = {};
     state.requestedScrollOffset = 0.0F;
@@ -979,6 +990,7 @@ namespace Tina::UI {
     {
         return dirty;
     }
+    Detail::UISelectionWriter::clear(state.dataSource.multiSelection);
     state.dataSource = {};
     state.selection = {};
     state.pendingActivation = {};
@@ -997,7 +1009,37 @@ namespace Tina::UI {
     {
         return valid;
     }
-    return markLayoutStyleDirty(listView);
+    auto& state = listViewStatesByNodeIndex[listView.index()];
+    const auto& source = state.dataSource;
+    auto cursor = state.selection;
+    if (source.multiSelection && cursor.hasValue())
+    {
+        const auto count = source.itemCount(source.state);
+        UIListViewItemDescriptor item{};
+        const auto matches = [&](u64 i) {
+            return i < count && source.resolveItem(source.state, i, item) && item.key == cursor.key;
+        };
+        if (!matches(cursor.logicalIndex))
+        {
+            std::optional<u64> index;
+            if (source.findVisibleIndex)
+            {
+                index = source.findVisibleIndex(source.state, cursor.key);
+                if (index && !matches(*index))
+                    return fail(UIErrorCode::InvalidControlValue, "Invalid list key lookup");
+            }
+            else
+            {
+                for (u64 i = 0; i < count; ++i)
+                    if (matches(i)) { index = i; break; }
+            }
+            if (index) cursor.logicalIndex = *index;
+            else cursor = {};
+        }
+    }
+    if (auto dirty = markLayoutStyleDirty(listView); !dirty) return dirty;
+    state.selection = cursor;
+    return Core::success();
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::setListViewStyleFromUpdater(UINodeId updaterRoot, UINodeId listView,
@@ -1121,7 +1163,7 @@ namespace Tina::UI {
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::setListViewSelectedIndexFromUpdater(UINodeId updaterRoot, UINodeId listView,
-                                                              u64 logicalIndex)
+                                                              u64 logicalIndex, UISelectionMode mode)
 {
     if (Core::Status ownerThread = ensureOwnerThread(); !ownerThread)
     {
@@ -1139,7 +1181,7 @@ namespace Tina::UI {
     }
     ListViewState& state = listViewStatesByNodeIndex[listView.index()];
     const UIListViewSelection next{.key = descriptor->key, .logicalIndex = logicalIndex};
-    if (state.selection == next)
+    if (state.selection == next && state.dataSource.multiSelection == nullptr)
     {
         return Core::success();
     }
@@ -1147,7 +1189,8 @@ namespace Tina::UI {
     {
         return dirty;
     }
-    state.selection = next;
+    auto changed = Detail::UISelectionWriter::apply(state, next, mode);
+    if (!changed) return Core::failure(changed.error());
     return Core::success();
 }
 
@@ -1163,7 +1206,7 @@ namespace Tina::UI {
         return valid;
     }
     ListViewState& state = listViewStatesByNodeIndex[listView.index()];
-    if (!state.selection.hasValue())
+    if (!state.selection.hasValue() && state.dataSource.multiSelection == nullptr)
     {
         return Core::success();
     }
@@ -1171,6 +1214,7 @@ namespace Tina::UI {
     {
         return dirty;
     }
+    Detail::UISelectionWriter::clear(state.dataSource.multiSelection);
     state.selection = {};
     return Core::success();
 }
@@ -2315,7 +2359,9 @@ UIContext::Impl::dataGridSelectionFromUpdater(
         return dirty;
     }
     TreeViewState& state = treeViewStatesByNodeIndex[treeView.index()];
+    Detail::UISelectionWriter::clear(state.dataSource.multiSelection);
     state.dataSource = source;
+    Detail::UISelectionWriter::clear(source.multiSelection);
     state.selection = {};
     state.pendingActivation = {};
     state.requestedScrollOffset = 0.0F;
@@ -2342,6 +2388,7 @@ UIContext::Impl::dataGridSelectionFromUpdater(
     {
         return dirty;
     }
+    Detail::UISelectionWriter::clear(state.dataSource.multiSelection);
     state.dataSource = {};
     state.selection = {};
     state.pendingActivation = {};
@@ -2527,7 +2574,7 @@ UIContext::Impl::dataGridSelectionFromUpdater(
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::setTreeViewSelectedIndexFromUpdater(UINodeId updaterRoot, UINodeId treeView,
-                                                               u64 logicalIndex)
+                                                               u64 logicalIndex, UISelectionMode mode)
 {
     if (Core::Status ownerThread = ensureOwnerThread(); !ownerThread)
     {
@@ -2549,7 +2596,7 @@ UIContext::Impl::dataGridSelectionFromUpdater(
         .logicalIndex = logicalIndex,
         .level = descriptor->level,
     };
-    if (state.selection == next)
+    if (state.selection == next && state.dataSource.multiSelection == nullptr)
     {
         return Core::success();
     }
@@ -2557,7 +2604,8 @@ UIContext::Impl::dataGridSelectionFromUpdater(
     {
         return dirty;
     }
-    state.selection = next;
+    auto changed = Detail::UISelectionWriter::apply(state, next, mode);
+    if (!changed) return Core::failure(changed.error());
     return Core::success();
 }
 
@@ -2573,7 +2621,7 @@ UIContext::Impl::dataGridSelectionFromUpdater(
         return valid;
     }
     TreeViewState& state = treeViewStatesByNodeIndex[treeView.index()];
-    if (!state.selection.hasValue())
+    if (!state.selection.hasValue() && state.dataSource.multiSelection == nullptr)
     {
         return Core::success();
     }
@@ -2581,6 +2629,7 @@ UIContext::Impl::dataGridSelectionFromUpdater(
     {
         return dirty;
     }
+    Detail::UISelectionWriter::clear(state.dataSource.multiSelection);
     state.selection = {};
     return Core::success();
 }

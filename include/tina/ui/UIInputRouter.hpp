@@ -100,14 +100,18 @@ class UIInputRouter final {
         const Platform::DigitalControlIdentity& control);
     [[nodiscard]] Core::Result<UIDropdownCommandResult>
     routeDropdownCommand(UIDropdownCommand command, bool pressed);
+    [[nodiscard]] Core::Result<bool> routeShortcutKey(Platform::Key key, bool pressed,
+                                                       UIKeyModifiers modifiers = {});
     [[nodiscard]] Core::Result<UIListViewCommandResult>
-    routeListViewCommand(UIListViewCommand command, bool pressed);
+    routeListViewCommand(UIListViewCommand command, bool pressed,
+        UISelectionMode mode = UISelectionMode::Replace);
     [[nodiscard]] Core::Result<UIVirtualGridViewCommandResult>
     routeVirtualGridViewCommand(UIVirtualGridViewCommand command, bool pressed);
     [[nodiscard]] Core::Result<UIDataGridCommandResult>
     routeDataGridCommand(UIDataGridCommand command, bool pressed);
     [[nodiscard]] Core::Result<UITreeViewCommandResult>
-    routeTreeViewCommand(UITreeViewCommand command, bool pressed);
+    routeTreeViewCommand(UITreeViewCommand command, bool pressed,
+        UISelectionMode mode = UISelectionMode::Replace);
     [[nodiscard]] Core::Result<UITabViewCommandResult>
     routeFocusedTabViewDirection(UIFocusNavigationDirection direction,
                                  bool pressed);

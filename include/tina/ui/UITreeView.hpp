@@ -4,6 +4,7 @@
 #include <tina/ui/UIImageSource.hpp>
 #include <tina/ui/UILayout.hpp>
 #include <tina/ui/UIScrollView.hpp>
+#include <tina/ui/UISelection.hpp>
 #include <tina/ui/UIText.hpp>
 
 #include <compare>
@@ -45,6 +46,7 @@ struct UITreeViewDataSource final {
     ResolveItemOperation resolveItem = nullptr;
     SetItemExpandedOperation setItemExpanded = nullptr;
     FindVisibleIndexOperation findVisibleIndex = nullptr;
+    UIMultiSelection* multiSelection = nullptr;
 
     [[nodiscard]] constexpr bool hasValue() const noexcept
     {

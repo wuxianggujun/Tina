@@ -838,9 +838,11 @@ void UIContext::Impl::setResolvedImageTintTokenDependency(u32 nodeIndex, UIStyle
         return {};
     }
     const UIListViewPaint& paint = listViewStatesByNodeIndex[listView.index()].paint;
+    const bool primary = listViewStatesByNodeIndex[listView.index()].selection.key == listViewItemStatesByNodeIndex[item.index()].key;
     return resolvedCollectionSelectionColor(
         item, listView, paint.selectedItemBackgroundColor, paint.hoveredSelectedItemBackgroundColor,
-        paint.focusedSelectedItemBackgroundColor, paint.pressedSelectedItemBackgroundColor);
+        primary ? paint.focusedSelectedItemBackgroundColor : paint.selectedItemBackgroundColor,
+        paint.pressedSelectedItemBackgroundColor);
 }
 
 [[nodiscard]] UIPremultipliedRgba8Color
@@ -894,9 +896,11 @@ UIContext::Impl::resolvedDataGridRowSelectionColor(UINodeId cell) const noexcept
         return {};
     }
     const UITreeViewPaint& paint = treeViewStatesByNodeIndex[treeView.index()].paint;
+    const bool primary = treeViewStatesByNodeIndex[treeView.index()].selection.key == treeViewItemStatesByNodeIndex[item.index()].key;
     return resolvedCollectionSelectionColor(
         item, treeView, paint.selectedItemBackgroundColor, paint.hoveredSelectedItemBackgroundColor,
-        paint.focusedSelectedItemBackgroundColor, paint.pressedSelectedItemBackgroundColor);
+        primary ? paint.focusedSelectedItemBackgroundColor : paint.selectedItemBackgroundColor,
+        paint.pressedSelectedItemBackgroundColor);
 }
 
 [[nodiscard]] UIPremultipliedRgba8Color UIContext::Impl::resolvedTreeViewDisclosureColor(UINodeId item) const noexcept

@@ -944,6 +944,9 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
     {
         const auto& previousHitEntries = committedHitBuffers[previousPublishedHitBufferIndex];
         dispatchPointerCancelToCapture(previousHitEntries);
+        // The restore below must not revive a just-cancelled primary capture
+        // when no other pointer needs dispatch in this publication.
+        savePointerInteractionState(activePointerState);
     }
     const Platform::PointerId restorePointer = activePointerState;
     for (Platform::PointerId pointer = 0; pointer < Platform::PointerCapacity; ++pointer)

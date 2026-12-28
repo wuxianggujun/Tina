@@ -1,4 +1,5 @@
 #include "detail/UIContextImpl.hpp"
+#include "detail/UISelectionWriter.hpp"
 
 namespace Tina::UI {
 
@@ -238,6 +239,7 @@ UIContext::Impl::flowInputDeviceState(UIFlowLocalUserId localUser) const
 
     dropdownCommandPressLatch.clear();
     listViewCommandPressLatch.clear();
+    if (!gamepad.has_value()) shortcutKeys.reset();
     virtualGridViewCommandPressLatch.clear();
     dataGridCommandPressLatch.clear();
     treeViewCommandPressLatch.clear();
@@ -1347,7 +1349,7 @@ UINodeId UIContext::Impl::collectionNavigationFocus(BuiltinElementKind kind) con
 }
 
 [[nodiscard]] Core::Result<UIListViewCommandResult> UIContext::Impl::routeListViewCommand(UIListViewCommand command,
-                                                                         bool pressed)
+    bool pressed, UISelectionMode mode)
 {
     if (Core::Status ownerThread = ensureOwnerThread(); !ownerThread)
     {
@@ -1504,14 +1506,17 @@ UINodeId UIContext::Impl::collectionNavigationFocus(BuiltinElementKind kind) con
     }
 
     const UIListViewSelection nextSelection{.key = descriptor.key, .logicalIndex = candidate};
-    const bool changed = state.selection != nextSelection;
-    if (changed)
+    bool changed = state.selection != nextSelection;
+    if (changed || state.dataSource.multiSelection != nullptr)
     {
         if (Core::Status dirty = markPaintDirty(listView); !dirty)
         {
             return Core::failure(dirty.error());
         }
-        state.selection = nextSelection;
+        auto applied = Detail::UISelectionWriter::apply(state, nextSelection, mode);
+        if (!applied && applied.error().code == UIErrorCode::CapacityExceeded) return consumeWithoutChange();
+        if (!applied) return Core::failure(applied.error());
+        changed = *applied;
     }
     const UINodeId updaterRoot = idForIndex(focusRecord->rootIndex);
     if (Core::Status revealed = scrollListViewToIndexFromUpdater(
@@ -2108,7 +2113,8 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
         alignment);
 }
 
-[[nodiscard]] Core::Result<UITreeViewCommandResult> UIContext::Impl::routeTreeViewCommand(UITreeViewCommand command, bool pressed)
+[[nodiscard]] Core::Result<UITreeViewCommandResult> UIContext::Impl::routeTreeViewCommand(UITreeViewCommand command,
+    bool pressed, UISelectionMode mode)
 {
     if (Core::Status ownerThread = ensureOwnerThread(); !ownerThread)
     {
@@ -2431,14 +2437,17 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
         .logicalIndex = candidate,
         .level = candidateDescriptor.level,
     };
-    const bool changed = state.selection != nextSelection;
-    if (changed)
+    bool changed = state.selection != nextSelection;
+    if (changed || state.dataSource.multiSelection != nullptr)
     {
         if (Core::Status dirty = markPaintDirty(treeView); !dirty)
         {
             return Core::failure(dirty.error());
         }
-        state.selection = nextSelection;
+        auto applied = Detail::UISelectionWriter::apply(state, nextSelection, mode);
+        if (!applied && applied.error().code == UIErrorCode::CapacityExceeded) return consumeWithoutChange();
+        if (!applied) return Core::failure(applied.error());
+        changed = *applied;
     }
     if (Core::Status revealed =
             scrollTreeViewToIndexFromUpdater(updaterRoot, treeView, candidate, UITreeViewScrollAlignment::Nearest);

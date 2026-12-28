@@ -452,6 +452,9 @@ Core::Result<UILogicalRect> UITreeUpdater::committedLayoutRect(UINodeId node) co
         return Core::failure(UIErrorCode::InvalidNode,
                              "UI committed layout query requires a live node in the updater root");
     }
+    const auto hits = m_context->m_impl->committedHit().entries();
+    const auto hitIndex = m_context->m_impl->hitEntryIndexByNodeIndex[node.index()];
+    if (hitIndex < hits.size() && hits[hitIndex].node == node) return hits[hitIndex].worldRect;
     for (const UICommittedLayoutEntry& entry : m_context->m_impl->committedLayout().entries())
     {
         if (entry.node == node)
@@ -542,6 +545,19 @@ Core::Status UITreeUpdater::clearFocus()
         return fail(UIErrorCode::WrongContext, "UI tree updater is not bound to a context");
     }
     return m_context->m_impl->clearFocusFromUpdater(m_root);
+}
+
+u64 UITreeUpdater::textActivityRevision() const noexcept
+{
+    return m_context->m_impl->textActivityRevision;
+}
+
+UITreeUpdater::TextActivity UITreeUpdater::textActivitySince(UINodeId editor, u64 revision) const noexcept
+{
+    if (!isAlive(editor)) return TextActivity::None;
+    const auto* input = m_context->m_impl->behaviorStateStorage.tryTextInputState(editor.index());
+    if (!input || input->lastActivity <= revision) return TextActivity::None;
+    return input->submitted ? TextActivity::Submitted : TextActivity::Changed;
 }
 
 Core::Result<UINodeId> UITreeUpdater::focusedNode() const
@@ -1656,10 +1672,10 @@ Core::Result<UIListViewMetrics> UITreeUpdater::listViewMetrics(UINodeId listView
     return m_context->m_impl->listViewMetricsFromUpdater(m_root, listView);
 }
 
-Core::Status UITreeUpdater::setListViewSelectedIndex(UINodeId listView, u64 logicalIndex)
+Core::Status UITreeUpdater::setListViewSelectedIndex(UINodeId listView, u64 logicalIndex, UISelectionMode mode)
 {
     return m_context != nullptr
-               ? m_context->m_impl->setListViewSelectedIndexFromUpdater(m_root, listView, logicalIndex)
+               ? m_context->m_impl->setListViewSelectedIndexFromUpdater(m_root, listView, logicalIndex, mode)
                : fail(UIErrorCode::WrongContext, "UI tree updater is not bound to a context");
 }
 
@@ -2008,9 +2024,9 @@ Core::Result<UINodeId> UITreeUpdater::treeViewMaterializedItemNode(
         m_root, treeView, logicalIndex);
 }
 
-Core::Status UITreeUpdater::setTreeViewSelectedIndex(UINodeId treeView, u64 logicalIndex)
+Core::Status UITreeUpdater::setTreeViewSelectedIndex(UINodeId treeView, u64 logicalIndex, UISelectionMode mode)
 {
-    return m_context != nullptr ? m_context->m_impl->setTreeViewSelectedIndexFromUpdater(m_root, treeView, logicalIndex)
+    return m_context != nullptr ? m_context->m_impl->setTreeViewSelectedIndexFromUpdater(m_root, treeView, logicalIndex, mode)
                                 : fail(UIErrorCode::WrongContext, "UI tree updater is not bound to a context");
 }
 

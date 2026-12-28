@@ -1,5 +1,7 @@
 #pragma once
 
+#include <tina/ui/UIShortcut.hpp>
+
 #include <tina/ui/UIAuthoring.hpp>
 #include <tina/ui/UIContext.hpp>
 #include <tina/ui/UIInputRouter.hpp>
@@ -420,6 +422,7 @@ struct NodeRecord final {
     u32 depth = 0;
     BuiltinElementKind kind = BuiltinElementKind::Panel;
     UIElementBehavior behaviors = UIElementBehavior::None;
+    std::optional<UIShortcut> shortcut{};
 };
 
 struct SemanticsState final {

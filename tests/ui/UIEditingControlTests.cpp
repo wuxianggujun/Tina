@@ -1,0 +1,530 @@
+#include <gtest/gtest.h>
+#include <tina/core/id/GenerationPool.hpp>
+#include <tina/ui/UI.hpp>
+
+#include <array>
+#include <limits>
+#include <memory>
+#include <utility>
+
+namespace Tina::Tests {
+namespace {
+using namespace UI;
+using Kind = UIRoutedPointerEventKind;
+using Button = Platform::PointerButton;
+using WindowPool = Core::GenerationPool<int, Platform::WindowRegistryTag>;
+
+UILayoutStyle fixed(float w, float h)
+{
+    UILayoutStyle layout;
+    layout.size = {UILayoutLength::Px(w), UILayoutLength::Px(h)};
+    return layout;
+}
+
+class UIEditingControlTest : public testing::Test {
+  protected:
+    void SetUp() override
+    {
+        auto pool = WindowPool::Create(1);
+        ASSERT_TRUE(pool);
+        windows = std::make_unique<WindowPool>(std::move(*pool));
+        window = windows->tryEmplace(1).value();
+        auto created = UIContext::Create(window, {.nodeCapacity = 128, .rootCapacity = 1,
+            .paintSnapshotCapacity = 4096, .canvasCommandCapacity = 2048,
+            .routePathCapacity = 128, .routedPointerListenerCapacity = 96, .textByteCapacity = 8192});
+        ASSERT_TRUE(created) << created.error().message;
+        context = std::move(*created);
+        root = context->authoring().rootBuilder().createRoot().value();
+        tree = context->authoring().treeUpdater(root).value();
+        ok(tree.setLayoutStyle(root.rootNodeId(), fixed(720, 640)));
+    }
+
+    void ok(Core::Status status) { ASSERT_TRUE(status) << status.error().message; }
+    void commit() { ok(context->publication().commitLayout({720, 640})); }
+    UILogicalPoint point(UINodeId node, float x = 5, float y = 5)
+    {
+        auto box = tree.committedLayoutRect(node);
+        EXPECT_TRUE(box) << box.error().message;
+        return box ? UILogicalPoint{box->x + x, box->y + y} : UILogicalPoint{};
+    }
+    void send(Kind kind, UILogicalPoint p, Button button = Button::Primary,
+              UIKeyModifiers keys = {}, float wheel = 0, Platform::PointerId pointer = Platform::PrimaryPointerId)
+    {
+        ++sequence;
+        auto result = context->input().routePointerInput({.platformFrame = {sequence},
+            .sourceSequence = sequence, .window = window, .pointer = pointer, .kind = kind, .position = p,
+            .delta = {0, wheel}, .button = button, .modifiers = keys});
+        ASSERT_TRUE(result) << result.error().message;
+        EXPECT_TRUE(result->consumed);
+    }
+    void drag(UILogicalPoint a, UILogicalPoint b, Button button = Button::Primary)
+    {
+        send(Kind::ButtonDown, a, button);
+        send(Kind::Move, b, button);
+        send(Kind::ButtonUp, b, button);
+        EXPECT_FALSE(context->input().pointerCapture(Platform::PrimaryPointerId));
+    }
+    std::unique_ptr<WindowPool> windows;
+    Platform::WindowId window{};
+    std::unique_ptr<UIContext> context;
+    UIRootOwner root;
+    UITreeUpdater tree;
+    u64 sequence = 0;
+};
+
+TEST_F(UIEditingControlTest, PropertyGridUsesTypedRowsAndDragCancellationRestoresText)
+{
+    UIPropertyGrid grid;
+    const std::array rows{
+        UIProperty{.key = 41, .label = "Position", .kind = UIPropertyKind::Vector3, .values = {1, 2, 3},
+                   .spec = {-50, 50, 0.5F, 1}},
+        UIProperty{.key = 42, .label = "Visible", .kind = UIPropertyKind::Toggle, .checked = true},
+        UIProperty{.key = 43, .label = "Name", .kind = UIPropertyKind::Text, .text = "Node"},
+        UIProperty{.key = 44, .label = "Scale", .values = {2}, .enabled = false},
+    };
+    auto built = grid.build(tree, root.rootNodeId(), rows, fixed(600, 160));
+    ASSERT_TRUE(built) << built.error().message;
+    commit();
+    const auto* position = grid.find(41);
+    ASSERT_NE(position, nullptr);
+    EXPECT_TRUE(tree.isChecked(grid.find(42)->editors[0]).value());
+    EXPECT_EQ(tree.text(grid.find(43)->editors[0]).value(), "Node");
+    EXPECT_FALSE(tree.isEnabled(grid.find(44)->editors[0]).value());
+    const auto start = point(position->handles[1]);
+    send(Kind::ButtonDown, start);
+    ASSERT_TRUE(grid.dragging());
+    send(Kind::Move, {start.x + 16, start.y});
+    ok(grid.sync(tree));
+    EXPECT_FLOAT_EQ(grid.value(41, 1).value(), 4.0F);
+    EXPECT_EQ(tree.text(position->editors[1]).value(), "4.0");
+    ok(context->input().cancelPointerInteraction(window));
+    EXPECT_FALSE(grid.dragging());
+    ok(grid.sync(tree));
+    EXPECT_FLOAT_EQ(grid.value(41, 1).value(), 2.0F);
+    EXPECT_EQ(tree.text(position->editors[1]).value(), "2.0");
+    ok(tree.setText(position->editors[2], "51.2"));
+    ok(grid.commitText(tree, 41, 2));
+    EXPECT_EQ(grid.value(41, 2).value(), 50.0F);
+    EXPECT_EQ(tree.text(position->editors[2]).value(), "50.0");
+    ok(tree.setText(position->editors[2], "NaN"));
+    EXPECT_FALSE(grid.commitText(tree, 41, 2));
+    EXPECT_EQ(grid.value(41, 2).value(), 50.0F);
+    ok(tree.requestFocus(position->editors[2]));
+    ok(grid.sync(tree));
+    ok(tree.clearFocus());
+    ok(grid.sync(tree));
+    EXPECT_EQ(tree.text(position->editors[2]).value(), "50.0");
+    EXPECT_FALSE(grid.value(42));
+    EXPECT_FALSE(grid.setValue(tree, 41, 3, 1));
+}
+
+TEST_F(UIEditingControlTest, PropertyEditsSurviveSameBatchFocusChangesAndEnterBeforeSync)
+{
+    UIPropertyGrid grid;
+    ASSERT_TRUE(grid.buildVectorField(tree, root.rootNodeId(),
+        {.label = "Offset", .dimensions = 2, .spec = {-10, 10, 0.5F, 1}}, fixed(420, 32)));
+    commit();
+    const auto x = grid.find()->editors[0];
+    const auto y = grid.find()->editors[1];
+    auto text = context->text();
+    ASSERT_TRUE(tree.requestFocus(x));
+    ASSERT_TRUE(text.routeTextEditCommand(window, {1}, 1, UITextEditCommand::SelectAll));
+    ASSERT_TRUE(text.routeTextInput(window, {1}, 2, "7.7"));
+    ASSERT_TRUE(tree.requestFocus(y));
+    ASSERT_TRUE(text.routeTextEditCommand(window, {1}, 3, UITextEditCommand::SelectAll));
+    ASSERT_TRUE(text.routeTextInput(window, {1}, 4, "-15"));
+    ASSERT_TRUE(text.routeTextEditCommand(window, {1}, 5, UITextEditCommand::Submit));
+    ASSERT_TRUE(grid.sync(tree));
+    EXPECT_EQ(tree.focusedNode().value(), y);
+    EXPECT_FLOAT_EQ(grid.value(1, 0).value(), 7.5F);
+    EXPECT_FLOAT_EQ(grid.value(1, 1).value(), -10.0F);
+    EXPECT_EQ(tree.text(x).value(), "7.5");
+    EXPECT_EQ(tree.text(y).value(), "-10.0");
+    const auto revision = grid.revision();
+    ASSERT_TRUE(tree.setText(y, "-"));
+    ASSERT_TRUE(grid.sync(tree));
+    EXPECT_EQ(tree.text(y).value(), "-");
+    ASSERT_TRUE(text.routeTextEditCommand(window, {2}, 6, UITextEditCommand::Submit));
+    ASSERT_TRUE(grid.sync(tree));
+    EXPECT_EQ(tree.text(y).value(), "-10.0");
+    for (int i = 0; i < 20; ++i) ASSERT_TRUE(grid.sync(tree));
+    EXPECT_EQ(grid.revision(), revision);
+}
+
+TEST_F(UIEditingControlTest, ScopedAndWindowCancellationRestoreEachCapturedGestureOnlyOnce)
+{
+    UIPropertyGrid grid;
+    UIZoomCanvas canvas;
+    ASSERT_TRUE(grid.buildDragNumberField(tree, root.rootNodeId(), {.label = "Weight"}, fixed(320, 32)));
+    ASSERT_TRUE(canvas.build(tree, root.rootNodeId(), {.size = {400, 160}}));
+    commit();
+    const auto a = point(grid.find()->handles[0]);
+    const auto b = point(canvas.root(), 50, 50);
+    const auto begin = [&] {
+        send(Kind::ButtonDown, a, Button::Primary, {}, 0, 1);
+        send(Kind::Move, {a.x + 16, a.y}, Button::Primary, {}, 0, 1);
+        send(Kind::ButtonDown, b, Button::Primary, {}, 0, 2);
+        send(Kind::Move, {b.x - 30, b.y}, Button::Primary, {}, 0, 2);
+        EXPECT_TRUE(grid.dragging());
+        EXPECT_TRUE(canvas.dragging());
+        EXPECT_EQ(canvas.view().pan.x, -30);
+        EXPECT_GT(grid.value().value(), 0);
+    };
+    begin();
+    ASSERT_TRUE(context->input().cancelPointerInteraction(window, 1));
+    EXPECT_EQ(grid.value().value(), 0);
+    EXPECT_FALSE(grid.dragging());
+    EXPECT_TRUE(canvas.dragging());
+    EXPECT_EQ(context->input().pointerCapture(2), canvas.root());
+    ASSERT_TRUE(context->input().cancelPointerInteraction(window));
+    EXPECT_EQ(canvas.view(), UICanvasView{});
+    begin();
+    ASSERT_TRUE(context->input().cancelPointerInteraction(window));
+    EXPECT_FALSE(grid.dragging());
+    EXPECT_FALSE(canvas.dragging());
+    EXPECT_EQ(grid.value().value(), 0);
+    EXPECT_EQ(canvas.view(), UICanvasView{});
+    const auto revision = canvas.revision();
+    ASSERT_TRUE(context->input().cancelPointerInteraction(window));
+    EXPECT_EQ(canvas.revision(), revision);
+    EXPECT_FALSE(canvas.takePick());
+}
+
+TEST_F(UIEditingControlTest, ScalarAndVectorProfilesValidateBeforeMountAndDragIndependently)
+{
+    UIPropertyGrid scalar;
+    const auto parent = root.rootNodeId();
+    EXPECT_FALSE(scalar.buildVectorField(tree, parent, {.label = "Invalid", .dimensions = 5}));
+    EXPECT_EQ(context->liveNodeCount(), 1u);
+    ok(scalar.buildDragNumberField(tree, parent, {.label = "Weight", .spec = {-100, 100, 1, 0}}, fixed(320, 32)));
+    std::array<UIPropertyGrid, 3> vectors;
+    for (u8 i = 0; i < 3; ++i)
+    {
+        const auto dimensions = static_cast<u8>(i + 2);
+        auto result = vectors[i].buildVectorField(tree, parent, {.label = "Axis", .values = {1, 2, 3, 4},
+            .dimensions = dimensions}, fixed(620, 32));
+        ASSERT_TRUE(result) << result.error().message;
+        EXPECT_EQ(vectors[i].find()->dimensions, dimensions);
+        EXPECT_EQ(vectors[i].value(1, dimensions - 1).value(), dimensions);
+    }
+    commit();
+    const auto p = point(scalar.find()->handles[0]);
+    drag(p, {p.x + 20, p.y});
+    ok(scalar.sync(tree));
+    EXPECT_EQ(scalar.value().value(), 5);
+    EXPECT_EQ(tree.text(scalar.find()->editors[0]).value(), "5");
+    EXPECT_EQ(vectors[0].value().value(), 1);
+    ok(tree.destroy(scalar.root()));
+    EXPECT_FALSE(scalar.sync(tree));
+}
+
+TEST_F(UIEditingControlTest, DockDragSplitsMergesAndPreservesChildState)
+{
+    UIDockLayout dock;
+    const std::array panels{UIDockPanel{1, "World"}, UIDockPanel{2, "Assets"}, UIDockPanel{3, "Inspector"}};
+    auto built = dock.build(tree, root.rootNodeId(), panels, {600, 400});
+    ASSERT_TRUE(built) << built.error().message;
+    const auto content = dock.panel(2)->content;
+    auto child = tree.createElement(content, makeTextEditElement("Unsaved"));
+    ASSERT_TRUE(child);
+    commit();
+    ASSERT_TRUE(dock.active(1));
+    const auto at = point(dock.panel(2)->tab);
+    send(Kind::ButtonDown, at);
+    send(Kind::Move, point(dock.root(), 590, 180));
+    ok(dock.sync(tree));
+    commit();
+    send(Kind::ButtonUp, point(dock.root(), 590, 180));
+    ok(dock.sync(tree));
+    commit();
+    EXPECT_TRUE(dock.active(1));
+    EXPECT_TRUE(dock.active(2));
+    EXPECT_GT(dock.panelRect(2).x, dock.panelRect(1).right());
+    const float before = dock.panelRect(1).width;
+    drag(point(dock.root(), before + 3, 60), point(dock.root(), before + 33, 60));
+    EXPECT_NEAR(dock.panelRect(1).width, before + 30, 0.1F);
+    ok(dock.dock(3, 2, UIDockPlacement::Bottom, 0.25F));
+    EXPECT_GT(dock.panelRect(3).y, dock.panelRect(2).bottom());
+    ok(dock.dock(2, 1, UIDockPlacement::Center));
+    ok(dock.dock(3, 1, UIDockPlacement::Center));
+    ok(dock.activate(2));
+    ok(dock.sync(tree));
+    commit();
+    EXPECT_FALSE(dock.active(1));
+    EXPECT_EQ(dock.panelRect(2).width, 600.0F);
+    EXPECT_EQ(dock.panel(2)->content, content);
+    EXPECT_EQ(tree.text(*child).value(), "Unsaved");
+    EXPECT_FALSE(dock.dock(1, 1, UIDockPlacement::Left));
+}
+
+TEST_F(UIEditingControlTest, DockReusesAllSplitSlotsAcrossRepeatedCollapseAndResize)
+{
+    UIDockLayout dock;
+    std::array<UIDockPanel, UIDockLayout::Capacity> panels{};
+    for (usize i = 0; i < panels.size(); ++i) panels[i] = {i + 1, "Tab"};
+    ASSERT_TRUE(dock.build(tree, root.rootNodeId(), panels, {640, 480}));
+    const auto nodeCount = context->liveNodeCount();
+    const auto child = dock.panel(16)->content;
+    for (int pass = 0; pass < 3; ++pass)
+    {
+        for (u64 i = 2; i <= panels.size(); ++i)
+            ASSERT_TRUE(dock.dock(i, i / 2, i % 2 ? UIDockPlacement::Right : UIDockPlacement::Bottom));
+        for (const auto& panel : panels) EXPECT_TRUE(dock.active(panel.key));
+        ASSERT_TRUE(dock.sync(tree));
+        commit();
+        for (u64 i = 1; i < panels.size(); ++i)
+            ASSERT_TRUE(dock.dock(i, 16, UIDockPlacement::Center));
+        ASSERT_TRUE(dock.sync(tree));
+        commit();
+        EXPECT_EQ(dock.panelRect(16).width, 640);
+        EXPECT_EQ(dock.panel(16)->content, child);
+        EXPECT_EQ(context->liveNodeCount(), nodeCount);
+    }
+    ASSERT_TRUE(tree.setLayoutStyle(dock.root(), fixed(80, 40)));
+    commit();
+    ASSERT_TRUE(dock.dock(1, 16, UIDockPlacement::Top));
+    ASSERT_TRUE(dock.sync(tree));
+    commit();
+    EXPECT_LE(dock.panelRect(16).bottom(), 40);
+}
+
+TEST_F(UIEditingControlTest, GradientInterpolatesAlphaAndCurveReordersWithoutChangingKeys)
+{
+    UITrackEditor gradient;
+    UITrackEditor curve;
+    const std::array keys{UITrackKey{.key = 8, .time = 1, .value = 1, .color = rgb(0xff0000)},
+                          UITrackKey{.key = 9, .time = 0, .color = rgb(0x0000ff, 0)}};
+    auto built = gradient.build(tree, root.rootNodeId(), {.kind = UITrackKind::Gradient, .size = {216, 60}, .keys = keys});
+    ASSERT_TRUE(built) << built.error().message;
+    built = curve.build(tree, root.rootNodeId(), {.size = {216, 116}, .snap = 0.1F, .keys = keys});
+    ASSERT_TRUE(built) << built.error().message;
+    commit();
+    EXPECT_EQ(gradient.sample(0.5F)->color, rgba8(128, 0, 128, 128));
+    drag(point(gradient.root(), 108, 20), point(gradient.root(), 108, 20));
+    ASSERT_EQ(gradient.keys().size(), 3u);
+    auto stop = gradient.keys()[1];
+    stop.color = rgb(0x00ff00);
+    ok(gradient.update(stop));
+    ok(gradient.sync(tree));
+    EXPECT_EQ(gradient.sample(0.5F)->color, stop.color);
+    drag(point(curve.root(), 108, 33), point(curve.root(), 151, 58));
+    ASSERT_EQ(curve.keys().size(), 3u);
+    const auto id = curve.selectedKey();
+    EXPECT_EQ(curve.keys()[1].key, id);
+    EXPECT_NEAR(curve.keys()[1].time, 0.7F, 0.001F);
+    EXPECT_FLOAT_EQ(curve.keys()[1].value, 0.5F);
+    EXPECT_FALSE(curve.insert({.key = 77, .time = 1}));
+    EXPECT_FALSE(curve.update({.key = id, .time = -1}));
+    ok(curve.insert({.key = 15, .time = 0.3F, .value = 0.7F, .interpolation = UITrackInterpolation::Hold}));
+    EXPECT_FLOAT_EQ(curve.sample(0.6F)->value, 0.7F);
+    ok(curve.update({.key = id, .time = 0.2F, .value = 0.5F, .interpolation = UITrackInterpolation::Smooth}));
+    EXPECT_EQ(curve.keys()[1].key, id);
+    EXPECT_NEAR(curve.sample(0.25F)->value, 0.6F, 0.0001F);
+    ok(curve.sync(tree));
+    commit();
+    EXPECT_GT(context->publication().committedPaint().entries().size(), 100u);
+}
+
+TEST_F(UIEditingControlTest, TimelineScrubsSnapsAndCancelsAcrossLanes)
+{
+    UITrackEditor track;
+    auto built = track.build(tree, root.rootNodeId(), {.kind = UITrackKind::Timeline, .size = {216, 118},
+                                                       .duration = 10, .snap = 1, .lanes = 2});
+    ASSERT_TRUE(built) << built.error().message;
+    commit();
+    drag({28, 6}, {110, 6});
+    EXPECT_EQ(track.playhead(), 5);
+    drag({47, 43}, {90, 93});
+    ASSERT_EQ(track.keys().size(), 1u);
+    EXPECT_EQ(track.keys()[0].time, 4);
+    EXPECT_EQ(track.keys()[0].lane, 1);
+    ok(track.insert({.key = 42, .time = 4, .lane = 0}));
+    send(Kind::ButtonDown, {88, 93});
+    send(Kind::Move, {188, 43});
+    ok(context->input().cancelPointerInteraction(window));
+    ASSERT_EQ(track.keys().size(), 2u);
+    EXPECT_EQ(track.keys()[1].time, 4);
+    EXPECT_EQ(track.keys()[1].lane, 1);
+    drag({88, 93}, {88, 93}, Button::Secondary);
+    EXPECT_EQ(track.keys().size(), 1u);
+    EXPECT_EQ(track.keys()[0].key, 42u);
+    EXPECT_FALSE(track.sample(1, 1));
+    ok(track.sync(tree));
+    commit();
+}
+
+TEST_F(UIEditingControlTest, CanvasZoomPickCullingAndGraphConnectionsShareWorldTransform)
+{
+    UIZoomCanvas canvas;
+    struct Model { mutable usize calls = 0; bool overflow = false; } model;
+    auto built = canvas.build(tree, root.rootNodeId(), {.size = {560, 320}, .state = &model,
+        .draw = [](const void* state, UICanvasView view, UILogicalRect world, std::span<UICanvasCommand> output) noexcept {
+            const auto& data = *static_cast<const Model*>(state);
+            ++data.calls;
+            const auto p = view.toLocal(world.origin());
+            output[0] = {.bounds = {p.x, p.y, 12, 12}, .color = rgb(0x709067)};
+            return data.overflow ? output.size() + 1 : usize{1};
+        }});
+    ASSERT_TRUE(built) << built.error().message;
+    commit();
+    ok(canvas.sync(tree));
+    EXPECT_EQ(model.calls, 1u);
+    const UILogicalPoint anchor{80, 80};
+    const auto world = canvas.view().toWorld(anchor);
+    send(Kind::Wheel, anchor, Button::Primary, {}, 4);
+    EXPECT_EQ(canvas.view().zoom, 2);
+    EXPECT_EQ(canvas.view().toWorld(anchor), world);
+    drag({50, 60}, {80, 90}, Button::Middle);
+    EXPECT_EQ(canvas.view().pan, (UILogicalPoint{-50, -50}));
+    drag({150, 150}, {150, 150});
+    EXPECT_EQ(canvas.takePick().value(), (UILogicalPoint{100, 100}));
+    EXPECT_FALSE(canvas.takePick());
+    ok(canvas.addNode(tree, {1, {40, 50, 80, 40}}, "Source"));
+    ok(canvas.addNode(tree, {2, {190, 50, 80, 40}}, "Target"));
+    ok(canvas.addNode(tree, {3, {650, 90, 50, 40}}, "Far"));
+    ok(canvas.sync(tree));
+    commit();
+    const auto out = canvas.portPosition(1, true, 0).value();
+    const auto in = canvas.portPosition(2, false, 0).value();
+    send(Kind::ButtonDown, out);
+    send(Kind::Move, in);
+    ok(canvas.sync(tree));
+    send(Kind::ButtonUp, in);
+    ASSERT_EQ(canvas.links().size(), 1u);
+    EXPECT_EQ(canvas.links()[0], (UIGraphLink{1, 2}));
+    EXPECT_FALSE(canvas.connect({1, 1}));
+    EXPECT_FALSE(canvas.connect({1, 2, 1, 0}));
+    ok(canvas.connect({3, 2}));
+    EXPECT_EQ(canvas.links().size(), 1u);
+    EXPECT_EQ(canvas.links()[0].from, 3u);
+    drag(in, in, Button::Secondary);
+    EXPECT_TRUE(canvas.links().empty());
+    drag({100, 80}, {120, 100});
+    EXPECT_EQ(canvas.nodes()[0].bounds.origin(), (UILogicalPoint{50, 60}));
+    ok(canvas.connect({1, 2}));
+    ok(canvas.removeNode(tree, 2));
+    EXPECT_TRUE(canvas.links().empty());
+    EXPECT_FALSE(canvas.zoomAt({}, std::numeric_limits<float>::infinity()));
+    model.overflow = true;
+    EXPECT_FALSE(canvas.sync(tree));
+    model.overflow = false;
+    ok(canvas.sync(tree));
+    commit();
+}
+
+TEST_F(UIEditingControlTest, PrimaryPressInterruptsMiddlePanAndRetargetsWithoutLeavingStaleCapture)
+{
+    UIZoomCanvas canvas;
+    UIPropertyGrid grid;
+    ASSERT_TRUE(canvas.build(tree, root.rootNodeId(), {.size = {300, 160}}));
+    ASSERT_TRUE(grid.buildDragNumberField(tree, root.rootNodeId(), {.label = "Weight"}, fixed(320, 32)));
+    commit();
+    const auto handle = point(grid.find()->handles[0]);
+    send(Kind::ButtonDown, {50, 60}, Button::Middle);
+    send(Kind::Move, handle, Button::Middle);
+    ASSERT_TRUE(canvas.dragging());
+    EXPECT_NE(canvas.view(), UICanvasView{});
+    send(Kind::ButtonDown, handle);
+    EXPECT_FALSE(canvas.dragging());
+    EXPECT_EQ(canvas.view(), UICanvasView{});
+    EXPECT_TRUE(grid.dragging());
+    EXPECT_EQ(context->input().pointerCapture(Platform::PrimaryPointerId), grid.root());
+    send(Kind::ButtonUp, {handle.x + 8, handle.y});
+    EXPECT_FALSE(grid.dragging());
+    EXPECT_GT(grid.value().value(), 0);
+    drag({50, 60}, {80, 90}, Button::Middle);
+    EXPECT_EQ(canvas.view().pan, (UILogicalPoint{30, 30}));
+}
+
+TEST_F(UIEditingControlTest, CanvasCullsOffscreenLinksAndRetriesAfterCommandCapacityFailure)
+{
+    auto small = UIContext::Create(window, {.nodeCapacity = 12, .rootCapacity = 1,
+        .paintSnapshotCapacity = 32, .canvasCommandCapacity = 4,
+        .routePathCapacity = 12, .routedPointerListenerCapacity = 8});
+    ASSERT_TRUE(small) << small.error().message;
+    auto owner = (*small)->authoring().rootBuilder().createRoot().value();
+    auto updater = (*small)->authoring().treeUpdater(owner).value();
+    UIZoomCanvas canvas;
+    const auto parent = owner.rootNodeId();
+    EXPECT_FALSE(canvas.build(updater, parent, {.size = {400, 160}, .grid = 16}));
+    EXPECT_FALSE(canvas.root().hasValue());
+    EXPECT_EQ((*small)->liveNodeCount(), 1u);
+    ASSERT_TRUE(canvas.build(updater, parent, {.size = {400, 160}, .grid = 0}));
+    ASSERT_TRUE(canvas.addNode(updater, {1, {-200, 300, 50, 40}}, "A"));
+    ASSERT_TRUE(canvas.addNode(updater, {2, {600, 300, 50, 40}}, "B"));
+    ASSERT_TRUE(canvas.connect({1, 2}));
+    ASSERT_TRUE(canvas.sync(updater));
+    // Both nodes remain outside, but the visible cable needs eight segments.
+    ASSERT_TRUE(canvas.setView({.pan = {0, -240}}));
+    const auto crossed = canvas.sync(updater);
+    ASSERT_FALSE(crossed);
+    EXPECT_EQ(crossed.error().code, UIErrorCode::CapacityExceeded);
+    ASSERT_TRUE(canvas.setView({}));
+    ASSERT_TRUE(canvas.sync(updater));
+    EXPECT_EQ(canvas.links().size(), 1u);
+}
+
+TEST_F(UIEditingControlTest, ShortcutCapturesOneChordAndBreadcrumbNavigatesByStableKey)
+{
+    auto field = tree.buildShortcutField(root.rootNodeId(), {}, fixed(200, 34));
+    ASSERT_TRUE(field);
+    const std::array path{UIBreadcrumbItem{12, "Assets"}, UIBreadcrumbItem{32, "Models"}, UIBreadcrumbItem{45, "Tree"}};
+    u64 destination = 0;
+    auto crumbs = buildBreadcrumb(tree, root.rootNodeId(), {.path = path, .state = &destination,
+        .navigate = [](void* result, u64 key) noexcept { *static_cast<u64*>(result) = key; }, .layout = fixed(500, 44)});
+    ASSERT_TRUE(crumbs) << crumbs.error().message;
+    commit();
+    ok(tree.requestFocus(*field));
+    auto router = context->input();
+    EXPECT_TRUE(router.routeShortcutKey(Platform::Key::K, true, {.control = true, .shift = true}).value());
+    EXPECT_EQ(tree.text(*field).value(), "Ctrl+Shift+K");
+    EXPECT_FALSE(router.defaultActionFocus());
+    EXPECT_TRUE(router.routeShortcutKey(Platform::Key::K, false).value());
+    EXPECT_FALSE(router.routeShortcutKey(Platform::Key::K, false).value());
+    ok(tree.requestFocus(*field));
+    EXPECT_TRUE(router.routeShortcutKey(Platform::Key::Escape, true).value());
+    EXPECT_EQ(tree.shortcutValue(*field)->key, Platform::Key::K);
+    ok(tree.requestFocus(*field));
+    EXPECT_TRUE(router.routeShortcutKey(Platform::Key::Backspace, true).value());
+    EXPECT_EQ(tree.shortcutValue(*field).value(), UIShortcut{});
+    EXPECT_FALSE(tree.setShortcutValue(*field, {.key = Platform::Key::LeftAlt}));
+    EXPECT_FALSE(tree.shortcutValue(crumbs->items[1]));
+    const auto target = point(crumbs->items[1], 2, 2);
+    send(Kind::ButtonDown, target);
+    send(Kind::ButtonUp, target);
+    EXPECT_EQ(destination, 32u);
+    EXPECT_FALSE(tree.requestFocus(crumbs->items[2]));
+}
+
+TEST_F(UIEditingControlTest, FailedListenerReservationAndInvalidInputLeaveNoSubtree)
+{
+    auto small = UIContext::Create(window, {.nodeCapacity = 32, .rootCapacity = 1,
+        .routePathCapacity = 32, .routedPointerListenerCapacity = 2});
+    ASSERT_TRUE(small);
+    auto owner = (*small)->authoring().rootBuilder().createRoot().value();
+    auto updater = (*small)->authoring().treeUpdater(owner).value();
+    UIPropertyGrid grid;
+    EXPECT_FALSE(grid.buildDragNumberField(updater, owner.rootNodeId(), {.label = "Offset"}));
+    EXPECT_EQ(grid.find(), nullptr);
+    UIDockLayout failedDock;
+    const std::array panels{UIDockPanel{1, "View"}, UIDockPanel{2, "Properties"}};
+    EXPECT_FALSE(failedDock.build(updater, owner.rootNodeId(), panels, {500, 320}));
+    EXPECT_EQ(failedDock.panel(1), nullptr);
+    UITrackEditor failedTrack;
+    const std::array seed{UITrackKey{.key = 8}};
+    EXPECT_FALSE(failedTrack.build(updater, owner.rootNodeId(), {.keys = seed}));
+    EXPECT_TRUE(failedTrack.keys().empty());
+    EXPECT_EQ((*small)->liveNodeCount(), 1u);
+    UITrackEditor curve;
+    const std::array invalid{UITrackKey{.key = 3}, UITrackKey{.key = 4}};
+    EXPECT_FALSE(curve.build(tree, root.rootNodeId(), {.keys = invalid}));
+    EXPECT_EQ(context->liveNodeCount(), 1u);
+    EXPECT_TRUE(curve.keys().empty());
+    UIDockLayout dock;
+    const std::array duplicate{UIDockPanel{1, "Left"}, UIDockPanel{1, "Right"}};
+    EXPECT_FALSE(dock.build(tree, root.rootNodeId(), duplicate, {500, 320}));
+    EXPECT_EQ(context->liveNodeCount(), 1u);
+}
+
+} // namespace
+} // namespace Tina::Tests

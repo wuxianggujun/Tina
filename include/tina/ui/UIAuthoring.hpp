@@ -178,6 +178,10 @@ class UITreeUpdater final {
     buildSnackbarHost(UINodeId parent, const UISnackbarHostConfig& config);
     [[nodiscard]] Core::Result<UINumberFieldParts>
     buildNumberField(UINodeId parent, const UINumberFieldConfig& config);
+    [[nodiscard]] Core::Result<UINodeId> buildShortcutField(UINodeId parent, UIShortcut value = {},
+                                                           UILayoutStyle layout = {});
+    [[nodiscard]] Core::Result<UIShortcut> shortcutValue(UINodeId field) const;
+    [[nodiscard]] Core::Status setShortcutValue(UINodeId field, UIShortcut value);
     [[nodiscard]] Core::Result<UICollapsibleSectionParts>
     buildCollapsibleSection(UINodeId parent, const UICollapsibleSectionConfig& config);
     [[nodiscard]] Core::Result<UIColorFieldParts>
@@ -388,7 +392,8 @@ class UITreeUpdater final {
     [[nodiscard]] Core::Status setListViewPaint(UINodeId listView, const UIListViewPaint& paint);
     [[nodiscard]] Core::Result<UIListViewPaint> listViewPaint(UINodeId listView) const;
     [[nodiscard]] Core::Result<UIListViewMetrics> listViewMetrics(UINodeId listView) const;
-    [[nodiscard]] Core::Status setListViewSelectedIndex(UINodeId listView, u64 logicalIndex);
+    [[nodiscard]] Core::Status setListViewSelectedIndex(UINodeId listView, u64 logicalIndex,
+        UISelectionMode mode = UISelectionMode::Replace);
     [[nodiscard]] Core::Status clearListViewSelection(UINodeId listView);
     [[nodiscard]] Core::Result<UIListViewSelection> listViewSelection(UINodeId listView) const;
     // Consume the last successful Activate command since the previous take or
@@ -458,7 +463,8 @@ class UITreeUpdater final {
     // into view first.
     [[nodiscard]] Core::Result<UINodeId>
     treeViewMaterializedItemNode(UINodeId treeView, u64 logicalIndex) const;
-    [[nodiscard]] Core::Status setTreeViewSelectedIndex(UINodeId treeView, u64 logicalIndex);
+    [[nodiscard]] Core::Status setTreeViewSelectedIndex(UINodeId treeView, u64 logicalIndex,
+        UISelectionMode mode = UISelectionMode::Replace);
     [[nodiscard]] Core::Status clearTreeViewSelection(UINodeId treeView);
     [[nodiscard]] Core::Result<UITreeViewSelection> treeViewSelection(UINodeId treeView) const;
     // Consumes the most recent enabled item activation, independent of later selection changes.
@@ -486,6 +492,12 @@ class UITreeUpdater final {
   private:
     friend class UIContext;
     friend class UIAuthoring;
+    friend class UIPropertyGrid;
+
+    // Non-owning observation keeps TextEdit callbacks available to the caller.
+    enum class TextActivity : u8 { None, Changed, Submitted };
+    [[nodiscard]] u64 textActivityRevision() const noexcept;
+    [[nodiscard]] TextActivity textActivitySince(UINodeId editor, u64 revision) const noexcept;
 
     UITreeUpdater(UIContext& context, UINodeId root) noexcept;
 

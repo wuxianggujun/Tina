@@ -739,8 +739,17 @@ TextEdit 与 `NoWrap` 明确拒绝非零 clamp。Runtime updater 对应提供 se
 
 `UIListViewItemDescriptor::icon` 与 `UITreeViewItemDescriptor::icon` 使用可选的 `UIImageSource`。
 行样式的 `iconExtent` 必须有限且为正，`iconGap` 必须有限且非负。数据源负责虚拟行图片，直接设置、清除或改色会失败。
-`UITreeViewDataSource::findVisibleIndex` 是可选反向查询，仅在键盘命令需要重新定位时使用。
+`UITreeViewDataSource::findVisibleIndex` 和 `UIListViewDataSource::findVisibleIndex` 为可选反向查询，
+用于定位主选项和多选锚点。
 未提供时可扫描当前可见投影。提供后空结果代表不可见，成功定位仍须通过索引、稳定键和启用状态检查。
+
+通用编辑控件在 `UIPropertyGrid.hpp`、`UIDockLayout.hpp`、`UITrackEditor.hpp` 和 `UIZoomCanvas.hpp`。
+控制器地址在绑定期间必须稳定，输入结束后通过 sync 发布变更。PrimaryWindowUITreeUpdater 提供对应的
+build、syncControl、属性写入和图节点增删接口，仍检查阶段、epoch 及未结束的构建事务。
+面包屑直接返回 UIBreadcrumbParts，快捷键框由 buildShortcutField、shortcutValue 和 setShortcutValue 管理。
+UIRoutedPointerEvent 的 currentRect 和 localPosition 取自当前监听节点的已提交命中快照。
+UIListViewDataSource 与 UITreeViewDataSource 的 multiSelection 是可选的独占借用，绑定或清除时重置。
+setListViewSelectedIndex、setTreeViewSelectedIndex 及键盘导航可传 UISelectionMode。详见 [控件说明](ui.md#属性编辑停靠与画布交互)。
 
 `UITilePalette` 是 `VirtualGridView` 的图集选块组件，`Create(config)` 校验图集和切片尺寸，`dataSource()` 借用该对象，
 `tileAt(column, row)` 与 `tileForKey(key)` 返回可选图块。坐标从零开始，键为图集行优先序号加一，只在该图集绑定内有效。

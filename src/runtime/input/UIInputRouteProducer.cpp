@@ -847,9 +847,32 @@ Core::Result<UIInputRouteOutputView> UIInputRouteProducer::produce(UI::UIContext
     std::fill_n(stagingWords_.begin(), requiredWordCount, u64{0});
     stagingClaims_.clear();
     const Platform::WindowFrameSnapshot* primaryWindow = platformFrame.primaryWindow();
+    // The snapshot describes the end of the frame. Rewind modifier edges so a
+    // Ctrl-click followed by Ctrl-up in one batch still toggles exactly one row.
+    using Key = Platform::Key;
+    std::bitset<Platform::KeyCount> held{};
+    if (primaryWindow != nullptr) held = primaryWindow->input.heldKeys;
+    auto updateModifiers = [&](const Platform::InputTransition& transition, bool rewind) {
+        const auto* key = std::get_if<Platform::KeyTransition>(&transition.payload);
+        if (key != nullptr && key->window == context->ownerWindow() &&
+            key->key >= Key::LeftShift && key->key <= Key::RightSuper)
+            held[static_cast<usize>(key->key)] = (key->state == Platform::DigitalTransition::Down) != rewind;
+        else if (const auto* cancel = std::get_if<Platform::InputCancelTransition>(&transition.payload);
+                 cancel && cancel->routedWindow == context->ownerWindow() && !cancel->gamepad && !cancel->pointer)
+            held.reset();
+    };
+    for (usize i = transitions.size(); i != 0; --i) updateModifiers(transitions[i - 1], true);
+    const auto down = [&](Key key) { return held[static_cast<usize>(key)]; };
     bool anyConsumed = false;
     for (usize ordinal = 0; ordinal < transitions.size(); ++ordinal)
     {
+        updateModifiers(transitions[ordinal], false);
+        const UI::UIKeyModifiers modifiers{
+            .control = down(Key::LeftControl) || down(Key::RightControl),
+            .shift = down(Key::LeftShift) || down(Key::RightShift),
+            .alt = down(Key::LeftAlt) || down(Key::RightAlt),
+            .super = down(Key::LeftSuper) || down(Key::RightSuper),
+        };
         auto observation =
             flowInputDeviceObservation(transitions[ordinal].payload, *context);
         if (!observation)
@@ -1041,6 +1064,20 @@ Core::Result<UIInputRouteOutputView> UIInputRouteProducer::produce(UI::UIContext
             continue;
         }
 
+        if (const auto* key = std::get_if<Platform::KeyTransition>(&transitions[ordinal].payload);
+            key != nullptr && key->window == context->ownerWindow())
+        {
+            auto captured = context->input().routeShortcutKey(key->key,
+                key->state == Platform::DigitalTransition::Down, modifiers);
+            if (!captured) return Core::failure(captured.error());
+            if (*captured)
+            {
+                stagingWords_[ordinal / BitsPerConsumptionWord] |= u64{1} << (ordinal % BitsPerConsumptionWord);
+                anyConsumed = true;
+                continue;
+            }
+        }
+
         // Context Menu and Shift+F10 open the Menu associated with the focused
         // node (or its nearest ancestor). Route F10 Up even if Shift was
         // released first so a claimed physical pair cannot leak to gameplay.
@@ -1055,10 +1092,7 @@ Core::Result<UIInputRouteOutputView> UIInputRouteProducer::produce(UI::UIContext
                 command = UI::UIMenuInvocationCommand::ContextMenuKey;
             } else if (key->key == Platform::Key::F10)
             {
-                const bool shiftHeld = primaryWindow != nullptr &&
-                    (primaryWindow->input.isHeld(Platform::Key::LeftShift) ||
-                     primaryWindow->input.isHeld(Platform::Key::RightShift));
-                if (!pressed || shiftHeld)
+                if (!pressed || modifiers.shift)
                 {
                     command = UI::UIMenuInvocationCommand::ShiftF10;
                 }
@@ -1137,12 +1171,6 @@ Core::Result<UIInputRouteOutputView> UIInputRouteProducer::produce(UI::UIContext
         if (const auto* key = std::get_if<Platform::KeyTransition>(&transitions[ordinal].payload);
             key != nullptr && key->window == context->ownerWindow())
         {
-            bool shiftHeld = false;
-            if (primaryWindow != nullptr)
-            {
-                shiftHeld = primaryWindow->input.isHeld(Platform::Key::LeftShift) ||
-                            primaryWindow->input.isHeld(Platform::Key::RightShift);
-            }
             if (key->key == Platform::Key::Tab && key->state == Platform::DigitalTransition::Up)
             {
                 auto previousRelease =
@@ -1168,7 +1196,7 @@ Core::Result<UIInputRouteOutputView> UIInputRouteProducer::produce(UI::UIContext
                     continue;
                 }
             }
-            if (const auto command = dropdownCommandForKey(key->key, shiftHeld); command.has_value())
+            if (const auto command = dropdownCommandForKey(key->key, modifiers.shift); command.has_value())
             {
                 auto routed = context->input().routeDropdownCommand(
                     *command, key->state == Platform::DigitalTransition::Down);
@@ -1345,7 +1373,8 @@ Core::Result<UIInputRouteOutputView> UIInputRouteProducer::produce(UI::UIContext
             bool consumed = false;
             if (const auto command = treeViewCommandForKey(key->key); command.has_value())
             {
-                auto routed = context->input().routeTreeViewCommand(*command, pressed);
+                auto routed = context->input().routeTreeViewCommand(*command, pressed,
+                    modifiers.shift ? UI::selectionMode(modifiers) : UI::UISelectionMode::Replace);
                 if (!routed)
                 {
                     Core::Error error = std::move(routed.error());
@@ -1356,7 +1385,8 @@ Core::Result<UIInputRouteOutputView> UIInputRouteProducer::produce(UI::UIContext
             }
             if (const auto command = listViewCommandForKey(key->key); command.has_value())
             {
-                auto routed = context->input().routeListViewCommand(*command, pressed);
+                auto routed = context->input().routeListViewCommand(*command, pressed,
+                    modifiers.shift ? UI::selectionMode(modifiers) : UI::UISelectionMode::Replace);
                 if (!routed)
                 {
                     Core::Error error = std::move(routed.error());
@@ -1689,20 +1719,11 @@ Core::Result<UIInputRouteOutputView> UIInputRouteProducer::produce(UI::UIContext
         {
             if (key->state == Platform::DigitalTransition::Down)
             {
-                bool shiftHeld = false;
-                bool controlHeld = false;
-                if (primaryWindow != nullptr)
-                {
-                    shiftHeld = primaryWindow->input.isHeld(Platform::Key::LeftShift)
-                        || primaryWindow->input.isHeld(Platform::Key::RightShift);
-                    controlHeld = primaryWindow->input.isHeld(Platform::Key::LeftControl)
-                        || primaryWindow->input.isHeld(Platform::Key::RightControl);
-                }
                 // Clipboard chords are checked first: Ctrl+V would otherwise fall
                 // through to no command at all, and Shift+Delete would reach the
                 // plain Delete path and remove the selection without copying it.
                 const auto clipboardCommand =
-                    textClipboardCommandForKey(key->key, controlHeld, shiftHeld);
+                    textClipboardCommandForKey(key->key, modifiers.control, modifiers.shift);
                 if (clipboardCommand.has_value())
                 {
                     // A recognized clipboard chord is claimed even when the
@@ -1726,7 +1747,7 @@ Core::Result<UIInputRouteOutputView> UIInputRouteProducer::produce(UI::UIContext
                         }
                     }
                 }
-                else if (const auto command = textEditCommandForKey(key->key, controlHeld);
+                else if (const auto command = textEditCommandForKey(key->key, modifiers.control);
                     command.has_value())
                 {
                     auto routed = context->text().routeTextEditCommand(
@@ -1734,7 +1755,7 @@ Core::Result<UIInputRouteOutputView> UIInputRouteProducer::produce(UI::UIContext
                         platformFrame.id(),
                         transitions[ordinal].sequence,
                         *command,
-                        shiftHeld);
+                        modifiers.shift);
                     if (!routed)
                     {
                         Core::Error error = std::move(routed.error());
@@ -1775,8 +1796,7 @@ Core::Result<UIInputRouteOutputView> UIInputRouteProducer::produce(UI::UIContext
             }
         }
 
-        // Tab cycles keyboard focus. Shift is read from the
-        // primary-window held key snapshot (KeyTransition carries no modifiers).
+        // Use Shift at the Tab edge, even if it is released later in the batch.
         if (const auto* key =
                 std::get_if<Platform::KeyTransition>(&transitions[ordinal].payload);
             key != nullptr
@@ -1785,13 +1805,7 @@ Core::Result<UIInputRouteOutputView> UIInputRouteProducer::produce(UI::UIContext
         {
             bool consumed = context->input().defaultActionFocus().hasValue();
             if (key->state == Platform::DigitalTransition::Down) {
-                bool reverse = false;
-                if (primaryWindow != nullptr)
-                {
-                    reverse = primaryWindow->input.isHeld(Platform::Key::LeftShift)
-                        || primaryWindow->input.isHeld(Platform::Key::RightShift);
-                }
-                auto step = context->input().routeDefaultActionFocusStep(reverse);
+                auto step = context->input().routeDefaultActionFocusStep(modifiers.shift);
                 if (!step)
                 {
                     Core::Error error = std::move(step.error());
@@ -1977,13 +1991,14 @@ Core::Result<UIInputRouteOutputView> UIInputRouteProducer::produce(UI::UIContext
             continue;
         }
 
-        const std::optional<UI::UIPointerInputEvent> input =
+        std::optional<UI::UIPointerInputEvent> input =
             makePointerInput(platformFrame.id(), ordinal, transitions[ordinal]);
         if (!input.has_value())
         {
             continue;
         }
 
+        input->modifiers = modifiers;
         auto routeResult = context->input().routePointerInput(*input);
         if (!routeResult)
         {

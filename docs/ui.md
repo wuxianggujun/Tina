@@ -501,8 +501,10 @@ Pointer route 顺序为 Capture → Target → Bubble。listener 可以分别：
 这些语义互不隐式替代。Primary Up 是 capture release barrier。capture target 被禁用、销毁、Hidden/
 Collapsed，或因新 Modal 离开 committed scope 时，UI 沿原 committed ancestry 合成一次
 `PointerCancel` 再释放；该 kind 只允许 listener 注册，外部 `routePointerInput()` 不能伪造。输入流
-cancel/reset 同样清理 pressed/armed/focus/edit state，不伪造普通 Up，也不允许同帧失败后重放已经发生的
-callback 副作用。
+cancel/reset 按指针槽向显式调用 `capturePointer()` 的监听器派发一次取消，再清理按压、焦点与编辑状态。
+窗口级取消时内置控件的自动捕获随按压状态静默释放。单指取消只影响指定指针。取消沿原命中路径取
+局部坐标，不伪造普通 Up，也不允许同帧失败后重放已经发生的 callback 副作用。同一指针的主键按下会先
+取消尚未完成的显式拖动，再对新位置做命中检测。例如中键平移时按下左键，画布先恢复原位置。
 
 当前默认行为：
 
@@ -895,6 +897,44 @@ straight-alpha RGBA 在 shader 中 premultiply 后再应用 committed tint，继
 混合。NineSlice 在 DisplayList 前展开为同一种 ImageQuad，不建立专用 backend primitive；committed patch
 显式保存共享 logical right/bottom cut，fractional-DPI 投影不从 float width 反推端点，避免相邻 quad 出现
 缝隙或重叠。
+
+## 属性编辑、停靠与画布交互
+
+以下控件属于 Tina::UI，可以在游戏工具界面或独立窗口里使用。调用方保管控制器，放在地址稳定的成员中，
+在 UI 所属线程构建并销毁。构建时复制短期描述符和标题，回调的 state 及数据源借用到解绑为止。
+指针监听只改控制器状态，拖动期间由根节点捕获原指针。每帧处理输入后、发布布局前调用一次
+`sync(tree)`，Runtime 对应 `updater.syncControl(control)`。销毁控制器会解除它的监听，移除节点使用
+`tree.destroy(control.root())`。对象销毁前应先结束拖动。控制器持有监听 token，不保存逐帧 updater。
+
+| 使用场景 | 构建方式 | 读取与编辑 |
+| --- | --- | --- |
+| 标量与 Vector2/3/4 | UIPropertyGrid 的 buildDragNumberField 或 buildVectorField | 单行键为 1，轴从 0 开始。拖动标签或 X/Y/Z/W，Shift 精调、Ctrl 加速。直接输入复用 TextEdit，失焦恢复规范文本。 |
+| 混合属性表 | UIPropertyGrid::build，最多 64 行，键非零且唯一 | value、setValue、commitText 操作数字。find(key) 返回行与编辑器节点，Text 和 Toggle 分别通过 text、isChecked 读取。 |
+| 面板停靠 | UIDockLayout::build，最多 16 个面板 | 向 panel(key)->content 挂载内容。拖动标题到边缘拆分，中心合并，拖动分隔条改变比例。activate 和 dock 可程序控制，重排不重建内容。 |
+| 渐变 | UITrackEditor 与 UITrackKind::Gradient | 点击新增色标，拖动调时间，右键删除。以 selectedKey 查色标并用 update 改 RGBA。sample 以直通道插值，预览使用 96 条色带。 |
+| 曲线 | UITrackKind::Curve | 横轴为时间，纵轴为 0 到 1。支持线性、保持、平滑插值，拖动可越过相邻点并重新排序。 |
+| 时间轴 | UITrackKind::Timeline | 顶部标尺拖动播放头，轨道间拖放关键帧，snap 按时间单位吸附。最多 16 轨，每个控件共 128 个键，同轨同一时间只能有一个键。 |
+| 缩放画布 | UIZoomCanvas::build | 滚轮锚定光标，拖动背景或中键平移，takePick 消费点击的世界坐标。draw 接收 visibleWorld 和最多 256 条命令，外部地图变化后调用 invalidate。 |
+| 节点和连线 | UIZoomCanvas::addNode | 32 节点、64 条连线，每节点各 4 个输入与输出。输出拖到输入即连接，重连覆盖原输入，右击输入断开。删除节点同步移除关联边。业务层决定端口类型和环路约束。 |
+| 快捷键 | UITreeUpdater::buildShortcutField | 聚焦后输入组合键，Escape 取消，Tab 导航，单按 Delete 或 Backspace 清空。shortcutValue 返回键和修饰键，按键松开仍由 UI 消费。 |
+| 面包屑 | buildBreadcrumb | 最多 32 段，祖先为可聚焦按钮，回调传回稳定键。当前段只读。 |
+
+ListView 和 TreeView 的数据源可绑定独占的 `UIMultiSelection`，最多保存 1024 个稳定键。
+Ctrl 或 Super 切换，Shift 扩展，二者组合追加连续范围。范围忽略禁用行，解析失败或容量不足保留原选区。
+程序设置超限时返回 `CapacityExceeded`，指针和键盘操作超限时消费该次输入并保留原选区与滚动位置。
+仅主项获得焦点和激活。取消主项时，优先选取剩余键中可见、启用且键值最大的一项。
+折叠或临时过滤不丢失键，永久删除时由应用清空或重新设置选区。
+大集合可提供 findVisibleIndex 避免重排后查找锚点时线性扫描。没有绑定多选对象时保持单选。
+
+属性表按文本编辑事件的版本号识别同帧内多次切换焦点和 Enter 提交，保留调用方的 TextEdit 回调。
+编辑中允许不完整的数字，提交或失焦时规范化文本，无效输入恢复到最近的有效数值。没有文本变更、焦点
+变化和待同步拖动时跳过逐行检查。拖动期间只在同步时格式化数字。Runtime 对每次按键或指针事件使用
+当时的修饰键状态，同帧松开 Ctrl 或 Shift 不会改变此前操作。
+
+单个 UIControlBinding 消耗 4 个监听槽，缩放画布另用 1 个滚轮槽。节点连线用控制点包围盒排除视口外的
+整段曲线，保留两端节点在屏外但穿过视口的连线。绘图命令按实际数量占用
+canvasCommandCapacity 和 paintSnapshotCapacity，多个密集画布共用一个上下文时要为总量预留空间。
+控件本身不持有地图、场景或动画文档，宿主通过稳定键同步数据和撤销历史。
 
 ## 控件绘制矩阵
 

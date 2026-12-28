@@ -191,6 +191,7 @@ struct UIContext::Impl final {
     // Dropping the event is the fail-closed choice, so without a counter the loss
     // is invisible.
     u64 textEventSnapshotCapacityFailureCount = 0;
+    u64 textActivityRevision = 0;
     std::unique_ptr<IUITextRasterizer> textRasterizer;
     UIFontFaceId textFace{};
     std::pmr::vector<UIFontFaceId> textFallbackFaces;
@@ -312,6 +313,7 @@ struct UIContext::Impl final {
         bool scrollThumbDragActive = false;
         UINodeId armedTextEdit{};
         UINodeId capturedPointerNode{};
+        std::optional<Platform::PointerButton> explicitCaptureButton{};
         UIPointerInputEvent lastPointerInput{};
         bool hasLastPointerInput = false;
         bool armedTreeDisclosure = false;
@@ -330,6 +332,7 @@ struct UIContext::Impl final {
     bool scrollThumbDragActive = false;
     UINodeId armedTextEdit{};
     UINodeId capturedPointerNode{};
+    std::optional<Platform::PointerButton> explicitCaptureButton{};
     UIPointerInputEvent lastPointerInput{};
     bool hasLastPointerInput = false;
     UIInputModality inputModality = UIInputModality::Pointer;
@@ -366,6 +369,7 @@ struct UIContext::Impl final {
     // Last Button that received Primary Pointer arm. Keyboard/Gamepad Accept
     // activates this node without requiring a live pointer press.
     UINodeId defaultActionFocusButton{};
+    std::bitset<Platform::KeyCount> shortcutKeys{};
     // Focused single-line editor that receives keyboard and IME input.
     UINodeId textInputFocus{};
     Detail::UIImeCompositionState imeComposition;
@@ -2387,7 +2391,7 @@ struct UIContext::Impl final {
     [[nodiscard]] bool isSelectedListViewItem(UINodeId item) const noexcept;
 
 
-    [[nodiscard]] Core::Status selectCommittedListViewItem(UINodeId item);
+    [[nodiscard]] Core::Status selectCommittedListViewItem(UINodeId item, UISelectionMode mode);
 
 
     [[nodiscard]] Core::Result<NodeRecord*> resolveVirtualGridView(
@@ -2441,7 +2445,7 @@ struct UIContext::Impl final {
     [[nodiscard]] bool isSelectedTreeViewItem(UINodeId item) const noexcept;
 
 
-    [[nodiscard]] Core::Status selectCommittedTreeViewItem(UINodeId item);
+    [[nodiscard]] Core::Status selectCommittedTreeViewItem(UINodeId item, UISelectionMode mode);
 
 
     [[nodiscard]] Core::Status toggleCommittedTreeViewItem(UINodeId item);
@@ -2530,7 +2534,7 @@ struct UIContext::Impl final {
 
 
     [[nodiscard]] Core::Status setListViewSelectedIndexFromUpdater(UINodeId updaterRoot, UINodeId listView,
-                                                                  u64 logicalIndex);
+                                                                  u64 logicalIndex, UISelectionMode mode);
 
 
     [[nodiscard]] Core::Status clearListViewSelectionFromUpdater(UINodeId updaterRoot, UINodeId listView);
@@ -2720,7 +2724,7 @@ struct UIContext::Impl final {
 
 
     [[nodiscard]] Core::Status setTreeViewSelectedIndexFromUpdater(UINodeId updaterRoot, UINodeId treeView,
-                                                                   u64 logicalIndex);
+                                                                   u64 logicalIndex, UISelectionMode mode);
 
 
     [[nodiscard]] Core::Status clearTreeViewSelectionFromUpdater(UINodeId updaterRoot, UINodeId treeView);
@@ -2894,7 +2898,7 @@ struct UIContext::Impl final {
     [[nodiscard]] Core::Status validatePointerInput(const UIPointerInputEvent& input) const;
 
 
-    void dispatchRoutedPointerListeners(UINodeId node, UIEventPhase phase, UIRoutedPointerEventKind kind,
+    void dispatchRoutedPointerListeners(const UICommittedHitEntry& entry, UIEventPhase phase, UIRoutedPointerEventKind kind,
                                         u64 registrationSerialBoundary, UIRoutedPointerEvent& event,
                                         UIPointerRouteResult& result) noexcept;
 
@@ -3031,7 +3035,7 @@ struct UIContext::Impl final {
 
 
     [[nodiscard]] Core::Result<UIListViewCommandResult> routeListViewCommand(UIListViewCommand command,
-                                                                             bool pressed);
+        bool pressed, UISelectionMode mode);
 
 
     [[nodiscard]] Core::Result<UIVirtualGridViewCommandResult>
@@ -3140,7 +3144,8 @@ struct UIContext::Impl final {
         UIDataGridScrollAlignment alignment);
 
 
-    [[nodiscard]] Core::Result<UITreeViewCommandResult> routeTreeViewCommand(UITreeViewCommand command, bool pressed);
+    [[nodiscard]] Core::Result<UITreeViewCommandResult> routeTreeViewCommand(UITreeViewCommand command,
+        bool pressed, UISelectionMode mode);
 
 
     [[nodiscard]] Core::Status applyNavigationFocus(UINodeId nextFocus);

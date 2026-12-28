@@ -162,12 +162,14 @@ void UIContext::Impl::emitTextChanged(
     {
         return;
     }
-    const Detail::UITextInputState* inputState =
+    Detail::UITextInputState* inputState =
         behaviorStateStorage.tryTextInputState(textEdit.index());
     if (inputState == nullptr)
     {
         return;
     }
+    inputState->lastActivity = ++textActivityRevision;
+    inputState->submitted = false;
     const auto candidate = captureTextChangedCallback(textEdit);
     if (!candidate.hasValue())
     {
@@ -208,6 +210,11 @@ void UIContext::Impl::emitTextSubmit(
     if (!contains(textEdit))
     {
         return;
+    }
+    if (auto* input = behaviorStateStorage.tryTextInputState(textEdit.index()))
+    {
+        input->lastActivity = ++textActivityRevision;
+        input->submitted = true;
     }
     const auto candidate = captureTextSubmitCallback(textEdit);
     if (!candidate.hasValue())

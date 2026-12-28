@@ -4,6 +4,7 @@
 #include <tina/ui/UIImageSource.hpp>
 #include <tina/ui/UILayout.hpp>
 #include <tina/ui/UIScrollView.hpp>
+#include <tina/ui/UISelection.hpp>
 #include <tina/ui/UIText.hpp>
 
 #include <compare>
@@ -34,6 +35,8 @@ struct UIListViewDataSource final {
     const void* state = nullptr;
     ItemCountOperation itemCount = nullptr;
     ResolveItemOperation resolveItem = nullptr;
+    std::optional<u64> (*findVisibleIndex)(const void*, UIListViewItemKey) noexcept = nullptr;
+    UIMultiSelection* multiSelection = nullptr;
 
     [[nodiscard]] constexpr bool hasValue() const noexcept
     {

@@ -1,5 +1,12 @@
 set(TINA_UI_PUBLIC_HEADERS
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UI.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UIControlBinding.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UIDockLayout.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UIPropertyGrid.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UISelection.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UIShortcut.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UITrackEditor.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UIZoomCanvas.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIBadge.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIBehavior.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIButton.hpp
@@ -81,6 +88,14 @@ set(TINA_UI_PUBLIC_HEADERS
 tina_add_runtime_module(tina_ui
     ${TINA_UI_PUBLIC_HEADERS}
     UIAuthoring.cpp
+    UIControlBinding.cpp
+    UIDockLayout.cpp
+    UIPropertyGrid.cpp
+    UIShortcut.cpp
+    UITrackEditor.cpp
+    UIZoomCanvas.cpp
+    detail/UIControlCanvas.hpp
+    detail/UISelectionWriter.hpp
     UIContext.cpp
     UIContextApi.cpp
     UIContextCollections.cpp

@@ -1,0 +1,387 @@
+#include <tina/ui/UIZoomCanvas.hpp>
+#include "detail/UIControlCanvas.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace Tina::UI {
+namespace {
+constexpr float ZoomMin = 0.0625F;
+constexpr float ZoomMax = 16.0F;
+constexpr float CoordinateLimit = 1.0e9F;
+constexpr auto OutputColor = rgb(0xf5b352);
+constexpr auto InputColor = rgb(0x59d7eb);
+
+bool valid(UILogicalPoint p) noexcept
+{
+    return std::abs(p.x) <= CoordinateLimit && std::abs(p.y) <= CoordinateLimit;
+}
+
+bool valid(UICanvasView view) noexcept
+{
+    return valid(view.pan) && view.zoom >= ZoomMin && view.zoom <= ZoomMax;
+}
+
+bool visible(UILogicalRect bounds, UILogicalSize size) noexcept
+{
+    return bounds.x < size.width && bounds.x + bounds.width > 0 &&
+           bounds.y < size.height && bounds.y + bounds.height > 0;
+}
+
+UILayoutStyle titleLayout(UILogicalRect bounds, UILogicalSize size)
+{
+    UILayoutStyle style;
+    style.placement = UILayoutPlacement::Overlay;
+    style.overlay.offset = {UILayoutLength::Px(bounds.x + 8), UILayoutLength::Px(bounds.y)};
+    style.size = {UILayoutLength::Px((std::max)(0.0F, bounds.width - 16)), UILayoutLength::Px(bounds.height)};
+    if (bounds.width < 36 || bounds.height < 20 || !visible(bounds, size)) style.visibility = UIVisibility::Collapsed;
+    return style;
+}
+
+void cable(auto& canvas, UILogicalSize size, UILogicalPoint start, UILogicalPoint end, UIStraightSrgba8Color color)
+{
+    const float span = (std::max)(32.0F, std::abs(end.x - start.x) * 0.5F);
+    // Cubic Bezier control points are start + (span,0) and end - (span,0).
+    // Cull their convex hull, never just the two endpoints: a link can cross
+    // the viewport even when neither node is visible. Allow for stroke width.
+    if ((std::max)(start.y, end.y) < -1 || (std::min)(start.y, end.y) > size.height + 1 ||
+        (std::max)(start.x + span, end.x) < -1 || (std::min)(start.x, end.x - span) > size.width + 1) return;
+    auto previous = start;
+    for (int i = 1; i <= 8; ++i)
+    {
+        const float t = static_cast<float>(i) / 8;
+        const float u = 1 - t;
+        const UILogicalPoint point{
+            std::lerp(start.x, end.x, t * t * (3 - 2 * t)) + 3 * u * t * (u - t) * span,
+            std::lerp(start.y, end.y, t * t * (3 - 2 * t))};
+        canvas.line(previous, point, color, 2);
+        previous = point;
+    }
+}
+} // namespace
+
+UILogicalPoint UICanvasView::toWorld(UILogicalPoint p) const noexcept
+{
+    return {(p.x - pan.x) / zoom, (p.y - pan.y) / zoom};
+}
+
+UILogicalPoint UICanvasView::toLocal(UILogicalPoint p) const noexcept
+{
+    return {p.x * zoom + pan.x, p.y * zoom + pan.y};
+}
+
+Core::Status UIZoomCanvas::build(UITreeUpdater& tree, UINodeId parent, const UIZoomCanvasConfig& config)
+{
+    if (mounted() || !Detail::validCanvasSize(config.size) || !valid(config.view) ||
+        !std::isfinite(config.grid) || config.grid < 0 || config.grid > CoordinateLimit)
+        return Core::failure(UIErrorCode::InvalidControlValue, "Invalid canvas size, view or grid");
+    auto root = tree.createElement(parent, Detail::controlCanvas(config.size, "Canvas"));
+    if (!root) return Core::failure(root.error());
+    if (auto status = bind(tree, *root, true); !status) return status;
+    m_config = config;
+    m_selected = 0;
+    m_count = m_linkCount = 0;
+    m_pick.reset();
+    if (auto status = sync(tree); !status)
+    {
+        rollbackMount(tree);
+        m_config = {};
+        return status;
+    }
+    return Core::success();
+}
+
+Core::Status UIZoomCanvas::setView(UICanvasView view)
+{
+    if (!valid(view)) return Core::failure(UIErrorCode::InvalidControlValue, "Invalid canvas transform");
+    if (view != m_config.view)
+    {
+        m_config.view = view;
+        changed();
+    }
+    return Core::success();
+}
+
+Core::Status UIZoomCanvas::zoomAt(UILogicalPoint p, float zoom)
+{
+    if (!valid(p) || !std::isfinite(zoom) || zoom <= 0)
+        return Core::failure(UIErrorCode::InvalidControlValue, "Invalid zoom anchor or scale");
+    zoom = std::clamp(zoom, ZoomMin, ZoomMax);
+    if (zoom == view().zoom) return Core::success();
+    const auto world = view().toWorld(p);
+    return setView({{p.x - world.x * zoom, p.y - world.y * zoom}, zoom});
+}
+
+UILogicalRect UIZoomCanvas::visibleWorld() const noexcept
+{
+    const auto p = view().toWorld({});
+    return {p.x, p.y, m_config.size.width / view().zoom, m_config.size.height / view().zoom};
+}
+
+std::optional<UILogicalPoint> UIZoomCanvas::takePick() noexcept { return std::exchange(m_pick, {}); }
+
+usize UIZoomCanvas::find(u64 key) const noexcept
+{
+    for (usize i = 0; i < m_count; ++i) if (m_nodes[i].key == key) return i;
+    return m_count;
+}
+
+UILogicalRect UIZoomCanvas::localBounds(usize i) const noexcept
+{
+    const auto rect = m_nodes[i].bounds;
+    const auto p = view().toLocal(rect.origin());
+    return {p.x, p.y, rect.width * view().zoom, rect.height * view().zoom};
+}
+
+UILogicalPoint UIZoomCanvas::portAt(usize i, bool output, u8 port) const noexcept
+{
+    const auto box = localBounds(i);
+    const auto count = output ? m_nodes[i].outputs : m_nodes[i].inputs;
+    return {box.x + (output ? box.width : 0), box.y + box.height * (port + 1.0F) / (count + 1.0F)};
+}
+
+Core::Result<UILogicalPoint> UIZoomCanvas::portPosition(u64 key, bool output, u8 port) const
+{
+    const usize i = find(key);
+    if (i == m_count || port >= (output ? m_nodes[i].outputs : m_nodes[i].inputs))
+        return Core::failure(UIErrorCode::InvalidControlValue, "Unknown graph node or port");
+    return portAt(i, output, port);
+}
+
+bool UIZoomCanvas::hitPort(UILogicalPoint p, bool output, u64& key, u8& port) const noexcept
+{
+    for (usize i = m_count; i-- > 0;)
+    {
+        const auto count = output ? m_nodes[i].outputs : m_nodes[i].inputs;
+        for (u8 j = 0; j < count; ++j)
+        {
+            const auto at = portAt(i, output, j);
+            if (std::hypot(p.x - at.x, p.y - at.y) > 8) continue;
+            key = m_nodes[i].key;
+            port = j;
+            return true;
+        }
+    }
+    return false;
+}
+
+Core::Status UIZoomCanvas::addNode(UITreeUpdater& tree, UIGraphNode node, std::string_view title)
+{
+    const auto rect = node.bounds;
+    if (!node.key || find(node.key) != m_count || title.empty() || !valid(rect.origin()) ||
+        !(rect.width > 0 && rect.width <= CoordinateLimit && rect.height > 0 && rect.height <= CoordinateLimit) ||
+        node.inputs > PortCapacity || node.outputs > PortCapacity)
+        return Core::failure(UIErrorCode::InvalidControlValue, "Invalid graph node or duplicate key");
+    if (m_count == NodeCapacity) return Core::failure(UIErrorCode::CapacityExceeded, "Graph node capacity exceeded");
+    m_nodes[m_count] = node;
+    auto label = makeLabelElement(title, titleLayout(localBounds(m_count), m_config.size));
+    label.pointerHitPolicy = UIPointerHitPolicy::Ignore;
+    label.textWrapMode = UITextWrapMode::NoWrap;
+    label.contentAlignment = {UIAxisAlignment::Center, UIAxisAlignment::Center};
+    auto id = tree.createElement(root(), label);
+    if (!id) return Core::failure(id.error());
+    if (auto status = tree.setTextOverflow(*id, UITextOverflow::Ellipsis); !status)
+    {
+        (void)tree.destroy(*id);
+        return status;
+    }
+    m_titles[m_count++] = *id;
+    changed();
+    return Core::success();
+}
+
+Core::Status UIZoomCanvas::removeNode(UITreeUpdater& tree, u64 key)
+{
+    const auto i = find(key);
+    if (i == m_count || dragging()) return Core::failure(UIErrorCode::InvalidControlValue, "Unknown or busy graph node");
+    if (auto status = tree.destroy(m_titles[i]); !status) return status;
+    std::move(m_nodes.begin() + i + 1, m_nodes.begin() + m_count, m_nodes.begin() + i);
+    std::move(m_titles.begin() + i + 1, m_titles.begin() + m_count, m_titles.begin() + i);
+    --m_count;
+    if (m_selected == key) m_selected = 0;
+    const auto end = std::remove_if(m_links.begin(), m_links.begin() + m_linkCount,
+        [key](const auto& link) { return link.from == key || link.to == key; });
+    m_linkCount = static_cast<usize>(end - m_links.begin());
+    changed();
+    return Core::success();
+}
+
+Core::Status UIZoomCanvas::connect(UIGraphLink link)
+{
+    const auto from = find(link.from);
+    const auto to = find(link.to);
+    if (from == to || from == m_count || to == m_count || link.output >= m_nodes[from].outputs ||
+        link.input >= m_nodes[to].inputs)
+        return Core::failure(UIErrorCode::InvalidControlValue, "Invalid link endpoints");
+    for (usize i = 0; i < m_linkCount; ++i)
+    {
+        auto& existing = m_links[i];
+        if (existing.to != link.to || existing.input != link.input) continue;
+        if (existing != link) { existing = link; changed(); }
+        return Core::success();
+    }
+    if (m_linkCount == LinkCapacity) return Core::failure(UIErrorCode::CapacityExceeded, "Graph link capacity exceeded");
+    m_links[m_linkCount++] = link;
+    changed();
+    return Core::success();
+}
+
+Core::Status UIZoomCanvas::disconnect(u64 to, u8 input)
+{
+    for (usize i = 0; i < m_linkCount; ++i)
+    {
+        if (m_links[i].to != to || m_links[i].input != input) continue;
+        m_links[i] = m_links[--m_linkCount];
+        changed();
+        return Core::success();
+    }
+    return Core::failure(UIErrorCode::InvalidControlValue, "No link at input");
+}
+
+bool UIZoomCanvas::onPointer(const UIRoutedPointerEvent& event) noexcept
+{
+    using Kind = UIRoutedPointerEventKind;
+    using Button = Platform::PointerButton;
+    const auto& input = event.input();
+    const auto p = event.localPosition();
+    if (input.kind == Kind::Wheel)
+    {
+        if (input.delta.y == 0) return false;
+        return static_cast<bool>(zoomAt(p, view().zoom * std::exp2(std::clamp(input.delta.y, -8.0F, 8.0F) * 0.25F)));
+    }
+    if (input.kind == Kind::ButtonDown)
+    {
+        m_startSelection = m_selected;
+        m_start = m_point = p;
+        m_pending = {};
+        if (input.button == Button::Secondary)
+        {
+            m_drag = Drag::Disconnect;
+            return hitPort(p, false, m_pending.to, m_pending.input);
+        }
+        if (input.button != Button::Primary && input.button != Button::Middle) return false;
+        if (input.button == Button::Primary)
+        {
+            if (hitPort(p, true, m_pending.from, m_pending.output))
+            {
+                m_drag = Drag::Connect;
+                changed();
+                return true;
+            }
+            for (usize i = m_count; i-- > 0;)
+            {
+                const auto box = localBounds(i);
+                if (p.x < box.x || p.y < box.y || p.x >= box.x + box.width || p.y >= box.y + box.height) continue;
+                m_selected = m_nodes[i].key;
+                m_origin = m_nodes[i].bounds.origin();
+                m_drag = Drag::Move;
+                changed();
+                return true;
+            }
+        }
+        m_origin = view().pan;
+        m_drag = Drag::Pan;
+        return true;
+    }
+    const bool cancel = input.kind == Kind::PointerCancel;
+    const bool up = input.kind == Kind::ButtonUp;
+    const float x = cancel ? 0.0F : p.x - m_start.x;
+    const float y = cancel ? 0.0F : p.y - m_start.y;
+    if (m_drag == Drag::Pan)
+    {
+        if (up && input.button == Button::Primary && std::hypot(x, y) < 3.0F)
+        {
+            (void)setView({m_origin, view().zoom});
+            m_selected = 0;
+            m_pick = view().toWorld(p);
+            changed();
+        }
+        else (void)setView({{m_origin.x + x, m_origin.y + y}, view().zoom});
+    }
+    else if (m_drag == Drag::Move)
+    {
+        const auto i = find(m_selected);
+        const UILogicalPoint next{m_origin.x + x / view().zoom, m_origin.y + y / view().zoom};
+        if (i < m_count && valid(next))
+        {
+            m_nodes[i].bounds.x = next.x;
+            m_nodes[i].bounds.y = next.y;
+            changed();
+        }
+        if (cancel) m_selected = m_startSelection;
+    }
+    else if (m_drag == Drag::Connect)
+    {
+        m_point = p;
+        if (up && hitPort(p, false, m_pending.to, m_pending.input)) (void)connect(m_pending);
+        changed();
+    }
+    else if (up)
+    {
+        u64 key = 0;
+        u8 port = 0;
+        if (hitPort(p, false, key, port) && key == m_pending.to && port == m_pending.input)
+            (void)disconnect(key, port);
+    }
+    return true;
+}
+
+Core::Status UIZoomCanvas::sync(UITreeUpdater& tree)
+{
+    if (!tree.isAlive(root())) return Core::failure(UIErrorCode::InvalidNode, "Canvas has expired");
+    if (auto rect = tree.committedLayoutRect(root()); rect && Detail::validCanvasSize(rect->size()) &&
+        rect->size() != m_config.size)
+    {
+        m_config.size = rect->size();
+        changed();
+    }
+    if (m_published == revision()) return Core::success();
+    return publish(tree);
+}
+
+Core::Status UIZoomCanvas::publish(UITreeUpdater& tree)
+{
+    constexpr usize MaxCommands = CustomCommandCapacity + 128 + 8 * (LinkCapacity + 1) + NodeCapacity * (2 + 2 * PortCapacity);
+    Detail::ControlCanvas<MaxCommands> canvas;
+    const auto size = m_config.size;
+    if (m_config.grid > 0)
+    {
+        double spacing = static_cast<double>(m_config.grid) * view().zoom;
+        const double minimum = (std::max)(12.0, static_cast<double>((std::max)(size.width, size.height)) / 63);
+        while (spacing < minimum) spacing *= 2;
+        const float step = static_cast<float>(spacing);
+        const auto start = [step](float origin) { return std::fmod(std::fmod(origin, step) + step, step); };
+        for (float x = start(view().pan.x); x < size.width; x += step)
+            canvas.line({x, 0}, {x, size.height}, rgb(0x2b3546));
+        for (float y = start(view().pan.y); y < size.height; y += step)
+            canvas.line({0, y}, {size.width, y}, rgb(0x2b3546));
+    }
+    if (m_config.draw)
+    {
+        auto buffer = std::span{canvas.commands}.subspan(canvas.count, CustomCommandCapacity);
+        const auto written = m_config.draw(m_config.state, view(), visibleWorld(), buffer);
+        if (written > buffer.size()) return Core::failure(UIErrorCode::CapacityExceeded, "Custom canvas command overflow");
+        canvas.count += written;
+    }
+    for (const auto& link : links())
+        cable(canvas, size, portAt(find(link.from), true, link.output), portAt(find(link.to), false, link.input), InputColor);
+    if (dragging() && m_drag == Drag::Connect)
+        cable(canvas, size, portAt(find(m_pending.from), true, m_pending.output), m_point, OutputColor);
+    for (usize i = 0; i < m_count; ++i)
+    {
+        const auto box = localBounds(i);
+        if (!visible(box, size)) continue;
+        canvas.rect(box, rgb(m_nodes[i].key == m_selected ? 0x365d91 : 0x2b384c));
+        canvas.rect({box.x, box.y, box.width, (std::min)(box.height, 3.0F)}, InputColor);
+        for (u8 j = 0; j < m_nodes[i].inputs; ++j) canvas.dot(portAt(i, false, j), 4, InputColor);
+        for (u8 j = 0; j < m_nodes[i].outputs; ++j) canvas.dot(portAt(i, true, j), 4, OutputColor);
+    }
+    if (auto status = canvas.publish(tree, root()); !status) return status;
+    for (usize i = 0; i < m_count; ++i)
+        if (auto status = tree.setLayoutStyle(m_titles[i], titleLayout(localBounds(i), size)); !status) return status;
+    m_published = revision();
+    return Core::success();
+}
+
+} // namespace Tina::UI

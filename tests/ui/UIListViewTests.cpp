@@ -205,6 +205,86 @@ class UIListViewTest : public testing::Test {
     Platform::WindowId window{};
 };
 
+TEST_F(UIListViewTest, MultiSelectionUsesStableKeysAtomicRangesAndSinglePrimaryFocus)
+{
+    ObservingMemoryResource resource;
+    auto context = createContext(window, ContextNodeCapacity, resource);
+    ASSERT_NE(context, nullptr);
+    ListDataSource data{.count = 100'000, .disabledIndex = 2, .keyBase = 1ULL << 34};
+    UI::UIMultiSelection keys;
+    auto source = data.view();
+    source.multiSelection = &keys;
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    auto element = updater.createElement(root.rootNodeId(), UI::makeListViewElement({.materializedItemCapacity = 10},
+                                                                                   fixedSize(240, 160)));
+    ASSERT_TRUE(element);
+    const auto list = *element;
+    assertOk(updater.setListViewDataSource(list, source));
+    assertOk(context->publication().commitLayout({240, 160}));
+    assertOk(updater.requestFocus(list));
+    const auto allocations = resource.allocationCount();
+    assertOk(updater.setListViewSelectedIndex(list, 1));
+    assertOk(updater.setListViewSelectedIndex(list, 4, UI::UISelectionMode::Range));
+    ASSERT_EQ(keys.keys().size(), 3u);
+    EXPECT_FALSE(keys.contains(data.keyBase + 3));
+    EXPECT_EQ(keys.anchorKey(), data.keyBase + 2);
+    assertOk(context->publication().commitLayout({240, 160}));
+    const auto view = context->publication().committedSemantics();
+    const auto* first = findVirtualItem(view, 1);
+    const auto* last = findVirtualItem(view, 4);
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(last, nullptr);
+    EXPECT_TRUE(first->selected);
+    EXPECT_FALSE(first->focused);
+    EXPECT_TRUE(last->selected);
+    EXPECT_TRUE(last->focused);
+    EXPECT_EQ(resource.allocationCount(), allocations);
+    EXPECT_FALSE(updater.setListViewSelectedIndex(list, 99'999, UI::UISelectionMode::Range));
+    auto overflow = context->input().routeListViewCommand(UI::UIListViewCommand::LastItem, true,
+                                                           UI::UISelectionMode::Range);
+    ASSERT_TRUE(overflow) << overflow.error().message;
+    EXPECT_TRUE(overflow->consumed);
+    EXPECT_FALSE(overflow->changed);
+    EXPECT_TRUE(context->input().routeListViewCommand(UI::UIListViewCommand::LastItem, false)->consumed);
+    EXPECT_EQ(keys.keys().size(), 3u);
+    EXPECT_EQ(updater.listViewSelection(list)->logicalIndex, 4u);
+    data.failingIndex = 7;
+    EXPECT_FALSE(updater.setListViewSelectedIndex(list, 9, UI::UISelectionMode::AddRange));
+    EXPECT_EQ(keys.keys().size(), 3u);
+    EXPECT_FALSE(updater.setListViewSelectedIndex(list, 2));
+    data.failingIndex = 200'000;
+    auto press = pointerInput(window, UI::UIRoutedPointerEventKind::ButtonDown, 1, {62, 10});
+    press.modifiers.control = true;
+    ASSERT_TRUE(context->input().routePointerInput(press));
+    press.kind = UI::UIRoutedPointerEventKind::ButtonUp;
+    ++press.sourceSequence;
+    ASSERT_TRUE(context->input().routePointerInput(press));
+    EXPECT_EQ(keys.keys().size(), 4u);
+    EXPECT_TRUE(keys.contains(data.keyBase + 1));
+    assertOk(updater.setListViewSelectedIndex(list, 0, UI::UISelectionMode::Toggle));
+    EXPECT_FALSE(keys.contains(data.keyBase + 1));
+    --data.keyBase;
+    assertOk(updater.invalidateListViewItems(list));
+    EXPECT_EQ(updater.listViewSelection(list)->logicalIndex, 5u);
+    assertOk(updater.clearListViewSelection(list));
+    EXPECT_TRUE(keys.keys().empty());
+    assertOk(updater.setListViewSelectedIndex(list, 99'999));
+    assertOk(context->publication().commitLayout({240, 160}));
+    press.modifiers = {.shift = true};
+    press.kind = UI::UIRoutedPointerEventKind::ButtonDown;
+    ++press.sourceSequence;
+    ASSERT_TRUE(context->input().routePointerInput(press));
+    press.kind = UI::UIRoutedPointerEventKind::ButtonUp;
+    ++press.sourceSequence;
+    auto released = context->input().routePointerInput(press);
+    ASSERT_TRUE(released) << released.error().message;
+    EXPECT_TRUE(released->consumed);
+    EXPECT_FALSE(context->input().pointerCapture(Platform::PrimaryPointerId));
+    EXPECT_EQ(keys.keys().size(), 1u);
+    EXPECT_EQ(updater.listViewSelection(list)->logicalIndex, 99'999u);
+}
+
 TEST_F(UIListViewTest, VirtualizesOneHundredThousandItemsWithFixedNodePool)
 {
     constexpr u32 RowCapacity = 12;

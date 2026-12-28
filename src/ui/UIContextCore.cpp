@@ -402,6 +402,7 @@ UIContext::Impl::PointerInteractionState UIContext::Impl::capturePointerInteract
         .scrollThumbDragActive = scrollThumbDragActive,
         .armedTextEdit = armedTextEdit,
         .capturedPointerNode = capturedPointerNode,
+        .explicitCaptureButton = capturedPointerNode.hasValue() ? explicitCaptureButton : std::nullopt,
         .lastPointerInput = lastPointerInput,
         .hasLastPointerInput = hasLastPointerInput,
         .armedTreeDisclosure = armedTreeDisclosure,
@@ -421,6 +422,7 @@ void UIContext::Impl::restorePointerInteractionState(const PointerInteractionSta
     scrollThumbDragActive = state.scrollThumbDragActive;
     armedTextEdit = state.armedTextEdit;
     capturedPointerNode = state.capturedPointerNode;
+    explicitCaptureButton = capturedPointerNode.hasValue() ? state.explicitCaptureButton : std::nullopt;
     lastPointerInput = state.lastPointerInput;
     hasLastPointerInput = state.hasLastPointerInput;
     armedTreeDisclosure = state.armedTreeDisclosure;
@@ -586,7 +588,9 @@ void UIContext::Impl::clearAllPointerArms() noexcept
         state.scrollDragGrabOffset = 0.0F;
         state.scrollThumbDragActive = false;
         state.armedTextEdit = {};
-        state.capturedPointerNode = {};
+        // Keyboard focus changes disarm built-in actions. A listener's drag
+        // remains owned until release, invalidation or explicit cancellation.
+        if (!state.explicitCaptureButton) state.capturedPointerNode = {};
     }
     restorePointerInteractionState(pointerInteractionStates[activePointerState]);
 }

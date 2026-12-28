@@ -5,6 +5,53 @@
 namespace Tina::Tests {
 namespace {
 
+TEST_F(UIInputRouteProducerTest, ShortcutRecordsModifiersAndConsumesReleaseInSameFrame)
+{
+    auto producer = createProducer();
+    ASSERT_NE(producer, nullptr);
+    auto tree = createRouteTree(window, {.nodeCapacity = 8, .rootCapacity = 1,
+        .paintSnapshotCapacity = 32, .routePathCapacity = 8, .routedPointerListenerCapacity = 16});
+    ASSERT_NE(tree.context, nullptr);
+    ASSERT_TRUE(tree.updater.setLayoutStyle(tree.root.rootNodeId(), fixedSize(300, 280)));
+    auto field = tree.updater.buildShortcutField(tree.root.rootNodeId(), {}, fixedSize(140, 30));
+    ASSERT_TRUE(field) << field.error().message;
+    const auto committed = tree.context->publication().commitLayout({300, 280});
+    ASSERT_TRUE(committed) << committed.error().message;
+    ASSERT_TRUE(tree.updater.requestFocus(*field));
+    auto frame = buildFrame(*builder, window, {
+        .frameId = {10},
+        .transitions = {keyDown(window, Platform::Key::LeftControl), keyDown(window, Platform::Key::S),
+                        keyUp(window, Platform::Key::S), keyUp(window, Platform::Key::LeftControl)},
+    });
+    ASSERT_TRUE(frame) << frame.error().message;
+    auto result = producer->produce(tree.context.get(), *frame, nullptr);
+    ASSERT_TRUE(result) << result.error().message;
+    for (usize i = 0; i < 4; ++i) EXPECT_TRUE(result->consumption.isConsumed(i));
+    EXPECT_EQ(tree.updater.text(*field).value(), "Ctrl+S");
+    EXPECT_TRUE(tree.updater.shortcutValue(*field)->modifiers.control);
+}
+
+TEST_F(UIInputRouteProducerTest, TextEditUsesModifiersAtEachEdgeIncludingReleaseBeforeFrameEnd)
+{
+    auto producer = createProducer();
+    ASSERT_NE(producer, nullptr);
+    auto tree = createTextEditRouteTree(window);
+    ASSERT_NE(tree.context, nullptr);
+    ASSERT_TRUE(tree.updater.setText(tree.target, "Initial"));
+    ASSERT_TRUE(tree.updater.requestFocus(tree.target));
+    auto frame = buildFrame(*builder, window, {
+        .frameId = {10},
+        .transitions = {keyDown(window, Platform::Key::RightControl), keyDown(window, Platform::Key::A),
+                        keyUp(window, Platform::Key::A), keyUp(window, Platform::Key::RightControl),
+                        Platform::TextInputTransition{.window = window, .committedUtf8 = "New"}},
+    });
+    ASSERT_TRUE(frame) << frame.error().message;
+    auto result = producer->produce(tree.context.get(), *frame, nullptr);
+    ASSERT_TRUE(result) << result.error().message;
+    for (usize i = 0; i < 5; ++i) EXPECT_TRUE(result->consumption.isConsumed(i));
+    EXPECT_EQ(tree.updater.text(tree.target).value(), "New");
+}
+
 TEST_F(UIInputRouteProducerTest, FocusedTextEditConsumesEditingKeysAndSubmitsEnterExactlyOnce)
 {
     constexpr std::string_view InitialUtf8 = "A" "\xE4\xBD\xA0" "B";
