@@ -299,6 +299,10 @@ auto EditorWorkspaceState::applyAnimationPreviewFrame(u32 frameIndex) -> Tina::C
     animationSelectedEventIndex_ = 0U;
     animationPreview_.setSelectedFrameIndex(frameIndex);
     counters_.animationPreviewFrameIndex = frameIndex;
+    if (animationUsesPlaceholderSprite_) {
+        animationPreview_.setPreviewAvailable(false);
+        return Tina::Core::success();
+    }
     if (auto status = ensurePreviewAsset(frame->spriteId, AssetFormat::AssetKind::Sprite); !status) return status;
     const auto sprite = resolvedPreviewSprite(frame->spriteId);
     if (!sprite) {
@@ -330,6 +334,10 @@ auto EditorWorkspaceState::applyAnimationPreviewFrame(u32 frameIndex) -> Tina::C
 }
 
 auto EditorWorkspaceState::rebuildAnimationAnimator() -> Tina::Core::Status{
+    if (animationUsesPlaceholderSprite_) {
+        animationPreview_.resetAnimator();
+        return Tina::Core::success();
+    }
     if (auto status = animationPreview_.rebuild(
             spriteAnimationDocument_, assetResources_.memory,
             [this](Tina::Core::AssetId spriteId) {
@@ -513,7 +521,7 @@ auto EditorWorkspaceState::refreshAnimationTimelineUi(
         statusText += " | Cook ";
         statusText += std::to_string(counters_.animationCookPreviewBytes);
         statusText += " B";
-        if (!animationPreview_.previewAvailable()) {
+        if (!animationUsesPlaceholderSprite_ && !animationPreview_.previewAvailable()) {
             statusText += " | Sprite unresolved";
         }
     }
@@ -531,12 +539,16 @@ auto EditorWorkspaceState::refreshAnimationTimelineUi(
         return Tina::Core::failure(Tina::Core::CoreErrorCode::Internal,
                                    "Animation timeline selected frame is invalid");
     }
-    const auto spriteText = selectedFrame->spriteId.canonicalText();
     std::string selectionText = "Frame ";
     selectionText += std::to_string(animationPreview_.selectedFrameIndex() + 1U);
     selectionText += " | Sprite ";
-    selectionText.append(spriteText.data(),
-                         (std::min)(Tina::Core::usize{8}, spriteText.size()));
+    if (animationUsesPlaceholderSprite_) {
+        selectionText += "unassigned";
+    } else {
+        const auto spriteText = selectedFrame->spriteId.canonicalText();
+        selectionText.append(spriteText.data(),
+                             (std::min)(Tina::Core::usize{8}, spriteText.size()));
+    }
     selectionText += " | ";
     selectionText += std::to_string(
         static_cast<u32>(std::lround(selectedFrame->durationSeconds * 1000.0F)));

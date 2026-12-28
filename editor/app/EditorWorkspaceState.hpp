@@ -3442,6 +3442,9 @@ struct LoadedProjectAssetDocument final {
 struct SuspendedTabAuthoringDocument final {
     Tina::Editor::EditorDocumentKey key{};
     TabAuthoringDocument document;
+    // Catalog tabs start with authored references. A suspended blank document
+    // must recover its unassigned binding when it becomes the owner again.
+    bool usesPlaceholderBinding = false;
 };
 
 // Owner of every document save session (the two pinned workspace sessions plus
@@ -5327,6 +5330,10 @@ class EditorWorkspaceState final : public Tina::IGameState {
     Tina::Editor::TileMapAuthoringDocument tileMapDocument_;
     Tina::Editor::Navigation2DAuthoringDocument navigationDocument_{};
     Tina::Editor::SpriteAnimationAuthoringDocument spriteAnimationDocument_;
+    // Both schemas require nonzero IDs even for the initial blank documents.
+    // Track their origin with the document, since any ID can be a real asset.
+    bool tileMapUsesPlaceholderTileset_ = !options_.autoDemo;
+    bool animationUsesPlaceholderSprite_ = !options_.autoDemo;
     Tina::Editor::Fx2DAuthoringDocument fx2DDocument_;
     std::optional<Tina::Editor::EditorPlaySession> playSession_{};
     struct World2DPlayOwner final {

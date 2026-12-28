@@ -97,6 +97,13 @@ auto EditorWorkspaceState::initializePinnedDocumentSessions() -> Tina::Core::Sta
         findDocumentSession(spriteAnimationDocumentOwnerKey_) != nullptr) {
         return Tina::Core::success();
     }
+    // A project can already own either pinned key on startup, just as it can
+    // after a live import. Capture the baseline from the actual document.
+    if (!options_.autoDemo && assetResources_.projectCatalogConfigured) {
+        if (auto status = refreshPinnedCatalogAuthoringDocuments(projectAssets_); !status) {
+            return status;
+        }
+    }
     auto tileMapBaseline = captureSavedBaseline(tileMapDocument_);
     if (!tileMapBaseline) {
         return Tina::Core::failure(std::move(tileMapBaseline.error()));
@@ -234,6 +241,7 @@ auto EditorWorkspaceState::switchActiveAuthoringDocument(Tina::Editor::EditorDoc
                                        "TileMap tab state has the wrong document kind");
         }
         std::swap(tileMapDocument_, *target);
+        std::swap(tileMapUsesPlaceholderTileset_, suspended->usesPlaceholderBinding);
         break;
     }
     case Tina::Editor::EditorDocumentKind::SpriteAnimation2D: {
@@ -244,6 +252,8 @@ auto EditorWorkspaceState::switchActiveAuthoringDocument(Tina::Editor::EditorDoc
                                        "SpriteAnimation tab state has the wrong document kind");
         }
         std::swap(spriteAnimationDocument_, *target);
+        std::swap(animationUsesPlaceholderSprite_, suspended->usesPlaceholderBinding);
+        animationPreview_.clampSelection(static_cast<u32>(spriteAnimationDocument_.frameCount()));
         break;
     }
     case Tina::Editor::EditorDocumentKind::Fx2D: {

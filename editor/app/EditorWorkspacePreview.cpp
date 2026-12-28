@@ -369,14 +369,18 @@ auto EditorWorkspaceState::preparePreviewAssetBindings() -> Tina::Core::Status{
             appendReference(id, kind);
             return Core::success();
         }); !status) return status;
-    appendReference(tileMapDocument_.tilesetId(), Tina::AssetFormat::AssetKind::Tileset);
-    for (u32 frameIndex = 0; frameIndex < spriteAnimationDocument_.frameCount(); ++frameIndex) {
-        const auto frame = spriteAnimationDocument_.frameAt(frameIndex);
-        if (!frame) {
-            return Core::failure(Core::CoreErrorCode::Internal,
-                                 "Animation frame disappeared while collecting Catalog references");
+    if (!tileMapUsesPlaceholderTileset_) {
+        appendReference(tileMapDocument_.tilesetId(), AssetFormat::AssetKind::Tileset);
+    }
+    if (!animationUsesPlaceholderSprite_) {
+        for (u32 frameIndex = 0; frameIndex < spriteAnimationDocument_.frameCount(); ++frameIndex) {
+            const auto frame = spriteAnimationDocument_.frameAt(frameIndex);
+            if (!frame) {
+                return Core::failure(Core::CoreErrorCode::Internal,
+                                     "Animation frame disappeared while collecting Catalog references");
+            }
+            appendReference(frame->spriteId, AssetFormat::AssetKind::Sprite);
         }
-        appendReference(frame->spriteId, AssetFormat::AssetKind::Sprite);
     }
     // Material textures have a different GPU owner. Only the 2D closure needs
     // Sprite bindings before the first extraction.
@@ -958,17 +962,23 @@ auto EditorWorkspaceState::validateRuntimePreview() -> Tina::Core::Status{
     if (auto status = visitPreviewReferences(storage, [this](Core::AssetId id, AssetFormat::AssetKind kind) {
             return ensurePreviewAsset(id, kind);
         }); !status) return status;
-    if (auto status = ensurePreviewAsset(tileMapDocument_.tilesetId(), AssetFormat::AssetKind::Tileset); !status) {
-        return status;
+    Tina::Asset::AssetHandle tilesetAsset{};
+    if (!tileMapUsesPlaceholderTileset_) {
+        const auto id = tileMapDocument_.tilesetId();
+        if (auto status = ensurePreviewAsset(id, AssetFormat::AssetKind::Tileset); !status) return status;
+        tilesetAsset = loadedAsset(id, AssetFormat::AssetKind::Tileset);
     }
-    const auto animationFrame = spriteAnimationDocument_.frameAt(
-        animationPreview_.selectedFrameIndex());
-    if (!animationFrame) {
-        return Tina::Core::failure(Tina::Core::CoreErrorCode::Internal,
-                                   "Animation preview selected frame is invalid");
+    Core::AssetId animationSpriteId{};
+    if (!animationUsesPlaceholderSprite_) {
+        const auto frame = spriteAnimationDocument_.frameAt(animationPreview_.selectedFrameIndex());
+        if (!frame) {
+            return Core::failure(Core::CoreErrorCode::Internal,
+                                 "Animation preview selected frame is invalid");
+        }
+        animationSpriteId = frame->spriteId;
+        if (auto status = ensurePreviewAsset(animationSpriteId, AssetFormat::AssetKind::Sprite); !status) return status;
     }
-    if (auto status = ensurePreviewAsset(animationFrame->spriteId, AssetFormat::AssetKind::Sprite); !status) return status;
-    animationPreview_.setPreviewAvailable(static_cast<bool>(resolvedPreviewSprite(animationFrame->spriteId)));
+    animationPreview_.setPreviewAvailable(animationSpriteId && resolvedPreviewSprite(animationSpriteId));
     if (animationPreview_.previewAvailable()) {
         const u32 selectedStableId = stableEntityIdForHierarchyItem(selectionKey_);
         // Explicitly authored SpriteAnimation2D bindings win over the
@@ -993,7 +1003,7 @@ auto EditorWorkspaceState::validateRuntimePreview() -> Tina::Core::Status{
                 });
         }
         if (animationTarget != storage.end()) {
-            animationTarget->sprite->spriteId = animationFrame->spriteId;
+            animationTarget->sprite->spriteId = animationSpriteId;
         }
     }
     u64 resolvedSpriteCount = 0;
@@ -1183,8 +1193,6 @@ auto EditorWorkspaceState::validateRuntimePreview() -> Tina::Core::Status{
     previewTileMap_.reset();
     previewTileMapLayerIds_.clear();
     previewTilesetAsset_ = {};
-    const Tina::Asset::AssetHandle tilesetAsset = loadedAsset(
-        tileMapDocument_.tilesetId(), Tina::AssetFormat::AssetKind::Tileset);
     if (tilesetAsset && spriteBindings_ && spriteBindings_->resolveTileset(tilesetAsset) != 0U &&
         assetResources_.system.has_value()) {
         const Tina::Asset::CookedAssetFile* tilesetFile =

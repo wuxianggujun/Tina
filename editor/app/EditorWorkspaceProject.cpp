@@ -986,6 +986,7 @@ auto EditorWorkspaceState::refreshPinnedCatalogAuthoringDocuments(
                     "Pinned TileMap Catalog asset produced the wrong document kind");
             }
             tileMapDocument_ = std::move(*document);
+            tileMapUsesPlaceholderTileset_ = false;
         } else {
             auto* document =
                 std::get_if<Tina::Editor::SpriteAnimationAuthoringDocument>(
@@ -996,6 +997,7 @@ auto EditorWorkspaceState::refreshPinnedCatalogAuthoringDocuments(
                     "Pinned animation Catalog asset produced the wrong document kind");
             }
             spriteAnimationDocument_ = std::move(*document);
+            animationUsesPlaceholderSprite_ = false;
         }
     }
     return Tina::Core::success();

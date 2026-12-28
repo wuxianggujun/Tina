@@ -448,6 +448,12 @@ Lease/GPU/binding，3D 由 `Mesh3DBindingRegistry` 持有 StaticMesh、Material 
 Lease/GPU/binding；Scene extraction 只取得 packet-local `FrameResourceRef`。项目 Catalog 中缺失或 kind 不匹配的引用
 只从本次 preview 过滤，authoring document 与 history 保持不变，不回退到固定 binding key 或彩色 proxy。
 
+普通启动时，内建空 TileMap 和单帧动画按格式要求保留非零 ID。编辑器单独记录这两份文档的资源尚未指定，
+跳过对应的 Tileset 和 Sprite 预览请求，时间轴显示 `Sprite unassigned`。即使 Catalog 中恰好存在同 ID 的图片，
+空动画也不会替换场景里的 Sprite。该状态随文档切换。打开项目和刷新 Catalog 时，匹配固定标签键和类型的真实
+TileMap、动画会接管对应文档。它们、其他资源标签、场景引用和自动演示都按实际 ID 和类型解析。
+`catalogUnresolvedReferences` 统计本次预览绑定重建时去重后缺失或类型不匹配的根引用，范围包含两个工作区。
+
 Project Browser 直接拥有 Catalog descriptor 的确定性 AssetId 排序索引，并提供 ASCII case-insensitive name/kind 搜索、
 All/Images/Models/Scenes/Audio/Animation/Other 类型过滤、stable item key、按 AssetId 恢复的稳定选择，以及 Grid/List 两种固定 metrics 的
 `UIVirtualGridView` presentation。Grid 使用 116 logical px 最小 item 宽度与 84 logical px 高度，并保持按 viewport

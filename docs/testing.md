@@ -992,11 +992,13 @@ out\build\windows-msvc-vnext-bgfx-product-2d\bin\Debug\TinaEditor.exe `
 2D `gpuViewportSprites=14`（2 World Sprite + 12 Tile sprites）、3D `gpuViewportMeshes=3`、`gpuViewportReady=true`、
 `gpuViewportDocumentRevision=documentRevision`，以及非空 logical rect、位于 `[0,1]` 内的 normalized viewport 和
 `uiRootsCreated=1` / `uiRootsReleased=1`。auto-demo test fixture Catalog 还固定检查 entry/load=`14/12`、Texture/Mesh upload=`1/1`、
-Sprite/Mesh/Material binding=`1/1/1`、unresolved=`0`、resolved 2D/3D=`2/3`，以及 TileMap
-layer/chunk/cell/artifact/emitted=`2/2/12/3/12`、Animation revision/frame/cook=`4/4/256 B` 和 cook bytes 非零。
+Sprite/Mesh/Material binding=`1/1/1`、unresolved=`0`。2D 最终应解析 2 个场景 Sprite，TileMap
+layer/chunk/cell/artifact/emitted=`2/2/12/3/12`。3D 最终应解析 3 个 Mesh。两个工作区的动画都应有 4 帧，
+预览帧索引有效，文档 revision 和 cook bytes 非零。
 Project Browser/tabs 还要求 ready=`true/true`、visible assets 非零；自动演示从 4 个 pinned tab 打开一个额外 Animation，
-再恢复 pinned Animation 与初始 workspace，固定 `documentTabCount/projectAssetOpenCount/tabOwnedDocumentLoads/`
-`tabOwnedDocumentSwaps/previewAssetBindingRefreshes=5/1/1/2/2`。自动演示实际执行 Animation Next/Mode/Undo/Redo/Cook，
+再恢复 pinned Animation 与初始 workspace，固定 `documentTabCount/projectAssetOpenCount/tabOwnedDocumentLoads/tabOwnedDocumentSwaps=5/1/1/2`。
+两次文档切换各刷新一次预览绑定，另计源导入和导航发布，即
+`previewAssetBindingRefreshes = 2 + sourceImportCatalogReloads + navigationCatalogPublishes`。自动演示实际执行 Animation Next/Mode/Undo/Redo/Cook，
 `editorActionsReady=true`；2D 自动路径还要求 gameplay generation/records/bytes 非零、source revision 非零，3D
 对应四字段全为零；viewport 使用上一轮 committed
 layout，所以首帧不提交 world，窗口尺寸改变后下一帧跟随新 rect。
@@ -1004,8 +1006,11 @@ layout，所以首帧不提交 world，窗口尺寸改变后下一帧跟随新 r
 已就绪，`documentRevision` 非零，`gpuViewportDocumentRevision`、Sprite、Mesh 和 Tile 输出均为零。
 只有实际只运行一帧且因缺少布局跳过提取时才校验这组零值。Catalog 阻塞不计入布局跳过次数。
 `--frames=2` 和因 `--import-on-start` 延长到多帧的运行仍须满足 `gpuViewportDocumentRevision=documentRevision`。
-不带 `--auto-demo` 就是默认人工操作模式；未打开项目时必须报告 `testFixtureCatalog=false` 且 Catalog
-entry/load/GPU/resolved 计数全为零。本切片不扩大到完整 product-2d gate。
+不带 `--auto-demo` 就是默认人工操作模式。未打开项目时必须报告 `testFixtureCatalog=false` 且 Catalog
+entry/load/GPU/resolved 计数全为零。2D 和 3D 空工作区、只导入 PNG 的空项目、引用该 PNG 的正常场景均应报告
+`catalogUnresolvedReferences=0`。单独打开缺失 Sprite 的场景仍应计数，同 ID 同类型重复引用只计一次，
+类型不匹配的引用独立计数。让 Catalog 的图片 ID 与空动画的占位 ID 相同时，缺失的场景 Sprite 仍须被过滤。
+再导入匹配固定文档键的 TileMap 和动画，确认导入后与重开项目时都能解析真实图块和动画帧。
 自动交互 smoke 必须消费 2D pan/anchored zoom 与 3D orbit/pan/dolly，且两个 workspace 都至少形成一个 navigation batch。
 Translate/Rotate/Scale Gizmo 各 commit 一次，cancel/reject 为零；Rotate/Scale 各自必须是实际 multi-target commit，
 `viewportMaximumGizmoTargets >= 2`，不能只依据 selection count。Translate delta、rotation degrees 和 scale factors

@@ -610,6 +610,13 @@ static void writeRenderDiagnostics(Tina::Core::JsonWriter& writer,
         counters.selectedTransformScaleY > 0.0F &&
         counters.selectedTransformScaleZ > 0.0F;
     if (!options.autoDemo) {
+        // A standalone scene can have genuine missing references even without a project.
+        if (emptySessionCatalog && !world2DPathConfigured && !world3DPathConfigured &&
+            counters.authoringEdits == 0U && counters.catalogUnresolvedReferences != 0U) {
+            return Tina::Core::failure(
+                Tina::Core::CoreErrorCode::Internal,
+                "Blank Editor workspace reported unresolved Catalog references");
+        }
         // Extraction precedes the first updateUI that reads the committed viewport.
         // Import can extend a one-frame request, so check the actual frame count.
         if (counters.frameUpdates == 1U && counters.gpuViewportLayoutSkips == 1U) {
