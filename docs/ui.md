@@ -20,7 +20,7 @@
 | Layout/Content | Flex/Grid container 与 item 分离、Flex 子项 `NoWrap/Wrap`、固定8x8 `Px/Auto/Fr` Grid track、基于直接父 content width 的 bounded responsive rules、Flow/Overlay placement、logical pixel、可选 axis-aligned border-box descendant clip、committed content placement、Tooltip/Menu 基于上一份成功 Anchor geometry 的 flip/clamp、SplitView 与 TabView committed geometry、事务 commit、clean-subtree reuse |
 | 文本布局复用 | 增量布局保留干净 Label 和 Tooltip 的换行测量结果。排列后的可用宽度改变时重新测量，文本、样式、换行和行数限制变化时失效。结构、视口、安全边距变化或上次提交失败后重新计算。 |
 | Hit/route | committed hit snapshot、Capture→Target→Bubble、持久 Pointer Capture、Modal/Popup/Menu transient barrier、Tooltip Ignore/click-through、listener token、consume/prevent/claim |
-| Paint | `UIBoxPaint` Rectangle/Ellipse/Line、box/text/control paint、第一类 Image/Icon content、固定容量 backend-neutral `SolidRect`/`SolidEllipse`/`SolidLine`/`Image`/`NineSlice` Canvas、axis-aligned clip、PaintCache、committed paint snapshot；NineSlice 在 commit 时原子展开为1..9个 Image entry |
+| Paint | `UIBoxPaint` Rectangle/Ellipse/Line、box/text/control paint、第一类 Image/Icon content、固定容量 backend-neutral `SolidRect`/`SolidEllipse`/`SolidLine`/`Image`/`NineSlice` Canvas、axis-aligned clip、PaintCache、committed paint snapshot。NineSlice 提交时按裁剪结果发布 0 至 9 个 Image entry |
 | Theme/Style（A/B/C1 + UI-STYLE-001 slice） | `UITheme` token + `UIStyleRoleId` recipe + 属性 override mask/reset；默认 Button 为 Tonal，显式提供 Primary/Danger/Outlined/Text，并以 RadioButton/Checkbox 状态机分别提供 SegmentedButton/Switch；Surface、Divider 与 Badge 复用 Box/Text chrome；强类型 StyleClass/ColorToken、node-local pseudo-state、literal/token-backed BoxFill stylesheet 与运行期 ColorToken getter/setter 已落地；token 更新经固定 reverse-dependency 链为 `O(affected links)`，**无**圆角子树 clip/毛玻璃/完整 CSS |
 | Motion | direct/Style transition 仍为 fixed-capacity paint-only；typed keyframe timeline 已支持 paint 属性及 bounded `LayoutWidth`/`LayoutHeight`/`LayoutOffset` 白名单，并沿唯一 commit pipeline 原子发布；`ui_motion_v1`、`ui_motion_timeline_v1` 与 `ui_motion_layout_v1` 均已有确定性 gate，墙钟结论保持 provisional |
 | Text | strict UTF-8、HarfBuzz + BiDi、显式 fallback、按需 RGB MSDF / color glyph、有界 RGBA8 atlas、精确 subpixel Glyph vertices；详见 [诊断报告](ui-text-msdf-report.md) |
@@ -841,8 +841,8 @@ box/Canvas `SolidRect` 逐角 authoring 贯通到同一链路。rounded/stencil 
 - 四个值必须 finite 且非负。descriptor、setter、Canvas assign 或 paint candidate 的非法输入不替换旧
   retained/committed 状态；dirty queue、paint snapshot 或 DisplayList 容量失败均在 backend
   副作用前原子失败并保留最后一次成功 snapshot；
-- 四角值 inline 存储，不增加 pool 或 startup capacity；一个 Canvas `SolidRect` 仍占一个 canvas slot 和一个
-  paint entry，box shadow/fill/border 的 entry 数与现有 uniform rounded chrome 相同；
+- 四角值 inline 存储，不增加 pool 或 startup capacity。一个 Canvas `SolidRect` 占一个 canvas slot，最多占一个
+  paint entry，box shadow/fill/border 的 entry 数与现有 uniform rounded chrome 相同。
 - 现有 `UIAnimatableProperty::CornerRadius` 继续是 uniform scalar，采样值写入四个相同角。direct transition 在没有
   scalar presentation owner 且 authored 四角不相同时返回 `InvalidStyle`；timeline 的显式 keyframe0 仍可从该状态
   启动并发布 uniform presentation。per-corner track、rounded/stencil descendant clip、backdrop/blur、跨 GPU/DPI
@@ -873,10 +873,19 @@ IGameState::onEnter / updateUI
 `UIBoxPaint::Ellipse` 生成一个 SolidEllipse entry，`UIBoxPaint::Line` 将 Element-local 端点提交为 world-space
 端点，并保存覆盖线宽的 conservative envelope。Canvas `SolidRect`/`SolidEllipse`/`SolidLine`/`Image` 从
 Element local 坐标转换到 world，并在 box chrome 后按 descriptor 命令顺序追加；NineSlice 先精确计算有效
-source/destination patch，再按 row-major 展开为1..9个 Image entry；
+source/destination patch，再按行优先顺序发布 0 至 9 个 Image entry。
 文字生成 Glyph entry；ProgressBar 追加按 value 缩短的 foreground，RadioButton 追加 indicator 和
 选中内块，TextEdit 在焦点状态下追加 selection highlight、IME preedit 和 caret。Integration 再把
 逻辑坐标投影为像素矩形，并丢弃空/透明/完全在 clip 外的 entry。
+
+Canvas 的容量预检和绘制发布共用同一套逻辑坐标裁剪。裁剪区取元素边框与有效裁剪区的交集。
+空裁剪区直接跳过命令链。其余情况按原顺序检查包围盒，仅接触边界的图元不占绘制槽。
+线段计入线宽，旋转图元按旋转后的范围判断。NineSlice 逐片使用原始共享端点，部分可见的图元保留
+完整几何和采样范围。包围盒相交仍可能没有可见像素，最终像素裁剪由渲染端完成。
+
+裁剪不会释放 `canvasCommandCapacity` 中的命令。改变视口后若新出现的图元超过 `paintSnapshotCapacity`，
+提交失败并保留上一份快照。启用布局诊断快照时，和根视口共享固定裁剪区的 Canvas 会保留区外图元，
+供调试器在两次提交间平移子树。随子树移动的局部裁剪区仍可提前剔除图元。
 
 Solid、SolidEllipse 和 Glyph 共用一套带 UV 的 UI coverage shader：SolidQuad/SolidEllipse 绑定 1×1
 白色 R8 纹理，Glyph 绑定 UIContext 持有的 RGBA8 atlas，并显式选择 MSDF/coverage/color 解释。圆角 SolidQuad 由每顶点携带的像素

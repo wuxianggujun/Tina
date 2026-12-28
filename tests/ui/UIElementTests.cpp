@@ -7,7 +7,9 @@
 #include <array>
 #include <limits>
 #include <memory>
+#include <numbers>
 #include <string_view>
+#include <vector>
 
 namespace Tina::Tests {
 namespace {
@@ -900,6 +902,109 @@ TEST_F(UIElementTest, CanvasCommandsAreCopiedAndPaintAfterTheElementBoxInLocalOr
     EXPECT_EQ(statistics.canvasCommandCapacity, 4U);
     EXPECT_EQ(statistics.activeCanvasCommandCount, 2U);
     EXPECT_EQ(statistics.canvasCommandHighWater, 2U);
+}
+
+TEST_F(UIElementTest, CanvasAncestorClipPublishesTwoOf4096CommandsWithoutGrowingStorage)
+{
+    constexpr usize columns = 4096;
+    auto context = createContext(window, {
+        .nodeCapacity = 3, .rootCapacity = 1, .paintSnapshotCapacity = 2, .canvasCommandCapacity = columns,
+    });
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    auto parentLayout = fixedOverlay(10, 20, 32, 20);
+    parentLayout.clipDescendants = true;
+    const auto parent = updater.createElement(root.rootNodeId(), UI::makePanelElement(parentLayout));
+    ASSERT_TRUE(parent);
+
+    std::vector<UI::UICanvasCommand> commands(columns);
+    for (usize index = 0; index < columns; ++index)
+    {
+        commands[index] = {.bounds = {static_cast<float>(index * 16), 0, 16, 20},
+                           .color = UI::rgb(static_cast<u32>(index))};
+    }
+    auto layout = fixedOverlay(0, 0, 16 * columns, 20);
+    auto descriptor = UI::makePanelElement(layout);
+    descriptor.visual.canvas = commands;
+    const auto canvas = updater.createElement(*parent, descriptor);
+    ASSERT_TRUE(canvas);
+    ASSERT_TRUE(context->publication().commitLayout({120, 80}));
+    const auto before = context->statistics();
+    ASSERT_EQ(before.activeCanvasCommandCount, columns);
+    for (usize step = 1; step <= 128; ++step)
+    {
+        const usize first = step * 31;
+        layout.overlay.offset.x = UI::UILayoutLength::Px(-static_cast<float>(first * 16));
+        ASSERT_TRUE(updater.setLayoutStyle(*canvas, layout));
+        ASSERT_TRUE(context->publication().commitLayout({120, 80}));
+        const auto entries = context->publication().committedPaint().entries();
+        ASSERT_EQ(entries.size(), 2U);
+        EXPECT_EQ(entries[0].solidFill, UI::premultiply(commands[first].color));
+        EXPECT_EQ(entries[1].solidFill, UI::premultiply(commands[first + 1].color));
+        EXPECT_EQ(entries[0].effectiveClip, (UI::UILogicalRect{10, 20, 32, 20}));
+        EXPECT_EQ(entries[0].worldRect, (UI::UILogicalRect{10, 20, 16, 20}));
+        EXPECT_EQ(entries[1].paintOrdinal, entries[0].paintOrdinal + 1U);
+    }
+    layout.overlay.offset.y = UI::UILayoutLength::Px(20);
+    ASSERT_TRUE(updater.setLayoutStyle(*canvas, layout));
+    ASSERT_TRUE(context->publication().commitLayout({120, 80}));
+    EXPECT_TRUE(context->publication().committedPaint().empty());
+    const auto after = context->statistics();
+    EXPECT_EQ(after.activeCanvasCommandCount, columns);
+    EXPECT_EQ(after.pmrAllocationCount, before.pmrAllocationCount);
+    EXPECT_EQ(after.pmrCurrentBytes, before.pmrCurrentBytes);
+}
+
+TEST_F(UIElementTest, CanvasCullingUsesRotatedBoundsAndKeepsPartiallyVisibleStrokes)
+{
+    auto context = createContext(window, {
+        .nodeCapacity = 2, .rootCapacity = 1, .paintSnapshotCapacity = 4, .canvasCommandCapacity = 8,
+    });
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    constexpr auto color = UI::rgb(0xA03298);
+    constexpr float pi = std::numbers::pi_v<float>;
+    auto lineIn = UI::makeCanvasLine({21, 2}, {21, 12}, 1, color);
+    lineIn.rotationRadians = pi / 2;
+    lineIn.rotationPivotX = lineIn.rotationPivotY = 0;
+    auto lineOut = UI::makeCanvasLine({12, 2}, {24, 2}, 1, color);
+    lineOut.rotationRadians = pi;
+    lineOut.rotationPivotX = lineOut.rotationPivotY = 1;
+    const std::array commands{
+        UI::makeCanvasEllipse({20, 2, 4, 4}, color),
+        UI::makeCanvasLine({0, -1}, {20, -1}, 4, color),
+        UI::makeCanvasLine({0, -2}, {20, -2}, 4, color),
+        UI::makeCanvasEllipse({19, 2, 4, 4}, color, 1),
+        UI::UICanvasCommand{.bounds = {22, 4, 8, 4}, .color = color, .rotationRadians = pi,
+                            .rotationPivotX = 0, .rotationPivotY = 0},
+        UI::UICanvasCommand{.bounds = {12, 4, 10, 4}, .color = color, .rotationRadians = pi, .rotationPivotX = 1},
+        lineOut, lineIn,
+    };
+    auto descriptor = UI::makePanelElement(fixedOverlay(10, 5, 20, 20));
+    descriptor.visual.canvas = commands;
+    const auto canvas = updater.createElement(root.rootNodeId(), descriptor);
+    ASSERT_TRUE(canvas);
+    ASSERT_TRUE(context->publication().commitLayout({100, 80}));
+    const auto entries = context->publication().committedPaint().entries();
+    ASSERT_EQ(entries.size(), 4U);
+    EXPECT_EQ(entries[0].kind, UI::UICommittedPaintKind::SolidLine);
+    EXPECT_EQ(entries[0].worldRect, (UI::UILogicalRect{10, 2, 20, 4}));
+    EXPECT_EQ(entries[1].kind, UI::UICommittedPaintKind::SolidEllipse);
+    EXPECT_EQ(entries[1].worldRect, (UI::UILogicalRect{29, 7, 4, 4}));
+    EXPECT_EQ(entries[1].ellipseStrokeWidth, 1);
+    EXPECT_EQ(entries[2].kind, UI::UICommittedPaintKind::SolidQuad);
+    EXPECT_EQ(entries[2].rotationPivot, (UI::UILogicalPoint{32, 9}));
+    EXPECT_EQ(entries[2].rotationRadians, pi);
+    EXPECT_EQ(entries[3].lineStart, (UI::UILogicalPoint{31, 7}));
+    EXPECT_EQ(entries[3].lineEnd, (UI::UILogicalPoint{31, 17}));
+    EXPECT_EQ(entries[3].rotationPivot, entries[3].lineStart);
+    for (usize index = 0; index < entries.size(); ++index)
+    {
+        EXPECT_EQ(entries[index].paintOrdinal, index + 1);
+        EXPECT_EQ(entries[index].effectiveClip, (UI::UILogicalRect{10, 5, 20, 20}));
+    }
 }
 
 TEST_F(UIElementTest, CanvasReplacementReusesFullCapacityAndOnlyRebuildsPaint)

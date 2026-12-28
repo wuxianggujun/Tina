@@ -678,13 +678,6 @@ struct UIContext::Impl final {
     [[nodiscard]] UIPremultipliedRgba8Color resolvedTreeViewDisclosureColor(UINodeId item) const noexcept;
 
 
-    [[nodiscard]] usize countCanvasPaintEntries(const UICommittedLayoutEntry& layoutEntry) const noexcept;
-
-
-    void appendCanvasPaints(std::pmr::vector<UICommittedPaintEntry>& output,
-                            const UICommittedLayoutEntry& layoutEntry, u32& nextPaintOrdinal) noexcept;
-
-
     [[nodiscard]] Core::Result<Detail::UIControlPaintBatch>
     resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEntry, bool applyDisabledOpacity) const;
 
@@ -705,8 +698,17 @@ struct UIContext::Impl final {
     [[nodiscard]] Core::Status buildTextEditVisualState(
         std::span<const UICommittedLayoutEntry> layoutEntries) noexcept;
 
+    struct PaintSnapshotSourceContext final {
+        Impl* impl = nullptr;
+        bool useCandidateTextEditVisualState = false;
+        const UILogicalRect* fixedDebugViewport = nullptr;
+    };
+
+    [[nodiscard]] PaintSnapshotSourceContext paintSnapshotSource(
+        std::span<const UICommittedLayoutEntry> layoutEntries, bool useCandidateTextEditVisualState) noexcept;
+
     [[nodiscard]] Core::Result<usize> countPaintEntries(
-        const UICommittedLayoutEntry& layoutEntry, bool useCandidateTextEditVisualState) const;
+        const UICommittedLayoutEntry& layoutEntry, const PaintSnapshotSourceContext& source) const;
 
 
     void refreshLocalPaintCache(u32 nodeIndex) noexcept;
@@ -742,13 +744,7 @@ struct UIContext::Impl final {
 
     [[nodiscard]] Core::Status appendPaintEntries(std::pmr::vector<UICommittedPaintEntry>& output,
                                                   const UICommittedLayoutEntry& layoutEntry, u32& nextPaintOrdinal,
-                                                  bool useCandidateTextEditVisualState);
-
-
-    struct PaintSnapshotSourceContext final {
-        Impl* impl = nullptr;
-        bool useCandidateTextEditVisualState = false;
-    };
+                                                  const PaintSnapshotSourceContext& source);
 
     [[nodiscard]] static constexpr Detail::UIPaintSnapshotSourceAdapter paintSnapshotSourceAdapter() noexcept;
 

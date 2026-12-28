@@ -1024,8 +1024,11 @@ source-pixel 与 destination-logical insets，首版只支持 Stretch。命令�
 `UIWidgetKind` 已删除；私有实现 kind 不属于 authoring/inspection ABI。`UIBoxPaint::primitive` 支持
 Rectangle/Ellipse/Line；Ellipse 使用 Element layout rect，Line 使用 Element-local geometry。
 `UIBoxPaint::cornerRadii` 使用同一强类型四角 logical 半径，只圆化 Rectangle 自身 chrome，不建立子树 clip；
-UI→Render 逐角投影并夹紧到已有 `UIPixelCornerRadii`。NineSlice 在 committed paint 中按 row-major 精确展开1..9个 Image
-entry，小目标按两侧 destination inset 比例压缩并消除零面积 patch；paint/DisplayList 容量不足不截断。
+UI→Render 逐角投影并夹紧到已有 `UIPixelCornerRadii`。NineSlice 在 committed paint 中按行优先顺序发布 0 至 9 个 Image
+entry，小目标按两侧 destination inset 比例压缩并消除零面积 patch。paint/DisplayList 容量不足不截断。
+Canvas 命令始终占用 retained 槽，绘制容量只计入通过[包围盒裁剪](ui.md#实际绘制链路)的图元或分片。
+部分可见时保留完整几何、采样范围和原始顺序。预留布局诊断快照时，固定视口裁剪区下的内容可在提交后平移，
+因此这类 Canvas 仍为区外图元预留绘制容量。
 四角非法值在 descriptor/setter/Canvas assign 和 bridge 边界 fail-closed；rounded clip 仍是后续扩展。startup-only 强类型 StyleClass/ColorToken、node-local state、
 literal/token-backed BoxFill stylesheet，以及运行期 ColorToken getter/setter 与固定 reverse-dependency
 更新路径与 stylesheet imageTint 已开放；更广 opacity/其他属性面仍未开放。token update 按依赖链

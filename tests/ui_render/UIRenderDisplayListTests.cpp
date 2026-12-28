@@ -1667,6 +1667,52 @@ TEST_F(UIRenderDisplayListTest, LayoutDebugTransientTransformKeepsViewportClipFi
               (Render::UIPixelRect{.x = 0, .y = 0, .width = 100, .height = 100}));
 }
 
+TEST_F(UIRenderDisplayListTest, LayoutDebugTransientTransformRevealsCanvasContentWithoutRecommit)
+{
+    auto contextResult = UI::UIContext::Create(window, {
+        .nodeCapacity = 3, .rootCapacity = 1, .paintSnapshotCapacity = 1, .canvasCommandCapacity = 2,
+        .layoutDebuggerSnapshotCapacity = 3, .applyDefaultProductChrome = false,
+    });
+    ASSERT_TRUE(contextResult);
+    auto context = std::move(*contextResult);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto updater = context->authoring().treeUpdater(root).value();
+    const UI::UICanvasCommand command{.bounds = {105, 10, 5, 5}, .color = UI::rgb(0x2468AC)};
+    UI::UILayoutStyle layout;
+    layout.placement = UI::UILayoutPlacement::Overlay;
+    layout.size = {UI::UILayoutLength::Px(120), UI::UILayoutLength::Px(100)};
+    auto descriptor = UI::makePanelElement(layout);
+    descriptor.visual.canvas = std::span(&command, 1);
+    const auto viewport = updater.createElement(root.rootNodeId(), descriptor);
+    ASSERT_TRUE(viewport);
+    // This smaller clip moves with the primitive, so it can never reveal it.
+    layout.size.width = UI::UILayoutLength::Px(50);
+    auto local = UI::makePanelElement(layout);
+    local.visual.canvas = std::span(&command, 1);
+    ASSERT_TRUE(updater.createElement(*viewport, local));
+    ASSERT_TRUE(context->publication().commitLayout({100, 100}));
+    const auto paint = context->publication().committedPaint();
+    ASSERT_EQ(paint.size(), 1U);
+    EXPECT_EQ(paint.entries().front().node, *viewport);
+
+    auto builder = createBuilder({.commandCount = 4, .clipCount = 4, .batchCount = 4});
+    const auto result = Integration::buildUIDisplayList(
+        builder, paint, {.framebufferViewport = {0, 0, 100, 100}}, {},
+        Integration::UIRenderLayoutDebugOverlay{
+            .options = {
+                .enabled = true, .excludedSubtreeRoot = *viewport, .transientTransformRoot = *viewport,
+                .transientTransformOffset = {-15, 0},
+            },
+            .snapshot = context->publication().committedLayoutDebugSnapshot(),
+        });
+    ASSERT_TRUE(result) << result.error().message;
+    const auto commands = result->displayList.commands();
+    ASSERT_FALSE(commands.empty());
+    EXPECT_EQ(commands.front().paintOrdinal, paint.entries().front().paintOrdinal);
+    EXPECT_EQ(commands.front().bounds, (Render::UIPixelRect{90, 10, 5, 5}));
+}
+
 TEST_F(UIRenderDisplayListTest, LayoutDebugTransientTransformRejectsRootOutsideSnapshot)
 {
     auto contextResult = UI::UIContext::Create(
