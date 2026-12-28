@@ -29,6 +29,8 @@ add_library(tina_editor_app STATIC
     EditorWorkspacePreview.cpp
     EditorWorkspaceProject.cpp
     EditorWorkspaceSourceImport.cpp
+    EditorSourceWatch.cpp
+    EditorWorkspacePublish.cpp
     EditorWorkspaceSpriteAssetPicker.cpp
     EditorWorkspaceStatus.cpp
     EditorWorkspaceTileMap.cpp
@@ -84,6 +86,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 target_compile_features(tina_editor_app PUBLIC cxx_std_23)
+if(MSVC)
+    # Only the workspace implementation shares this large private declaration.
+    # Keep import workers, dialogs and standalone widgets independent of it.
+    get_target_property(editor_app_sources tina_editor_app SOURCES)
+    foreach(source IN LISTS editor_app_sources)
+        if(source MATCHES "[.]cpp$" AND (NOT source MATCHES "^Editor(Workspace.*|Application)[.]cpp$"
+            OR source STREQUAL "EditorWorkspaceUiRecipes.cpp"))
+            set_source_files_properties("${source}" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+        endif()
+    endforeach()
+    target_precompile_headers(tina_editor_app PRIVATE EditorWorkspaceState.hpp)
+endif()
 target_include_directories(tina_editor_app
     PUBLIC
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../include>"

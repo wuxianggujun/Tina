@@ -22,6 +22,9 @@ struct SourceImportCaptureConfig final {
     // Every captured locator must remain below this authoring root after lexical normalization.
     std::string_view sourceRootUtf8{};
     Core::u32 maxSources = 4096;
+    // Optional existing tool-owned directory for verified, disposable media
+    // payloads. Borrowed only for the synchronous cook.
+    std::string_view derivedCacheRootUtf8{};
 };
 
 struct SourceImportCapturedSource final {

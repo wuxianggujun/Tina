@@ -1,6 +1,7 @@
 #pragma once
 
 #include <tina/asset_format/World2DSnapshot.hpp>
+#include <tina/asset/MediaCook.hpp>
 #include <tina/editor/EditorDocumentTabs.hpp>
 #include <tina/ui/UIEventRouting.hpp>
 #include <tina/ui/UIImageSource.hpp>
@@ -28,6 +29,7 @@ struct InspectorTarget final {
 
 enum class InspectorToolAction : Core::u8 {
     ToggleReferences, Locate, Reimport, ChangeAudioStorage,
+    ColorSpace, Filter, Wrap, Mipmaps, Compression, ApplyTexture, RevertTexture,
     TogglePivotMode, ResetRegion, CenterPivot,
 };
 
@@ -48,6 +50,10 @@ struct InspectorReference final {
 struct AssetInspectorTools final {
     UI::UINodeId controls{}, importRow{}, importInfo{}, reimport{}, changeStorage{};
     UI::UINodeId toggleReferences{}, locate{};
+    UI::UINodeId texturePanel{}, color{}, filter{}, wrap{}, mips{}, compression{}, columns{}, rowsInput{}, apply{}, revert{};
+    UI::UILayoutStyle textureLayout{};
+    Asset::TextureImportSettings draft{};
+    bool textureVisible{};
     UI::UILayoutStyle layout{}, importLayout{};
     std::vector<InspectorReference> rows;
     Core::u64 nextKey{1};

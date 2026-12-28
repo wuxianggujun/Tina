@@ -2,6 +2,8 @@
 #include <tina/core/base/Types.hpp>
 
 #include <tina/asset/SourceImportCapture.hpp>
+#include <tina/asset/SourceImportProbe.hpp>
+#include <tina/asset_format/SpritePayload.hpp>
 #include <tina/asset/AssetStore.hpp>
 #include <tina/asset/AssetTypedViews.hpp>
 #include <tina/asset/CatalogPackageLoad.hpp>
@@ -167,6 +169,89 @@ TEST_F(MediaCookTests, PngCooksOneTextureWithStableId)
 // A per-position XOR digest overwrote byte 0 with the media tag, so equal-length
 // locators differing only in their first character produced one AssetId. Two such
 // images in a single batch were then rejected as "output has multiple owners".
+TEST_F(MediaCookTests, GridCellsHaveStableIdentitiesAndSamplerSettings)
+{
+    cacheRootUtf8();
+    const auto path = writeSource("textures/sheet.png", tinyPngBytes());
+    constexpr auto platform = AssetFormat::TargetPlatform::WindowsX64;
+    TextureImportSettings settings{.filter = AssetFormat::Texture2DFilterMode::Point,
+        .wrap = AssetFormat::Texture2DWrapMode::Mirror, .mipmaps = false,
+        .compression = TextureImportCompression::Automatic, .columns = 2, .rows = 2};
+    auto cooked = cookTextureFileToCatalogSourceResult(path, platform, captureConfig(), {}, settings);
+    ASSERT_TRUE(cooked) << cooked.error().message;
+    const auto& images = cooked->request.assets;
+    ASSERT_EQ(images.size(), 5U);
+    auto texture = AssetFormat::parseTexture2DPayload(images[0].payload);
+    ASSERT_TRUE(texture);
+    EXPECT_EQ(texture->levelCount, 1);
+    EXPECT_EQ(texture->sampler.minFilter, settings.filter);
+    EXPECT_EQ(texture->sampler.wrapV, settings.wrap);
+    ASSERT_TRUE(cookCatalogPackage(cooked->request));
+    for (Core::u32 i = 0; i < 4; ++i) {
+        const auto& cell = images[i+1];
+        ASSERT_EQ(cell.dependencies.size(), 1U);
+        EXPECT_EQ(cell.dependencies.front().assetId, images.front().assetId);
+        auto region = AssetFormat::parseSpritePayload(cell.payload);
+        ASSERT_TRUE(region);
+        EXPECT_EQ(region->u0, static_cast<float>(i % 2U) * 0.5F);
+        EXPECT_EQ(region->v0, static_cast<float>(i / 2U) * 0.5F);
+        EXPECT_EQ(region->u1 - region->u0, 0.5F);
+    }
+    const auto renamed = writeSource("textures/new.png", tinyPngBytes());
+    settings.columns = 1;
+    auto second = cookTextureFileToCatalogSourceResult(renamed, platform, captureConfig(), images[0].assetId, settings);
+    ASSERT_TRUE(second) << second.error().message;
+    ASSERT_EQ(second->request.assets.size(), 3U);
+    EXPECT_EQ(images[3].assetId, second->request.assets[2].assetId);
+    settings.columns = 3;
+    EXPECT_FALSE(cookTextureFileToCatalogSourceResult(path, platform, captureConfig(), {}, settings));
+    settings.columns = 2;
+    settings.mipmaps = true;
+    EXPECT_FALSE(currentTextureSourceImportContract("textures/sheet.png", {}, settings));
+}
+
+TEST_F(MediaCookTests, CachedBc3CoversPartialBlocksAndRecoversFromDamagedPackage)
+{
+    cacheRootUtf8();
+    auto path = writeSource("textures/edge.png", tinyPngBytes());
+    const auto directory = root_ / "derived";
+    ASSERT_TRUE(std::filesystem::create_directory(directory));
+    const auto cachePath = toUtf8(directory);
+    auto config = captureConfig();
+    config.derivedCacheRootUtf8 = cachePath;
+    TextureImportSettings settings{.compression = TextureImportCompression::Bc3};
+    auto cook = [&] { return cookTextureFileToCatalogSourceResult(path, AssetFormat::TargetPlatform::WindowsX64,
+                                                                  config, {}, settings); };
+    auto first = cook();
+    ASSERT_TRUE(first) << first.error().message;
+    const auto& original = first->request.assets.front().payload;
+    auto view = AssetFormat::parseTexture2DPayload(original);
+    ASSERT_TRUE(view);
+    EXPECT_EQ(view->pixelFormat, AssetFormat::Texture2DPixelFormat::Bc3Rgba);
+    ASSERT_EQ(view->levelCount, 2U);
+    EXPECT_EQ(view->levels()[0].bytes.size(), 16U);
+    EXPECT_EQ(view->levels()[1].bytes.size(), 16U);
+    ASSERT_FALSE(std::filesystem::is_empty(directory));
+    const auto file = std::filesystem::directory_iterator(directory)->path();
+    const auto oldTime = std::filesystem::last_write_time(file) - std::chrono::hours(1);
+    std::filesystem::last_write_time(file, oldTime);
+    const auto stamp = std::filesystem::last_write_time(file);
+    auto hit = cook();
+    ASSERT_TRUE(hit);
+    EXPECT_EQ(hit->request.assets.front().payload, original);
+    EXPECT_EQ(std::filesystem::last_write_time(file), stamp);
+    ASSERT_TRUE(Core::writeFile(toUtf8(file), tinyPngBytes()));
+    auto repaired = cook();
+    ASSERT_TRUE(repaired);
+    EXPECT_EQ(repaired->request.assets.front().payload, original);
+    EXPECT_TRUE(Core::PackageReader::Open(toUtf8(file)));
+    settings.filter = AssetFormat::Texture2DFilterMode::Point;
+    auto changed = cook();
+    ASSERT_TRUE(changed);
+    EXPECT_NE(changed->sourceImports.units.front().settingsHash, first->sourceImports.units.front().settingsHash);
+    EXPECT_NE(changed->request.assets.front().payload, original);
+}
+
 TEST_F(MediaCookTests, DistinctImagePathsNeverShareAnAssetId)
 {
     cacheRootUtf8();

@@ -2,6 +2,7 @@
 #include <tina/core/base/Types.hpp>
 
 #include <tina/asset/AssetTypedViews.hpp>
+#include <set>
 
 namespace Tina::EditorApp::WorkspaceInternal {
 namespace {
@@ -323,15 +324,20 @@ auto EditorWorkspaceState::preparePreviewAssetBindings() -> Tina::Core::Status{
 
     const Tina::Asset::CatalogSnapshot& catalog = *assetResources_.system->catalog();
     std::vector<PreviewAssetReference> references;
-    const auto appendReference = [&references](Tina::Core::AssetId assetId,
+    std::set<std::pair<Core::AssetId, AssetFormat::AssetKind>> required;
+    const auto appendReference = [&](Tina::Core::AssetId assetId,
                                                Tina::AssetFormat::AssetKind kind) {
         if (!assetId.hasValue()) {
             return;
         }
-        const PreviewAssetReference reference{.assetId = assetId, .kind = kind};
-        if (std::find(references.begin(), references.end(), reference) == references.end()) {
-            references.push_back(reference);
+        if (!required.emplace(assetId, kind).second) return;
+        const auto index = catalog.find(assetId);
+        const auto entry = index ? catalog.entry(*index) : std::nullopt;
+        if (!entry || entry->assetKind != kind) {
+            ++counters_.catalogUnresolvedReferences;
+            return;
         }
+        references.push_back({.assetId = assetId, .kind = kind});
     };
     const auto appendSpriteReference = [&](Tina::Core::AssetId assetId) {
         if (!assetId.hasValue()) {
@@ -397,30 +403,15 @@ auto EditorWorkspaceState::preparePreviewAssetBindings() -> Tina::Core::Status{
     // Scene references are mandatory for the runtime preview. Project Assets thumbnails are
     // best-effort and are appended below in stable Catalog order so a full Store never blocks
     // the scene itself from being previewed.
-    const std::vector<PreviewAssetReference> requiredReferences = references;
-    const auto isRequiredReference = [&requiredReferences](
-                                         const PreviewAssetReference& reference) noexcept {
-        return std::find(requiredReferences.begin(), requiredReferences.end(), reference) !=
-               requiredReferences.end();
-    };
+    const auto sceneReferenceCount = references.size();
     std::vector<Tina::Core::AssetId> loadIds;
-    for (const PreviewAssetReference& reference : requiredReferences) {
-        const auto entryIndex = catalog.find(reference.assetId);
-        const auto entry = entryIndex.has_value() ? catalog.entry(*entryIndex) : std::nullopt;
-        if (!entry.has_value() || entry->assetKind != reference.kind) {
-            ++counters_.catalogUnresolvedReferences;
-            continue;
-        }
-        if (std::find(loadIds.begin(), loadIds.end(), reference.assetId) == loadIds.end()) {
-            loadIds.push_back(reference.assetId);
-        }
-    }
+    loadIds.reserve(sceneReferenceCount);
+    for (const auto& reference : references) loadIds.push_back(reference.assetId);
     if (!loadIds.empty()) {
         auto loaded = assetResources_.system->load(loadIds);
         if (!loaded) {
             return Tina::Core::failure(std::move(loaded.error()));
         }
-        loadedPreviewHandles_.assign(loaded->begin(), loaded->end());
         counters_.catalogAssetsLoaded = loaded->size();
     }
     std::vector<Tina::Core::AssetId> nestedPrefabLoadIds;
@@ -444,116 +435,88 @@ auto EditorWorkspaceState::preparePreviewAssetBindings() -> Tina::Core::Status{
             appendWorld2DEntityReferences(nested);
         }
     }
-    for (const PreviewAssetReference& reference : references) {
-        if (isRequiredReference(reference)) {
-            continue;
-        }
-        if (std::find(loadIds.begin(), loadIds.end(), reference.assetId) ==
-            loadIds.end()) {
-            nestedPrefabLoadIds.push_back(reference.assetId);
-            loadIds.push_back(reference.assetId);
-        }
-    }
+    for (auto i = sceneReferenceCount; i < references.size(); ++i)
+        nestedPrefabLoadIds.push_back(references[i].assetId);
     if (!nestedPrefabLoadIds.empty()) {
         auto nestedLoaded = assetResources_.system->load(nestedPrefabLoadIds);
         if (!nestedLoaded) {
             return Tina::Core::failure(std::move(nestedLoaded.error()));
         }
-        for (const auto handle : *nestedLoaded) {
-            if (!containsHandle(loadedPreviewHandles_, handle)) {
-                loadedPreviewHandles_.push_back(handle);
-            }
-        }
         counters_.catalogAssetsLoaded += nestedLoaded->size();
     }
 
-    std::vector<PreviewAssetReference> optionalReferences;
-    optionalReferences.reserve(catalog.entryCount());
-    for (u32 entryIndex = 0; entryIndex < catalog.entryCount(); ++entryIndex) {
-        const auto entry = catalog.entry(entryIndex);
-        if (!entry || (entry->assetKind != Tina::AssetFormat::AssetKind::Texture2D &&
-                       entry->assetKind != Tina::AssetFormat::AssetKind::Sprite)) {
-            continue;
-        }
-        const PreviewAssetReference reference{
-            .assetId = entry->assetId,
-            .kind = entry->assetKind,
-        };
-        if (isRequiredReference(reference) ||
-            std::find(optionalReferences.begin(), optionalReferences.end(), reference) !=
-                optionalReferences.end()) {
-            continue;
-        }
-        optionalReferences.push_back(reference);
-        references.push_back(reference);
-    }
-    for (const PreviewAssetReference& reference : optionalReferences) {
-        const auto entryIndex = catalog.find(reference.assetId);
-        const auto entry = entryIndex.has_value() ? catalog.entry(*entryIndex) : std::nullopt;
-        if (!entry || entry->assetKind != reference.kind) {
-            continue;
-        }
-        Tina::Core::usize requiredSlots =
-            assetResources_.system->find(reference.assetId).has_value() ? 0U : 1U;
-        std::vector<Tina::Core::AssetId> unloadedDependencies;
-        unloadedDependencies.reserve(entry->dependencyCount);
-        bool dependenciesValid = true;
-        for (u32 dependencyIndex = 0; dependencyIndex < entry->dependencyCount;
-             ++dependencyIndex) {
-            const auto dependency = catalog.dependency(*entryIndex, dependencyIndex);
-            if (!dependency ||
-                (reference.kind == Tina::AssetFormat::AssetKind::Sprite &&
-                 dependency->expectedKind != Tina::AssetFormat::AssetKind::Texture2D)) {
-                dependenciesValid = false;
-                break;
-            }
-            if (!assetResources_.system->find(dependency->assetId).has_value() &&
-                std::find(unloadedDependencies.begin(), unloadedDependencies.end(),
-                          dependency->assetId) == unloadedDependencies.end()) {
-                unloadedDependencies.push_back(dependency->assetId);
-                ++requiredSlots;
-            }
-        }
-        if (!dependenciesValid ||
-            requiredSlots > assetResources_.system->store().availableCount()) {
-            continue;
-        }
-        const bool wasLoaded = assetResources_.system->find(reference.assetId).has_value();
-        const auto loaded = assetResources_.system->load(
-            std::span<const Tina::Core::AssetId>(&reference.assetId, 1U));
-        if (!loaded) {
-            // Optional Project Assets intentionally fall back to their kind icon when the
-            // Store or the source artifact cannot provide a preview.
-            continue;
-        }
-        for (const Tina::Asset::AssetHandle handle : *loaded) {
-            if (!containsHandle(loadedPreviewHandles_, handle)) {
-                loadedPreviewHandles_.push_back(handle);
-            }
-        }
-        if (!wasLoaded) {
+    const auto requiredCount = references.size();
+    // The Store grows on demand. Budget optional preview bytes independently of
+    // its initial slot reserve. Visit textures first so a sheet is counted once.
+    constexpr Core::usize batchSize = 256;
+    Core::u64 remainingBytes = 128ULL * 1024ULL * 1024ULL;
+    std::vector<bool> previewTexture(catalog.entryCount());
+    const auto loadOptional = [&](auto&& self, std::span<const Core::AssetId> batch) -> void {
+        if (batch.empty()) return; // an empty request would load the entire catalog
+        if (auto loaded = assetResources_.system->load(batch)) {
             counters_.catalogAssetsLoaded += loaded->size();
+        } else if (batch.size() > 1U) {
+            // AssetSystem rolls back a failed batch. Isolate a bad thumbnail
+            // without suppressing the other images in that same batch.
+            const auto split = batch.size() / 2U;
+            self(self, batch.first(split));
+            self(self, batch.subspan(split));
         }
+    };
+    loadIds.clear();
+    loadIds.reserve(batchSize);
+    using Kind = AssetFormat::AssetKind;
+    for (const auto kind : {Kind::Texture2D, Kind::Sprite}) {
+        for (u32 i = 0; i < catalog.entryCount(); ++i) {
+            const auto entry = catalog.entry(i);
+            if (!entry || entry->assetKind != kind) continue;
+            const auto id = entry->assetId;
+            if (required.contains({id, kind})) {
+                if (kind == Kind::Texture2D) previewTexture[i] = true;
+                continue;
+            }
+            if (kind == Kind::Sprite) {
+                const auto dep = catalog.dependency(i, 0);
+                if (!dep || entry->dependencyCount != 1 || dep->expectedKind != Kind::Texture2D ||
+                    !previewTexture[dep->targetEntryIndex]) continue;
+            }
+            if (!assetResources_.system->find(id)) {
+                if (entry->cookedFileBytes > remainingBytes) continue;
+                remainingBytes -= entry->cookedFileBytes;
+                loadIds.push_back(id);
+            }
+            if (kind == Kind::Texture2D) previewTexture[i] = true;
+            references.push_back({.assetId = id, .kind = kind});
+            if (loadIds.size() == batchSize) {
+                loadOptional(loadOptional, loadIds);
+                loadIds.clear();
+            }
+        }
+        loadOptional(loadOptional, loadIds);
+        loadIds.clear();
     }
 
     std::vector<Tina::Asset::AssetHandle> spriteAssets;
     std::vector<Tina::Asset::AssetHandle> tilesetAssets;
     std::vector<Tina::Asset::AssetHandle> spriteTextureAssets;
-    std::vector<Tina::Asset::AssetHandle> requiredSpriteTextureAssets;
-    for (const PreviewAssetReference& reference : references) {
+    std::set<Asset::AssetHandleId> textureIds;
+    Core::usize requiredTextures = 0;
+    const auto addTexture = [&](Asset::AssetHandle texture, bool mandatory) {
+        if (textureIds.insert(texture.id).second) {
+            spriteTextureAssets.push_back(texture);
+            if (mandatory) ++requiredTextures;
+        }
+    };
+    for (Core::usize i = 0; i < references.size(); ++i) {
+        const auto& reference = references[i];
+        const bool mandatory = i < requiredCount;
         if (reference.kind == Tina::AssetFormat::AssetKind::Texture2D) {
             const Tina::Asset::AssetHandle texture = loadedAsset(reference.assetId, reference.kind);
-            if (texture && !containsHandle(spriteTextureAssets, texture)) {
-                spriteTextureAssets.push_back(texture);
-            }
-            if (texture && !containsHandle(spriteAssets, texture)) {
+            if (texture) {
+                addTexture(texture, mandatory);
                 // A direct Texture2D is also a valid Sprite2D source for the
                 // editor preview and runtime binding resolver.
                 spriteAssets.push_back(texture);
-            }
-            if (texture && isRequiredReference(reference) &&
-                !containsHandle(requiredSpriteTextureAssets, texture)) {
-                requiredSpriteTextureAssets.push_back(texture);
             }
             continue;
         }
@@ -569,7 +532,7 @@ auto EditorWorkspaceState::preparePreviewAssetBindings() -> Tina::Core::Status{
         const auto textureDependency = file != nullptr ? file->dependency(0) : std::nullopt;
         if (!textureDependency.has_value() ||
             textureDependency->expectedKind != Tina::AssetFormat::AssetKind::Texture2D) {
-            if (!isRequiredReference(reference)) {
+            if (!mandatory) {
                 continue;
             }
             return Tina::Core::failure(Tina::Core::CoreErrorCode::Internal,
@@ -578,26 +541,18 @@ auto EditorWorkspaceState::preparePreviewAssetBindings() -> Tina::Core::Status{
         const Tina::Asset::AssetHandle texture = loadedAsset(
             textureDependency->assetId, Tina::AssetFormat::AssetKind::Texture2D);
         if (!texture) {
-            if (!isRequiredReference(reference)) {
+            if (!mandatory) {
                 continue;
             }
             return Tina::Core::failure(Tina::Core::CoreErrorCode::Internal,
                                        "Catalog 2D Texture2D dependency was not loaded");
         }
         if (reference.kind == Tina::AssetFormat::AssetKind::Sprite) {
-            if (!containsHandle(spriteAssets, asset)) {
-                spriteAssets.push_back(asset);
-            }
-        } else if (!containsHandle(tilesetAssets, asset)) {
+            spriteAssets.push_back(asset);
+        } else {
             tilesetAssets.push_back(asset);
         }
-        if (!containsHandle(spriteTextureAssets, texture)) {
-            spriteTextureAssets.push_back(texture);
-        }
-        if (isRequiredReference(reference) &&
-            !containsHandle(requiredSpriteTextureAssets, texture)) {
-            requiredSpriteTextureAssets.push_back(texture);
-        }
+        addTexture(texture, mandatory);
     }
     if (!spriteTextureAssets.empty()) {
         auto registry = Tina::Asset::Sprite2DBindingRegistry::Create(
@@ -607,14 +562,14 @@ auto EditorWorkspaceState::preparePreviewAssetBindings() -> Tina::Core::Status{
                 .memoryResource = &assetResources_.memory,
             });
         if (!registry) {
-            if (!requiredSpriteTextureAssets.empty()) {
+            if (requiredTextures != 0U) {
                 return Tina::Core::failure(std::move(registry.error()));
             }
         } else {
             spriteBindings_.emplace(std::move(*registry));
-            for (const Tina::Asset::AssetHandle textureAsset : spriteTextureAssets) {
-                const bool requiredTexture =
-                    containsHandle(requiredSpriteTextureAssets, textureAsset);
+            for (Core::usize i = 0; i < spriteTextureAssets.size(); ++i) {
+                const auto textureAsset = spriteTextureAssets[i];
+                const bool requiredTexture = i < requiredTextures;
                 const Tina::Asset::CookedAssetFile* textureFile =
                     assetResources_.system->tryGet(textureAsset);
                 if (textureFile == nullptr) {
@@ -912,7 +867,6 @@ auto EditorWorkspaceState::releasePreviewAssetBindings() noexcept -> Tina::Core:
     if (!spriteBindings_.has_value()) {
         imageResolver_.clearCatalogTextureResolver();
     }
-    loadedPreviewHandles_.clear();
     boundSpriteAssets_.clear();
     boundTilesetAssets_.clear();
     boundMeshAssets_.clear();

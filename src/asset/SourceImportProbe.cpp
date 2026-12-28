@@ -78,7 +78,8 @@ makeProbeDesc(std::string_view sourceRootUtf8,
               AssetFormat::TargetPlatform targetPlatform,
               const GltfCookIds* gltfIds,
               Core::AssetId stableMediaAssetId,
-              AssetFormat::AudioClipStorage audioStorage = AssetFormat::AudioClipStorage::MemoryPcm)
+              AssetFormat::AudioClipStorage audioStorage = AssetFormat::AudioClipStorage::MemoryPcm,
+              TextureImportSettings texture = {})
 {
     SourceImportCaptureConfig captureConfig{.sourceRootUtf8 = sourceRootUtf8};
     auto normalized = normalizeSourceImportPath(captureConfig, primarySourceUtf8Path);
@@ -99,7 +100,7 @@ makeProbeDesc(std::string_view sourceRootUtf8,
         contract = currentGltfSourceImportContract(*normalized, *gltfIds);
     } else if (importerKind == SourceImporterKind::Texture)
     {
-        contract = currentTextureSourceImportContract(*normalized, stableMediaAssetId);
+        contract = currentTextureSourceImportContract(*normalized, stableMediaAssetId, texture);
     } else if (importerKind == SourceImporterKind::Audio)
     {
         contract = currentAudioSourceImportContract(*normalized, stableMediaAssetId, audioStorage);
@@ -395,11 +396,35 @@ currentMediaSourceImportContract(SourceImporterKind importerKind,
 
 Core::Result<SourceImportUnitContract>
 currentTextureSourceImportContract(std::string_view normalizedPrimarySourcePath,
-                                   Core::AssetId stableAssetId)
+                                   Core::AssetId stableAssetId, TextureImportSettings settings)
 {
+    using namespace AssetFormat;
+    if ((settings.colorSpace != Texture2DColorSpace::Srgb && settings.colorSpace != Texture2DColorSpace::Linear) ||
+        (settings.filter != Texture2DFilterMode::Point && settings.filter != Texture2DFilterMode::Linear) ||
+        (settings.wrap != Texture2DWrapMode::Clamp && settings.wrap != Texture2DWrapMode::Repeat &&
+         settings.wrap != Texture2DWrapMode::Mirror) || !settings.columns || !settings.rows ||
+        static_cast<Core::u32>(settings.columns) * settings.rows > TextureImportSettings::MaxCells ||
+        settings.compression > TextureImportCompression::Automatic || (settings.sheet() && settings.mipmaps)) {
+        return Core::failure(AssetErrorCode::InvalidCatalogConfig, "Invalid texture sampler or sprite grid settings");
+    }
+    // Default settings have no extension. The explicit byte order is
+    // independent of struct padding, host endianness and bool representation.
+    std::string tag = "tina.import.texture.v2";
+    if (settings != TextureImportSettings{}) {
+        tag.push_back('T');
+        tag.push_back(static_cast<char>(settings.colorSpace));
+        tag.push_back(static_cast<char>(settings.filter));
+        tag.push_back(static_cast<char>(settings.wrap));
+        tag.push_back(static_cast<char>(settings.mipmaps));
+        tag.push_back(static_cast<char>(settings.compression));
+        for (auto count : {settings.columns, settings.rows}) {
+            tag.push_back(static_cast<char>(count & 255U));
+            tag.push_back(static_cast<char>(count >> 8U));
+        }
+    }
     return currentMediaSourceImportContract(SourceImporterKind::Texture,
                                             TextureImporterVersion,
-                                            "tina.import.texture.v2",
+                                            tag,
                                             normalizedPrimarySourcePath,
                                             stableAssetId);
 }
@@ -439,12 +464,12 @@ currentAudioSourceImportContract(std::string_view normalizedPrimarySourcePath,
 Core::Result<SourceImportUnitProbeDesc>
 makeTextureSourceImportProbeDesc(std::string_view sourceRootUtf8,
                                  std::string_view primarySourceUtf8Path,
-                                 Core::AssetId stableAssetId)
+                                 Core::AssetId stableAssetId, TextureImportSettings settings)
 {
     return makeProbeDesc(sourceRootUtf8, primarySourceUtf8Path,
                          SourceImporterKind::Texture,
                          AssetFormat::TargetPlatform::Invalid, nullptr,
-                         stableAssetId);
+                         stableAssetId, AssetFormat::AudioClipStorage::MemoryPcm, settings);
 }
 
 Core::Result<SourceImportUnitProbeDesc>

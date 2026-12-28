@@ -29,11 +29,16 @@ struct EditorSourceImportUnit final {
     EditorSourceImportUnitKind kind = EditorSourceImportUnitKind::CatalogRecipe;
     std::string sourcePathUtf8{};
     Asset::GltfCookIds gltfIds{};
-    // Set only when a renamed one-output media source must retain its existing
+    // Set only when a renamed media source must retain its existing
     // Catalog identity. Invalid keeps the normal path-derived identity.
     Core::AssetId mediaAssetId{};
     AssetFormat::AudioClipStorage audioStorage = AssetFormat::AudioClipStorage::MemoryPcm;
+    Asset::TextureImportSettings texture{};
 };
+
+[[nodiscard]] Core::Result<Asset::TextureImportSettings> readTextureImportSettings(
+    const Asset::CatalogSnapshot& catalog, Core::AssetId texture, Core::AssetId cell, Core::u32 cellCount);
+[[nodiscard]] std::string sheetCellLabel(const Asset::CatalogSnapshot& catalog, Core::AssetId cell);
 
 // units is the currently intended set or an explicit replacement set. selectedPathsUtf8 is an
 // optional user selection which the worker ingresses and merges before cooking. Both collections
@@ -47,12 +52,13 @@ struct EditorSourceImportRequest final {
     AssetFormat::TargetPlatform targetPlatform = AssetFormat::TargetPlatform::Invalid;
     std::vector<EditorSourceImportUnit> units{};
     std::vector<std::string> selectedPathsUtf8{};
-    // Ingress preserves selection order. Empty means ordinary PCM import.
+    // Empty selects storage by duration for new audio and retains existing settings.
     std::vector<AssetFormat::AudioClipStorage> selectedAudioStorage{};
     // Only populated for a project with a published editing snapshot. The
     // importer state stays bound to the separate, source-only package.
     std::string previousAuthoringRootUtf8{};
     std::string freshAuthoringRootUtf8{};
+    std::string derivedCacheRootUtf8{};
 };
 
 enum class EditorSourceImportMode : Core::u8 {

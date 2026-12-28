@@ -6,13 +6,18 @@
 #include <tina/asset/AssetErrors.hpp>
 #include <tina/asset/CatalogPackage.hpp>
 #include <tina/asset/CookedAssetFile.hpp>
+#include <tina/asset/AssetTypedViews.hpp>
+#include <tina/audio/AudioDecode.hpp>
 #include <tina/core/base/CancellationSignal.hpp>
+#include <tina/core/io/ReadFile.hpp>
 #include <tina/core/memory/CountingMemoryResource.hpp>
 #include <tina/core/memory/MemoryTracker.hpp>
 #include <tina/core/text/Utf8.hpp>
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <format>
 #include <exception>
 #include <filesystem>
 #include <memory_resource>
@@ -555,6 +560,26 @@ void reportIngressCopying(void* context) noexcept
             return Core::failure(std::move(merged.error()));
         }
         addedUnitCount = merged->addedUnitCount;
+        if (request.selectedAudioStorage.empty()) {
+            // Only new ordinary selections use the automatic policy. A rescan
+            // must never change a user's explicit PCM or streaming preference.
+            for (auto index = request.units.size(); index < merged->intendedUnits.size(); ++index) {
+                auto& unit = merged->intendedUnits[index];
+                if (unit.kind != EditorSourceImportUnitKind::Audio) continue;
+                if (auto status = checkStopped(stopToken); !status) return Core::failure(std::move(status.error()));
+                auto bytes = Core::readFile(unit.sourcePathUtf8, {
+                    .maxBytes = Audio::AudioDecodeConfig{}.maxEncodedBytes,
+                    .memoryResource = std::pmr::new_delete_resource()});
+                if (!bytes) return Core::failure(std::move(bytes.error()));
+                auto decoder = Audio::AudioDecoder::open(*bytes);
+                if (!decoder) return Core::failure(std::move(decoder.error()));
+                const auto channels = decoder->channels();
+                if (channels && (decoder->frameCount() == 0 || decoder->frameCount() >
+                    AssetFormat::AudioClipWire::MaxMemoryPcmBytes / sizeof(float) / channels)) {
+                    unit.audioStorage = AssetFormat::AudioClipStorage::EncodedStream;
+                }
+            }
+        }
         request.units = std::move(merged->intendedUnits);
         ingress.emplace(std::move(*prepared));
     }
@@ -618,6 +643,49 @@ editorImportMode(Asset::SourceImportPipelineMode mode)
 
 } // namespace
 
+// A source import owns its texture and all cells. Read the authored options
+// from that exact, validated package and check them against the settings hash
+// when restoring. Output order is by AssetId, not by importer role.
+Core::Result<Asset::TextureImportSettings> readTextureImportSettings(
+    const Asset::CatalogSnapshot& catalog, Core::AssetId texture, Core::AssetId cell, Core::u32 cellCount)
+{
+    const Asset::CookedAssetFileLoadConfig config{.memoryResource = std::pmr::new_delete_resource()};
+    auto file = Asset::loadCookedAssetFromCatalog(catalog, texture, config);
+    if (!file) return Core::failure(std::move(file.error()));
+    auto view = Asset::parseTexture2DFromCooked(*file);
+    if (!view) return Core::failure(std::move(view.error()));
+    Asset::TextureImportSettings settings{.colorSpace = view->colorSpace, .filter = view->sampler.minFilter,
+        .wrap = view->sampler.wrapU, .mipmaps = view->levelCount > 1U,
+        .compression = view->pixelFormat == AssetFormat::Texture2DPixelFormat::Bc3Rgba
+            ? Asset::TextureImportCompression::Bc3 : Asset::TextureImportCompression::Rgba8};
+    if (cellCount != 0U) {
+        auto sprite = Asset::loadCookedAssetFromCatalog(catalog, cell, config);
+        if (!sprite) return Core::failure(std::move(sprite.error()));
+        auto region = Asset::parseSpriteFromCooked(*sprite);
+        if (!region) return Core::failure(std::move(region.error()));
+        const float w = region->u1 - region->u0, h = region->v1 - region->v0;
+        if (!(w > 0.0005F && h > 0.0005F)) return Core::failure(
+            Core::CoreErrorCode::InvalidArgument, "Invalid sprite sheet cell dimensions");
+        settings.columns = static_cast<Core::u16>(std::lround(1.0F / w));
+        settings.rows = static_cast<Core::u16>(std::lround(1.0F / h));
+        if (!settings.sheet() || static_cast<Core::u32>(settings.columns) * settings.rows != cellCount) {
+            return Core::failure(Core::CoreErrorCode::InvalidArgument, "Sprite sheet output count mismatch");
+        }
+    }
+    return settings;
+}
+
+std::string sheetCellLabel(const Asset::CatalogSnapshot& catalog, Core::AssetId cell)
+{
+    auto sprite = Asset::loadCookedAssetFromCatalog(catalog, cell, {.memoryResource = std::pmr::new_delete_resource()});
+    if (!sprite) return {};
+    auto region = Asset::parseSpriteFromCooked(*sprite);
+    if (!region) return {};
+    const float w = region->u1 - region->u0, h = region->v1 - region->v0;
+    if (!(w > 0.0005F && h > 0.0005F)) return {};
+    return std::format(" [{:02},{:02}]", std::lround(region->v0 / h) + 1L, std::lround(region->u0 / w) + 1L);
+}
+
 Asset::CatalogPackageStageConfig
 makeEditorSourceImportStageConfig(std::pmr::memory_resource& transientMemory) noexcept
 {
@@ -669,6 +737,7 @@ EditorSourceImportWorker makeEditorSourceImportPipelineWorker()
                 .gltfIds = unit.gltfIds,
                 .mediaAssetId = unit.mediaAssetId,
                 .audioStorage = unit.audioStorage,
+                .texture = unit.texture,
             });
         }
 
@@ -692,6 +761,7 @@ EditorSourceImportWorker makeEditorSourceImportPipelineWorker()
                 .stageCatalogRootUtf8 = request.freshStageRootUtf8,
                 .stageStateUtf8Path = request.freshStageStatePathUtf8,
                 .stageConfig = stageConfig,
+                .derivedCacheRootUtf8 = request.derivedCacheRootUtf8,
             },
             Core::CancellationToken{cancellation});
         if (!pipeline)

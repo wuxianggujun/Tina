@@ -166,6 +166,8 @@ unitFromSelectedPath(std::string_view selectedPathUtf8,
             .audioStorage = *kind == EditorSourceImportUnitKind::Audio
                                 ? audioStorage
                                 : AssetFormat::AudioClipStorage::MemoryPcm,
+            .texture = {.compression = *kind == EditorSourceImportUnitKind::Texture
+                ? Asset::TextureImportCompression::Automatic : Asset::TextureImportCompression::Rgba8},
         };
     } catch (const std::bad_alloc&) {
         return Core::failure(Core::CoreErrorCode::OutOfMemory,
@@ -320,7 +322,7 @@ mergeEditorSourceImportSelection(
                 pathFromUtf8Bytes(validated->sourcePathUtf8), intendedUnits->size());
             if (!inserted) {
                 auto& existing = (*intendedUnits)[entry->second];
-                if (existing.kind == EditorSourceImportUnitKind::Audio &&
+                if (!selectedAudioStorage.empty() && existing.kind == EditorSourceImportUnitKind::Audio &&
                     existing.audioStorage != validated->audioStorage) {
                     existing.audioStorage = validated->audioStorage;
                     ++addedUnitCount;

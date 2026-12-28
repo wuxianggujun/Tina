@@ -4464,6 +4464,12 @@ auto EditorWorkspaceState::buildMenuOverlaysUi(
         !status) {
         return status;
     }
+    if (auto s = createMenuItem(mainMenus_[FileMenu], "Auto Import Source", UI::UIMenuItemKind::Check,
+                                fileAutoImportMenuItem_); !s) return s;
+    if (auto s = createMenuItem(mainMenus_[FileMenu], "Scan Source Folder", UI::UIMenuItemKind::Command,
+                                fileScanSourceMenuItem_); !s) return s;
+    if (auto s = createMenuItem(mainMenus_[FileMenu], "Publish Saved Catalog", UI::UIMenuItemKind::Command,
+                                filePublishCatalogMenuItem_); !s) return s;
     if (auto status = createMenuItem(
             mainMenus_[FileMenu], "Import Stream Audio...", UI::UIMenuItemKind::Command,
             fileImportStreamAudioMenuItem_);
@@ -5890,6 +5896,9 @@ auto EditorWorkspaceState::registerUiCallbacks(
         std::pair{fileCreateProjectMenuItem_, EditorCommand::CreateProject},
         std::pair{fileOpenProjectMenuItem_, EditorCommand::OpenProject},
         std::pair{fileImportSourceMenuItem_, EditorCommand::ImportSource},
+        std::pair{fileAutoImportMenuItem_, EditorCommand::ToggleAutoImport},
+        std::pair{fileScanSourceMenuItem_, EditorCommand::ScanSource},
+        std::pair{filePublishCatalogMenuItem_, EditorCommand::PublishCatalog},
         std::pair{fileImportStreamAudioMenuItem_, EditorCommand::ImportStreamAudio},
         std::pair{fileSaveMenuItem_, EditorCommand::Save},
         std::pair{fileSaveAsMenuItem_, EditorCommand::SaveAs},

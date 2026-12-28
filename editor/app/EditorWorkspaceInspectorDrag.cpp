@@ -84,6 +84,12 @@ Core::Status EditorWorkspaceState::processInspectorTools(PrimaryWindowUITreeUpda
                                !previewAssetBindingsRefreshPending_;
         if (auto s = tree.setEnabled(a.reimport, canImport); !s) return s;
         if (auto s = tree.setEnabled(a.changeStorage, canImport); !s) return s;
+        if (a.textureVisible) {
+            for (const auto field : {a.filter, a.wrap, a.color, a.compression, a.mips, a.columns,
+                                     a.rowsInput, a.apply, a.revert}) {
+                if (auto s = tree.setEnabled(field, canImport); !s) return s;
+            }
+        }
         if (auto s = tree.setEnabled(a.toggleReferences, enabled); !s) return s;
         if (auto s = tree.setEnabled(a.locate, enabled && selection->hasValue()); !s) return s;
         if (!request && activation->hasValue() && *activation == *selection) {
@@ -93,8 +99,8 @@ Core::Status EditorWorkspaceState::processInspectorTools(PrimaryWindowUITreeUpda
     }
     if (tools.gesture) return processInspectorDrag(tree);
     if (!request || pendingEditorCommand_ || request->catalog != tools.catalog) return Core::success();
-    if (request->action == InspectorToolAction::Locate || request->action == InspectorToolAction::ToggleReferences ||
-        request->action == InspectorToolAction::ChangeAudioStorage || request->action == InspectorToolAction::Reimport) {
+    if (request->action != InspectorToolAction::TogglePivotMode && request->action != InspectorToolAction::ResetRegion &&
+        request->action != InspectorToolAction::CenterPivot) {
         return processAssetTool(tree, *request, activatedKey);
     }
     auto& sprite = tools.sprite;

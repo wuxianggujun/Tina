@@ -1591,14 +1591,18 @@ lexically-normalized locator，因此需要跨工程根稳定性时应走带 `So
 导入器版本变化使对应 unit 进入 `Reimport`，不静默复用旧 output。role tag 只用于稳定命名空间与 Material texture dependency
 排序，不提供数学上的无碰撞保证；重复 output owner 仍会使整个候选 fail closed。
 
-`cookTextureFileToCatalogSourceResult()` 把一张 PNG/JPEG cook 为单一 RGBA8 Texture2D；它不再生成默认 Sprite
-wrapper。安装版工具通过可重复的 `tina_assetc --texture <path> --source-root <root>` 暴露同一 MediaCook 路径，
+`cookTextureFileToCatalogSourceResult()` 默认把一张 PNG/JPEG 转为 RGBA8 Texture2D。`TextureImportSettings` 由
+`SourceImportPipelineUnit::texture` 传给 probe 和 cook，控制颜色空间、过滤、寻址、mip、压缩和网格。大于一格的网格要求
+关闭 mip 并整除图片，生成一张纹理和每格一个 Sprite。主纹理身份不随设置变化。格子身份由主纹理与坐标派生。
+`SourceImportPipelineRequest` 和 `SourceImportCaptureConfig` 可传入工具管理的已有目录 `derivedCacheRootUtf8`，
+该视图只借用到同步调用结束，空路径关闭缓存。公共结构布局变化，工具和使用方需要一同重编。
+安装版工具通过可重复的 `tina_assetc --texture <path> --source-root <root>` 暴露同一 MediaCook 路径，
 可与 `--recipe`/`--gltf` 组成一批；`--source-root` 是必需项，以保证默认 AssetId 的可重现性。安装的
 `TinaGameProject.cmake` 通过 `tina_cook_catalog(TEXTURES ... [GLTFS ...] [RECIPE ...] [SOURCE_ROOT ...]
 DESTINATION ...)` 生成等价命令，typed source 存在而省略 `SOURCE_ROOT` 时使用 consumer 顶层
 `CMAKE_SOURCE_DIR`，直接输入由 generated translation unit 跟踪；仅修改 authoring 输入也会重建目标并重新 cook。`Sprite2DBindingRegistry::resolveSprite()` /
 `internSpriteFrameResource()` 接受该 Texture2D 直接作为 Sprite2D source，同时保留 authored Sprite→唯一 required
-Texture2D dependency 路径。media AssetId 使用 canonical source-root 相对 locator 派生；Editor 单输出 rename 保留稳定 ID。
+Texture2D dependency 路径。媒体 AssetId 使用 canonical source-root 相对 locator 派生，Editor 重命名媒体文件时保留稳定 ID。
 `cookAudioFileToCatalogSourceResult()` 将 WAV/FLAC/MP3/Ogg Vorbis/Opus 生成单一 AudioClip v2。默认 `MemoryPcm`（float32，≤16 MiB）；`EncodedStream` 把源解码后转码为 48 kHz 单 stream Ogg Opus，非 Opus payload 拒绝。其他 codec fail closed。`tina_assetc --audio-stream` 与 CMake `AUDIO_STREAMS` 走同一路径。
 
 `AssetFormat::planCookedAsset(desc)` 验证输入并计算完整对象头，包含对齐后的偏移、摘要和文件长度，不分配对象缓冲区。

@@ -91,7 +91,7 @@ Rendering 把合成相关控件放在 Texture 旁：`Blend`（Premultiplied / Ad
 local `Center X/Y`、`Angle deg`（度输入，radians 存储）以及 `Sensor`、`Sensor Events`、`Contact Events`、`Hit Events`
 switch。`UV Min/Max` 授权 `World2DSpriteOverrideFlags::UvRect`：
 填写任一分量即置位该 override，并要求 `0 <= u0 < u1 <= 1`、`0 <= v0 < v1 <= 1`，非法值保持 document 字节不变。
-这是把一张 spritesheet 切给多个节点的唯一入口——runtime 与 wire format 一直支持该字段，此前只是没有 authoring UI。
+可用此方式单独调整节点的 UV。要让多个节点、动画或场景复用同一格，请在原图的资源检查器中切片。
 
 `TileMap2D`、`FxEmitter2D`、`NavigationRegion2D`、`AudioPlayer2D` 与 `PrefabInstance2D` 发布 Resource 区段（resource slot + `Active`
 switch），经 `applyWorld2DResourceNodeProperties` 重新绑定各自 template 声明的 `requiredResourceAssetKind`。
@@ -528,12 +528,11 @@ UI thread 只把 owned path batch 提交给 `EditorSourceImportService`，后台
 合并或 cook 失败、发布前取消或正常退出时，只尝试删除本批创建且身份、大小、修改时间未变的副本和本批创建的空目录。复用或被替换的文件保留。
 目标同名且内容相同时复用项目文件，内容不同时使用 `_2`、`_3` 等后缀，绝不覆盖；批内同一物理文件只复制一次。
 Project Assets 的 Source-backed Texture/Audio 资源显示真实文件名，而不是 metadata 中的 `#id` 或可漂移别名；右键
-`Rename Source File` 只对单输出 Texture2D/AudioClip 开放，输入限制为同目录、原扩展名不变的 UTF-8 文件名。
+`Rename Source File` 对独立导入的纹理和音频主资源开放，文件名须为 UTF-8，保持原目录和扩展名。
 Editor 在项目日志和候选归属记录写入后改名，以原 AssetId 重建完整 intended set。磁盘指针发布后确认改名。
 失败、取消或退出时，先验证项目指针和候选归属再恢复原名。原名被其他文件占用时保留双方，每秒重试回滚。
-回滚完成后 Retry 可按原 AssetId 和目标文件名重新发起改名。recipe、glTF 与多输出
-资源保持只读并通过禁用的 Rename 菜单明确提示不支持。每张图片只生成一个 Texture2D；创建或编辑 Sprite2D Node 时可直接选择该 AssetId，不再等待或查找自动生成的
-全幅 Sprite wrapper。显式 recipe 中 authored Sprite 的 wrapper/dependency 路径继续可用。
+回滚完成后 Retry 可按原 AssetId 和目标文件名重新发起改名。recipe、glTF 和切片子资源不能单独改名。
+每张图都有一个可直接用于 Sprite2D 的 Texture2D。切片在同一导入单元中额外生成可复用的 Sprite。
 外部 `.recipe` / `.gltf` / `.glb` 因相对依赖无法靠复制单个主文件保证完整性而明确拒绝，调用方需先把完整依赖集置于
 `Source/`。已存在或本批重复选择的 unit 只保留一份，但仍会触发完整 intended set 的 reimport；Windows 大小写、
 分隔符或 `..` 形成的同文件别名按同一物理路径处理。后台 `EditorSourceImportService` 在单个有界 batch 中执行 ingress、merge 和共享 Asset pipeline，
@@ -568,6 +567,27 @@ Prefab2D 和导航烘焙写入 `.tina/cache/authoring/stages/<stage>/catalog`。
 让恢复过程可在再次中断后重入。强制结束后，已完整移入 Source 的副本保留，后续导入可按内容复用。该流程针对进程中断，未提供断电持久性保证。
 `sourceImportRecoveries` 统计成功恢复，`sourceImportCleanupFailures` 统计完成导入后事务收尾失败。退出时用 `sourceImportRollbackFailed` 和
 `sourceRenameRollbackFailed` 标记未完成的回滚及其是否涉及改名。有限帧自动导入保留 parser/path/cooker 的首错。
+
+### 自动导入、切片和发布
+
+交互模式下 File → Auto Import Source 默认勾选。把原文件放入项目的 Source，编辑器在后台按约 1.1 秒间隔检查文件身份、大小与修改时间。
+连续两次观察稳定后合并为一批导入。已登记的间接输入也参与监听。Play、未保存的资源文档和项目操作会推迟处理。
+丢失输入时保留现有资源和引用，恢复文件或移除导入后继续。编辑器关闭期间放入的旧时间戳文件可用 File → Scan Source Folder 主动补扫，
+此操作也会发现此前只从导入列表移除、仍留在 Source 中的文件。有限帧自动化按启动参数选择输入。
+自动批次失败后保持当前资源，修复源文件时会重试同批未入库的文件。手动导入失败时暂停监看，保留原有重试请求。
+普通导入的新音频按声道数和帧数选择存储。解码后超过 16 MiB 或长度未知时转成流式 Opus，短音效保留 PCM。
+重新选择已有音频保留原存储设置。命令行的 --import-audio 和 --import-audio-stream 仍明确指定各自的存储模式。
+
+选中原图后在 Inspector 中调整过滤、寻址、颜色空间、压缩和 mip。新图片使用 Auto，桌面项目中两边至少 64 像素且总面积至少 65536 像素的
+sRGB 线性过滤单图采用 BC3，其他图保持 RGBA8。可以显式选择 RGBA8 或 BC3。BC3 有损，原文件始终保留。
+输入列数和行数，点击 Apply / Slice 一次应用整组设置。网格必须整除图像，最多 1024 格。多格自动关闭 mip，像素画建议 Point。
+每格在 Project Assets 中按 [行,列] 标识，从 1 起算，可拖入 World2D 或用于动画。1 × 1 取消切片。Revert 放弃未应用的调整。
+预览先加载场景依赖，再按每批最多 256 项加载缩略图。额外预览按烹制文件大小累计限制为 128 MiB，超出时回退到资源类型图标。
+在显卡驱动或交换链初始化失败的机器上，可给编辑器进程设置环境变量 TINA_EDITOR_RENDERER，支持 auto、d3d11、d3d12、opengl、vulkan。
+实际可用后端取决于驱动和构建选项。未设置时保持引擎默认选择。MSVC 只对 Workspace 和应用入口预编译私有工作区头。
+
+File → Publish Saved Catalog 校验已保存的资源和编辑快照，在后台原子写入项目 Publish/WindowsX64/catalog.pck 或 Publish/LinuxX64/catalog.pck。
+发布使用当前项目的目标平台，内容仅含运行时清单和资源对象。独立场景文件、可执行程序、Source 与编辑器状态均不在这个包内。
 
 GLFW 文件释放时按已提交布局确定落点。拖入 Project Assets、3D 视口或一次拖入多个文件时只导入资源。
 在可编辑的 World2D 视口放下一张图片，会记下放下时的世界坐标。后台导入提交后，若该源只产生一个 Texture2D，
@@ -931,7 +951,7 @@ GPU/present 测量。
 必须在对应阶段结束时释放。
 普通无项目启动不会提供任何测试资源；真实资源验收可直接点击 Project Assets 标题栏的小 `+` 选择项目外
 PNG/JPEG 与 WAV/FLAC/MP3/Ogg Vorbis/Opus（可一次选择几十张），确认 dialog 关闭后 Editor 仍可响应，状态依次显示 Preparing/Copying/Cooking/Committing，
-文件自动进入临时 Project 的 `Source/Imported`，且每张图片只产生 Texture2D；把该 Texture2D AssetId 直接用于
+文件自动进入临时 Project 的 `Source/Imported`，每张图片默认产生 Texture2D。把该 Texture2D AssetId 直接用于
 Sprite2D Node 后可进入 2D 预览。关闭后再次打开 `Import Files...`，确认第二次系统 dialog 仍能解析初始目录。
 随后点击 `Save` 或 `Save As`，选择空目录并确认资源迁移、重新 cook 和临时目录清理。
 已有永久项目也可通过同一 `+` 直接导入。glTF/GLB 的完整

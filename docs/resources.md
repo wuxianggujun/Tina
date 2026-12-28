@@ -150,12 +150,16 @@ Editor source import 已在同一 Project/Catalog owner 上闭环。launch parse
 因可能依赖相对文件而拒绝单文件复制，必须先把完整依赖集置于 `Source/`。
 普通媒体一步导入：Texture importer 把一张图片 cook 成一个 path-derived Texture2D；Sprite2D 节点可直接引用该
 Texture2D，不再额外生成全幅默认 Sprite wrapper。显式 recipe authoring 的 Sprite 资产及其 required Texture2D dependency
-继续支持。Audio importer 把 WAV/FLAC/MP3/Ogg Vorbis/Opus cook 成 AudioClip v2：缺省 MemoryPcm，`--import-audio-stream` /
+继续支持。Audio importer 将 WAV/FLAC/MP3/Ogg Vorbis/Opus 转为 AudioClip v2。编辑器首次普通导入音频时，对预计超过 16 MiB PCM 或长度未知的文件选择流式 Opus。底层工具默认 MemoryPcm，`--import-audio-stream` /
 recipe `stream` / CMake `AUDIO_STREAMS` 为 EncodedStream（发行格式为 48 kHz Ogg Opus）。media 输出 AssetId 默认由 canonical source-root 相对路径经两轮
-FNV-1a 派生，但 Editor 对单输出 Texture2D/AudioClip 的真实文件重命名会把原 AssetId 作为 stable override 写入
+FNV-1a 派生，Editor 对 Texture2D/AudioClip 的真实文件重命名会把原 AssetId 作为 stable override 写入
 import settings，避免 rename 造成引用断裂。改名前写入项目日志及候选归属记录，按磁盘来源指针确定提交或恢复，原名被占用时不覆盖。
 重开时按媒体导入设置哈希还原显式 ID 和音频存储模式，即使改回原名后显式 ID 和路径推导值相同也保留原设置。
-recipe、glTF 与多输出 unit 不开放 Source rename。Catalog/output ownership 仍负责检测任何重复 ID 并原子拒绝候选。后台
+切片纹理的 Sprite 按主纹理身份和格坐标派生，改名后保持稳定。recipe、glTF 与切片子资源不开放 Source rename。
+导入参数由已验证的纹理和 Sprite 数据结合设置摘要恢复。单层 1 × 1 图片也保留 mip 选择，Auto 与显式压缩模式分别参与摘要。
+独立图片和音频的派生载荷写入 `.tina/cache/source-import/derived-media`。键覆盖源内容、设置、导入器版本和目标平台。
+命中时校验包摘要和载荷后复用，跳过图像解码、mip 构建或音频转码。损坏条目按未命中处理。发布新修订仍须组装完整的不可变包。
+操作方法见 [编辑器资源流程](editor-2d.md#自动导入切片和发布)。Catalog/output ownership 仍负责检测任何重复 ID 并原子拒绝候选。后台
 `EditorSourceImportService` 接收 dialog-owned path batch，在同一 `jthread` 中完成物理路径预检、外部文件复制与分块内容校验、
 intended-set merge，再调用共享 `executeSourceImportPipeline()`。主线程负责事务记录、发布前复核和指针切换。worker 不触碰
 UI/Render/AssetSystem。服务公开 `Preparing` / `Copying` / `Cooking` / `ReadyToCommit` / `Failed` 批级 phase；单批最多
@@ -277,7 +281,7 @@ ownership，同时拥有精确的 fully validated `CatalogSnapshot`。它同步�
 ## 身份、视图与所有权
 
 `AssetId` 是 Catalog 内的逻辑身份，不等于文件路径或 `ContentHash`。recipe 使用显式 canonical ID；media importer
-与 glTF importer 都从 canonical source-root-relative locator 派生默认 ID，Editor rename 可为单输出媒体保留既有 ID。
+与 glTF importer 都从 canonical source-root-relative locator 派生默认 ID，Editor rename 可为媒体保留既有 ID。
 glTF Cooker 只允许显式指定首 mesh/material/prefab ID，其他输出及空 ID 使用统一的 versioned derivation，输入包含
 `AssetKind`、output ordinal/channel 和完整 locator。Importer provenance/state 的 stable `ImportUnitId` 同样使用
 canonical root-relative path。glTF、recipe 和多输出 unit 当前没有 rename map：重命名表现为旧 unit Removed + 新 unit

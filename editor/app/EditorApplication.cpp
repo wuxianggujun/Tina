@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -1284,6 +1285,24 @@ Tina::Core::Status validateEditorProjectWritePath(
         return 2;
     }
     EditorLaunchOptions& options = *optionsResult;
+    auto engineConfig = createEngineConfig();
+    // A failed native swap-chain creation can terminate the process before the
+    // settings UI exists. Allow a per-launch override without editing a project.
+    if (const char* value = std::getenv("TINA_EDITOR_RENDERER"); value && *value) {
+        const std::string_view name{value};
+        using Api = Tina::Render::RendererApi;
+        if (name == "auto") engineConfig.rendererApi = Api::Automatic;
+        else if (name == "d3d11") engineConfig.rendererApi = Api::Direct3D11;
+        else if (name == "d3d12") engineConfig.rendererApi = Api::Direct3D12;
+        else if (name == "opengl") engineConfig.rendererApi = Api::OpenGL;
+        else if (name == "vulkan") engineConfig.rendererApi = Api::Vulkan;
+        else {
+            reportFailure(Tina::Core::Error{Tina::Core::CoreErrorCode::InvalidArgument,
+                "TINA_EDITOR_RENDERER expects auto, d3d11, d3d12, opengl or vulkan"});
+            return 2;
+        }
+    }
+
     phase = "resolve-rgba-output";
     auto rgbaOutput = resolveEditorDiagnosticOutput(options, options.rgbaOutputUtf8, "--rgba-output");
     if (!rgbaOutput) {
@@ -1336,7 +1355,6 @@ Tina::Core::Status validateEditorProjectWritePath(
     desktopOptions.uiFontAtlasBytes = std::move(uiFont->atlasBytes);
     desktopOptions.uiFallbackFontBytes = std::move(uiFont->fallbackBytes);
     phase = "create-engine";
-    const Tina::EngineConfig engineConfig = createEngineConfig();
     auto hostResult = Tina::Desktop::CreateEngine(engineConfig, std::move(desktopOptions));
     if (!hostResult) {
         reportFailure(hostResult.error());

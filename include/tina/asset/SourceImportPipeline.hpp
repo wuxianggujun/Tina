@@ -26,10 +26,11 @@ struct SourceImportPipelineUnit final {
     SourceImportPipelineUnitKind kind = SourceImportPipelineUnitKind::CatalogRecipe;
     std::string_view sourceUtf8Path{};
     GltfCookIds gltfIds{};
-    // Optional stable output identity for one-output Texture/Audio importers.
+    // Optional stable identity for the primary Texture/Audio output.
     // Invalid keeps the default source-relative-path-derived identity.
     Core::AssetId mediaAssetId{};
     AssetFormat::AudioClipStorage audioStorage = AssetFormat::AudioClipStorage::MemoryPcm;
+    TextureImportSettings texture{};
 };
 
 struct SourceImportPipelineOutput final {
@@ -66,6 +67,7 @@ struct SourceImportPipelineRequest final {
     std::string_view stageCatalogRootUtf8{};
     std::string_view stageStateUtf8Path{};
     CatalogPackageStageConfig stageConfig{};
+    std::string_view derivedCacheRootUtf8{};
 };
 
 struct SourceImportPipelineResult final {

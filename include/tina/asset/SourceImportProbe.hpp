@@ -1,6 +1,7 @@
 #pragma once
 
 #include <tina/asset/SourceImportCapture.hpp>
+#include <tina/asset/MediaCook.hpp>
 #include <tina/asset_format/AudioClipPayload.hpp>
 #include <tina/asset_format/SourceImportMetadataFormat.hpp>
 #include <tina/core/base/Types.hpp>
@@ -122,7 +123,8 @@ currentGltfSourceImportContract(std::string_view normalizedPrimarySourcePath,
 // settings hash so changing an explicit output identity cannot be CleanReuse.
 [[nodiscard]] Core::Result<SourceImportUnitContract>
 currentTextureSourceImportContract(std::string_view normalizedPrimarySourcePath,
-                                   Core::AssetId stableAssetId = {});
+                                   Core::AssetId stableAssetId = {},
+                                   TextureImportSettings settings = {});
 
 [[nodiscard]] Core::Result<SourceImportUnitContract>
 currentAudioSourceImportContract(std::string_view normalizedPrimarySourcePath,
@@ -144,7 +146,8 @@ makeGltfSourceImportProbeDesc(std::string_view sourceRootUtf8,
 [[nodiscard]] Core::Result<SourceImportUnitProbeDesc>
 makeTextureSourceImportProbeDesc(std::string_view sourceRootUtf8,
                                  std::string_view primarySourceUtf8Path,
-                                 Core::AssetId stableAssetId = {});
+                                 Core::AssetId stableAssetId = {},
+                                 TextureImportSettings settings = {});
 
 [[nodiscard]] Core::Result<SourceImportUnitProbeDesc>
 makeAudioSourceImportProbeDesc(std::string_view sourceRootUtf8,

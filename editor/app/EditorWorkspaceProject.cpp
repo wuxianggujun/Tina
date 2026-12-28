@@ -682,6 +682,9 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
     if (auto status = tree.setEnabled(fileImportSourceMenuItem_, sourceImportAvailable); !status) {
         return status;
     }
+    if (auto status = tree.setEnabled(fileScanSourceMenuItem_, sourceImportEditable); !status) return status;
+    if (auto status = tree.setEnabled(filePublishCatalogMenuItem_, sourceImportEditable && !temporaryProjectActive()); !status) return status;
+    if (auto status = tree.setMenuItemChecked(fileAutoImportMenuItem_, autoImport_); !status) return status;
     if (auto status = tree.setEnabled(projectAssetStartCenterImportButton_,
                                       sourceImportAvailable);
         !status) {
@@ -770,7 +773,7 @@ void EditorWorkspaceState::rememberRecentProject(std::string_view projectRootUtf
 
 auto EditorWorkspaceState::projectCatalogOperationPending() const noexcept -> bool
 {
-    return pendingProjectSwitch_ || sourceImportTransaction_ || sourceImportPublishPending_ ||
+    return catalogExport_.valid() || pendingProjectSwitch_ || sourceImportTransaction_ || sourceImportPublishPending_ ||
            catalogRefreshPending_ || sourceImportStartPending_ ||
            retrySourceImportPending_ || !pendingSourceImportFiles_.pathsUtf8.empty() ||
            sourceImportService_.state() != Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle;
@@ -1492,6 +1495,8 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     sourceImportPublishPending_ = false;
     previewAssetBindingsFailureFeedbackPending_ = false;
     projectSwitchBlockedByDirty_ = false;
+    sourceWatch_.reset();
+    sourceWatchWarning_.clear();
     ++counters_.projectSwitches;
     observedProjectAssetSelectionIndex_.reset();
     previewAssetBindingsRefreshPending_ = false;
@@ -2096,21 +2101,12 @@ auto EditorWorkspaceState::projectAssetSupportsSourceRename(
 {
     const auto* unit = sourceImportUnitForAsset(assetId);
     const auto* mapping = sourceImportMappingForAsset(assetId);
-    if (unit == nullptr || mapping == nullptr || mapping->outputs.size() != 1U ||
-        mapping->outputs.front().assetId != assetId) {
-        return false;
-    }
-    if (unit->kind ==
-        Tina::EditorApp::Detail::EditorSourceImportUnitKind::Texture) {
-        return mapping->outputs.front().assetKind ==
-            Tina::AssetFormat::AssetKind::Texture2D;
-    }
-    if (unit->kind ==
-        Tina::EditorApp::Detail::EditorSourceImportUnitKind::Audio) {
-        return mapping->outputs.front().assetKind ==
-            Tina::AssetFormat::AssetKind::AudioClip;
-    }
-    return false;
+    if (!unit || !mapping) return false;
+    return std::ranges::any_of(mapping->outputs, [&](const auto& output) {
+        return output.assetId == assetId &&
+            ((unit->kind == Detail::EditorSourceImportUnitKind::Texture && output.assetKind == AssetFormat::AssetKind::Texture2D) ||
+             (unit->kind == Detail::EditorSourceImportUnitKind::Audio && output.assetKind == AssetFormat::AssetKind::AudioClip));
+    });
 }
 
 auto EditorWorkspaceState::resolveProjectAssetItem(const void* state, u64 logicalIndex,

@@ -220,6 +220,8 @@ auto EditorWorkspaceState::refreshFileDropFeedbackUi(
 }
 
 auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept -> void{
+    sourceWatch_.reset();
+    if (catalogExport_.valid()) catalogExport_.wait();
     // Preserve the final frame diagnostics before teardown can drain GPU work.
     counters_.renderStatisticsAtExit = context.renderDevice().statistics();
 #if defined(TINA_EDITOR_AUDIO_MINIAUDIO)
@@ -503,6 +505,8 @@ auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tin
     if (auto status = updateSourceImport(); !status) {
         return status;
     }
+    if (auto status = pollCatalogExport(); !status) return status;
+    if (auto status = updateSourceWatch(); !status) return status;
     if (catalogRefreshPending_ && !pendingProjectSwitch_) {
         catalogRefreshPending_ = false;
         if (auto status = refreshProjectCatalog(); !status) {

@@ -1,4 +1,5 @@
 #include "EditorSourceImportService.hpp"
+#include "EditorSourceWatch.hpp"
 #include <tina/core/base/Types.hpp>
 
 #include <gtest/gtest.h>
@@ -106,6 +107,79 @@ protected:
 
 } // namespace
 
+TEST_F(EditorSourceImportServiceTests, WatchDiscoversOnlyStableSupportedLocalFilesAndCanRescanWhenPaused)
+{
+    Detail::EditorSourceWatch watch;
+    auto request = makeRequest();
+    std::filesystem::create_directory(sourceRoot_ / ".private");
+    writePngFixture(sourceRoot_ / ".private" / "internal.png");
+    writePngFixture(sourceRoot_ / "icon.PNG");
+    std::ofstream{sourceRoot_ / "notes.txt"} << "not an asset";
+    auto next = [&](bool enabled) -> std::optional<Detail::EditorSourceChanges> {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+        while (std::chrono::steady_clock::now() < deadline) {
+            auto result = watch.poll(request.sourceRootUtf8, request.baselineStatePathUtf8, enabled);
+            if (!result) { ADD_FAILURE() << result.error().message; return {}; }
+            if (*result) return std::move(*result);
+            std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        }
+        return {};
+    };
+    watch.rescan();
+    auto files = next(false);
+    ASSERT_TRUE(files);
+    ASSERT_TRUE(files->manual);
+    EXPECT_EQ(files->added.size(), 2U);
+    EXPECT_NE(std::ranges::find(files->added, pathToUtf8(sourceRoot_ / "icon.PNG")), files->added.end());
+    // No committed state yet. Repairing just one file must retry both inputs.
+    std::ofstream{recipePath_, std::ios::app} << " repaired";
+    files = next(true);
+    ASSERT_TRUE(files);
+    EXPECT_FALSE(files->manual);
+    EXPECT_EQ(files->added.size(), 2U);
+    watch.reset();
+}
+
+TEST_F(EditorSourceImportServiceTests, OrdinaryAudioSelectionChoosesStorageOnlyForNewFiles)
+{
+    using Storage = Tina::AssetFormat::AudioClipStorage;
+    auto writeWave = [&](const char* name, std::uint32_t frames) {
+        auto path = sourceRoot_ / name;
+        std::ofstream wave{path, std::ios::binary};
+        auto number = [&](std::uint32_t value, int bytes = 4) {
+            for (int i = 0; i < bytes; ++i) wave.put(static_cast<char>((value >> (8 * i)) & 255U));
+        };
+        wave << "RIFF"; number(36U + frames * 4U); wave << "WAVEfmt "; number(16);
+        number(1, 2); number(2, 2); number(48000); number(192000); number(4, 2); number(16, 2);
+        wave << "data"; number(frames * 4U);
+        wave.seekp(static_cast<std::streamoff>(43U + frames * 4U));
+        wave.put(char{});
+        return pathToUtf8(path);
+    };
+    const auto original = writeWave("existing.wav", 128);
+    auto request = makeRequest();
+    request.units = {{.kind = Detail::EditorSourceImportUnitKind::Audio,
+                      .sourcePathUtf8 = original, .audioStorage = Storage::EncodedStream}};
+    request.selectedPathsUtf8 = {original, writeWave("short.wav", 128), writeWave("long.wav", 2100000)};
+    Detail::EditorSourceImportService service{
+        [](const Detail::EditorSourceImportRequest& selected, std::stop_token stop) {
+            EXPECT_EQ(selected.units.size(), 3U);
+            if (selected.units.size() == 3U) {
+                EXPECT_EQ(selected.units[0].audioStorage, Storage::EncodedStream);
+                EXPECT_EQ(selected.units[1].audioStorage, Storage::MemoryPcm);
+                EXPECT_EQ(selected.units[2].audioStorage, Storage::EncodedStream);
+            }
+            return Detail::makeEditorSourceImportPipelineWorker()(selected, stop);
+        }};
+    ASSERT_TRUE(service.start(std::move(request)));
+    pollUntilSettled(service);
+    ASSERT_EQ(service.state(), Detail::EditorSourceImportServiceState::Ready)
+        << (service.failure() ? service.failure()->message : "worker did not run");
+    ASSERT_NE(service.readyStage(), nullptr);
+    EXPECT_EQ(service.readyStage()->statistics.unitsRecooked, 3U);
+    EXPECT_TRUE(service.commitReady());
+}
+
 TEST_F(EditorSourceImportServiceTests, ReadyStagePersistsUntilCommitted)
 {
     Detail::EditorSourceImportService service{
@@ -182,6 +256,8 @@ TEST_F(EditorSourceImportServiceTests, RealPngIngressCooksValidatedReadyCatalog)
     EXPECT_EQ(ready->intendedUnits.size(), 1U);
     EXPECT_EQ(ready->intendedUnits.front().kind,
               Detail::EditorSourceImportUnitKind::Texture);
+    EXPECT_EQ(ready->intendedUnits.front().texture.compression,
+              Tina::Asset::TextureImportCompression::Automatic);
     EXPECT_EQ(ready->statistics.unitsTotal, 1U);
     EXPECT_EQ(ready->statistics.unitsRecooked, 1U);
     EXPECT_GT(ready->statistics.objectsCooked, 0U);

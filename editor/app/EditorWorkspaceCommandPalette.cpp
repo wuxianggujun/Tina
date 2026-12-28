@@ -24,6 +24,9 @@ inline constexpr std::array kCommandPaletteCatalog{
     CommandPaletteCatalogEntry{EditorCommand::CreateProject, "New Project", {}},
     CommandPaletteCatalogEntry{EditorCommand::OpenProject, "Open Project", {}},
     CommandPaletteCatalogEntry{EditorCommand::ImportSource, "Import Files", {}},
+    CommandPaletteCatalogEntry{EditorCommand::ToggleAutoImport, "Toggle Auto Import Source", {}},
+    CommandPaletteCatalogEntry{EditorCommand::ScanSource, "Scan Source Folder", {}},
+    CommandPaletteCatalogEntry{EditorCommand::PublishCatalog, "Publish Saved Catalog", {}},
     CommandPaletteCatalogEntry{EditorCommand::ImportStreamAudio, "Import Stream Audio", {}},
     CommandPaletteCatalogEntry{EditorCommand::Undo, "Undo", "Ctrl+Z"},
     CommandPaletteCatalogEntry{EditorCommand::Redo, "Redo", "Ctrl+Y"},
@@ -308,6 +311,14 @@ auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) con
                     .reason = "This platform has no file-manager reveal"};
         }
         return {.enabled = true};
+    case EditorCommand::PublishCatalog:
+        if (temporaryProjectActive()) return {.enabled = false, .reason = "Save the project first"};
+        [[fallthrough]];
+    case EditorCommand::ScanSource:
+        if (!activeProjectWorkspace_) return {.enabled = false, .reason = "Open a project first"};
+        if (projectCatalogOperationPending()) return {.enabled = false, .reason = "Finish the current import"};
+        return {.enabled = true};
+    case EditorCommand::ToggleAutoImport:
     case EditorCommand::NewProjectAssetFolder:
     case EditorCommand::RefreshProjectCatalog:
     case EditorCommand::CreateProject:

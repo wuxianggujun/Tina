@@ -3,6 +3,7 @@
 #include <tina/asset/AssetTypedViews.hpp>
 
 #include <format>
+#include <charconv>
 
 namespace Tina::EditorApp::WorkspaceInternal {
 
@@ -49,6 +50,34 @@ Core::Status EditorWorkspaceState::buildAssetTools(UiBuildContext& ui, UI::UINod
     if (auto s = bindInspectorTool(ui, *imports, a.reimport, "Reimport", InspectorToolAction::Reimport); !s) return s;
     if (auto s = bindInspectorTool(ui, *imports, a.changeStorage, "Use stream",
                                   InspectorToolAction::ChangeAudioStorage); !s) return s;
+    a.textureLayout = layout;
+    auto textures = ui.createPanel(*panel, a.textureLayout);
+    if (!textures) return Core::failure(std::move(textures.error()));
+    a.texturePanel = *textures;
+    auto sampler = ui.createPanel(*textures, row);
+    if (!sampler) return Core::failure(std::move(sampler.error()));
+    if (auto s = bindInspectorTool(ui, *sampler, a.filter, "Linear", InspectorToolAction::Filter); !s) return s;
+    if (auto s = bindInspectorTool(ui, *sampler, a.wrap, "Clamp", InspectorToolAction::Wrap); !s) return s;
+    auto storage = ui.createPanel(*textures, row);
+    if (!storage) return Core::failure(std::move(storage.error()));
+    if (auto s = bindInspectorTool(ui, *storage, a.color, "sRGB", InspectorToolAction::ColorSpace); !s) return s;
+    if (auto s = bindInspectorTool(ui, *storage, a.compression, "RGBA8", InspectorToolAction::Compression); !s) return s;
+    if (auto s = bindInspectorTool(ui, *storage, a.mips, "Mips on", InspectorToolAction::Mipmaps); !s) return s;
+    auto grid = ui.createPanel(*textures, row);
+    if (!grid) return Core::failure(std::move(grid.error()));
+    auto labelStyle = growingRegion();
+    labelStyle.flexItem.grow = 2.0F;
+    auto label = ui.createLabel(*grid, "Columns × rows", labelStyle, ui.secondaryText);
+    if (!label) return Core::failure(std::move(label.error()));
+    for (auto* field : {&a.columns, &a.rowsInput}) {
+        auto input = ui.createTextEdit(*grid, "1", growingRegion(), true);
+        if (!input) return Core::failure(std::move(input.error()));
+        *field = *input;
+    }
+    auto apply = ui.createPanel(*textures, row);
+    if (!apply) return Core::failure(std::move(apply.error()));
+    if (auto s = bindInspectorTool(ui, *apply, a.revert, "Revert", InspectorToolAction::RevertTexture); !s) return s;
+    if (auto s = bindInspectorTool(ui, *apply, a.apply, "Apply / Slice", InspectorToolAction::ApplyTexture); !s) return s;
     auto refs = ui.createPanel(*panel, row);
     if (!refs) return Core::failure(std::move(refs.error()));
     if (auto s = bindInspectorTool(ui, *refs, a.toggleReferences, "Used by",
@@ -95,13 +124,38 @@ Core::Status EditorWorkspaceState::refreshAssetTools(PrimaryWindowUITreeUpdater&
     if (auto s = tree.setLayoutStyle(a.importRow, a.importLayout); !s) return s;
     if (auto s = tree.setLayoutStyle(a.changeStorage, storageLayout); !s) return s;
     if (auto s = tree.setText(a.changeStorage, stream ? "Use memory PCM" : "Use stream Opus"); !s) return s;
+    a.textureVisible = unit && unit->kind == Detail::EditorSourceImportUnitKind::Texture &&
+                       asset->assetKind == AssetFormat::AssetKind::Texture2D;
+    a.textureLayout.visibility = a.textureVisible ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
+    if (auto s = tree.setLayoutStyle(a.texturePanel, a.textureLayout); !s) return s;
+    if (a.textureVisible) {
+        if (a.owner != id || a.catalog != inspectorTools_.catalog) {
+            a.draft = unit->texture;
+            if (auto s = tree.setText(a.columns, std::to_string(a.draft.columns)); !s) return s;
+            if (auto s = tree.setText(a.rowsInput, std::to_string(a.draft.rows)); !s) return s;
+        }
+        const auto& settings = a.draft;
+        using Wrap = AssetFormat::Texture2DWrapMode;
+        if (auto s = tree.setText(a.wrap, settings.wrap == Wrap::Clamp ? "Clamp" :
+                                  settings.wrap == Wrap::Repeat ? "Repeat" : "Mirror"); !s) return s;
+        if (auto s = tree.setText(a.filter, settings.filter == AssetFormat::Texture2DFilterMode::Point ?
+                                  "Point" : "Linear filter"); !s) return s;
+        if (auto s = tree.setText(a.color, settings.colorSpace == AssetFormat::Texture2DColorSpace::Srgb ?
+                                  "sRGB" : "Linear"); !s) return s;
+        using Compression = Asset::TextureImportCompression;
+        if (auto s = tree.setText(a.compression, settings.compression == Compression::Automatic ? "Auto" :
+                                  settings.compression == Compression::Bc3 ? "BC3" : "RGBA8"); !s) return s;
+        if (auto s = tree.setText(a.mips, settings.mipmaps ? "Mips on" : "Mips off"); !s) return s;
+    }
     std::string detail = unit ? "Source import" : "No import settings available";
     if (audio) detail += stream ? "  /  Stream Opus" : "  /  Memory PCM";
     if (asset->assetKind == AssetFormat::AssetKind::Texture2D && assetResources_.system) {
         const auto handle = loadedAsset(id, asset->assetKind);
         if (const auto* file = handle ? assetResources_.system->tryGet(handle) : nullptr) {
             if (auto texture = Asset::parseTexture2DFromCooked(*file); texture) {
-                detail = std::format("{} × {} px   /   {}   /   {} mip levels", texture->width, texture->height,
+                detail = std::format("{} × {}   /   {}   /   {}   /   {} mips", texture->width, texture->height,
+                    texture->pixelFormat == AssetFormat::Texture2DPixelFormat::Bc3Rgba ? "BC3" :
+                    texture->pixelFormat == AssetFormat::Texture2DPixelFormat::Rgba8Unorm ? "RGBA8" : "Compressed",
                     texture->colorSpace == AssetFormat::Texture2DColorSpace::Srgb ? "sRGB" : "Linear",
                     texture->levelCount);
             }
@@ -257,7 +311,74 @@ Core::Status EditorWorkspaceState::processAssetTool(PrimaryWindowUITreeUpdater& 
         return revealProjectAsset(tree, row.asset, "Reference located in Project Assets");
     }
     if (projectCatalogOperationPending() || previewAssetBindingsRefreshPending_) return Core::success();
-    return reimportProjectAsset(request.asset, request.action == InspectorToolAction::ChangeAudioStorage);
+    if (request.action == InspectorToolAction::Reimport || request.action == InspectorToolAction::ChangeAudioStorage)
+        return reimportProjectAsset(request.asset, request.action == InspectorToolAction::ChangeAudioStorage);
+    const auto* unit = sourceImportUnitForAsset(request.asset);
+    if (!a.textureVisible || !unit || unit->kind != Detail::EditorSourceImportUnitKind::Texture) return Core::success();
+    auto& draft = a.draft;
+    using Filter = AssetFormat::Texture2DFilterMode;
+    using Color = AssetFormat::Texture2DColorSpace;
+    using Wrap = AssetFormat::Texture2DWrapMode;
+    switch (request.action) {
+    case InspectorToolAction::Filter:
+        draft.filter = draft.filter == Filter::Linear ? Filter::Point : Filter::Linear;
+        break;
+    case InspectorToolAction::ColorSpace:
+        draft.colorSpace = draft.colorSpace == Color::Srgb ? Color::Linear : Color::Srgb;
+        break;
+    case InspectorToolAction::Wrap:
+        draft.wrap = draft.wrap == Wrap::Clamp ? Wrap::Repeat : draft.wrap == Wrap::Repeat ? Wrap::Mirror : Wrap::Clamp;
+        break;
+    case InspectorToolAction::Mipmaps: draft.mipmaps = !draft.mipmaps; break;
+    case InspectorToolAction::Compression: {
+        using Compression = Asset::TextureImportCompression;
+        draft.compression = draft.compression == Compression::Automatic ? Compression::Rgba8 :
+                            draft.compression == Compression::Rgba8 ? Compression::Bc3 : Compression::Automatic;
+        break;
+    }
+    case InspectorToolAction::RevertTexture:
+        draft = unit->texture;
+        if (auto s = tree.setText(a.columns, std::to_string(draft.columns)); !s) return s;
+        if (auto s = tree.setText(a.rowsInput, std::to_string(draft.rows)); !s) return s;
+        break;
+    case InspectorToolAction::ApplyTexture: {
+        auto columns = tree.text(a.columns);
+        auto rows = tree.text(a.rowsInput);
+        if (!columns) return Core::failure(std::move(columns.error()));
+        if (!rows) return Core::failure(std::move(rows.error()));
+        auto settings = draft;
+        const auto parse = [](std::string_view value, Core::u16& count) {
+            if (value.empty()) return false;
+            const auto result = std::from_chars(value.data(), value.data() + value.size(), count);
+            return result.ec == std::errc{} && result.ptr == value.data() + value.size() && count != 0;
+        };
+        if (!parse(*columns, settings.columns) || !parse(*rows, settings.rows) ||
+            static_cast<u32>(settings.columns) * settings.rows > Asset::TextureImportSettings::MaxCells) {
+            authoringFeedback_ = "Enter positive columns and rows for at most 1024 sprites";
+            return Core::success();
+        }
+        if (settings.sheet()) settings.mipmaps = false;
+        if (settings == unit->texture) {
+            draft = settings;
+            authoringFeedback_ = settings.sheet() ? "Sheet settings unchanged. Grid cells use no mipmaps" : "Import settings unchanged";
+            return refreshAssetTools(tree, asset);
+        }
+        if (const auto handle = loadedAsset(request.asset, asset->assetKind); handle && assetResources_.system) {
+            if (const auto* file = assetResources_.system->tryGet(handle)) {
+                auto texture = Asset::parseTexture2DFromCooked(*file);
+                if (texture && (texture->width % settings.columns || texture->height % settings.rows)) {
+                    authoringFeedback_ = "Choose a grid that divides the image width and height exactly";
+                    return Core::success();
+                }
+            }
+        }
+        auto units = sourceImportUnits_;
+        units[static_cast<Core::usize>(unit - sourceImportUnits_.data())].texture = settings;
+        return startSourceImport(units, {});
+    }
+    default: return Core::success();
+    }
+    return refreshAssetTools(tree, asset);
 } catch (const std::bad_alloc&) {
     return Core::failure(Core::CoreErrorCode::OutOfMemory, "Inspector resource action allocation failed");
 }

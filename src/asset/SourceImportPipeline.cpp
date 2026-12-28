@@ -273,7 +273,7 @@ makeProbeDesc(const SourceImportPipelineUnit& unit, std::string_view sourceRoot,
         return makeGltfSourceImportProbeDesc(sourceRoot, unit.sourceUtf8Path, unit.gltfIds);
     case SourceImportPipelineUnitKind::Texture:
         return makeTextureSourceImportProbeDesc(
-            sourceRoot, unit.sourceUtf8Path, unit.mediaAssetId);
+            sourceRoot, unit.sourceUtf8Path, unit.mediaAssetId, unit.texture);
     case SourceImportPipelineUnitKind::Audio:
         return makeAudioSourceImportProbeDesc(
             sourceRoot, unit.sourceUtf8Path, unit.mediaAssetId, unit.audioStorage);
@@ -284,9 +284,9 @@ makeProbeDesc(const SourceImportPipelineUnit& unit, std::string_view sourceRoot,
 
 [[nodiscard]] Core::Result<CatalogCookSourceResult>
 cookUnit(const SourceImportPipelineUnit& unit, std::string_view sourceRoot,
-         AssetFormat::TargetPlatform targetPlatform)
+         AssetFormat::TargetPlatform targetPlatform, std::string_view derivedCacheRoot)
 {
-    const SourceImportCaptureConfig capture{.sourceRootUtf8 = sourceRoot};
+    const SourceImportCaptureConfig capture{.sourceRootUtf8 = sourceRoot, .derivedCacheRootUtf8 = derivedCacheRoot};
     switch (unit.kind)
     {
     case SourceImportPipelineUnitKind::CatalogRecipe:
@@ -296,7 +296,7 @@ cookUnit(const SourceImportPipelineUnit& unit, std::string_view sourceRoot,
                                                  capture, unit.gltfIds);
     case SourceImportPipelineUnitKind::Texture:
         return cookTextureFileToCatalogSourceResult(unit.sourceUtf8Path, targetPlatform,
-                                                    capture, unit.mediaAssetId);
+                                                    capture, unit.mediaAssetId, unit.texture);
     case SourceImportPipelineUnitKind::Audio:
         return cookAudioFileToCatalogSourceResult(unit.sourceUtf8Path, targetPlatform,
                                                   capture, unit.mediaAssetId, unit.audioStorage);
@@ -612,7 +612,7 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
                 return Core::failure(std::move(status.error()));
             }
             auto cooked = cookUnit(request.units[index], request.sourceRootUtf8,
-                                   request.targetPlatform);
+                                   request.targetPlatform, request.derivedCacheRootUtf8);
             if (!cooked)
             {
                 return Core::failure(std::move(cooked.error()));
@@ -707,7 +707,7 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
         {
             return Core::failure(std::move(status.error()));
         }
-        auto cooked = cookUnit(unit, request.sourceRootUtf8, request.targetPlatform);
+        auto cooked = cookUnit(unit, request.sourceRootUtf8, request.targetPlatform, request.derivedCacheRootUtf8);
         if (!cooked)
         {
             return Core::failure(std::move(cooked.error()));

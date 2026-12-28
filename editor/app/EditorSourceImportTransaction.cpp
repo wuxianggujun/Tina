@@ -255,14 +255,16 @@ bool validMediaName(std::string_view name)
 Core::Result<fs::path> mappedMediaPath(const SourceImportBaseline& baseline, Core::AssetId assetId)
 {
     const auto unit = std::ranges::find_if(baseline.outputs, [&](const auto& mapping) {
-        return mapping.outputs.size() == 1 && mapping.outputs.front().assetId == assetId &&
-            (mapping.outputs.front().assetKind == AssetFormat::AssetKind::Texture2D ||
-             mapping.outputs.front().assetKind == AssetFormat::AssetKind::AudioClip);
+        return std::ranges::any_of(mapping.outputs, [&](const auto& output) {
+            return output.assetId == assetId && (output.assetKind == AssetFormat::AssetKind::Texture2D ||
+                                                 output.assetKind == AssetFormat::AssetKind::AudioClip);
+        });
     });
     if (unit == baseline.outputs.end()) {
         return Core::failure(Core::CoreErrorCode::InvalidArgument, "Missing media source mapping");
     }
-    const auto kind = unit->outputs.front().assetKind == AssetFormat::AssetKind::Texture2D
+    const auto primary = std::ranges::find(unit->outputs, assetId, &Asset::SourceImportPipelineOutput::assetId);
+    const auto kind = primary->assetKind == AssetFormat::AssetKind::Texture2D
         ? EditorSourceImportUnitKind::Texture : EditorSourceImportUnitKind::Audio;
     if (std::ranges::none_of(baseline.units, [&](const auto& input) {
             return input.kind == kind && input.sourcePathUtf8 == unit->sourceUtf8Path;

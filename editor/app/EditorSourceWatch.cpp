@@ -1,0 +1,214 @@
+#include "EditorSourceWatch.hpp"
+#include "EditorSourceImportSelection.hpp"
+#include "core/io/PathUtil.hpp"
+#include <tina/core/io/ReadFile.hpp>
+
+#include <atomic>
+#include <condition_variable>
+#include <map>
+#include <mutex>
+#include <set>
+#include <thread>
+#include <utility>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
+
+namespace Tina::EditorApp::Detail {
+namespace {
+namespace fs = std::filesystem;
+using Core::Detail::pathFromUtf8Bytes;
+using Core::Detail::pathToUtf8;
+using Snapshot = std::map<fs::path, EditorSourceFileStamp, EditorSourcePathLess>;
+using Paths = std::set<fs::path, EditorSourcePathLess>;
+
+bool localDirectory(const fs::path& path, fs::file_status status) noexcept
+{
+    if (!fs::is_directory(status)) return false;
+#if defined(_WIN32)
+    const auto attributes = ::GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+#else
+    (void)path;
+    return true;
+#endif
+}
+} // namespace
+
+struct EditorSourceWatch::Worker final {
+    Snapshot accepted, candidate;
+    Paths inputs, pendingAdditions;
+    std::string statePath;
+    std::optional<EditorSourceFileStamp> stateStamp;
+    bool initialized{}, staged{}, fullScan{};
+    std::optional<EditorSourceChanges> result;
+    std::optional<Core::Error> error;
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    std::string requestedRoot, requestedState;
+    bool requested{}, busy{};
+    std::atomic_bool done{false};
+    std::jthread thread; // joins before any storage above can be destroyed
+
+    void run(std::stop_token stop)
+    {
+        while (!stop.stop_requested()) {
+            std::unique_lock lock{mutex};
+            if (!wake.wait(lock, stop, [this] { return requested; })) return;
+            requested = false;
+            lock.unlock();
+            try {
+                auto status = scan(pathFromUtf8Bytes(requestedRoot).lexically_normal(), requestedState, stop);
+                if (!status) error = std::move(status.error());
+            } catch (const std::exception&) {
+                error.emplace(Core::CoreErrorCode::Io, "Could not scan Source. Check directory permissions");
+            }
+            done.store(true, std::memory_order_release);
+        }
+    }
+
+    Core::Status loadInputs(const fs::path& root, const std::string& state)
+    {
+        if (state == statePath) return Core::success();
+        Paths known;
+        const auto path = pathFromUtf8Bytes(state);
+        std::optional<EditorSourceFileStamp> stamp;
+        if (fs::exists(path)) {
+            auto id = sourceFileStamp(path);
+            if (!id) return Core::failure(std::move(id.error()));
+            stamp = *id;
+            auto bytes = Core::readFile(state, {.memoryResource = std::pmr::new_delete_resource()});
+            if (!bytes) return Core::failure(std::move(bytes.error()));
+            auto metadata = AssetFormat::parseSourceImportMetadataView(*bytes);
+            if (!metadata) return Core::failure(std::move(metadata.error()));
+            for (Core::u32 i = 0; i < metadata->header().sourceCount; ++i) {
+                const auto source = metadata->sourcePath(i);
+                if (!source) return Core::failure(Core::CoreErrorCode::InvalidArgument, "Invalid watched input");
+                known.insert((root / pathFromUtf8Bytes(*source)).lexically_normal());
+            }
+        }
+        inputs.swap(known);
+        std::erase_if(pendingAdditions, [&](const auto& file) { return inputs.contains(file); });
+        stateStamp = stamp;
+        statePath = state;
+        staged = false;
+        return Core::success();
+    }
+
+    Core::Status scan(const fs::path& root, const std::string& state, std::stop_token stop)
+    {
+        if (!localDirectory(root, fs::symlink_status(root))) {
+            return Core::failure(Core::CoreErrorCode::Io, "Source must be a local project directory");
+        }
+        if (auto s = loadInputs(root, state); !s) return s;
+        Snapshot current;
+        for (fs::recursive_directory_iterator it(root), end; it != end; ++it) {
+            if (stop.stop_requested()) return Core::success();
+            const auto& path = it->path();
+            const auto status = it->symlink_status();
+            const bool hidden = path.filename().native().front() == '.';
+            if (hidden || !localDirectory(path, status)) it.disable_recursion_pending();
+            if (hidden || !isPhysicalImportFile(path, status)) continue;
+            if (!inputs.contains(path) && !editorSourceImportUnitKindForPath(pathToUtf8(path))) continue;
+            auto stamp = sourceFileStamp(path);
+            if (!stamp) return Core::failure(std::move(stamp.error()));
+            current.emplace(path, *stamp);
+        }
+        if (!staged || current != candidate) {
+            candidate.swap(current);
+            staged = true;
+            return Core::success();
+        }
+        if (initialized && !fullScan && accepted == current) return Core::success();
+        EditorSourceChanges changes{.recheck = fullScan && !inputs.empty(), .manual = fullScan};
+        for (const auto& input : inputs) {
+            if (!current.contains(input)) {
+                changes.missing = pathToUtf8(input.filename());
+                break;
+            }
+        }
+        // A batch may have failed after discovery. Keep its other new files
+        // until the committed metadata acknowledges them. An unchanged bad
+        // batch stays idle until the next edit or an explicit rescan.
+        std::erase_if(pendingAdditions, [&](const auto& file) { return !current.contains(file); });
+        for (const auto& [path, stamp] : current) {
+            const auto old = accepted.find(path);
+            const bool changed = old == accepted.end() || old->second != stamp;
+            // Existing files absent from a saved import set may have been
+            // deliberately removed. Only an explicit scan picks them up again.
+            const bool recent = !stateStamp || stamp.modified > stateStamp->modified;
+            if (inputs.contains(path)) {
+                if (changed && (initialized || recent)) changes.recheck = true;
+            } else if (fullScan || pendingAdditions.contains(path) ||
+                       (old == accepted.end() && (initialized || recent))) {
+                pendingAdditions.insert(path);
+                changes.added.push_back(pathToUtf8(path));
+            }
+        }
+        if (changes.missing.empty()) accepted.swap(current);
+        else {
+            // Retain other additions until a missing input is restored.
+            for (const auto& input : inputs) if (!current.contains(input)) accepted.erase(input);
+        }
+        initialized = true;
+        fullScan = false;
+        result = std::move(changes);
+        return Core::success();
+    }
+};
+
+EditorSourceWatch::EditorSourceWatch() = default;
+EditorSourceWatch::~EditorSourceWatch() = default;
+void EditorSourceWatch::reset() noexcept
+{
+    worker_.reset();
+    next_ = {};
+    manual_ = false;
+}
+
+Core::Result<std::optional<EditorSourceChanges>> EditorSourceWatch::poll(
+    std::string_view root, std::string_view state, bool enabled) try
+{
+    using Clock = std::chrono::steady_clock;
+    const auto now = Clock::now();
+    if (!worker_) {
+        if (!enabled && !manual_) return std::nullopt;
+        worker_ = std::make_unique<Worker>();
+    }
+    auto& w = *worker_;
+    if (w.busy) {
+        if (!w.done.load(std::memory_order_acquire)) return std::nullopt;
+        w.busy = false;
+        if (w.statePath != state && !w.error) {
+            w.result.reset();
+            w.staged = false;
+        }
+        if (w.error) {
+            next_ = now + std::chrono::seconds{5};
+            return Core::failure(std::move(*std::exchange(w.error, std::nullopt)));
+        }
+        if (w.result) return std::exchange(w.result, std::nullopt);
+    }
+    if (manual_) {
+        w.fullScan = true;
+        manual_ = false;
+    } else if ((!enabled && !w.fullScan) || now < next_) return std::nullopt;
+    next_ = now + std::chrono::milliseconds{w.fullScan ? 350 : 1100};
+    if (!w.thread.joinable()) w.thread = std::jthread([&w](std::stop_token stop) { w.run(stop); });
+    {
+        std::lock_guard lock{w.mutex};
+        w.requestedRoot = root;
+        w.requestedState = state;
+        w.done.store(false, std::memory_order_relaxed);
+        w.busy = w.requested = true;
+    }
+    w.wake.notify_one();
+    return std::nullopt;
+} catch (const std::exception&) {
+    next_ = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    return Core::failure(Core::CoreErrorCode::Io, "Could not start Source scan");
+}
+} // namespace Tina::EditorApp::Detail

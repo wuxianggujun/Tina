@@ -17,6 +17,8 @@
 #include "EditorSourceImportTransaction.hpp"
 #include "EditorSourceImportSelection.hpp"
 #include "EditorSourceImportService.hpp"
+#include "EditorSourceWatch.hpp"
+#include <future>
 #include "EditorWorkspaceUiRecipes.hpp"
 
 #include <tina/animation3d/Skeleton3D.hpp>
@@ -1276,7 +1278,8 @@ createAuthoringStageRoot(const Tina::Editor::EditorProjectWorkspace& workspace)
 [[nodiscard]] inline Tina::Core::Result<std::vector<Tina::EditorApp::Detail::EditorSourceImportUnit>>
 restoreSourceImportUnits(
     const Tina::Editor::EditorProjectWorkspace& workspace,
-    const Tina::AssetFormat::SourceImportMetadataView& metadata)
+    const Tina::AssetFormat::SourceImportMetadataView& metadata,
+    const Tina::Asset::CatalogSnapshot& catalog)
 {
     std::vector<Tina::EditorApp::Detail::EditorSourceImportUnit> units;
     units.reserve(metadata.header().unitCount);
@@ -1350,21 +1353,25 @@ restoreSourceImportUnits(
                 "Editor source-import metadata primary path escaped the Source root");
         }
         Tina::Core::AssetId mediaAssetId{};
+        Tina::Asset::TextureImportSettings textureSettings{};
         using Storage = Tina::AssetFormat::AudioClipStorage;
         auto audioStorage = Storage::MemoryPcm;
         if (kind == Tina::EditorApp::Detail::EditorSourceImportUnitKind::Texture ||
             kind == Tina::EditorApp::Detail::EditorSourceImportUnitKind::Audio) {
-            if (metadataUnit->outputCount != 1U) {
-                return Tina::Core::failure(
-                    Tina::Core::CoreErrorCode::InvalidArgument,
-                    "Editor media source-import metadata must own exactly one output");
-            }
-            const auto output = metadata.outputForUnit(unitIndex, 0U);
             const auto expectedKind =
                 kind == Tina::EditorApp::Detail::EditorSourceImportUnitKind::Texture
                     ? Tina::AssetFormat::AssetKind::Texture2D
                     : Tina::AssetFormat::AssetKind::AudioClip;
-            if (!output || output->assetKind != expectedKind) {
+            std::optional<AssetFormat::SourceImportOutput> output;
+            Core::AssetId cell{};
+            for (u32 i = 0; i < metadataUnit->outputCount; ++i) {
+                const auto item = metadata.outputForUnit(unitIndex, i);
+                if (item && item->assetKind == expectedKind && !output) output = item;
+                else if (item && expectedKind == AssetFormat::AssetKind::Texture2D &&
+                         item->assetKind == AssetFormat::AssetKind::Sprite) cell = item->assetId;
+                else return Core::failure(Core::CoreErrorCode::InvalidArgument, "Unexpected media output");
+            }
+            if (!output) {
                 return Tina::Core::failure(
                     Tina::Core::CoreErrorCode::InvalidArgument,
                     "Editor media source-import metadata has an incompatible output");
@@ -1382,17 +1389,31 @@ restoreSourceImportUnits(
             // Renaming back to the original path can leave an explicit stable
             // ID equal to the derived ID. Only the saved settings distinguish them.
             const bool audio = expectedKind == Tina::AssetFormat::AssetKind::AudioClip;
+            if (!audio) {
+                auto settings = Detail::readTextureImportSettings(catalog, output->assetId, cell,
+                                                                   metadataUnit->outputCount - 1U);
+                if (!settings) return Core::failure(std::move(settings.error()));
+                textureSettings = *settings;
+            }
             bool matched = false;
             for (const auto id : {mediaAssetId, output->assetId}) {
-                for (const auto storage : {Storage::MemoryPcm, Storage::EncodedStream}) {
-                    if (!audio && storage == Storage::EncodedStream) break;
+                // A 1px image encodes one level for either mipmap preference.
+                for (int attempt = 0; attempt < (audio ? 2 : 4); ++attempt) {
+                    const auto storage = audio && attempt == 1 ? Storage::EncodedStream : Storage::MemoryPcm;
+                    auto candidate = textureSettings;
+                    if (!audio && attempt % 2 == 0) candidate.compression = Asset::TextureImportCompression::Automatic;
+                    if (!audio && attempt >= 2) {
+                        if (candidate.mipmaps || candidate.sheet()) break;
+                        candidate.mipmaps = true;
+                    }
                     auto contract = audio
                         ? Tina::Asset::currentAudioSourceImportContract(*primaryPath, id, storage)
-                        : Tina::Asset::currentTextureSourceImportContract(*primaryPath, id);
+                        : Tina::Asset::currentTextureSourceImportContract(*primaryPath, id, candidate);
                     if (!contract) return Tina::Core::failure(std::move(contract.error()));
                     if (contract->settingsHash == metadataUnit->settingsHash) {
                         mediaAssetId = id;
                         audioStorage = storage;
+                        textureSettings = candidate;
                         matched = true;
                         break;
                     }
@@ -1409,6 +1430,7 @@ restoreSourceImportUnits(
             .sourcePathUtf8 = pathToUtf8(absolutePath),
             .mediaAssetId = mediaAssetId,
             .audioStorage = audioStorage,
+            .texture = textureSettings,
         });
     }
     return units;
@@ -1621,7 +1643,7 @@ restoreSourceImportUnitOutputs(
             !status) {
             return Tina::Core::failure(std::move(status.error()));
         }
-        auto units = restoreSourceImportUnits(workspace, *metadata);
+        auto units = restoreSourceImportUnits(workspace, *metadata, *catalog);
         if (!units) {
             return Tina::Core::failure(std::move(units.error()));
         }
@@ -2517,6 +2539,9 @@ enum class EditorCommand : u32 {
     CreateProject,
     OpenProject,
     ImportSource,
+    ToggleAutoImport,
+    ScanSource,
+    PublishCatalog,
     ImportStreamAudio,
     RemoveSelectedSourceImport,
     OpenSelectedProjectAsset,
@@ -4040,6 +4065,11 @@ createProjectAssetBrowser(
                 sourcePathUtf8 = source.pathUtf8;
                 folderPathUtf8 = source.folder;
                 if (!source.name.empty()) displayName = source.name;
+                if (entry->assetKind == AssetFormat::AssetKind::Sprite &&
+                    Detail::editorSourceImportUnitKindForPath(sourcePathUtf8).value_or(
+                        Detail::EditorSourceImportUnitKind::CatalogRecipe) == Detail::EditorSourceImportUnitKind::Texture) {
+                    displayName += Detail::sheetCellLabel(catalog, entry->assetId);
+                }
             }
             if (sourcePathUtf8.empty() && !metadataByEntry.empty() && metadataByEntry[index]) {
                 const auto& record = *metadataByEntry[index];
@@ -4201,6 +4231,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
                     .kind = kind,
                     .sourcePathUtf8 = unit.pathUtf8,
                     .audioStorage = unit.audioStorage,
+                    .texture = {.compression = kind == Detail::EditorSourceImportUnitKind::Texture
+                        ? Asset::TextureImportCompression::Automatic : Asset::TextureImportCompression::Rgba8},
                 });
             }
         }
@@ -4724,6 +4756,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     struct SourceImportFiles final {
         std::vector<std::string> pathsUtf8;
         std::vector<Tina::AssetFormat::AudioClipStorage> audioStorage;
+        bool fromWatch{};
     };
     struct SourceImportRetry final {
         std::vector<Tina::EditorApp::Detail::EditorSourceImportUnit> units;
@@ -4785,6 +4818,9 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Result<bool> commitSourceImportCatalog(
         Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready);
     [[nodiscard]] Tina::Core::Status updateSourceImport();
+    [[nodiscard]] Tina::Core::Status updateSourceWatch();
+    [[nodiscard]] Core::Status publishProjectCatalog();
+    [[nodiscard]] Core::Status pollCatalogExport();
     [[nodiscard]] Tina::Core::Status processPendingFileDrops(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status refreshProjectCatalog();
@@ -5325,6 +5361,11 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::vector<EditorAssetImportHistoryEntry> assetImportHistory_{};
     SourceImportRetry sourceImportRetry_{};
     SourceImportFiles pendingSourceImportFiles_{};
+    Detail::EditorSourceWatch sourceWatch_;
+    std::future<Core::Result<std::string>> catalogExport_;
+    bool autoImport_ = true;
+    std::chrono::steady_clock::time_point nextSourceWatchPoll_{};
+    std::string sourceWatchWarning_;
     std::optional<Tina::Editor::ProjectAssetBrowserModel> sourceImportBrowser_{};
     std::optional<Tina::Core::AssetId> sourceImportBrowserSelection_{};
     std::string sourceImportPendingAuthoringRootUtf8_{};
@@ -5838,6 +5879,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId fileOpenRecentSubmenu_{};
     std::array<UI::UINodeId, RecentProjectCapacity> recentProjectMenuItems_{};
     UI::UINodeId fileImportSourceMenuItem_{};
+    UI::UINodeId fileAutoImportMenuItem_{}, fileScanSourceMenuItem_{};
+    UI::UINodeId filePublishCatalogMenuItem_{};
     UI::UINodeId fileImportStreamAudioMenuItem_{};
     UI::UINodeId fileSaveMenuItem_{};
     UI::UINodeId fileSaveAsMenuItem_{};
@@ -6101,7 +6144,6 @@ class EditorWorkspaceState final : public Tina::IGameState {
     // documents reach: a Sprite2D/Mesh3D component naming one, or a cooked mesh
     // naming its own default fragment stage.
     std::optional<Tina::Asset::ShaderBindingRegistry> shaderBindings_{};
-    std::vector<Tina::Asset::AssetHandle> loadedPreviewHandles_{};
     std::vector<Tina::Asset::AssetHandle> boundSpriteAssets_{};
     std::vector<Tina::Asset::AssetHandle> boundTilesetAssets_{};
     std::vector<Tina::Asset::AssetHandle> boundMeshAssets_{};

@@ -46,6 +46,7 @@ inline constexpr Core::u8 GltfEmissiveTextureAssetIdTag = 0x78U;
 inline constexpr Core::u8 TextureMediaAssetIdTag = 0x75U;
 // Shares 0x77 with GltfAnimationAssetIdTag; see the note above.
 inline constexpr Core::u8 AudioMediaAssetIdTag = 0x77U;
+inline constexpr Core::u8 SheetCellAssetIdTag = 0x79U;
 
 [[nodiscard]] inline Core::AssetId deriveVersionedAssetId(
     std::string_view canonicalLocator,

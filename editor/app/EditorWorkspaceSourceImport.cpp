@@ -325,6 +325,13 @@ auto EditorWorkspaceState::startSourceImport(
             return recoverStartFailure("Source import transaction failed: ", std::move(transaction.error()));
         }
         sourceImportTransaction_.emplace(std::move(*transaction));
+        // The transaction has already verified and locked this project cache.
+        const auto derived = sourceImportCachePaths(*activeProjectWorkspace_).root / "derived-media";
+        std::error_code ignored;
+        std::filesystem::create_directory(derived, ignored);
+        if (!ignored && validatePhysicalProjectDirectory(derived, "derivedMedia")) {
+            request.derivedCacheRootUtf8 = pathToUtf8(derived);
+        }
 
     } catch (const std::bad_alloc&) {
         return Tina::Core::failure(
@@ -944,14 +951,15 @@ auto EditorWorkspaceState::finalizeSourceImport(
     if (importingPlacement_ && ready.ingress && ready.ingress->projectPathsUtf8().size() == 1U) {
         const auto& path = ready.ingress->projectPathsUtf8().front();
         for (const auto& mapping : sourceImportUnitOutputs_) {
-            if (mapping.sourceUtf8Path != path || mapping.outputs.size() != 1U ||
-                mapping.outputs.front().assetKind != AssetFormat::AssetKind::Texture2D) continue;
-            const auto& output = mapping.outputs.front();
+            if (mapping.sourceUtf8Path != path) continue;
+            const auto output = std::ranges::find(mapping.outputs, AssetFormat::AssetKind::Texture2D,
+                                                  &Asset::SourceImportPipelineOutput::assetKind);
+            if (output == mapping.outputs.end()) continue;
             const auto unit = std::find_if(ready.intendedUnits.begin(), ready.intendedUnits.end(),
                 [&](const auto& item) { return item.sourcePathUtf8 == path; });
             if (unit != ready.intendedUnits.end() && unit->kind == Detail::EditorSourceImportUnitKind::Texture) {
                 placement = importingPlacement_;
-                placement->texture = output.assetId;
+                placement->texture = output->assetId;
                 placement->catalog = inspectorTools_.catalog;
             }
             break;
@@ -994,6 +1002,49 @@ auto EditorWorkspaceState::finalizeSourceImport(
     else setAssetImportHistory(sourceImportUnitOutputs_, EditorAssetImportStatus::Committed);
     finishSourceImportProfile();
     return Tina::Core::success();
+}
+
+Core::Status EditorWorkspaceState::updateSourceWatch() try
+{
+    // Scripted launches own their input set. Defer the scan while edits or
+    // other operations own the project so an update cannot steal the gesture.
+    const auto now = std::chrono::steady_clock::now();
+    if (!activeProjectWorkspace_ || options_.targetFrameCount != 0 || now < nextSourceWatchPoll_ ||
+        (sourceImportLastFailed_ && !sourceImportRetry_.files.fromWatch) ||
+        !authoringEnabled() || projectCatalogOperationPending() || projectBrowserUiRefreshPending_ ||
+        previewAssetBindingsRefreshPending_ || pendingEditorCommand_ || inspectorTools_.gesture ||
+        !pendingFileDrops_.empty() || committedPlacement_ || pendingDocumentTabActivation_ ||
+        pendingProjectAssetRemoveConfirmation_ || pendingDirtyCloseKey_ || pendingSceneDeleteConfirmation_) {
+        return Core::success();
+    }
+    nextSourceWatchPoll_ = now + std::chrono::milliseconds{200};
+    auto dirty = hasDirtyCatalogDocument();
+    if (!dirty) return Core::failure(std::move(dirty.error()));
+    if (*dirty) return Core::success();
+    // A prebuilt package with no import metadata has no source ownership map.
+    const bool unmanaged = sourceImportUnits_.empty() && assetResources_.system &&
+        assetResources_.system->catalog() && assetResources_.system->catalog()->entryCount() != 0U;
+    auto result = sourceWatch_.poll(activeProjectWorkspace_->sourceRootUtf8(),
+                                    assetResources_.sourceImportStatePathUtf8, autoImport_ && !unmanaged);
+    if (!result || (*result && !(**result).missing.empty())) {
+        std::string warning = !result ? result.error().message :
+            "Source file missing. Restore or remove the import for " + (**result).missing;
+        if (warning != sourceWatchWarning_ || (result && (**result).manual)) {
+            sourceWatchWarning_ = warning;
+            authoringFeedback_ = std::move(warning);
+        }
+        return Core::success();
+    }
+    if (!*result) return Core::success();
+    sourceWatchWarning_.clear();
+    auto& batch = **result;
+    if (batch.added.empty() && (!batch.recheck || sourceImportUnits_.empty())) {
+        if (batch.manual) authoringFeedback_ = "No supported files found in Source";
+        return Core::success();
+    }
+    return startSourceImport(sourceImportUnits_, {.pathsUtf8 = std::move(batch.added), .fromWatch = true});
+} catch (const std::bad_alloc&) {
+    return Core::failure(Core::CoreErrorCode::OutOfMemory, "Could not queue Source updates");
 }
 
 auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{

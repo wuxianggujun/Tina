@@ -864,7 +864,7 @@ auto EditorWorkspaceState::showProjectAssetRenameDialog(
         !projectAssetSupportsSourceRename(assetId) ||
         !activeProjectWorkspace_.has_value()) {
         authoringFeedback_ =
-            "Rename unavailable: only single-output Texture or Audio source files can be renamed";
+            "Select the source texture or audio clip to rename its file";
         return Tina::Core::success();
     }
     const auto sourcePath = std::filesystem::u8path(
@@ -2763,6 +2763,24 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
         break;
     case EditorCommand::ImportSource:
         status = importSourceFromDialog();
+        break;
+    case EditorCommand::PublishCatalog:
+        status = publishProjectCatalog();
+        break;
+    case EditorCommand::ToggleAutoImport:
+        autoImport_ = !autoImport_;
+        sourceWatch_.reset();
+        sourceWatchWarning_.clear();
+        authoringFeedback_ = autoImport_ ? "Watching the project Source folder" : "Automatic import paused";
+        status = tree.setMenuItemChecked(fileAutoImportMenuItem_, autoImport_);
+        break;
+    case EditorCommand::ScanSource:
+        if (sourceImportLastFailed_ && !sourceImportRetry_.files.fromWatch) {
+            authoringFeedback_ = "Resolve the failed import before scanning Source";
+        } else if (activeProjectWorkspace_ && !projectCatalogOperationPending()) {
+            sourceWatch_.rescan();
+            authoringFeedback_ = "Source scan queued. Save resource edits and stop Play to continue";
+        } else authoringFeedback_ = "Open a project and finish any pending import first";
         break;
     case EditorCommand::ImportStreamAudio:
         status = importStreamAudioFromDialog();
