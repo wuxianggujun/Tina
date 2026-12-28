@@ -184,12 +184,12 @@ void EditorWorkspaceState::pruneAssetImportHistoryToCatalog() noexcept
         assetImportHistory_.end());
 }
 
-// Path checking, staging, cooking and cleanup never overlap. Present one operation
+// Path checking, staging, cooking, publication and cleanup never overlap. Present one operation
 // to project switching, the Source watcher, queued drops and authoring commands.
 Detail::EditorSourceImportServiceState EditorWorkspaceState::sourceImportState() const noexcept
 {
     using State = Detail::EditorSourceImportServiceState;
-    if (sourceImportCleanup_.valid()) return State::Running;
+    if (sourceImportPublication_.valid() || sourceImportCleanup_.valid()) return State::Running;
     if (!sourceImportPreflight_.valid() && !sourceImportStartup_.valid()) return sourceImportService_.state();
     return cancelSourceImportPending_ ? State::Cancelling : State::Running;
 }
@@ -197,7 +197,7 @@ Detail::EditorSourceImportServiceState EditorWorkspaceState::sourceImportState()
 Detail::EditorSourceImportPhase EditorWorkspaceState::sourceImportPhase() const noexcept
 {
     using Phase = Detail::EditorSourceImportPhase;
-    if (sourceImportCleanup_.valid()) return Phase::ReadyToCommit;
+    if (sourceImportPublication_.valid() || sourceImportCleanup_.valid()) return Phase::ReadyToCommit;
     if (!sourceImportPreflight_.valid() && !sourceImportStartup_.valid()) return sourceImportService_.phase();
     return cancelSourceImportPending_ ? Phase::Cancelling : Phase::Preparing;
 }
@@ -205,7 +205,7 @@ Detail::EditorSourceImportPhase EditorWorkspaceState::sourceImportPhase() const 
 bool EditorWorkspaceState::sourceImportWorkerActive() const noexcept
 {
     return sourceImportPreflight_.valid() || sourceImportStartup_.valid() ||
-           sourceImportService_.workerActive() || sourceImportCleanup_.valid();
+           sourceImportService_.workerActive() || sourceImportPublication_.valid() || sourceImportCleanup_.valid();
 }
 
 bool EditorWorkspaceState::sourceImportPathCheckPending() const noexcept
@@ -707,13 +707,16 @@ auto EditorWorkspaceState::rollbackSourceImportTransaction() noexcept
 }
 
 
-auto EditorWorkspaceState::validatePendingSourceImportStage(
-    const Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready) const -> Tina::Core::Status
+auto EditorWorkspaceState::pendingSourceImport(const Detail::EditorSourceImportReadyStage& ready) const noexcept
+    -> SourceImportPublication
+{
+    return {*activeProjectWorkspace_, *sourceImportTransaction_, ready, sourceImportPendingAuthoringRootUtf8_};
+}
+
+Core::Status EditorWorkspaceState::SourceImportPublication::validateStage() const
 try {
     using Tina::Core::Detail::pathFromUtf8Bytes;
-    if (!sourceImportTransaction_) return Tina::Core::failure(
-        Tina::Core::CoreErrorCode::Internal, "Missing import transaction during publication");
-    if (auto status = sourceImportTransaction_->validate(); !status) return status;
+    if (auto status = transaction.validate(); !status) return status;
     using Tina::EditorApp::Detail::EditorSourceFileStamp;
     const auto checkFile = [](const std::filesystem::path& file, const EditorSourceFileStamp& expected)
         -> Tina::Core::Status {
@@ -731,10 +734,10 @@ try {
         return checkFile(catalog / Tina::Asset::DefaultCatalogPackageRelativePath, expected);
     };
     if (auto status = checkPackage(pathFromUtf8Bytes(ready.stageRootUtf8), ready.files.sourcePackage); !status) return status;
-    if (auto status = checkCatalogPointer(authoringCatalogPointer(*activeProjectWorkspace_, ready.stageRootUtf8),
-                                          sourceImportPendingAuthoringRootUtf8_); !status) return status;
-    if (!sourceImportPendingAuthoringRootUtf8_.empty()) {
-        if (auto status = checkPackage(pathFromUtf8Bytes(sourceImportPendingAuthoringRootUtf8_), ready.files.editingPackage);
+    if (auto status = checkCatalogPointer(authoringCatalogPointer(workspace, ready.stageRootUtf8),
+                                          authoringRoot); !status) return status;
+    if (!authoringRoot.empty()) {
+        if (auto status = checkPackage(pathFromUtf8Bytes(authoringRoot), ready.files.editingPackage);
             !status) return status;
     }
     return checkFile(pathFromUtf8Bytes(ready.statePathUtf8), ready.files.state);
@@ -749,22 +752,30 @@ try {
     return Tina::Core::failure(std::move(error));
 }
 
-auto EditorWorkspaceState::publishCommittedSourceImportState(
-    const Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready) -> Tina::Core::Status
+static bool sourceImportFilesFresh(std::chrono::steady_clock::time_point checkedAt) noexcept
 {
-    if (!ready.stageCreated) return Tina::Core::success();
+    return checkedAt != std::chrono::steady_clock::time_point{} &&
+           std::chrono::steady_clock::now() - checkedAt < std::chrono::seconds{1};
+}
+
+Core::Status EditorWorkspaceState::SourceImportPublication::publish(
+    std::chrono::steady_clock::time_point filesCheckedAt) const
+{
     try {
-        if (!sourceImportTransaction_) return Core::failure(
-            Core::CoreErrorCode::Internal, "Missing import transaction before publication");
-        if (auto status = sourceImportTransaction_->checkBaselinePointers(); !status) return status;
-        if (auto status = validatePendingSourceImportStage(ready); !status) return status;
-        const auto pointer = sourceImportCachePaths(*activeProjectWorkspace_).activeCatalogPointer;
+        // catalogInstalled() dropped original sources. Only project copies can
+        // block a retry or a first save delayed beyond the last complete check.
+        if (ready.ingress && !sourceImportFilesFresh(filesCheckedAt)) {
+            if (auto checked = ready.ingress->validateFiles({}); !checked) return checked;
+        }
+        if (auto status = transaction.checkBaselinePointers(); !status) return status;
+        if (auto status = validateStage(); !status) return status;
+        const auto pointer = sourceImportCachePaths(workspace).activeCatalogPointer;
         return Tina::Core::writeFile(pathToUtf8(pointer), std::as_bytes(std::span{ready.stageRootUtf8}),
                                      {.createParents = false});
     } catch (const std::bad_alloc&) {
         return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
                                    "Source import pointer allocation failed");
-    } catch (const std::filesystem::filesystem_error& exception) {
+    } catch (const std::system_error& exception) {
         Tina::Core::Error error{
             Tina::Core::CoreErrorCode::Io,
             "Editor could not publish the imported Catalog pointer"};
@@ -776,9 +787,7 @@ auto EditorWorkspaceState::publishCommittedSourceImportState(
 auto EditorWorkspaceState::recheckSourceImportFiles(
     const Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready) -> Tina::Core::Result<bool>
 {
-    const auto now = std::chrono::steady_clock::now();
-    if (sourceImportFilesCheckedAt_ != std::chrono::steady_clock::time_point{} &&
-        now - sourceImportFilesCheckedAt_ < std::chrono::seconds{1}) return true;
+    if (sourceImportFilesFresh(sourceImportFilesCheckedAt_)) return true;
     sourceImportFilesCheckedAt_ = {};
     if (ready.ingress) {
         auto checked = ready.ingress->recheckFiles(sourceImportFileCursor_);
@@ -898,7 +907,7 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
     if (auto status = prepareSourceImportOverlay(ready); !status) {
         return recoverReadyFailure("Could not stage local edits: ", std::move(status.error()));
     }
-    if (auto status = validatePendingSourceImportStage(ready); !status) {
+    if (auto status = pendingSourceImport(ready).validateStage(); !status) {
         return recoverReadyFailure("Source import rejected: ", std::move(status.error()));
     }
 
@@ -1232,6 +1241,15 @@ Core::Status EditorWorkspaceState::finishSourceImportCancellation(Core::Status r
 }
 
 auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
+    if (sourceImportPublication_.valid()) {
+        // The live snapshot cannot be cancelled. Coalesce late clicks while
+        // the one outstanding write owns the publication attempt.
+        cancelSourceImportPending_ = false;
+        retrySourceImportPending_ = false;
+        if (sourceImportPublication_.wait_for(std::chrono::seconds{0}) != std::future_status::ready)
+            return Core::success();
+        return finishSourceImportPublication(sourceImportPublication_.get(), false);
+    }
     if (sourceImportCleanup_.valid()) {
         if (sourceImportCleanup_.wait_for(std::chrono::seconds{0}) != std::future_status::ready)
             return Core::success();
@@ -1248,9 +1266,6 @@ auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
         if (!retrySourceImportPending_ && std::chrono::steady_clock::now() < sourceImportRetryAt_) {
             return Tina::Core::success();
         }
-        // A manual retry may span multiple frames. Only delay the next attempt
-        // after a failure, never the remaining chunks of this one.
-        sourceImportRetryAt_ = {};
         retrySourceImportPending_ = false;
     }
     if (sourceImportLastFailed_ &&
@@ -1391,10 +1406,10 @@ auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
     }
 
     auto* ready = sourceImportService_.readyStage();
-    if (ready == nullptr) {
+    if (!ready || !sourceImportTransaction_ || !activeProjectWorkspace_) {
         return Tina::Core::failure(
             Tina::Core::CoreErrorCode::Internal,
-            "Source import service is Ready without a stage");
+            "Ready source import requires a stage and a locked project");
     }
     counters_.sourceImportRunning = false;
     if (!counters_.sourceImportReady) {
@@ -1421,53 +1436,88 @@ auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
             ready->statistics.transientMemoryBytesAfterRelease;
         sourceImportProfileWorkerSampled_ = true;
     }
-    RetiredSourceImport retired;
     if (!sourceImportPublishPending_) {
-        auto committed = commitSourceImportCatalog(*ready, retired);
+        auto committed = commitSourceImportCatalog(*ready, sourceImportRetired_);
         if (!committed) {
             activeImportStatus_ = EditorAssetImportStatus::Error;
             return Tina::Core::failure(std::move(committed.error()));
         }
         if (!*committed) return Tina::Core::success();
     }
+    if (!ready->stageCreated) return finishSourceImportPublication(Core::success(), false);
+
+    const auto publication = pendingSourceImport(*ready);
+    try {
+        sourceImportPublication_ = std::async(std::launch::async, &SourceImportPublication::publish,
+                                              publication, sourceImportFilesCheckedAt_);
+        counters_.sourceImportRunning = true;
+        counters_.sourceImportReady = false;
+        sourceImportUiRefreshPending_ = true;
+        return Core::success();
+    } catch (const std::system_error&) {
+        // The live Catalog is already installed. Finish the same save inline
+        // if the system cannot schedule a task.
+    } catch (const std::bad_alloc&) {
+    }
+    return finishSourceImportPublication(publication.publish(sourceImportFilesCheckedAt_), false);
+}
+
+Core::Status EditorWorkspaceState::finishSourceImportPublication(Core::Status saved, bool exiting)
+{
     // A failed marker write keeps Ready and Retry, but the live Catalog has
     // already replaced the old Browser and outputs. Release those even then.
-    auto release = Core::makeScopeExit([&]() noexcept { releaseRetiredSourceImport(std::move(retired)); });
-    const auto publish = [&]() -> Tina::Core::Result<bool> {
-        if (retryPublish) {
-            auto checked = recheckSourceImportFiles(*ready);
-            if (!checked || !*checked) return checked;
-        }
-        if (auto saved = publishCommittedSourceImportState(*ready); !saved) {
-            return Tina::Core::failure(std::move(saved.error()));
-        }
-        return true;
-    };
-    if (auto status = publish(); !status) {
+    auto retired = std::exchange(sourceImportRetired_, {});
+    auto release = Core::makeScopeExit([&]() noexcept {
+        if (!exiting) releaseRetiredSourceImport(std::move(retired));
+    });
+    counters_.sourceImportRunning = false;
+    sourceImportUiRefreshPending_ = true;
+    if (!saved) {
         ++counters_.sourceImportPublishFailures;
-        if (isFatalSourceImportError(status.error())) return Tina::Core::failure(std::move(status.error()));
+        counters_.sourceImportReady = true;
+        if (isFatalSourceImportError(saved.error())) return saved;
+        const bool retry = std::exchange(sourceImportLastFailed_, true);
+        if (exiting) return saved;
         sourceImportFileCursor_ = 0;
         sourceImportFilesCheckedAt_ = {};
         sourceImportRetryAt_ = std::chrono::steady_clock::now() + std::chrono::seconds{1};
-        if (retryPublish && sourceImportFailureMessageUtf8_ == status.error().message) {
+        if (retry && sourceImportFailureMessageUtf8_ == saved.error().message) {
             return Tina::Core::success();
         }
         activeImportStatus_ = EditorAssetImportStatus::Error;
         if (fileDropFeedbackState_ == FileDropFeedbackState::Processing) {
-            setFileDropFeedback(FileDropFeedbackState::Failed, status.error().message);
+            setFileDropFeedback(FileDropFeedbackState::Failed, saved.error().message);
         }
         if (auto feedback = reportAuthoringFailure(
-                "Catalog live in memory. Saving will retry. ", status.error()); !feedback) {
+                "Catalog live in memory. Saving will retry. ", saved.error()); !feedback) {
             return feedback;
         }
-        sourceImportLastFailed_ = true;
-        sourceImportUiRefreshPending_ = true;
-        sourceImportFailureMessageUtf8_ = std::move(status.error().message);
-        return Tina::Core::success();
-    } else if (!*status) {
+        sourceImportFailureMessageUtf8_ = std::move(saved.error().message);
         return Tina::Core::success();
     }
-    return finalizeSourceImport(*ready, retired, false);
+    auto* ready = sourceImportService_.readyStage();
+    if (!ready) return Core::failure(Core::CoreErrorCode::Internal, "Missing Ready stage after Catalog publication");
+    return finalizeSourceImport(*ready, retired, exiting);
+}
+
+void EditorWorkspaceState::closeSourceImportPublication() noexcept
+try {
+    const auto finish = [this](Core::Status saved) {
+        if (auto status = finishSourceImportPublication(std::move(saved), true); !status) {
+            const auto severity = isFatalSourceImportError(status.error())
+                ? EditorErrorSeverity::Fatal : EditorErrorSeverity::Recoverable;
+            writeEditorError(severity, status.error(), nullptr, "import-exit");
+        }
+    };
+    // The marker may already be durable even if no frame observed completion.
+    if (sourceImportPublication_.valid()) finish(sourceImportPublication_.get());
+    // Only retry an actual save failure. A fatal error during installation
+    // could have left the live Catalog incomplete. Never replay a success.
+    if (sourceImportPublishPending_ && sourceImportLastFailed_ && sourceImportTransaction_ && activeProjectWorkspace_) {
+        if (auto* ready = sourceImportService_.readyStage()) finish(pendingSourceImport(*ready).publish());
+    }
+} catch (...) {
+    // Keep teardown noexcept. The pending marker determines which stage survives.
 }
 
 void EditorWorkspaceState::releaseSourceImportTransaction(const Core::Status& status) noexcept
@@ -1599,7 +1649,7 @@ auto EditorWorkspaceState::resolveSourceImportCell(
     }
     if (logicalColumn == 2U) {
         if (self->sourceImportPublishPending_) {
-            output = UI::UIDataGridCellDescriptor{.text = "Unsaved"};
+            output = UI::UIDataGridCellDescriptor{.text = self->sourceImportPublication_.valid() ? "Saving" : "Unsaved"};
             return true;
         }
         if (self->sourceImportDirtyGateReported_) {

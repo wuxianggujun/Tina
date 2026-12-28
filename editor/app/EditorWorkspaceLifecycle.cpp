@@ -249,8 +249,8 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
     sourceWatch_.reset();
     if (catalogExport_.valid()) catalogExport_.wait();
     if (sourceImportRetirement_.valid()) sourceImportRetirement_.wait();
-    // Published files must survive shutdown. Collect cleanup before any
-    // rollback, project migration teardown or temporary project removal.
+    // Join before discarding Ready, rolling back or releasing any project data.
+    closeSourceImportPublication();
     if (sourceImportCleanup_.valid()) (void)finishSourceImportCleanup(sourceImportCleanup_.get(), true);
     // Preserve the final frame diagnostics before teardown can drain GPU work.
     counters_.renderStatisticsAtExit = context.renderDevice().statistics();
@@ -301,26 +301,6 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
     previewAssetBindingsFailureFeedbackPending_ = false;
     fileDropFeedbackState_ = FileDropFeedbackState::Hidden;
     fileDropFeedbackDetail_.clear();
-    // Only retry a marker write that actually failed. A fatal error during
-    // live Catalog installation may have left the rest of the state incomplete.
-    if (sourceImportPublishPending_ && sourceImportLastFailed_) {
-        try {
-            if (auto* ready = sourceImportService_.readyStage()) {
-                // Exit releases any remaining batch here without launching more work.
-                RetiredSourceImport retired;
-                auto saved = ready->ingress ? ready->ingress->validateFiles({}) : Tina::Core::success();
-                if (saved) saved = publishCommittedSourceImportState(*ready);
-                if (!saved) {
-                    ++counters_.sourceImportPublishFailures;
-                    writeEditorError(EditorErrorSeverity::Recoverable, saved.error(), nullptr, "import-exit");
-                } else if (auto status = finalizeSourceImport(*ready, retired, true); !status) {
-                    writeEditorError(EditorErrorSeverity::Fatal, status.error(), nullptr, "import-exit");
-                }
-            }
-        } catch (...) {
-            // Keep teardown noexcept. The pending marker determines which stage survives.
-        }
-    }
     sourceImportRetry_ = {};
     if (sourceImportState() == ImportState::Cancelling) {
         (void)sourceImportService_.joinCancelled();
@@ -1106,7 +1086,7 @@ auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tin
     // A permanent pointer write error must not keep a finite-frame run alive
     // forever. Shutdown makes one final attempt and reports any unsaved stage.
     const bool publishStalled = sourceImportPublishPending_ && sourceImportLastFailed_ &&
-                                counters_.sourceImportPublishFailures >= 2U;
+                                !sourceImportPublication_.valid() && counters_.sourceImportPublishFailures >= 2U;
     if (options_.targetFrameCount != 0 &&
         counters_.frameUpdates >= options_.targetFrameCount &&
         (publishStalled || (sourceImportSettled && (automaticDemoSettled || automaticDemoDeadlineReached)))) {

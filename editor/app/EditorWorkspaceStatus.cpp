@@ -623,6 +623,8 @@ auto EditorWorkspaceState::refreshStatusBar(
         taskText = "Project: saving";
     } else if (sourceImportCleanup_.valid()) {
         taskText = "Import: finishing";
+    } else if (sourceImportPublication_.valid()) {
+        taskText = "Import: saving";
     } else if (sourceImportWorkerActive()) {
         switch (sourceImportPhase()) {
         case ImportPhase::Preparing:
@@ -670,7 +672,9 @@ auto EditorWorkspaceState::refreshStatusBar(
         }
     }
     std::string_view catalogText;
-    if (sourceImportPublishPending_) {
+    if (sourceImportPublication_.valid()) {
+        catalogText = "Catalog: saving";
+    } else if (sourceImportPublishPending_) {
         catalogText = "Catalog: live, unsaved";
     } else if (catalogRefreshPending_) {
         catalogText = "Catalog: updating";

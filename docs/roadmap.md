@@ -147,6 +147,7 @@ Later 项进入 Now 前必须先补清楚产品场景、容量边界、失败语
 
 | 阶段/任务 | 完成结果 |
 | --- | --- |
+| EDITOR-SOURCE-PUBLISH-001 | 导入切换后在后台复核并保存项目指针，退出时等待保存结果。见[验证方法](testing.md#editor-导入指针后台发布) |
 | EDITOR-SOURCE-CLEANUP-001 | 资源发布与文件清理分开执行，等待收尾时保留项目锁和场景预览。见[验证方法](testing.md#editor-导入发布后的后台清理) |
 | EDITOR-SOURCE-READY-001 | 工作区接收导入结果时无需逐项遍历全部单元和输出。见[验证方法](testing.md#editor-导入结果后台校验) |
 | EDITOR-SOURCE-RETIRE-001 | 大项目替换资源或干净复用后，工作区可将已替换的列表和请求交给后台释放。见[验证方法](testing.md#editor-导入提交后释放旧数据) |

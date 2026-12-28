@@ -4842,6 +4842,15 @@ class EditorWorkspaceState final : public Tina::IGameState {
         std::vector<Detail::EditorSourceImportUnit> units;
         SourceImportRetry retry;
     };
+    // All four inputs stay immutable until the owner collects the marker write.
+    struct SourceImportPublication final {
+        const Editor::EditorProjectWorkspace& workspace;
+        const Detail::EditorSourceImportTransaction& transaction;
+        const Detail::EditorSourceImportReadyStage& ready;
+        std::string_view authoringRoot;
+        [[nodiscard]] Core::Status validateStage() const;
+        [[nodiscard]] Core::Status publish(std::chrono::steady_clock::time_point filesCheckedAt = {}) const;
+    };
     struct SourceImportCleanup final {
         Core::Status status;
         u32 added;
@@ -4931,11 +4940,11 @@ class EditorWorkspaceState final : public Tina::IGameState {
         Detail::EditorSourceImportReadyStage& ready, RetiredSourceImport& retired, bool exiting);
     void releaseSourceImportTransaction(const Core::Status& status) noexcept;
     [[nodiscard]] Core::Status finishSourceImportCleanup(SourceImportCleanup result, bool exiting);
-    [[nodiscard]] Tina::Core::Status validatePendingSourceImportStage(
-        const Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready) const;
+    [[nodiscard]] SourceImportPublication pendingSourceImport(
+        const Detail::EditorSourceImportReadyStage& ready) const noexcept;
+    [[nodiscard]] Core::Status finishSourceImportPublication(Core::Status saved, bool exiting);
+    void closeSourceImportPublication() noexcept;
     [[nodiscard]] Tina::Core::Result<bool> recheckSourceImportFiles(
-        const Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready);
-    [[nodiscard]] Tina::Core::Status publishCommittedSourceImportState(
         const Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready);
     // Only true permits the caller to publish and consume the Ready stage.
     [[nodiscard]] Tina::Core::Result<bool> commitSourceImportCatalog(
@@ -5521,6 +5530,11 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::chrono::steady_clock::time_point nextSourceWatchPoll_{};
     std::string sourceWatchWarning_;
     std::string sourceImportPendingAuthoringRootUtf8_{};
+    // Keep the old Browser and outputs on the owner for one retirement task
+    // with the old units and retry request after publication.
+    RetiredSourceImport sourceImportRetired_;
+    // Join before destroying the borrowed editing path, Ready, transaction or project.
+    std::future<Core::Status> sourceImportPublication_;
     bool sourceImportOverlayPrepared_ = false;
     bool sourceImportDirtyGateReported_ = false;
     Tina::Core::usize sourceImportFileCursor_ = 0;

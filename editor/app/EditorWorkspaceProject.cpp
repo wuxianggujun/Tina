@@ -376,6 +376,10 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         importProgressSummary = "Catalog saved. Finishing import...";
         importStatusLabel = "Finishing";
         importProgressValue = ImportReadyToCommitProgress;
+    } else if (sourceImportPublication_.valid()) {
+        importProgressSummary = "Saving the imported Catalog...";
+        importStatusLabel = "Saving";
+        importProgressValue = ImportReadyToCommitProgress;
     } else if (sourceImportPublishPending_) {
         importProgressSummary = "Catalog live in memory. Retrying save...";
         importStatusLabel = "Unsaved";
@@ -545,8 +549,8 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         return status;
     }
     projectAssetActivityLayout_.visibility =
-        importPending && !sourceImportPublishPending_ ? UI::UIVisibility::Visible
-                                                      : UI::UIVisibility::Collapsed;
+        importPending && (!sourceImportPublishPending_ || !sourceImportLastFailed_)
+            ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
     if (auto status = tree.setLayoutStyle(
             projectAssetActivity_, projectAssetActivityLayout_);
         !status) {
@@ -570,9 +574,8 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
     }
     if (auto status = tree.setEnabled(
             cancelSourceImportButton_,
-            (temporaryProjectCopy_.valid() || importState == ImportState::Running ||
-             (importState == ImportState::Ready && !sourceImportPublishPending_)) &&
-                !sourceImportCleanup_.valid() && !cancelSourceImportPending_);
+            (temporaryProjectCopy_.valid() || importState == ImportState::Running || importState == ImportState::Ready) &&
+                !sourceImportPublishPending_ && !sourceImportCleanup_.valid() && !cancelSourceImportPending_);
         !status) {
         return status;
     }
@@ -725,7 +728,7 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
     }
     if (auto status = tree.setEnabled(
             retrySourceImportButton_,
-            activeProjectWorkspace_.has_value() && showImportError &&
+            activeProjectWorkspace_.has_value() && showImportError && !sourceImportPublication_.valid() &&
                 (sourceImportPublishPending_ || sourceImportAvailable));
         !status) {
         return status;

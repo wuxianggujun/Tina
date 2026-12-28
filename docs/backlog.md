@@ -230,6 +230,7 @@ UI/FreeType tree 增量构建六个目标，五个 GoogleTest executable 为 672
 
 | ID | 完成项 | 证据入口 |
 | --- | --- | --- |
+| EDITOR-SOURCE-PUBLISH-001 | 工作区跨帧等待来源指针写入和重试，保留项目锁直到清理结束 | 见[导入指针后台发布](testing.md#editor-导入指针后台发布) |
 | EDITOR-SOURCE-CLEANUP-001 | 导入完成后在项目锁内后台清理事务与旧阶段，工作区跨帧收取结果并在退出时等待 | 见[导入发布后的后台清理](testing.md#editor-导入发布后的后台清理) |
 | EDITOR-SOURCE-READY-001 | 导入线程校验整批来源与输出，配对新阶段或基线路径，工作区一次接收 Ready 或错误 | 见[导入结果后台校验](testing.md#editor-导入结果后台校验) |
 | EDITOR-SOURCE-RETIRE-001 | 大批量导入提交时在后台释放已替换的资源列表、来源映射、单元和重试请求，限制为一个任务并在退出时等待完成 | 见[导入提交后释放旧数据](testing.md#editor-导入提交后释放旧数据) |
