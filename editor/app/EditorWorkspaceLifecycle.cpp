@@ -241,6 +241,8 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
     // the project transaction locked until the worker and its copies are done.
     if (sourceImportPreflight_.valid()) {
         sourceImportPreflightStop_.request_stop();
+    } else if (sourceImportStartup_.valid()) {
+        sourceImportStartupStop_.request_stop();
     } else if (sourceImportService_.state() == ImportState::Running) {
         (void)sourceImportService_.requestCancel();
     }
@@ -266,6 +268,15 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
             (void)collectSourceImportPreflight();
         } catch (...) {
             protectUnverifiedImportOutputs();
+        }
+    }
+    // The staging task may already have renamed a file. Take its transaction
+    // before clearing Retry or releasing the project, without starting cooking.
+    if (sourceImportStartup_.valid()) {
+        try {
+            (void)collectSourceImportTransaction();
+        } catch (...) {
+            counters_.sourceImportRollbackFailed = true;
         }
     }
     if (sourceImportPathCheckPending()) protectUnverifiedImportOutputs();

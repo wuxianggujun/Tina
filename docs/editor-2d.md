@@ -539,13 +539,17 @@ Catalog 和零 unit import state；没有有效 baseline 的首次 full cook 仍
 refresh 互斥，隔离 PlaySession active 时列表与 authoring command 同步锁定。Editor 以 4096 unit 为产品上限。
 创建临时项目前和每次启动导入前，Editor 在后台检查原文件与编辑器设置、截图和报告输出的路径冲突。
 预检任务独占本批请求，工作区按帧轮询，在取回结果前保持 `Preparing` 状态。此时项目切换、自动扫描、下一批拖入和 Play 等待，已有 Catalog 仍可预览。
-只有通过预检，工作区才可创建临时项目，或在已有项目中核对 Catalog 指针、预留阶段目录、获取项目锁、改名和启动复制。
+只有通过预检，工作区才可创建临时项目，或为已有项目发起后台事务准备。取回预检结果前取消不会创建候选目录、获取项目锁或改名。
 每次检查中，各输出只解析一次，已有和新选的每条输入记录只解析一次，比较目录项与链接目标，检查两侧的包含关系。
 同一批中设置和诊断输出分别记录冲突，保留首个错误，阻止后续写入覆盖被选文件。
 检查期间不锁定路径，重试和临时项目激活后重新解析。检查结果返回前暂缓写设置和截图，临时项目两次检查之间也不写。
-Cancel 即刻阻止本批进入下一阶段，后台继续查完输出冲突，随后解除忙碌状态。退出时在路径间响应停止请求，收回任务后再决定是否写设置和报告。
+预检期间 Cancel 即刻阻止本批进入下一阶段，后台继续查完输出冲突，随后解除忙碌状态。退出时在路径间响应停止请求，收回任务后再决定是否写设置和报告。
 输入编码无效、无法解析或退出时检查未完成，本次会话停止写入设置和已配置的诊断输出。单次文件系统调用仍可能延迟退出。
-通过检查后将路径交给 `EditorSourceImportService`，后台 worker 在临时候选中完成整批
+已有项目在事务准备期间仍显示 `Preparing`。后台核对来源和编辑指针、预留阶段、复制批次并生成导入状态索引，
+取得项目锁后再次核对指针，写入归属记录和日志，再处理改名、派生缓存和请求校验。项目描述、已提交的来源映射与重试请求在此期间保持只读。
+工作区按帧取回结果，只有正式启动导入线程才更新索引并增加 `sourceImportStarts`。准备失败时保留完整重试请求。
+准备中取消会跳过后续复制和烘焙。若已经开始事务，工作区接管锁和改名记录，按正常取消流程在后台回滚。退出也会先收回准备任务，再释放项目。
+随后由 `EditorSourceImportService` 在后台临时候选中完成整批
 扩展名识别、物理路径规范化、containment 与去重校验，任一文件非法、越界或分配失败时都不修改既有 intended set；
 外部媒体也在任何复制前完成整批预检。后台按 64 KiB 分块写入候选阶段的 `ingress.part`，校对内容和文件身份后才无覆盖地移入项目。
 合并或 cook 失败、发布前取消或正常退出时，只尝试删除本批创建且身份、大小、修改时间未变的副本和本批创建的空目录。复用或被替换的文件保留。
@@ -654,7 +658,7 @@ Play、模态窗口或另一批导入期间保留队列。未打开项目或切�
 GLFW 3.4 已通过统一的 `glfwSetDropCallback` ingress 覆盖 Windows
 HDROP、X11 XDND 与 Wayland `wl_data_device`；标准 callback 只有最终 release/drop，不提供 drag-enter/drag-over，因此当前不宣称真正
 的系统拖动 hover 高亮。Editor 私有 DropOverlay 仅在 release 后显示 accepted/processing/committed/rejected/failed 状态，并自动复用
-Source Import phase 与 Catalog commit 结果。失败 Retry 保存完整 intended units 和原始外部 path batch。Running Cancel 在 owner thread 停止并 join worker。
+Source Import phase 与 Catalog commit 结果。失败 Retry 保存完整 intended units 和原始外部 path batch。Running Cancel 由工作区发出停止请求，后续帧轮询完成状态。
 Ready 且尚未切换 live Catalog 时也可取消。两种取消均清理候选阶段、drop intent、retry snapshot 和未提交资源历史，保留旧 Catalog/selection。
 Linux X11/Wayland 构建、运行和产品拖放证据，以及 Explorer 人工拖放证据，尚未完成。
 Catalog commit 后重建 preview binding 时，Editor 先退休旧 Sprite/Mesh registry；首次释放失败会 drain

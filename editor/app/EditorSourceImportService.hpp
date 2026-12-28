@@ -14,6 +14,7 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Tina::EditorApp::Detail {
@@ -181,9 +182,24 @@ public:
     EditorSourceImportService(EditorSourceImportService&&) = delete;
     EditorSourceImportService& operator=(EditorSourceImportService&&) = delete;
 
+    // Validation reads only the immutable service limits. It can run during
+    // staging, before the owner starts the worker, even for a full batch.
+    class PreparedRequest final {
+        friend class EditorSourceImportService;
+        PreparedRequest(const EditorSourceImportService& service, EditorSourceImportRequest request)
+            : service_(&service), request_(std::move(request)) {}
+        const EditorSourceImportService* service_;
+        EditorSourceImportRequest request_;
+    public:
+        PreparedRequest(PreparedRequest&& other) noexcept
+            : service_(std::exchange(other.service_, nullptr)), request_(std::move(other.request_)) {}
+    };
+    [[nodiscard]] Core::Result<PreparedRequest> prepare(EditorSourceImportRequest request) const;
+    [[nodiscard]] Core::Status start(PreparedRequest request);
     [[nodiscard]] Core::Status start(EditorSourceImportRequest request);
     [[nodiscard]] Core::Status poll();
     // For interactive cancellation, lend the transaction exclusively until Idle.
+    // An Idle service may also take a transaction cancelled before launch.
     // poll() discards the batch and rolls back its files in the background. A
     // rollback error returns with Idle so the owner can retain the lock and retry.
     // Shutdown can omit the transaction and roll it back after releasing live assets.

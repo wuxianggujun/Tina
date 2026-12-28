@@ -1172,13 +1172,21 @@ auto EditorWorkspaceState::applyCatalogSnapshot(
 
 auto EditorWorkspaceState::checkProjectCatalogPointers(
     std::string_view sourceRoot, std::string_view authoringRoot) const -> Tina::Core::Status
+{
+    if (!activeProjectWorkspace_) return Core::failure(Core::CoreErrorCode::Internal,
+                                                      "Catalog publication requires a project baseline");
+    return checkProjectCatalogPointers(*activeProjectWorkspace_, sourceRoot, authoringRoot);
+}
+
+Core::Status EditorWorkspaceState::checkProjectCatalogPointers(
+    const Editor::EditorProjectWorkspace& workspace,
+    std::string_view sourceRoot, std::string_view authoringRoot)
 try {
     using Tina::EditorApp::Detail::checkCatalogPointer;
-    if (!activeProjectWorkspace_ || sourceRoot.empty()) {
+    if (sourceRoot.empty()) {
         return Tina::Core::failure(Tina::Core::CoreErrorCode::Internal,
                                    "Catalog publication requires a project baseline");
     }
-    const auto& workspace = *activeProjectWorkspace_;
     const auto expected = sourceRoot == workspace.cookedCatalogRootUtf8() ? std::string_view{} : sourceRoot;
     if (auto status = checkCatalogPointer(sourceImportCachePaths(workspace).activeCatalogPointer,
                                           expected); !status) return status;

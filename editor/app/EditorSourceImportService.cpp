@@ -884,7 +884,7 @@ public:
 
     std::thread::id ownerThread{};
     EditorSourceImportWorker worker{};
-    EditorSourceImportServiceConfig config{};
+    const EditorSourceImportServiceConfig config;
     EditorSourceImportServiceState currentState = EditorSourceImportServiceState::Idle;
     std::jthread workerThread{};
     std::shared_ptr<EditorSourceImportCompletion> completion{};
@@ -907,7 +907,22 @@ EditorSourceImportService::EditorSourceImportService(EditorSourceImportWorker wo
 
 EditorSourceImportService::~EditorSourceImportService() noexcept = default;
 
+auto EditorSourceImportService::prepare(EditorSourceImportRequest request) const
+    -> Core::Result<PreparedRequest>
+{
+    if (auto status = validateConfig(impl_->config); !status) return Core::failure(std::move(status.error()));
+    if (auto status = validateRequest(request, impl_->config); !status) return Core::failure(std::move(status.error()));
+    return PreparedRequest{*this, std::move(request)};
+}
+
 Core::Status EditorSourceImportService::start(EditorSourceImportRequest request)
+{
+    auto prepared = prepare(std::move(request));
+    if (!prepared) return Core::failure(std::move(prepared.error()));
+    return start(std::move(*prepared));
+}
+
+Core::Status EditorSourceImportService::start(PreparedRequest prepared)
 {
     if (const auto status = impl_->ensureOwnerThread(); !status)
     {
@@ -922,14 +937,8 @@ Core::Status EditorSourceImportService::start(EditorSourceImportRequest request)
         return Core::failure(Core::CoreErrorCode::InvalidArgument,
                              "Editor source import worker is not configured");
     }
-    if (const auto status = validateConfig(impl_->config); !status)
-    {
-        return status;
-    }
-    if (const auto status = validateRequest(request, impl_->config); !status)
-    {
-        return status;
-    }
+    if (prepared.service_ != this) return invalidState("Source import request belongs to a different service");
+    auto& request = prepared.request_;
 
     try
     {
@@ -1093,9 +1102,10 @@ Core::Status EditorSourceImportService::requestCancel(EditorSourceImportTransact
     if (impl_->currentState == EditorSourceImportServiceState::Ready) {
         if (impl_->ready->ingress) impl_->cancelledIngress.emplace(std::move(*impl_->ready->ingress));
         impl_->ready.reset();
-    } else if (impl_->currentState != EditorSourceImportServiceState::Running)
+    } else if (impl_->currentState != EditorSourceImportServiceState::Running &&
+               !(impl_->currentState == EditorSourceImportServiceState::Idle && transaction))
     {
-        return invalidState("Editor source import cancel requires Running or Ready state");
+        return invalidState("Editor source import cancel requires Running or Ready state or a staged transaction");
     }
 
     impl_->rollbackTransaction = transaction;

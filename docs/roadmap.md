@@ -147,6 +147,7 @@ Later 项进入 Now 前必须先补清楚产品场景、容量边界、失败语
 
 | 阶段/任务 | 完成结果 |
 | --- | --- |
+| EDITOR-SOURCE-STAGING-001 | 工作区在预检通过后发起后台事务准备，取回项目锁和校验结果后才启动复制与烘焙。见[验证方法](testing.md#editor-后台导入事务准备) |
 | EDITOR-SOURCE-PREFLIGHT-001 | 工作区按帧接收后台路径检查结果，预检通过后才开始导入事务。见[验证方法](testing.md#editor-后台导入路径检查) |
 | EDITOR-SOURCE-PATHS-001 | 临时项目和已有项目共用批量导入路径检查，减少工作区线程重复解析。见[验证方法](testing.md#editor-批量导入路径检查) |
 | EDITOR-SOURCE-INGRESS-001 | 项目原文件和外部媒体副本共用每帧 64 项的复核预算，覆盖新导入和缓存复用。见[选中原文件的提交复核](testing.md#editor-选中原文件的提交复核) |

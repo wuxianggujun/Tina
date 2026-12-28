@@ -4846,6 +4846,21 @@ class EditorWorkspaceState final : public Tina::IGameState {
         EditorSourceImportPathConflicts conflicts{};
         Core::Status status = Core::success();
     };
+    struct SourceImportStartup final {
+        std::optional<Detail::EditorSourceImportTransaction> transaction;
+        std::optional<Detail::EditorSourceImportService::PreparedRequest> request;
+        std::vector<EditorAssetImportHistoryEntry> history;
+        std::string authoringRootUtf8;
+        std::string_view failurePrefix = "Source import rejected: ";
+        Core::Status status = Core::success();
+
+        [[nodiscard]] Core::Status prepare(
+            const Editor::EditorProjectWorkspace& workspace, const SourceImportRetry& retry,
+            std::span<const Detail::EditorSourceImportUnit> units,
+            std::span<const Asset::SourceImportPipelineUnitOutput> outputs,
+            const Detail::EditorSourceImportService& service, Detail::EditorSourceImportRequest input,
+            std::stop_token stop);
+    };
     [[nodiscard]] Detail::EditorSourceImportServiceState sourceImportState() const noexcept;
     [[nodiscard]] Detail::EditorSourceImportPhase sourceImportPhase() const noexcept;
     [[nodiscard]] bool sourceImportWorkerActive() const noexcept;
@@ -4854,7 +4869,10 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Core::Status pollSourceImportPreflight();
     [[nodiscard]] SourceImportPreflight collectSourceImportPreflight();
     void protectUnverifiedImportOutputs() noexcept;
-    [[nodiscard]] Core::Status beginSourceImport(SourceImportRetry retry, Core::Status pathStatus);
+    [[nodiscard]] Core::Status startSourceImportTransaction();
+    [[nodiscard]] Core::Status pollSourceImportTransaction();
+    [[nodiscard]] std::unique_ptr<SourceImportStartup> collectSourceImportTransaction();
+    [[nodiscard]] Core::Status recoverSourceImportStartFailure(std::string_view prefix, Core::Error error);
     [[nodiscard]] Core::Status finishSourceImportCancellation(Core::Status rollback);
     [[nodiscard]] Tina::Core::Status scheduleNewProjectAt(
         std::string_view projectRootUtf8, SourceImportFiles files);
@@ -4881,11 +4899,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] const EditorAssetImportHistoryEntry* findImportHistory(Tina::Core::AssetId assetId) const noexcept;
     [[nodiscard]] std::string_view
     projectAssetImportStatusLabel(Tina::Core::AssetId assetId) const noexcept;
-    void setAssetImportHistory(
-        std::span<const Tina::Asset::SourceImportPipelineUnitOutput> outputs,
-        EditorAssetImportStatus status,
-        std::span<const Tina::EditorApp::Detail::EditorSourceImportUnit> intendedUnits = {},
-        Tina::Core::AssetId renamed = {}) noexcept;
+    void setAssetImportHistory(std::span<const Asset::SourceImportPipelineUnitOutput> outputs,
+                               EditorAssetImportStatus status) noexcept;
     void setCurrentImportAssetHistory(EditorAssetImportStatus status) noexcept;
     void pruneAssetImportHistoryToCatalog() noexcept;
     void clearAssetImportHistory() noexcept;
@@ -4898,6 +4913,9 @@ class EditorWorkspaceState final : public Tina::IGameState {
         const Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready);
     [[nodiscard]] Tina::Core::Status checkProjectCatalogPointers(
         std::string_view sourceRoot, std::string_view authoringRoot) const;
+    [[nodiscard]] static Core::Status checkProjectCatalogPointers(
+        const Editor::EditorProjectWorkspace& workspace,
+        std::string_view sourceRoot, std::string_view authoringRoot);
     [[nodiscard]] Tina::Core::Status finalizeSourceImport(
         Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready);
     [[nodiscard]] Tina::Core::Status validatePendingSourceImportStage(
@@ -5474,6 +5492,10 @@ class EditorWorkspaceState final : public Tina::IGameState {
         sourceImportUnitOutputs_{};
     std::vector<EditorAssetImportHistoryEntry> assetImportHistory_{};
     SourceImportRetry sourceImportRetry_{};
+    // While staging, project switching and Catalog replacement are blocked.
+    // Join before destroying the immutable project, metadata, retry or service.
+    std::stop_source sourceImportStartupStop_{std::nostopstate};
+    std::future<std::unique_ptr<SourceImportStartup>> sourceImportStartup_;
     SourceImportFiles pendingSourceImportFiles_{};
     Detail::EditorSourceWatch sourceWatch_;
     std::future<Core::Result<std::string>> catalogExport_;
