@@ -6,74 +6,122 @@
 
 #include <algorithm>
 #include <array>
-#include <limits>
+#include <cstring>
 
 namespace Tina::Asset::Detail {
 namespace {
 using namespace AssetFormat;
-using Color = std::array<int, 3>;
 
-int distanceSquared(const Color& a, const Color& b) noexcept
+struct Rgba8 {
+    Core::u8 rgb[3];
+    Core::u8 alpha;
+};
+static_assert(sizeof(Rgba8) == 4);
+using BlockPixels = Rgba8[16];
+
+Core::u64 encodeAlpha(const BlockPixels& pixels, int a0, int a1) noexcept
 {
-    const int r = a[0]-b[0], g = a[1]-b[1], bDiff = a[2]-b[2];
+    Core::u64 alphas = static_cast<Core::u64>(a0 | (a1 << 8));
+    if (a0 == a1) return alphas;
+
+    const int range = a0 - a1;
+    for (Core::u32 i = 0; i < 16; ++i) {
+        const int step = ((a0 - pixels[i].alpha) * 7 + range / 2) / range;
+        const int selector = step == 0 ? 0 : step == 7 ? 1 : step + 1;
+        alphas |= static_cast<Core::u64>(selector) << (16U + 3U*i);
+    }
+    return alphas;
+}
+
+struct Color { int r, g, b; };
+
+int distanceSquared(const Rgba8& a, const Color& b) noexcept
+{
+    const int r = a.rgb[0] - b.r, g = a.rgb[1] - b.g, bDiff = a.rgb[2] - b.b;
     return r*r + g*g + bDiff*bDiff;
 }
 
-// BC3 stores two independent 64-bit fields per block. Choose RGB endpoints
-// along the widest channel and fit selectors against the quantized palette.
-// Ignore fully transparent texels when fitting the endpoints.
-void encodeBlock(const Texture2DLevelDesc& level, Core::u32 left, Core::u32 top, std::byte* out)
+Core::u64 encodeColor(const BlockPixels& pixels, Rgba8 high, Rgba8 low) noexcept
 {
-    std::array<Color, 16> pixels{};
-    std::array<int, 16> alpha{};
-    std::array<Color, 3> low{}, high{};
-    int a0 = 0, a1 = 255;
-    for (Core::u32 i = 0; i < 16; ++i) {
-        const auto x = std::min(left + i % 4U, level.width - 1U);
-        const auto y = std::min(top + i / 4U, level.height - 1U);
-        const auto* src = level.bytes.data() + 4U * (x + y * level.width);
-        pixels[i] = {int(src[0]), int(src[1]), int(src[2])};
-        alpha[i] = int(src[3]);
-        if (alpha[i] > 0) {
-            for (int c = 0; c < 3; ++c) {
-                if (a0 == 0 || pixels[i][c] < low[c][c]) low[c] = pixels[i];
-                if (a0 == 0 || pixels[i][c] > high[c][c]) high[c] = pixels[i];
-            }
-        }
-        a0 = std::max(a0, alpha[i]);
-        a1 = std::min(a1, alpha[i]);
-    }
-    int axis = 0;
-    for (int c = 1; c < 3; ++c) {
-        if (high[c][c] - low[c][c] > high[axis][axis] - low[axis][axis]) axis = c;
-    }
-    const auto pack = [](Color color) {
+    const auto pack = [](Rgba8 pixel) {
+        const auto& color = pixel.rgb;
         return ((color[0]*31+127)/255 << 11) | ((color[1]*63+127)/255 << 5) | ((color[2]*31+127)/255);
     };
     const auto unpack = [](int p) -> Color {
         const int r = p >> 11, g = (p >> 5) & 63, b = p & 31;
         return {r*8 + (r >> 2), g*4 + (g >> 4), b*8 + (b >> 2)};
     };
-    const int c0 = pack(high[axis]), c1 = pack(low[axis]);
-    std::array<Color, 4> palette{unpack(c0), unpack(c1)};
-    for (int c = 0; c < 3; ++c) {
-        palette[2][c] = (2*palette[0][c] + palette[1][c])/3;
-        palette[3][c] = (palette[0][c] + 2*palette[1][c])/3;
-    }
-    Core::u64 alphas = static_cast<Core::u64>(a0 | (a1 << 8));
+    const auto blend = [](Color a, Color b) -> Color {
+        return {(2*a.r + b.r)/3, (2*a.g + b.g)/3, (2*a.b + b.b)/3};
+    };
+    const int c0 = pack(high), c1 = pack(low);
     Core::u64 colors = static_cast<Core::u64>(c0) | (static_cast<Core::u64>(c1) << 16U);
+    // Multiple source colors can round to the same RGB565 endpoint. All four
+    // palette entries then tie and selector zero wins, even for hidden texels.
+    if (c0 == c1) return colors;
+
+    const auto a = unpack(c0), b = unpack(c1);
+    const Color palette[]{a, b, blend(a, b), blend(b, a)};
     for (Core::u32 i = 0; i < 16; ++i) {
-        const int step = a0 == a1 ? 0 : ((a0-alpha[i])*7 + (a0-a1)/2)/(a0-a1);
-        const int selector = step == 0 ? 0 : step == 7 ? 1 : step+1;
-        alphas |= static_cast<Core::u64>(selector) << (16U + 3U*i);
         Core::u32 best = 0;
-        int error = (std::numeric_limits<int>::max)();
-        for (Core::u32 j = 0; j < 4; ++j) {
+        int error = distanceSquared(pixels[i], palette[0]);
+        for (Core::u32 j = 1; j < 4; ++j) {
             const auto d = distanceSquared(pixels[i], palette[j]);
             if (d < error) { best = j; error = d; }
         }
         colors |= static_cast<Core::u64>(best) << (32U + 2U*i);
     }
+    return colors;
+}
+
+// BC3 stores two independent 64-bit fields per block. Choose RGB endpoints
+// along the widest channel and fit selectors against the quantized palette.
+// Ignore fully transparent texels when fitting the endpoints.
+void encodeBlock(const Texture2DLevelDesc& level, Core::u32 left, Core::u32 top, std::byte* out) noexcept
+{
+    // Read full rows in one copy. Only the last block in a short row needs
+    // horizontal padding. Repeat the edge texel just as for the bottom row.
+    BlockPixels pixels;
+    for (Core::u32 row = 0; row < 4; ++row) {
+        const auto y = std::min(top + row, level.height - 1U);
+        const auto* src = level.bytes.data() + 4U * (left + y * level.width);
+        auto* dst = pixels + 4U * row;
+        if (left + 4U <= level.width) {
+            std::memcpy(dst, src, 4U * sizeof(Rgba8));
+        } else {
+            const auto width = level.width - left;
+            std::memcpy(dst, src, width * sizeof(Rgba8));
+            for (auto x = width; x < 4; ++x) dst[x] = dst[width - 1U];
+        }
+    }
+
+    Rgba8 low[3]{}, high[3]{};
+    int a0 = 0, a1 = 255;
+    for (const auto& pixel : pixels) {
+        if (pixel.alpha < a1) a1 = pixel.alpha;
+        if (pixel.alpha == 0) continue;
+        if (a0 == 0) {
+            for (int c = 0; c < 3; ++c) low[c] = high[c] = pixel;
+        } else {
+            for (int c = 0; c < 3; ++c) {
+                if (pixel.rgb[c] < low[c].rgb[c]) low[c] = pixel;
+                if (pixel.rgb[c] > high[c].rgb[c]) high[c] = pixel;
+            }
+        }
+        if (pixel.alpha > a0) a0 = pixel.alpha;
+    }
+    if (a0 == 0) {
+        std::memset(out, 0, 16);
+        return;
+    }
+
+    const auto extent = [&](int c) { return high[c].rgb[c] - low[c].rgb[c]; };
+    int axis = 0;
+    for (int c = 1; c < 3; ++c) {
+        if (extent(c) > extent(axis)) axis = c;
+    }
+    const auto alphas = encodeAlpha(pixels, a0, a1);
+    const auto colors = encodeColor(pixels, high[axis], low[axis]);
     for (Core::u32 i = 0; i < 8; ++i) {
         out[i] = static_cast<std::byte>((alphas >> (8U*i)) & 255U);
         out[i+8] = static_cast<std::byte>((colors >> (8U*i)) & 255U);

@@ -510,6 +510,39 @@ TEST_F(MediaCookTests, TextureDecodeStillRejectsTruncatedDataAndWrongDimensions)
     EXPECT_EQ(mismatch.error().code, AssetErrorCode::InvalidCatalogConfig);
 }
 
+TEST_F(MediaCookTests, Bc3KeepsExactSelectorsForConstantFieldsTiesAndClampedEdges)
+{
+    // Four adjacent blocks: transparent with hidden RGB, distinct reds that
+    // round to one RGB565 value, opaque with tied axes and distances, then
+    // mixed coverage. The final column and the second row must be repeated.
+    constexpr Core::u8 pixels[2][15][4]{
+        {{85,9,255,0}, {85,9,255,0}, {85,9,255,0}, {85,9,255,0},
+         {255,0,0,255}, {254,1,2,170}, {253,0,3,85}, {30,255,0,0},
+         {0,0,0,255}, {8,0,0,255}, {0,8,0,255}, {1,0,0,255},
+         {255,255,255,0}, {255,0,0,255}, {0,255,0,80}},
+        {{77,4,3,0}, {77,4,3,0}, {77,4,3,0}, {77,4,3,0},
+         {30,255,0,0}, {254,1,2,85}, {255,0,0,170}, {253,0,3,255},
+         {1,0,0,255}, {2,0,0,255}, {5,0,0,255}, {8,0,0,255},
+         {0,0,255,192}, {192,0,30,19}, {98,170,125,148}}};
+    constexpr Core::u8 expected[4][16]{
+        {},
+        {0xff,0x00,0x98,0x13,0x0f,0xf1,0x10,0x0f, 0x00,0xf8,0x00,0xf8,0x00,0x00,0x00,0x00},
+        {0xff,0xff,0x00,0x00,0x00,0x00,0x00,0x00, 0x00,0x08,0x00,0x00,0x51,0x2d,0x2d,0x2d},
+        {0xff,0x00,0x81,0xbd,0x93,0x3b,0xb9,0x93, 0x00,0xf8,0xe0,0x07,0x52,0xf2,0xf2,0xf2}};
+    constexpr TextureImportSettings settings{.mipmaps = false, .compression = TextureImportCompression::Bc3};
+    auto payload = Detail::encodeImportedTexture(15, 2, std::as_bytes(std::span{pixels}), settings, {});
+    ASSERT_TRUE(payload) << payload.error().message;
+    auto view = AssetFormat::parseTexture2DPayload(*payload);
+    ASSERT_TRUE(view) << view.error().message;
+    ASSERT_EQ(view->pixelFormat, AssetFormat::Texture2DPixelFormat::Bc3Rgba);
+    const auto bytes = view->basePixels();
+    ASSERT_EQ(bytes.size(), sizeof(expected));
+    for (Core::usize block = 0; block < std::size(expected); ++block) {
+        EXPECT_TRUE(std::ranges::equal(bytes.subspan(block * 16, 16), std::as_bytes(std::span{expected[block]})))
+            << "block " << block;
+    }
+}
+
 TEST_F(MediaCookTests, TextureEncoderStopsBeforeMipGenerationOrDirectBc3Compression)
 {
     const std::array<std::byte, 4U * 4U * 4U> pixels{};
