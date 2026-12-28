@@ -99,6 +99,7 @@ UIContext::Impl::Impl(Platform::WindowId owner, UIContextCapacityConfig capaciti
       textStorage(capacities.textByteCapacity, capacities.nodeCapacity * 2U, allocationLedger->resource()),
       textFallbackFaces(&allocationLedger->resource()),
       dirtyQueueStorage(capacities.nodeCapacity, capacities.dirtyQueueCapacity, allocationLedger->resource()),
+      dirtyBatchByIndex(&allocationLedger->resource()),
       layoutScratchByIndex(&allocationLedger->resource()),
       layoutWorkByIndex(&allocationLedger->resource()), layoutOrderScratch(&allocationLedger->resource()),
       hitEntryIndexByNodeIndex(&allocationLedger->resource()),
@@ -280,6 +281,7 @@ UIContext::Impl::Create(Platform::WindowId ownerWindow, NormalizedUIContextCapac
     impl->treeViewLayoutScratchByNodeIndex.resize(normalized.nodeCapacity);
     impl->treeViewItemStatesByNodeIndex.resize(normalized.nodeCapacity);
     impl->componentBuildReservationsByNodeIndex.resize(normalized.nodeCapacity);
+    impl->dirtyBatchByIndex.resize(normalized.nodeCapacity, UIDirty::None);
     impl->layoutScratchByIndex.resize(normalized.nodeCapacity);
     impl->layoutWorkByIndex.resize(normalized.nodeCapacity, 0);
     impl->layoutOrderScratch.reserve(normalized.nodeCapacity);

@@ -136,6 +136,22 @@ TEST_F(UIDeepTreeStressTest, LayoutSnapshotBuildIsNonRecursive)
     EXPECT_EQ(layout.entries().back().layoutOrdinal, DeepNodeCount - 1);
     EXPECT_EQ(context->statistics().lastLayoutPassCount, 1U);
     EXPECT_EQ(context->statistics().lastLayoutArrangedNodeCount, DeepNodeCount);
+
+    // First publication needs no dirty path. A later leaf edit must stage the
+    // full chain, even with one of its slots already queued for paint.
+    auto updater = context->authoring().treeUpdater(root);
+    ASSERT_TRUE(updater);
+    assertOk(updater->setBoxPaint(nodes->firstChild, UI::makeSolidBox(UI::rgba8(10, 20, 30))));
+    UI::UILayoutStyle style{};
+    style.placement = UI::UILayoutPlacement::Overlay;
+    style.size.width = UI::UILayoutLength::Px(1.0F);
+    style.size.height = UI::UILayoutLength::Px(1.0F);
+    assertOk(updater->setLayoutStyle(nodes->leaf, style));
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, DeepNodeCount);
+    assertOk(context->publication().commitLayout({.width = 1.0F, .height = 1.0F}));
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, 0U);
+    EXPECT_EQ(context->statistics().lastLayoutMeasuredNodeCount, DeepNodeCount);
+    EXPECT_EQ(context->publication().committedLayout().entries().back().worldRect.width, 1.0F);
 }
 
 TEST_F(UIDeepTreeStressTest, HitSnapshotBuildIsNonRecursive)

@@ -1843,6 +1843,107 @@ TEST(UIMotionTests, LayoutTimelinePublishesLayoutHitAndPaintFromOneSample)
     EXPECT_FALSE(statistics.paintDirty);
 }
 
+TEST(UIMotionTests, MixedDirtyBatchPromotesSharedAncestorsAndRetriesAtExactCapacity)
+{
+    CountingMemoryResource resource;
+    FakeMotionClock clock;
+    const UI::UIContextCapacityConfig config{
+        .nodeCapacity = 6,
+        .rootCapacity = 1,
+        .dirtyQueueCapacity = 4,
+        .timelineCapacity = 1,
+        .timelineTrackCapacity = 6,
+        .timelineKeyframeCapacity = 12,
+        .activeTimelineCapacity = 1,
+        .applyDefaultProductChrome = false,
+    };
+    auto result = UI::UIContext::Create(makeMotionWindow(), config, resource);
+    ASSERT_TRUE(result);
+    auto& context = **result;
+    auto motion = context.motion();
+    ASSERT_TRUE(motion.setMotionClock(&clock));
+    auto root = context.authoring().rootBuilder().createRoot();
+    ASSERT_TRUE(root);
+    auto updater = context.authoring().treeUpdater(*root);
+    ASSERT_TRUE(updater);
+    auto panel = UI::makePanelElement(overlayStyle(0.0F, 0.0F, 10.0F, 10.0F));
+    panel.visual.boxPaint = UI::makeSolidBox(UI::rgba8(0, 0, 0));
+    const auto branch = updater->createElement(root->rootNodeId(), panel);
+    ASSERT_TRUE(branch);
+    const auto leaf = updater->createElement(*branch, panel);
+    const auto sibling = updater->createElement(*branch, panel);
+    const auto paintOnly = updater->createElement(root->rootNodeId(), panel);
+    const auto unrelated = updater->createElement(root->rootNodeId(), panel);
+    ASSERT_TRUE(leaf && sibling && paintOnly && unrelated);
+    auto publication = context.publication();
+    const auto commit = [&] { return publication.commitLayout({.width = 80.0F, .height = 60.0F}); };
+    ASSERT_TRUE(commit());
+
+    using Property = UI::UIAnimatableProperty;
+    const std::array size{
+        UI::UIKeyframe{0.0F, UI::UIKeyframeValue::Scalar(10.0F)},
+        UI::UIKeyframe{1.0F, UI::UIKeyframeValue::Scalar(20.0F)},
+    };
+    const std::array offset{
+        UI::UIKeyframe{0.0F, UI::UIKeyframeValue::Offset(0.0F, 0.0F)},
+        UI::UIKeyframe{1.0F, UI::UIKeyframeValue::Offset(20.0F, 0.0F)},
+    };
+    const std::array color{
+        UI::UIKeyframe{0.0F, UI::UIKeyframeValue::Color(UI::rgba8(0, 0, 0))},
+        UI::UIKeyframe{1.0F, UI::UIKeyframeValue::Color(UI::rgba8(100, 0, 0))},
+    };
+    // The branch is reached from the leaf before its own layout request.
+    // Only the leaf, branch, root and paint-only node need queue slots.
+    const std::array tracks{
+        UI::UITimelineTrackDesc{*leaf, Property::LayoutWidth, size},
+        UI::UITimelineTrackDesc{*branch, Property::LayoutOffset, offset},
+        UI::UITimelineTrackDesc{*leaf, Property::LayoutHeight, size},
+        UI::UITimelineTrackDesc{*paintOnly, Property::BackgroundColor, color},
+        UI::UITimelineTrackDesc{*leaf, Property::BackgroundColor, color},
+        UI::UITimelineTrackDesc{*paintOnly, Property::VisualOffset, offset},
+    };
+    const auto timeline = motion.createTimeline({.duration = Core::Duration{1.0}, .tracks = tracks});
+    ASSERT_TRUE(timeline);
+    const auto allocations = resource.allocationCalls();
+    const auto changed = UI::makeSolidBox(UI::rgba8(1, 2, 3));
+    ASSERT_TRUE(updater->setBoxPaint(*unrelated, changed));
+    const auto blocked = motion.playTimeline(*timeline);
+    ASSERT_FALSE(blocked);
+    EXPECT_EQ(blocked.error().code, UI::UIErrorCode::CapacityExceeded);
+    const auto failed = context.statistics();
+    EXPECT_EQ(failed.dirtyQueuePendingCount, 1U);
+    EXPECT_FALSE(failed.layoutDirty);
+    EXPECT_FALSE(failed.hitDirty);
+    EXPECT_EQ(failed.motion.activeTimelineCount, 0U);
+    ASSERT_TRUE(commit());
+    EXPECT_EQ(context.statistics().lastLayoutPassCount, 0U);
+
+    ASSERT_TRUE(updater->setBoxPaint(*leaf, changed));
+    ASSERT_TRUE(motion.playTimeline(*timeline));
+    EXPECT_EQ(context.statistics().dirtyQueuePendingCount, 4U);
+    ASSERT_TRUE(commit());
+    // At time zero all constraints are unchanged. Only a direct style change
+    // on the branch can require its unanimated child to be measured again.
+    EXPECT_EQ(context.statistics().lastLayoutMeasuredNodeCount, 4U);
+    EXPECT_EQ(context.statistics().dirtyQueuePendingCount, 0U);
+    clock.advance(Core::Duration{0.5});
+    ASSERT_TRUE(commit());
+    const auto* moved = findLayoutEntry(publication.committedLayout(), *sibling);
+    const auto* resized = findSolidPaint(publication.committedPaint(), *leaf);
+    const auto* shifted = findSolidPaint(publication.committedPaint(), *paintOnly);
+    ASSERT_NE(moved, nullptr);
+    ASSERT_NE(resized, nullptr);
+    ASSERT_NE(shifted, nullptr);
+    EXPECT_EQ(moved->worldRect.x, 10.0F);
+    EXPECT_EQ(resized->worldRect.width, 15.0F);
+    EXPECT_EQ(resized->worldRect.height, 15.0F);
+    EXPECT_EQ(resized->solidFill.red, 50);
+    EXPECT_EQ(shifted->worldRect.x, 10.0F);
+    EXPECT_EQ(shifted->solidFill.red, 50);
+    EXPECT_EQ(context.statistics().dirtyQueueHighWater, 4U);
+    EXPECT_EQ(resource.allocationCalls(), allocations);
+}
+
 TEST(UIMotionTests, MixedLayoutTimelineFailureKeepsPublishedSampleAndRetriesAtAbsoluteTime)
 {
     UI::UIContextCapacityConfig config{

@@ -201,6 +201,9 @@ struct UIContext::Impl final {
     // state transition before invoking user listeners. Storage owns the fixed
     // queue, node flags, reservation bits, and route candidate scratch.
     Detail::UIDirtyQueueStorage dirtyQueueStorage;
+    // Batch preflight is independent of queued flags and pointer route reservations.
+    // layoutOrderScratch records the touched slots in first-visit order.
+    std::pmr::vector<UIDirty> dirtyBatchByIndex;
     std::pmr::vector<LayoutScratchState> layoutScratchByIndex;
     // After arrange, paint preflight can borrow these bytes as a temporary
     // mask. initializeLayoutWork overwrites all live slots on each layout.

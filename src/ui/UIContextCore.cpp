@@ -1,6 +1,7 @@
 #include "detail/UIContextImpl.hpp"
 
 #include <cmath>
+#include <utility>
 
 namespace Tina::UI {
 
@@ -1394,7 +1395,26 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
     std::span<const UINodeId> requestedLayoutNodes,
     std::span<const UINodeId> requestedPaintNodes)
 {
+    constexpr UIDirty AncestorDirty = UIDirty::Measure | UIDirty::Arrange | UIDirty::Composite | UIDirty::HitTest;
+    constexpr UIDirty ChangedNodeDirty = AncestorDirty | UIDirty::Style | UIDirty::Semantics;
     layoutOrderScratch.clear();
+    auto rollback = Core::makeScopeExit([this]() noexcept {
+        for (const u32 index : layoutOrderScratch)
+        {
+            dirtyBatchByIndex[index] = UIDirty::None;
+        }
+    });
+    const auto stage = [this](u32 index, UIDirty dirty) {
+        UIDirty& staged = dirtyBatchByIndex[index];
+        const bool firstVisit = !anyDirty(staged);
+        if (firstVisit)
+        {
+            layoutOrderScratch.push_back(index);
+        }
+        staged |= dirty;
+        return firstVisit;
+    };
+
     for (const UINodeId requested : requestedLayoutNodes)
     {
         if (!requested.hasValue())
@@ -1407,22 +1427,23 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
         }
 
         u32 index = requested.index();
-        usize visited = 0;
-        while (index != InvalidNodeIndex && visited++ < nodes.capacity())
+        while (index != InvalidNodeIndex)
         {
-            if (std::find(layoutOrderScratch.begin(), layoutOrderScratch.end(), index) == layoutOrderScratch.end())
-            {
-                layoutOrderScratch.push_back(index);
-            }
             const NodeRecord* record = recordByIndex(index);
             if (record == nullptr)
             {
                 return fail(UIErrorCode::InvalidNode, "UI dirty ancestry is invalid");
             }
+            // Layout precedes paint, so a repeated slot already has its entire
+            // path staged. Merge first: an ancestor can now be a direct request.
+            if (!stage(index, index == requested.index() ? ChangedNodeDirty : AncestorDirty))
+            {
+                break;
+            }
             index = record->parentIndex;
         }
     }
-    const usize layoutDirtyNodeCount = layoutOrderScratch.size();
+    const bool hasLayout = !layoutOrderScratch.empty();
     for (const UINodeId requested : requestedPaintNodes)
     {
         if (!requested.hasValue())
@@ -1433,67 +1454,53 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
         {
             return fail(UIErrorCode::InvalidNode, "UI paint dirty node is invalid");
         }
-        if (std::find(layoutOrderScratch.begin(), layoutOrderScratch.end(), requested.index()) ==
-            layoutOrderScratch.end())
-        {
-            layoutOrderScratch.push_back(requested.index());
-        }
+        stage(requested.index(), UIDirty::Paint);
     }
     if (layoutOrderScratch.empty())
     {
         return Core::success();
     }
 
-    usize requiredQueueEntries = 0;
-    for (const u32 dirtyIndex : layoutOrderScratch)
-    {
-        if (!dirtyQueueStorage.isQueued(dirtyIndex) && !dirtyQueueStorage.isReserved(dirtyIndex))
+    const auto fitsQueue = [this]() noexcept {
+        const usize occupied = occupiedDirtyQueueSlotCount();
+        if (occupied > dirtyQueueStorage.queueCapacity())
         {
-            ++requiredQueueEntries;
+            return false;
         }
-    }
-    usize occupiedQueueEntries = occupiedDirtyQueueSlotCount();
-    if (occupiedQueueEntries > dirtyQueueStorage.queueCapacity() ||
-        requiredQueueEntries > dirtyQueueStorage.queueCapacity() - occupiedQueueEntries)
-    {
-        compactDirtyQueue();
-        requiredQueueEntries = 0;
-        for (const u32 dirtyIndex : layoutOrderScratch)
+        const usize available = dirtyQueueStorage.queueCapacity() - occupied;
+        if (layoutOrderScratch.size() <= available)
         {
-            if (!dirtyQueueStorage.isQueued(dirtyIndex) && !dirtyQueueStorage.isReserved(dirtyIndex))
+            return true;
+        }
+        usize required = 0;
+        for (const u32 index : layoutOrderScratch)
+        {
+            if (dirtyQueueStorage.isQueued(index) || dirtyQueueStorage.isReserved(index))
             {
-                ++requiredQueueEntries;
+                continue;
+            }
+            if (++required > available)
+            {
+                return false;
             }
         }
-        occupiedQueueEntries = occupiedDirtyQueueSlotCount();
-    }
-    if (occupiedQueueEntries > dirtyQueueStorage.queueCapacity() ||
-        requiredQueueEntries > dirtyQueueStorage.queueCapacity() - occupiedQueueEntries)
+        return true;
+    };
+    if (!fitsQueue())
     {
-        return fail(UIErrorCode::CapacityExceeded, "UI dirty queue capacity has been exhausted");
-    }
-    constexpr UIDirty ChangedNodeDirty = UIDirty::Style | UIDirty::Measure | UIDirty::Arrange | UIDirty::Composite |
-                                         UIDirty::HitTest | UIDirty::Semantics;
-    constexpr UIDirty AncestorDirty = UIDirty::Measure | UIDirty::Arrange | UIDirty::Composite | UIDirty::HitTest;
-    for (usize candidateIndex = 0; candidateIndex < layoutDirtyNodeCount; ++candidateIndex)
-    {
-        const u32 dirtyIndex = layoutOrderScratch[candidateIndex];
-        const bool directlyRequested = std::any_of(
-            requestedLayoutNodes.begin(), requestedLayoutNodes.end(),
-            [dirtyIndex](UINodeId requested) noexcept {
-                return requested.hasValue() && requested.index() == dirtyIndex;
-            });
-        dirtyQueueStorage.enqueue(idForIndex(dirtyIndex), directlyRequested ? ChangedNodeDirty : AncestorDirty);
-    }
-    for (const UINodeId requested : requestedPaintNodes)
-    {
-        if (!requested.hasValue())
+        compactDirtyQueue();
+        if (!fitsQueue())
         {
-            continue;
+            return fail(UIErrorCode::CapacityExceeded, "UI dirty queue capacity has been exhausted");
         }
-        dirtyQueueStorage.enqueue(requested, UIDirty::Paint);
     }
-    if (layoutDirtyNodeCount != 0)
+
+    for (const u32 index : layoutOrderScratch)
+    {
+        dirtyQueueStorage.enqueue(idForIndex(index), std::exchange(dirtyBatchByIndex[index], UIDirty::None));
+    }
+    rollback.release();
+    if (hasLayout)
     {
         phaseDirty |= PhaseLayout | PhaseHit;
     }
