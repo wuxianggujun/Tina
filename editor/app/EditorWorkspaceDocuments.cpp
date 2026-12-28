@@ -93,16 +93,9 @@ auto EditorWorkspaceState::discardDocumentSession(Tina::Editor::EditorDocumentKe
 }
 
 auto EditorWorkspaceState::initializePinnedDocumentSessions() -> Tina::Core::Status{
-    if (findDocumentSession(tileMapDocumentOwnerKey_) != nullptr &&
-        findDocumentSession(spriteAnimationDocumentOwnerKey_) != nullptr) {
+    if (findDocumentSession(tileMapDocumentOwnerKey_) &&
+        findDocumentSession(spriteAnimationDocumentOwnerKey_)) {
         return Tina::Core::success();
-    }
-    // A project can already own either pinned key on startup, just as it can
-    // after a live import. Capture the baseline from the actual document.
-    if (!options_.autoDemo && assetResources_.projectCatalogConfigured) {
-        if (auto status = refreshPinnedCatalogAuthoringDocuments(projectAssets_); !status) {
-            return status;
-        }
     }
     auto tileMapBaseline = captureSavedBaseline(tileMapDocument_);
     if (!tileMapBaseline) {
@@ -115,23 +108,25 @@ auto EditorWorkspaceState::initializePinnedDocumentSessions() -> Tina::Core::Sta
     WorkspaceSessionState tileMapSession{
         .key = tileMapDocumentOwnerKey_,
         .savedBaseline = std::move(*tileMapBaseline),
+        .targetPlatform = editorTargetPlatform(),
     };
     WorkspaceSessionState animationSession{
         .key = spriteAnimationDocumentOwnerKey_,
         .savedBaseline = std::move(*animationBaseline),
+        .targetPlatform = editorTargetPlatform(),
     };
-    bool installedTileMapSession = false;
-    if (findDocumentSession(tileMapDocumentOwnerKey_) == nullptr) {
-        if (auto status = installDocumentSession(std::move(tileMapSession)); !status) {
-            return status;
-        }
-        installedTileMapSession = true;
+    if (auto status = installDocumentSession(std::move(tileMapSession)); !status) {
+        return status;
     }
-    if (findDocumentSession(spriteAnimationDocumentOwnerKey_) == nullptr) {
-        if (auto status = installDocumentSession(std::move(animationSession)); !status) {
-            if (installedTileMapSession) {
-                discardDocumentSession(tileMapDocumentOwnerKey_);
-            }
+    if (auto status = installDocumentSession(std::move(animationSession)); !status) {
+        discardDocumentSession(tileMapDocumentOwnerKey_);
+        return status;
+    }
+    if (!options_.autoDemo && assetResources_.projectCatalogConfigured) {
+        if (auto status = refreshPinnedCatalogAuthoringDocuments(
+                projectAssets_, CatalogDocumentChange::SameProject); !status) {
+            discardDocumentSession(spriteAnimationDocumentOwnerKey_);
+            discardDocumentSession(tileMapDocumentOwnerKey_);
             return status;
         }
     }
@@ -1201,11 +1196,17 @@ auto EditorWorkspaceState::activeTabDocumentDirty() const noexcept -> bool{
 }
 
 auto EditorWorkspaceState::synchronizeActiveTabDirty() noexcept -> Tina::Core::Status{
-    if (documentTabs_.activeTab() == nullptr) {
+    const auto* tab = documentTabs_.activeTab();
+    if (tab == nullptr) {
         return Tina::Core::success();
     }
-    return documentTabs_.setDirty(documentTabs_.activeIndex(),
-                                  activeTabDocumentDirty());
+    const bool dirty = activeTabDocumentDirty();
+    if (projectSwitchBlockedByDirty_ && tab->key.assetId && tab->dirty && !dirty) {
+        // Undo or a history jump can return to the saved baseline too. The
+        // next switch attempt still checks every other open Catalog tab.
+        projectSwitchBlockedByDirty_ = false;
+    }
+    return documentTabs_.setDirty(documentTabs_.activeIndex(), dirty);
 }
 
 auto EditorWorkspaceState::publishWorkspaceSessionCounters() noexcept -> void{

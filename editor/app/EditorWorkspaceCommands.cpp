@@ -1225,7 +1225,14 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
     } historyLabelGuard{this};
     if (const std::string_view label = historyLabelForCommand(command);
         !label.empty()) {
-        stageActiveDocumentHistoryLabel(label);
+        // The Timeline can edit its owner while a scene tab is active. Do not
+        // refresh the UI before the command has read the event input fields.
+        if (command >= EditorCommand::AnimationAddFrame &&
+            command <= EditorCommand::AnimationCycleMode) {
+            spriteAnimationDocument_.setPendingHistoryLabel(label);
+        } else {
+            stageActiveDocumentHistoryLabel(label);
+        }
     }
     switch (command) {
     case EditorCommand::SwitchToWorld2D:
@@ -3093,6 +3100,16 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
                 tree, *hierarchyRefreshStableId);
             !hierarchyStatus) {
             return hierarchyStatus;
+        }
+    }
+    if (animationDocumentChanged) {
+        const auto owner = documentTabs_.find(spriteAnimationDocumentOwnerKey_);
+        if (!owner) {
+            return Tina::Core::failure(Tina::Core::CoreErrorCode::Internal,
+                                       "Edited animation has no document tab");
+        }
+        if (*owner != documentTabs_.activeIndex()) {
+            return activateDocumentTab(tree, static_cast<u32>(*owner));
         }
     }
     return refreshAuthoringUi(tree);

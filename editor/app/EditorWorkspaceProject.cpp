@@ -13,6 +13,26 @@ constexpr float ImportCopyingProgress = 0.50F;
 constexpr float ImportCookingProgress = 0.75F;
 constexpr float ImportReadyToCommitProgress = 1.0F;
 
+// The preview reads the live owners. Keep the previous pair available until
+// both documents, their save sessions and any required preview have succeeded.
+template<class Document>
+struct PinnedDocumentUpdate final {
+    Document& current;
+    bool& placeholder;
+    WorkspaceSessionState& session;
+    std::optional<Document> candidate{};
+    bool candidatePlaceholder = false;
+    WorkspaceSessionState candidateSession{};
+
+    void exchange() noexcept
+    {
+        if (!candidate) return;
+        std::swap(current, *candidate);
+        std::swap(placeholder, candidatePlaceholder);
+        std::swap(session, candidateSession);
+    }
+};
+
 // The import metadata uses Source-relative paths. Only the two active Catalog
 // markers contain absolute paths. Copying the actual packages preserves stable
 // media IDs, sidecars and authored assets that have no import unit at all.
@@ -857,6 +877,10 @@ auto EditorWorkspaceState::hasDirtyCatalogDocument() -> Tina::Core::Result<bool>
         const auto* tab = documentTabs_.tab(index);
         if (!tab) return Tina::Core::failure(Tina::Core::CoreErrorCode::Internal,
                                               "Editor document tab disappeared during project switch staging");
+        if (tab->pinned && !findDocumentSession(tab->key)) {
+            return Tina::Core::failure(Tina::Core::CoreErrorCode::Internal,
+                                       "Cannot replace a pinned document without its save session");
+        }
         if (tab->key.assetId && tab->dirty) return true;
     }
     return false;
@@ -910,22 +934,27 @@ auto EditorWorkspaceState::stageCleanDocumentTabs() -> Tina::Core::Result<Tina::
     return std::move(*candidate);
 }
 
-auto EditorWorkspaceState::switchCatalogAuthoringOwnersToPinnedTabs() -> Tina::Core::Status{
-    constexpr std::array catalogDocumentKinds{
-        Tina::Editor::EditorDocumentKind::World3D,
-        Tina::Editor::EditorDocumentKind::TileMap2D,
-        Tina::Editor::EditorDocumentKind::SpriteAnimation2D,
+auto EditorWorkspaceState::refreshPinnedCatalogAuthoringDocuments(
+    const Tina::Editor::ProjectAssetBrowserModel& browser,
+    CatalogDocumentChange change,
+    std::optional<std::string> previewFeedback) -> Tina::Core::Status{
+    const std::array previousOwners{
+        world2DDocumentOwnerKey_, world3DDocumentOwnerKey_,
+        tileMapDocumentOwnerKey_, spriteAnimationDocumentOwnerKey_,
     };
-    for (const auto kind : catalogDocumentKinds) {
-        auto* owner = activeAuthoringDocumentOwner(kind);
-        if (owner == nullptr) {
-            continue;
+    const auto previousFrame = animationPreview_.selectedFrameIndex();
+    auto restoreOwners = Tina::Core::makeScopeExit([&]() noexcept {
+        for (const auto key : previousOwners) {
+            (void)switchActiveAuthoringDocument(key);
         }
+        animationPreview_.setSelectedFrameIndex(previousFrame);
+    });
+    for (const auto key : previousOwners) {
         const Tina::Editor::EditorDocumentTabDesc* pinned = nullptr;
         for (Tina::Core::usize index = 0; index < documentTabs_.tabCount(); ++index) {
             const auto* candidate = documentTabs_.tab(index);
             if (candidate != nullptr && candidate->pinned &&
-                candidate->key.kind == kind) {
+                candidate->key.kind == key.kind) {
                 pinned = candidate;
                 break;
             }
@@ -935,78 +964,87 @@ auto EditorWorkspaceState::switchCatalogAuthoringOwnersToPinnedTabs() -> Tina::C
                 Tina::Core::CoreErrorCode::Internal,
                 "Editor project switch has no pinned authoring document owner");
         }
-        if (*owner != pinned->key) {
-            if (auto status = switchActiveAuthoringDocument(pinned->key); !status) {
-                return status;
-            }
+        if (auto status = switchActiveAuthoringDocument(pinned->key); !status) {
+            return status;
         }
     }
-    return Tina::Core::success();
-}
 
-auto EditorWorkspaceState::refreshPinnedCatalogAuthoringDocuments(
-    const Tina::Editor::ProjectAssetBrowserModel& browser) -> Tina::Core::Status{
-    constexpr std::array reloadableKinds{
-        Tina::Editor::EditorDocumentKind::TileMap2D,
-        Tina::Editor::EditorDocumentKind::SpriteAnimation2D,
-    };
-    for (const auto kind : reloadableKinds) {
-        const Tina::Editor::EditorDocumentTabDesc* pinned = nullptr;
-        for (Tina::Core::usize index = 0; index < documentTabs_.tabCount(); ++index) {
-            const auto* candidate = documentTabs_.tab(index);
-            if (candidate != nullptr && candidate->pinned &&
-                candidate->key.kind == kind) {
-                pinned = candidate;
-                break;
-            }
+    auto* mapSession = findDocumentSession(tileMapDocumentOwnerKey_);
+    auto* clipSession = findDocumentSession(spriteAnimationDocumentOwnerKey_);
+    if (!mapSession || !clipSession) {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::Internal,
+                                   "Pinned authoring document has no save session");
+    }
+    const auto stage = [&]<class Document>(PinnedDocumentUpdate<Document>& update,
+                                           auto createInitial) -> Tina::Core::Status {
+        const bool sameProject = change == CatalogDocumentChange::SameProject;
+        const auto& session = update.session;
+        // Save As detached this document from the project's cooked payload.
+        // Reloading that payload would silently revert the saved edit.
+        if (sameProject && session.hasDocumentPath()) {
+            return Tina::Core::success();
         }
-        if (pinned == nullptr || !pinned->key.assetId) {
-            continue;
-        }
-        const auto* asset = browser.inspectorSnapshot(pinned->key.assetId);
-        if (asset == nullptr ||
-            Tina::Editor::editorDocumentKindForAsset(asset->assetKind) != kind) {
-            continue;
+        const auto* asset = browser.inspectorSnapshot(session.key.assetId);
+        if (!asset || Tina::Editor::editorDocumentKindForAsset(asset->assetKind) != session.key.kind) {
+            if (sameProject && update.placeholder) return Tina::Core::success();
+            auto empty = createInitial(false);
+            if (!empty) return Tina::Core::failure(std::move(empty.error()));
+            auto baseline = captureSavedBaseline(*empty);
+            if (!baseline) return Tina::Core::failure(std::move(baseline.error()));
+            update.candidate.emplace(std::move(*empty));
+            update.candidatePlaceholder = true;
+            update.candidateSession = {
+                .key = session.key,
+                .savedBaseline = std::move(*baseline),
+                .targetPlatform = editorTargetPlatform(),
+            };
+            return Tina::Core::success();
         }
         auto loaded = loadProjectAssetDocument(*asset);
-        if (!loaded) {
-            return Tina::Core::failure(std::move(loaded.error()));
-        }
-        if (!loaded->document.has_value()) {
+        if (!loaded) return Tina::Core::failure(std::move(loaded.error()));
+        auto* document = loaded->document ? std::get_if<Document>(&*loaded->document) : nullptr;
+        if (!document) {
             return Tina::Core::failure(
                 Tina::Core::CoreErrorCode::Internal,
-                "Pinned Catalog authoring asset did not produce a document");
+                "Pinned Catalog asset produced the wrong authoring document kind");
         }
-        if (kind == Tina::Editor::EditorDocumentKind::TileMap2D) {
-            auto* document = std::get_if<Tina::Editor::TileMapAuthoringDocument>(
-                &*loaded->document);
-            if (document == nullptr) {
-                return Tina::Core::failure(
-                    Tina::Core::CoreErrorCode::Internal,
-                    "Pinned TileMap Catalog asset produced the wrong document kind");
-            }
-            tileMapDocument_ = std::move(*document);
-            tileMapUsesPlaceholderTileset_ = false;
-        } else {
-            auto* document =
-                std::get_if<Tina::Editor::SpriteAnimationAuthoringDocument>(
-                    &*loaded->document);
-            if (document == nullptr) {
-                return Tina::Core::failure(
-                    Tina::Core::CoreErrorCode::Internal,
-                    "Pinned animation Catalog asset produced the wrong document kind");
-            }
-            spriteAnimationDocument_ = std::move(*document);
-            animationUsesPlaceholderSprite_ = false;
+        // Keep undo/redo history when only unrelated assets changed.
+        if (sameProject && !update.placeholder && session.targetPlatform == loaded->targetPlatform &&
+            savedBaselineMatches(session.savedBaseline, *document)) {
+            return Tina::Core::success();
+        }
+        auto next = makeProjectAssetSession(session.key, *loaded->document, loaded->targetPlatform);
+        if (!next) return Tina::Core::failure(std::move(next.error()));
+        update.candidate.emplace(std::move(*document));
+        update.candidateSession = std::move(*next);
+        return Tina::Core::success();
+    };
+    PinnedDocumentUpdate map{tileMapDocument_, tileMapUsesPlaceholderTileset_, *mapSession};
+    PinnedDocumentUpdate clip{spriteAnimationDocument_, animationUsesPlaceholderSprite_, *clipSession};
+    if (auto status = stage(map, createInitialTileMap); !status) return status;
+    if (auto status = stage(clip, createInitialSpriteAnimation); !status) return status;
+
+    map.exchange();
+    clip.exchange();
+    animationPreview_.clampSelection(static_cast<u32>(spriteAnimationDocument_.frameCount()));
+    // Startup builds the preview in onEnter. Source Import publishes its
+    // documents even if the preview needs a later retry. Refresh and project
+    // switch require the preview to succeed before committing their tabs.
+    if (previewFeedback) {
+        if (auto status = rebuildLiveCatalogPreview(std::move(*previewFeedback)); !status) {
+            clip.exchange();
+            map.exchange();
+            return status;
         }
     }
+    restoreOwners.release();
     return Tina::Core::success();
 }
 
 auto EditorWorkspaceState::commitProjectSwitchDocumentTabs(
     Tina::Editor::EditorDocumentTabs candidateTabs) noexcept -> void{
     documentTabs_ = std::move(candidateTabs);
-    documentSessions_.resetTabState();
+    documentSessions_.retainLiveTabs(documentTabs_);
     pendingDirtyCloseKey_.reset();
     assetInspectorActive_ = false;
     // Fx2D has no pinned tab. Project switch drops unpinned catalog tabs and
@@ -1399,36 +1437,6 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
         projectBrowserUiRefreshPending_ = true;
         return false;
     }
-    if (auto status = switchCatalogAuthoringOwnersToPinnedTabs(); !status) {
-        if (isFatalSourceImportError(status.error())) {
-            return Tina::Core::failure(std::move(status.error()));
-        }
-        if (auto feedback = reportAuthoringFailure(
-                "Project Catalog committed, but document ownership refresh will retry: ",
-                status.error()); !feedback) {
-            return Tina::Core::failure(std::move(feedback.error()));
-        }
-        counters_.runtimePreviewValid = false;
-        previewAssetBindingsRefreshPending_ = true;
-        projectBrowserUiRefreshPending_ = true;
-        return false;
-    }
-    if (auto status = refreshPinnedCatalogAuthoringDocuments(*candidateBrowser);
-        !status) {
-        if (isFatalSourceImportError(status.error())) {
-            return Tina::Core::failure(std::move(status.error()));
-        }
-        if (auto feedback = reportAuthoringFailure(
-                "Project Catalog committed, but document reload will retry: ",
-                status.error()); !feedback) {
-            return Tina::Core::failure(std::move(feedback.error()));
-        }
-        counters_.runtimePreviewValid = false;
-        previewAssetBindingsRefreshPending_ = true;
-        projectBrowserUiRefreshPending_ = true;
-        return false;
-    }
-
     assetResources_.catalogRootUtf8.swap(nextCatalogRoot);
     assetResources_.sourceImportCatalogRootUtf8.swap(nextSourceImportCatalogRoot);
     assetResources_.sourceImportStatePathUtf8.swap(nextSourceImportStatePath);
@@ -1440,15 +1448,20 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     counters_.catalogEntryCount = assetResources_.catalogEntryCount;
     counters_.projectCatalogConfigured = true;
     counters_.testFixtureCatalog = false;
-    if (auto status = rebuildLiveCatalogPreview(std::move(successFeedback)); !status) {
+    const auto change = activeProjectWorkspace_ &&
+                        activeProjectWorkspace_->projectRootUtf8() == workspace.projectRootUtf8()
+        ? CatalogDocumentChange::SameProject : CatalogDocumentChange::NewProject;
+    if (auto status = refreshPinnedCatalogAuthoringDocuments(
+            *candidateBrowser, change, std::move(successFeedback)); !status) {
         if (isFatalSourceImportError(status.error())) {
             return Tina::Core::failure(std::move(status.error()));
         }
         counters_.runtimePreviewValid = false;
         previewAssetBindingsRefreshPending_ = true;
         previewAssetBindingsFailureFeedbackPending_ = true;
+        projectBrowserUiRefreshPending_ = true;
         if (auto feedback = reportAuthoringFailure(
-                "Project Catalog is live, but runtime preview refresh will retry: ",
+                "Project Catalog is live, but documents and preview will retry: ",
                 status.error()); !feedback) {
             return Tina::Core::failure(std::move(feedback.error()));
         }
@@ -1972,42 +1985,11 @@ auto EditorWorkspaceState::refreshProjectCatalog() -> Tina::Core::Status{
         catalogRefreshPending_ = true;
         return Tina::Core::success();
     }
-    if (auto status = switchCatalogAuthoringOwnersToPinnedTabs(); !status) {
-        if (isFatalSourceImportError(status.error())) {
-            return status;
-        }
-        if (auto feedback = reportAuthoringFailure(
-                "Catalog refresh committed, but document ownership refresh will retry: ",
-                status.error()); !feedback) {
-            return feedback;
-        }
-        counters_.runtimePreviewValid = false;
-        previewAssetBindingsRefreshPending_ = true;
-        projectBrowserUiRefreshPending_ = true;
-        catalogRefreshPending_ = true;
-        return Tina::Core::success();
-    }
-    if (auto status = refreshPinnedCatalogAuthoringDocuments(*refreshedBrowser);
-        !status) {
-        if (isFatalSourceImportError(status.error())) {
-            return status;
-        }
-        if (auto feedback = reportAuthoringFailure(
-                "Catalog refresh committed, but document reload will retry: ",
-                status.error()); !feedback) {
-            return feedback;
-        }
-        counters_.runtimePreviewValid = false;
-        previewAssetBindingsRefreshPending_ = true;
-        projectBrowserUiRefreshPending_ = true;
-        catalogRefreshPending_ = true;
-        return Tina::Core::success();
-    }
-
     assetResources_.catalogEntryCount =
         static_cast<u32>(refreshedBrowser->itemCount());
     counters_.catalogEntryCount = assetResources_.catalogEntryCount;
-    if (auto status = rebuildLiveCatalogPreview(
+    if (auto status = refreshPinnedCatalogAuthoringDocuments(
+            *refreshedBrowser, CatalogDocumentChange::SameProject,
             "Catalog, Project Browser, documents, and preview bindings refreshed");
         !status) {
         if (isFatalSourceImportError(status.error())) {
@@ -2016,9 +1998,10 @@ auto EditorWorkspaceState::refreshProjectCatalog() -> Tina::Core::Status{
         counters_.runtimePreviewValid = false;
         previewAssetBindingsRefreshPending_ = true;
         previewAssetBindingsFailureFeedbackPending_ = true;
+        projectBrowserUiRefreshPending_ = true;
         catalogRefreshPending_ = true;
         if (auto feedback = reportAuthoringFailure(
-                "Catalog is live, but runtime preview refresh will retry: ",
+                "Catalog is live, but documents and preview will retry: ",
                 status.error()); !feedback) {
             return feedback;
         }

@@ -3577,15 +3577,17 @@ class EditorDocumentSessionStore final {
         }
     }
 
-    // Project switches drop every per-tab session and suspended document but
-    // keep the two pinned workspace sessions.
-    void resetTabState() noexcept
+    // All surviving owners are live again. TileMap and Animation also own
+    // per-tab sessions, so discard only sessions whose tabs were closed.
+    void retainLiveTabs(const Tina::Editor::EditorDocumentTabs& tabs) noexcept
     {
         for (auto& slot : suspendedDocuments_) {
             slot.reset();
         }
         for (auto& slot : tabSessions_) {
-            slot.reset();
+            if (slot && !tabs.find(slot->key)) {
+                slot.reset();
+            }
         }
     }
 
@@ -3613,6 +3615,10 @@ struct PreviewAssetReference final {
 
     friend bool operator==(const PreviewAssetReference&, const PreviewAssetReference&) = default;
 };
+[[nodiscard]] inline Tina::Core::Result<Tina::Editor::TileMapAuthoringDocument>
+createInitialTileMap(bool useAutoDemoFixtures);
+[[nodiscard]] inline Tina::Core::Result<Tina::Editor::SpriteAnimationAuthoringDocument>
+createInitialSpriteAnimation(bool useAutoDemoFixtures);
 [[nodiscard]] inline Tina::Core::Result<InitialAuthoringDocuments>
 createAuthoringDocuments(const EditorLaunchOptions& options)
 {
@@ -3890,6 +3896,43 @@ createAuthoringDocuments(const EditorLaunchOptions& options)
             return Tina::Core::failure(std::move(status.error()));
         }
     }
+    auto tileMap = createInitialTileMap(useAutoDemoFixtures);
+    if (!tileMap) {
+        return Tina::Core::failure(std::move(tileMap.error()));
+    }
+    auto spriteAnimation = createInitialSpriteAnimation(useAutoDemoFixtures);
+    if (!spriteAnimation) {
+        return Tina::Core::failure(std::move(spriteAnimation.error()));
+    }
+    Tina::AssetFormat::Fx2DPayloadDesc initialFx{};
+    initialFx.spriteAssetId = editorAssetId(useAutoDemoFixtures ? 0x22U : 0x01U);
+    initialFx.particle.capacity = 32;
+    initialFx.particle.count = 8;
+    initialFx.particle.positionOffsetMinX = -0.25F;
+    initialFx.particle.positionOffsetMaxX = 0.25F;
+    initialFx.particle.velocityMinY = 0.6F;
+    initialFx.particle.velocityMaxY = 2.2F;
+    initialFx.particle.lifetimeMinSeconds = 0.45F;
+    initialFx.particle.lifetimeMaxSeconds = 0.9F;
+    initialFx.trail.segmentCapacity = 16;
+    initialFx.trail.segmentLifetimeSeconds = 0.35F;
+    auto fx2D = Tina::Editor::Fx2DAuthoringDocument::Create(initialFx);
+    if (!fx2D) {
+        return Tina::Core::failure(std::move(fx2D.error()));
+    }
+    return InitialAuthoringDocuments{
+        .world2D = std::move(*document),
+        .world3D = std::move(*world3D),
+        .tileMap = std::move(*tileMap),
+        .spriteAnimation = std::move(*spriteAnimation),
+        .fx2D = std::move(*fx2D),
+        .world2DSession = std::move(world2DSession),
+        .world3DSession = std::move(world3DSession),
+    };
+}
+[[nodiscard]] inline Tina::Core::Result<Tina::Editor::TileMapAuthoringDocument>
+createInitialTileMap(bool useAutoDemoFixtures)
+try {
     std::vector<Tina::Editor::TileMapAuthoringLayer> initialTileMapLayers;
     if (useAutoDemoFixtures) {
         std::vector<Tina::Core::u16> leftChunkCells(16, 0U);
@@ -3959,7 +4002,7 @@ createAuthoringDocuments(const EditorLaunchOptions& options)
             },
         };
     }
-    auto tileMap = Tina::Editor::TileMapAuthoringDocument::Create(
+    return Tina::Editor::TileMapAuthoringDocument::Create(
         Tina::Editor::TileMapAuthoringDesc{
             .tileMapId = editorAssetId(0x42U),
             .tilesetId = editorAssetId(0x41U),
@@ -3976,9 +4019,13 @@ createAuthoringDocuments(const EditorLaunchOptions& options)
             .historyEntryCapacity = 16,
             .historyByteCapacity = 4U * 1024U * 1024U,
         });
-    if (!tileMap) {
-        return Tina::Core::failure(std::move(tileMap.error()));
-    }
+} catch (const std::bad_alloc&) {
+    return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
+                               "Initial TileMap allocation failed");
+}
+[[nodiscard]] inline Tina::Core::Result<Tina::Editor::SpriteAnimationAuthoringDocument>
+createInitialSpriteAnimation(bool useAutoDemoFixtures)
+try {
     std::vector<Tina::AssetFormat::SpriteAnimationFrameDesc> initialAnimationFrames;
     if (useAutoDemoFixtures) {
         initialAnimationFrames = {
@@ -3992,7 +4039,7 @@ createAuthoringDocuments(const EditorLaunchOptions& options)
             {.spriteId = editorAssetId(0x01U), .durationSeconds = 0.1F},
         };
     }
-    auto spriteAnimation = Tina::Editor::SpriteAnimationAuthoringDocument::Create(
+    return Tina::Editor::SpriteAnimationAuthoringDocument::Create(
         Tina::Editor::SpriteAnimationAuthoringDesc{
             .clipId = editorAssetId(0x50U),
             .playbackMode = Tina::AssetFormat::SpriteAnimationPlaybackMode::Loop,
@@ -4003,34 +4050,9 @@ createAuthoringDocuments(const EditorLaunchOptions& options)
             .historyEntryCapacity = 32,
             .historyByteCapacity = 512U * 1024U,
         });
-    if (!spriteAnimation) {
-        return Tina::Core::failure(std::move(spriteAnimation.error()));
-    }
-    Tina::AssetFormat::Fx2DPayloadDesc initialFx{};
-    initialFx.spriteAssetId = editorAssetId(useAutoDemoFixtures ? 0x22U : 0x01U);
-    initialFx.particle.capacity = 32;
-    initialFx.particle.count = 8;
-    initialFx.particle.positionOffsetMinX = -0.25F;
-    initialFx.particle.positionOffsetMaxX = 0.25F;
-    initialFx.particle.velocityMinY = 0.6F;
-    initialFx.particle.velocityMaxY = 2.2F;
-    initialFx.particle.lifetimeMinSeconds = 0.45F;
-    initialFx.particle.lifetimeMaxSeconds = 0.9F;
-    initialFx.trail.segmentCapacity = 16;
-    initialFx.trail.segmentLifetimeSeconds = 0.35F;
-    auto fx2D = Tina::Editor::Fx2DAuthoringDocument::Create(initialFx);
-    if (!fx2D) {
-        return Tina::Core::failure(std::move(fx2D.error()));
-    }
-    return InitialAuthoringDocuments{
-        .world2D = std::move(*document),
-        .world3D = std::move(*world3D),
-        .tileMap = std::move(*tileMap),
-        .spriteAnimation = std::move(*spriteAnimation),
-        .fx2D = std::move(*fx2D),
-        .world2DSession = std::move(world2DSession),
-        .world3DSession = std::move(world3DSession),
-    };
+} catch (const std::bad_alloc&) {
+    return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
+                               "Initial SpriteAnimation allocation failed");
 }
 [[nodiscard]] inline Tina::Core::Result<Tina::Editor::ProjectAssetBrowserModel>
 createProjectAssetBrowser(
@@ -4791,9 +4813,11 @@ class EditorWorkspaceState final : public Tina::IGameState {
     prepareProjectSwitchDocumentTabs();
     [[nodiscard]] Tina::Core::Result<bool> hasDirtyCatalogDocument();
     [[nodiscard]] Tina::Core::Result<Tina::Editor::EditorDocumentTabs> stageCleanDocumentTabs();
-    [[nodiscard]] Tina::Core::Status switchCatalogAuthoringOwnersToPinnedTabs();
+    enum class CatalogDocumentChange { SameProject, NewProject };
     [[nodiscard]] Tina::Core::Status refreshPinnedCatalogAuthoringDocuments(
-        const Tina::Editor::ProjectAssetBrowserModel& browser);
+        const Tina::Editor::ProjectAssetBrowserModel& browser,
+        CatalogDocumentChange change,
+        std::optional<std::string> previewFeedback = std::nullopt);
     void commitProjectSwitchDocumentTabs(
         Tina::Editor::EditorDocumentTabs candidateTabs) noexcept;
     [[nodiscard]] Tina::Core::Status rebuildLiveCatalogPreview(

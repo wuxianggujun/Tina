@@ -1050,6 +1050,15 @@ Windows 人工 Save As 还应分别确认 `.tworld`、`.tprefab`、`.tasset` sav
 path/baseline/dirty/tab/selection 不变。Linux 使用安装了 `zenity` 或仅安装 `kdialog` 的两种环境分别验证 open/save/folder、
 Cancel、UTF-8 absolute path 与 helper 回收；其他未支持平台返回 `Unsupported` 后仍可从 TextEdit 路径完成保存。
 
+验证固定文档的保存会话时，在同一次编辑器运行中完成以下操作。
+
+1. 导入含固定 TileMap 和 Animation 的项目资源，在场景标签上通过时间轴新增一帧。确认活动文档指向动画，Undo 恢复 clean，
+   Redo 再次标脏，手动刷新和切换项目受阻。切换回场景后，未保存的动画仍应阻止发布。
+2. 动画另存到文件，地图修改图块后另存到目录。再导入一张无关 PNG 并刷新，检查两份文档内容、路径、历史和 clean 状态。
+   再次修改和 Save 应写入原来的两个目标。未另存的资源随 Catalog 变更重建，地图要比较根与各个 chunk 的内容。
+3. 切换到空项目，确认地图为空、动画只有一帧，两者无历史、无旧保存路径，也无占位引用错误。再次切回原项目应加载
+   Catalog 的实际内容。若第二份文档加载失败，第一份也应保留原内容和保存会话，重试成功后再一起更新。
+
 Linux Editor 自动门禁必须按顺序执行：
 
 ```powershell

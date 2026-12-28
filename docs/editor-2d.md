@@ -326,6 +326,8 @@ workspace selector 稳定居中并保护右侧 history/save 与 play controls。
 内建 pinned World2D/World3D/TileMap/Animation tab 保留 session、dirty 与自动门禁所有权，但 UI 固定折叠。World2D/World3D
 由 Command Bar workspace selector 进入，TileMap 由 2D Viewport context 进入，Animation 由 Timeline 承载；没有外部
 document tab 时整个 strip 为 `Collapsed`，不会保留空白横栏。
+从场景操作 Timeline 时，成功修改帧、事件或播放模式后会激活被编辑的 Animation 文档。保存、撤销和重做随之作用于这份动画。
+播放、浏览帧和选择事件保留原活动文档。
 每个可见槽使用 170 px preferred、112 px minimum 和 shrink，未占用及 context-only 槽为 `Collapsed`；每次 refresh
 都重新应用完整 slot layout，因此重新打开 Catalog document 可恢复 `Visible`，不会保留旧折叠状态。
 两个打开的 document 不得拥有相同文本路径。
@@ -500,6 +502,10 @@ workspace，下一安全帧在 Render packet 建立前通过 `AssetSystem::reloa
 Browser/selection、2D/3D binding 与 animation preview 全部验证成功后才增加 project-switch 计数；commit 前失败保留旧
 Catalog，提交后 Browser、文档或预览的可恢复错误会保留已发布的 Catalog，并在后续帧重试重建。
 项目切换保留本次发布对应的路径与来源映射，手动刷新与导入提交后的文档重试也直接使用当前快照，避免重复发布。
+导入或手动刷新只清理已关闭标签的保存会话。固定 TileMap 和 Animation 在同项目内保留另存后的内容、目标路径和历史，
+尚未另存的文档跟随 Catalog。内容和平台未变时保留撤销历史，资源移除或类型不符时恢复空白文档。
+切换到不同项目时，即使资源 ID 相同，也会按目标项目重建两份文档及其保存基线，清除旧路径和历史。缺少对应资源时使用
+没有绑定图集的空地图或没有绑定 Sprite 的单帧动画。两份文档都准备成功后才一起替换，加载失败时保留原文档和会话供重试。
 
 Editor source import 已完成产品接线。自动化入口使用 strict UTF-8 absolute `--project-root=<path>`，以可重复且可混合的
 `--import-recipe=<path>` / `--import-gltf=<path>` / `--import-texture=<path>` / `--import-audio=<path>` / `--import-audio-stream=<path>` 表达完整 intended unit 集；`--import-audio` 为 MemoryPcm，`--import-audio-stream` 为 EncodedStream。`--import-on-start` 在安全帧启动导入，

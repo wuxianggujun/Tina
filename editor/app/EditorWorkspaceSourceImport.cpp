@@ -863,18 +863,8 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
     }
     ++counters_.sourceImportCatalogReloads;
     bool documentRefreshPending = false;
-    if (auto status = switchCatalogAuthoringOwnersToPinnedTabs(); !status) {
-        if (isFatalSourceImportError(status.error())) {
-            return Tina::Core::failure(std::move(status.error()));
-        }
-        if (auto feedback = reportAuthoringFailure(
-                "Catalog committed, but document ownership refresh failed: ",
-                status.error()); !feedback) {
-            return Tina::Core::failure(std::move(feedback.error()));
-        }
-        documentRefreshPending = true;
-    }
-    if (auto status = refreshPinnedCatalogAuthoringDocuments(*browser); !status) {
+    if (auto status = refreshPinnedCatalogAuthoringDocuments(
+            *browser, CatalogDocumentChange::SameProject); !status) {
         if (isFatalSourceImportError(status.error())) {
             return Tina::Core::failure(std::move(status.error()));
         }
@@ -896,7 +886,12 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
         std::move(previousAuthoringCatalogRoot);
     assetResources_.catalogEntryCount = static_cast<u32>(browser->itemCount());
     counters_.catalogEntryCount = assetResources_.catalogEntryCount;
-    if (auto status = rebuildLiveCatalogPreview(
+    if (documentRefreshPending) {
+        // The old tabs still own the documents needed for the retry. Do not
+        // extract their preview against the newly published Catalog.
+        counters_.runtimePreviewValid = false;
+        previewAssetBindingsRefreshPending_ = true;
+    } else if (auto status = rebuildLiveCatalogPreview(
             "Source import Catalog, Browser, documents, and previews committed");
         !status) {
         counters_.runtimePreviewValid = false;
@@ -919,10 +914,12 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
     setAssetImportHistory(sourceImportUnitOutputs_, EditorAssetImportStatus::ReadyToCommit);
     const bool keepAssetInspector = assetInspectorActive_ && previousSelection &&
                                     projectAssets_.selectedAssetId() == previousSelection;
-    commitProjectSwitchDocumentTabs(std::move(*candidateTabs));
-    if (keepAssetInspector) {
-        assetInspectorActive_ = true;
-        synchronizeViewportSelectionFromHierarchy();
+    if (!documentRefreshPending) {
+        commitProjectSwitchDocumentTabs(std::move(*candidateTabs));
+        if (keepAssetInspector) {
+            assetInspectorActive_ = true;
+            synchronizeViewportSelectionFromHierarchy();
+        }
     }
     observedProjectAssetSelectionIndex_.reset();
     projectBrowserUiRefreshPending_ = true;
@@ -932,9 +929,7 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
     if (documentRefreshPending) {
         catalogRefreshPending_ = true;
         catalogRefreshPublished_ = true;
-        authoringFeedback_ = previewAssetBindingsRefreshPending_
-            ? "Catalog committed; documents and runtime preview will retry"
-            : "Catalog committed; open documents will retry against the live Catalog";
+        authoringFeedback_ = "Catalog committed; documents and runtime preview will retry";
     }
     return true;
 }
