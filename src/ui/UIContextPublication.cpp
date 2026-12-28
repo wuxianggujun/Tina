@@ -119,138 +119,129 @@ namespace {
 
 void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& order) noexcept
 {
+    // All candidate builders have succeeded. Each kind publishes only its own
+    // state (including any materialized bindings), so one preorder walk suffices.
     for (const u32 index : order)
     {
-        const NodeRecord* record = recordByIndex(index);
-        if (record == nullptr || record->kind != BuiltinElementKind::ScrollView ||
-            index >= scrollViewLayoutScratchByNodeIndex.size())
-        {
-            continue;
-        }
-        UIScrollBehaviorState* state = behaviorStateStorage.tryScrollState(index);
-        if (state == nullptr)
-        {
-            continue;
-        }
-        const ScrollViewLayoutScratch& layout = scrollViewLayoutScratchByNodeIndex[index];
-        state->requestedOffset = layout.metrics.offset;
-        state->committedMetrics = layout.metrics;
-        state->committedViewportRect = layout.viewportRect;
-    }
-    for (const u32 index : order)
-    {
-        const NodeRecord* record = recordByIndex(index);
-        if (record == nullptr || record->kind != BuiltinElementKind::Popup || index >= popupStatesByNodeIndex.size() ||
-            index >= popupLayoutScratchByNodeIndex.size())
-        {
-            continue;
-        }
-        popupStatesByNodeIndex[index].committedMetrics = popupLayoutScratchByNodeIndex[index].metrics;
-    }
-    for (const u32 index : order)
-    {
-        const NodeRecord* record = recordByIndex(index);
-        if (record == nullptr || record->kind != BuiltinElementKind::Tooltip ||
-            !tooltipStorage.containsTooltip(idForIndex(index)))
-        {
-            continue;
-        }
-        tooltipStorage.publishMetrics(index);
-    }
-    for (const u32 index : order)
-    {
-        const NodeRecord* record = recordByIndex(index);
-        if (record == nullptr || record->kind != BuiltinElementKind::SplitView ||
-            !splitViewStorage.containsSplitView(idForIndex(index)))
-        {
-            continue;
-        }
-        splitViewStorage.publishMetrics(index);
-    }
-    for (const u32 index : order)
-    {
-        const NodeRecord* record = recordByIndex(index);
-        if (record == nullptr || record->kind != BuiltinElementKind::TabView ||
-            !tabViewStorage.containsTabView(idForIndex(index)))
-        {
-            continue;
-        }
-        tabViewStorage.publishMetrics(index);
-    }
-    for (const u32 index : order)
-    {
-        const NodeRecord* record = recordByIndex(index);
-        if (record == nullptr || record->kind != BuiltinElementKind::Menu ||
-            !menuStorage.containsMenu(idForIndex(index)))
-        {
-            continue;
-        }
-        menuStorage.publishMetrics(index);
-    }
-    for (const u32 index : order)
-    {
-        const NodeRecord* record = recordByIndex(index);
+        const UINodeId node = idForIndex(index);
+        const NodeRecord* record = nodes.tryGet(node.storageId());
         if (record == nullptr)
         {
             continue;
         }
-        if (record->kind == BuiltinElementKind::ListView && index < listViewStatesByNodeIndex.size() &&
-            index < listViewLayoutScratchByNodeIndex.size())
+        switch (record->kind)
         {
-            ListViewState& state = listViewStatesByNodeIndex[index];
-            state.requestedScrollOffset = listViewLayoutScratchByNodeIndex[index].metrics.scrollOffset;
-            state.committedMetrics = listViewLayoutScratchByNodeIndex[index].metrics;
-            state.committedViewportRect = listViewLayoutScratchByNodeIndex[index].viewportRect;
-        } else if (record->kind == BuiltinElementKind::ListViewItem && index < listViewItemStatesByNodeIndex.size())
-        {
-            ListViewItemState& item = listViewItemStatesByNodeIndex[index];
-            item.committedKey = item.key;
-            item.committedLogicalIndex = item.logicalIndex;
-            item.committedBound = item.bound;
-            item.committedEnabled = item.enabled;
-        } else if (record->kind == BuiltinElementKind::VirtualGridView)
-        {
-            VirtualGridViewState* state =
-                virtualGridViewStorage.tryView(idForIndex(index));
-            VirtualGridViewLayoutScratch* layout =
-                virtualGridViewStorage.tryLayoutScratch(idForIndex(index));
-            if (state != nullptr && layout != nullptr)
+        case BuiltinElementKind::ScrollView:
+            if (index < scrollViewLayoutScratchByNodeIndex.size())
             {
-                state->requestedScrollOffset =
-                    layout->metrics.scrollOffset;
-                virtualGridViewStorage.publishMetrics(idForIndex(index));
-                virtualGridViewStorage.publishItemBindings(
-                    idForIndex(index));
+                if (auto* state = behaviorStateStorage.tryScrollState(index))
+                {
+                    const auto& layout = scrollViewLayoutScratchByNodeIndex[index];
+                    state->requestedOffset = layout.metrics.offset;
+                    state->committedMetrics = layout.metrics;
+                    state->committedViewportRect = layout.viewportRect;
+                }
             }
-        } else if (record->kind == BuiltinElementKind::DataGrid)
+            break;
+        case BuiltinElementKind::Popup:
+            if (index < popupStatesByNodeIndex.size() && index < popupLayoutScratchByNodeIndex.size())
+            {
+                popupStatesByNodeIndex[index].committedMetrics = popupLayoutScratchByNodeIndex[index].metrics;
+            }
+            break;
+        case BuiltinElementKind::Tooltip:
+            if (tooltipStorage.containsTooltip(node))
+            {
+                tooltipStorage.publishMetrics(index);
+            }
+            break;
+        case BuiltinElementKind::SplitView:
+            if (splitViewStorage.containsSplitView(node))
+            {
+                splitViewStorage.publishMetrics(index);
+            }
+            break;
+        case BuiltinElementKind::TabView:
+            if (tabViewStorage.containsTabView(node))
+            {
+                tabViewStorage.publishMetrics(index);
+            }
+            break;
+        case BuiltinElementKind::Menu:
+            if (menuStorage.containsMenu(node))
+            {
+                menuStorage.publishMetrics(index);
+            }
+            break;
+        case BuiltinElementKind::ListView:
+            if (index < listViewStatesByNodeIndex.size() && index < listViewLayoutScratchByNodeIndex.size())
+            {
+                ListViewState& state = listViewStatesByNodeIndex[index];
+                const auto& layout = listViewLayoutScratchByNodeIndex[index];
+                state.requestedScrollOffset = layout.metrics.scrollOffset;
+                state.committedMetrics = layout.metrics;
+                state.committedViewportRect = layout.viewportRect;
+            }
+            break;
+        case BuiltinElementKind::ListViewItem:
+            if (index < listViewItemStatesByNodeIndex.size())
+            {
+                ListViewItemState& item = listViewItemStatesByNodeIndex[index];
+                item.committedKey = item.key;
+                item.committedLogicalIndex = item.logicalIndex;
+                item.committedBound = item.bound;
+                item.committedEnabled = item.enabled;
+            }
+            break;
+        case BuiltinElementKind::VirtualGridView:
         {
-            const UINodeId dataGrid = idForIndex(index);
-            DataGridState* state = dataGridStorage.tryGrid(dataGrid);
-            DataGridLayoutScratch* layout =
-                dataGridStorage.tryLayoutScratch(dataGrid);
+            VirtualGridViewState* state = virtualGridViewStorage.tryView(node);
+            const auto* layout = virtualGridViewStorage.tryLayoutScratch(node);
             if (state != nullptr && layout != nullptr)
             {
                 state->requestedScrollOffset = layout->metrics.scrollOffset;
-                dataGridStorage.publishMetrics(dataGrid);
-                dataGridStorage.publishBindings(dataGrid);
+                virtualGridViewStorage.publishMetrics(node);
+                virtualGridViewStorage.publishItemBindings(node);
             }
-        } else if (record->kind == BuiltinElementKind::TreeView && index < treeViewStatesByNodeIndex.size() &&
-                   index < treeViewLayoutScratchByNodeIndex.size())
+            break;
+        }
+        case BuiltinElementKind::DataGrid:
         {
-            TreeViewState& state = treeViewStatesByNodeIndex[index];
-            state.requestedScrollOffset = treeViewLayoutScratchByNodeIndex[index].metrics.scrollOffset;
-            state.committedMetrics = treeViewLayoutScratchByNodeIndex[index].metrics;
-            state.committedViewportRect = treeViewLayoutScratchByNodeIndex[index].viewportRect;
-        } else if (record->kind == BuiltinElementKind::TreeViewItem && index < treeViewItemStatesByNodeIndex.size())
-        {
-            TreeViewItemState& item = treeViewItemStatesByNodeIndex[index];
-            item.committedKey = item.key;
-            item.committedLogicalIndex = item.logicalIndex;
-            item.committedLevel = item.level;
-            item.committedBound = item.bound;
-            item.committedEnabled = item.enabled;
-            item.committedExpandable = item.expandable;
-            item.committedExpanded = item.expanded;
+            DataGridState* state = dataGridStorage.tryGrid(node);
+            const auto* layout = dataGridStorage.tryLayoutScratch(node);
+            if (state != nullptr && layout != nullptr)
+            {
+                state->requestedScrollOffset = layout->metrics.scrollOffset;
+                dataGridStorage.publishMetrics(node);
+                dataGridStorage.publishBindings(node);
+            }
+            break;
+        }
+        case BuiltinElementKind::TreeView:
+            if (index < treeViewStatesByNodeIndex.size() && index < treeViewLayoutScratchByNodeIndex.size())
+            {
+                TreeViewState& state = treeViewStatesByNodeIndex[index];
+                const auto& layout = treeViewLayoutScratchByNodeIndex[index];
+                state.requestedScrollOffset = layout.metrics.scrollOffset;
+                state.committedMetrics = layout.metrics;
+                state.committedViewportRect = layout.viewportRect;
+            }
+            break;
+        case BuiltinElementKind::TreeViewItem:
+            if (index < treeViewItemStatesByNodeIndex.size())
+            {
+                TreeViewItemState& item = treeViewItemStatesByNodeIndex[index];
+                item.committedKey = item.key;
+                item.committedLogicalIndex = item.logicalIndex;
+                item.committedLevel = item.level;
+                item.committedBound = item.bound;
+                item.committedEnabled = item.enabled;
+                item.committedExpandable = item.expandable;
+                item.committedExpanded = item.expanded;
+            }
+            break;
+        default:
+            break;
         }
     }
 }

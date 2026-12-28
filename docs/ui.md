@@ -456,6 +456,10 @@ Tree structure publication、subtree destroy 以及 layout/hit/paint snapshot �
 专项 stress gate 使用 50,000 层 retained tree 覆盖这些路径。绘制顺序所需的 `paintLayer` 在 layout
 preorder 中一次传播，publication 不再为每个节点重复回溯祖先链。
 
+有布局变化时，等 Layout、Hit、Paint、Semantics 候选全部成功，控件状态发布只按布局前序遍历一次，
+按节点类型写入滚动偏移、控件几何与虚拟行绑定。VirtualGridView 和 DataGrid 仍由各自的视图发布已实例化的条目。
+提交失败保留旧几何与绑定，重试成功才把经过范围限制的滚动偏移写回。仅有绘制变化时跳过这一步。
+
 绘制层级为 `UIPaintLayer`：`Content < Modal < Popup < Tooltip`，发射顺序是先按 layer 升序、layer 内按
 tree preorder。节点 layer 为 `max(parentLayer, ownLayer)`，只有 `Modal` / `Popup` / `Menu`（与 Popup 同层）
 / `Tooltip` 四种 kind 会提升自己及其子树。
