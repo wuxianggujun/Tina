@@ -2,6 +2,8 @@
 
 #include <tina/ui/UIControlBinding.hpp>
 
+#include <array>
+#include <cstddef>
 #include <span>
 #include <string_view>
 
@@ -23,12 +25,27 @@ struct UIDockPanelParts final {
 // A binary split tree over tab groups. Tab and content nodes retain their
 // parent and generation through splitting, redocking and empty-group collapse.
 class UIDockLayout final : public UIControlBinding {
+    static constexpr usize HeaderBytes = 6;
+    static constexpr usize SplitBytes = 1 + sizeof(u32);
+    static constexpr usize TabGroupBytes = 3;
+    static constexpr usize PanelBytes = 1 + sizeof(u64);
+
   public:
     static constexpr usize Capacity = 16;
+    static constexpr u8 LayoutSchemaVersion = 1;
+    // Header, at most Capacity tab groups and panels, and one fewer split.
+    static constexpr usize MaxLayoutBytes = HeaderBytes + Capacity * (TabGroupBytes + PanelBytes)
+        + (Capacity - 1) * SplitBytes;
     [[nodiscard]] Core::Status build(UITreeUpdater& tree, UINodeId parent,
         std::span<const UIDockPanel> panels, UILogicalSize size);
     [[nodiscard]] Core::Status dock(u64 key, u64 target, UIDockPlacement placement, float fraction = 0.5F);
     [[nodiscard]] Core::Status activate(u64 key);
+    // Save only the returned byte count. Restore requires the same set of panel
+    // keys. All three operations require a mounted, idle dock. Call sync after
+    // restore/reset to publish geometry without replacing the content nodes.
+    [[nodiscard]] Core::Result<usize> saveLayout(std::span<std::byte> output) const;
+    [[nodiscard]] Core::Status restoreLayout(std::span<const std::byte> bytes);
+    [[nodiscard]] Core::Status resetLayout();
     [[nodiscard]] Core::Status sync(UITreeUpdater& tree);
     [[nodiscard]] const UIDockPanelParts* panel(u64 key) const noexcept;
     [[nodiscard]] bool active(u64 key) const noexcept;
@@ -52,6 +69,8 @@ class UIDockLayout final : public UIControlBinding {
         UILogicalRect tab{};
     };
     [[nodiscard]] u8 index(u64 key) const noexcept;
+    [[nodiscard]] Core::Status checkLayoutAccess() const;
+    void setDefaultLayout() noexcept;
     void replaceGroup(u8 from, u8 to) noexcept;
     void detach(u8 panel) noexcept;
     void arrange(u8 group, UILogicalRect rect) noexcept;
@@ -59,6 +78,8 @@ class UIDockLayout final : public UIControlBinding {
     bool onPointer(const UIRoutedPointerEvent& event) noexcept override;
     std::array<Group, 2 * Capacity - 1> m_groups{};
     std::array<Panel, Capacity> m_panels{};
+    // Visual order is independent of the stable storage returned by panel().
+    std::array<u8, Capacity> m_order{};
     u8 m_count = 0;
     UILogicalSize m_size{};
     u8 m_tab = None;

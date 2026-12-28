@@ -1,10 +1,18 @@
 #include <gtest/gtest.h>
+#include <tina/core/base/ScopeExit.hpp>
 #include <tina/core/id/GenerationPool.hpp>
+#include <tina/core/io/ReadFile.hpp>
+#include <tina/core/io/WriteFile.hpp>
 #include <tina/ui/UI.hpp>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
+#include <filesystem>
 #include <limits>
 #include <memory>
+#include <memory_resource>
+#include <string>
 #include <utility>
 
 namespace Tina::Tests {
@@ -286,6 +294,204 @@ TEST_F(UIEditingControlTest, DockReusesAllSplitSlotsAcrossRepeatedCollapseAndRes
     ASSERT_TRUE(dock.sync(tree));
     commit();
     EXPECT_LE(dock.panelRect(16).bottom(), 40);
+}
+
+using DockBytes = std::array<std::byte, UIDockLayout::MaxLayoutBytes>;
+
+TEST_F(UIEditingControlTest, DockLayoutFileRoundTripUsesStableKeysAndCurrentSize)
+{
+    constexpr u64 world = 0xfedcba9876543210ULL;
+    const std::array panels{UIDockPanel{world, "World"}, UIDockPanel{2, "Inspector"}, UIDockPanel{3, "Log"},
+                            UIDockPanel{4, "Assets"}, UIDockPanel{5, "History"}};
+    UIDockLayout source;
+    ASSERT_TRUE(source.build(tree, root.rootNodeId(), panels, {460, 320}));
+    ASSERT_TRUE(source.dock(2, world, UIDockPlacement::Right, 0.25F));
+    ASSERT_TRUE(source.dock(3, 2, UIDockPlacement::Bottom, 0.4F));
+    ASSERT_TRUE(source.activate(4));
+    DockBytes saved{};
+    const auto size = source.saveLayout(saved);
+    ASSERT_TRUE(size);
+    const auto path = std::filesystem::temp_directory_path() / ("tina-dock-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".bin");
+    const auto utf8 = path.u8string();
+    const std::string name(utf8.begin(), utf8.end());
+    ASSERT_TRUE(Core::writeFile(name, std::span{saved}.first(*size)));
+    const auto cleanup = Core::makeScopeExit([&]() noexcept {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    });
+    ASSERT_TRUE(tree.destroy(source.root()));
+    ASSERT_FALSE(source.resetLayout());
+
+    UIDockLayout dock;
+    const std::array reordered{panels[4], panels[3], panels[2], panels[1], UIDockPanel{world, "Scene"}};
+    ASSERT_TRUE(dock.build(tree, root.rootNodeId(), reordered, {606, 406}));
+    const auto* assets = dock.panel(4);
+    const auto content = assets->content;
+    auto child = tree.createElement(content, makeTextEditElement("Unsaved"));
+    ASSERT_TRUE(child);
+    const auto nodes = context->liveNodeCount();
+    const auto file = Core::readFile(name, {.maxBytes = UIDockLayout::MaxLayoutBytes,
+                                           .memoryResource = std::pmr::get_default_resource()});
+    ASSERT_TRUE(file) << file.error().message;
+    const auto before = dock.revision();
+    ASSERT_TRUE(dock.restoreLayout(*file));
+    EXPECT_EQ(dock.revision(), before + 1);
+    ASSERT_TRUE(dock.restoreLayout(*file));
+    EXPECT_EQ(dock.revision(), before + 1);
+    ASSERT_TRUE(dock.sync(tree));
+    commit();
+    EXPECT_EQ(dock.panel(4), assets);
+    EXPECT_EQ(assets->content, content);
+    EXPECT_EQ(tree.text(dock.panel(world)->tab).value(), "Scene");
+    EXPECT_TRUE(dock.active(4));
+    EXPECT_TRUE(dock.active(2));
+    EXPECT_TRUE(dock.active(3));
+    EXPECT_FALSE(dock.active(world));
+    EXPECT_FLOAT_EQ(dock.panelRect(world).width, 450);
+    EXPECT_FLOAT_EQ(dock.panelRect(2).width, 150);
+    EXPECT_FLOAT_EQ(dock.panelRect(2).height, 240);
+    EXPECT_FLOAT_EQ(dock.panelRect(3).y, 246);
+    EXPECT_LT(point(dock.panel(world)->tab).x, point(assets->tab).x);
+    EXPECT_LT(point(assets->tab).x, point(dock.panel(5)->tab).x);
+    DockBytes again{};
+    ASSERT_EQ(dock.saveLayout(again).value(), *size);
+    EXPECT_EQ(again, saved);
+
+    // Moving the active tab chooses the first remaining tab in saved order.
+    ASSERT_TRUE(dock.dock(4, 2, UIDockPlacement::Center));
+    EXPECT_TRUE(dock.active(world));
+    ASSERT_TRUE(dock.resetLayout());
+    const auto reset = dock.revision();
+    ASSERT_TRUE(dock.resetLayout());
+    EXPECT_EQ(dock.revision(), reset);
+    ASSERT_TRUE(dock.sync(tree));
+    commit();
+    EXPECT_TRUE(dock.active(5));
+    EXPECT_FALSE(dock.active(4));
+    EXPECT_FLOAT_EQ(dock.panelRect(4).width, 606);
+    EXPECT_LT(point(dock.panel(5)->tab).x, point(assets->tab).x);
+    EXPECT_LT(point(assets->tab).x, point(dock.panel(world)->tab).x);
+    EXPECT_EQ(tree.text(*child).value(), "Unsaved");
+    EXPECT_EQ(context->liveNodeCount(), nodes);
+}
+
+TEST_F(UIEditingControlTest, DockLayoutRejectsMalformedDataWithoutPartialChanges)
+{
+    // Schema 1: two groups split in half, tabs 1 and 3 on the left (3 active).
+    constexpr u8 fixture[]{
+        'T','D','C','K', 1, 3, 'H', 0,0,0,0x3f,
+        'T',2,1, 0, 1,0,0,0,0,0,0,0, 2, 3,0,0,0,0,0,0,0,
+        'T',1,0, 1, 2,0,0,0,0,0,0,0};
+    const auto bytes = std::as_bytes(std::span{fixture});
+    const std::array panels{UIDockPanel{1, "Scene"}, UIDockPanel{2, "Log"}, UIDockPanel{3, "Assets"}};
+    UIDockLayout dock;
+    ASSERT_TRUE(dock.build(tree, root.rootNodeId(), panels, {606, 406}));
+    ASSERT_TRUE(dock.restoreLayout(bytes));
+    EXPECT_TRUE(dock.active(3));
+    EXPECT_FLOAT_EQ(dock.panelRect(1).width, 300);
+    DockBytes saved{};
+    ASSERT_EQ(dock.saveLayout(saved).value(), bytes.size());
+    EXPECT_TRUE(std::ranges::equal(std::span{saved}.first(bytes.size()), bytes));
+    ASSERT_TRUE(dock.dock(3, 2, UIDockPlacement::Top, 0.3F));
+    const auto revision = dock.revision();
+    const auto rect = dock.panelRect(3);
+    DockBytes before{};
+    const auto size = dock.saveLayout(before).value();
+    for (usize end = 0; end < bytes.size(); ++end)
+        EXPECT_FALSE(dock.restoreLayout(bytes.first(end))) << end;
+    EXPECT_FALSE(dock.restoreLayout(std::span{saved}.first(bytes.size() + 1)));
+    const auto reject = [&](usize offset, u8 value) {
+        auto bad = saved;
+        bad[offset] = std::byte{value};
+        EXPECT_FALSE(dock.restoreLayout(std::span{bad}.first(bytes.size()))) << offset;
+    };
+    reject(0, 'X');  // magic
+    reject(4, 2);    // unsupported version
+    reject(5, 4);    // different panel count
+    reject(6, '?');  // unknown node
+    reject(10, 0);   // zero fraction
+    reject(10, 0x40); // fraction above one
+    reject(12, 0);   // empty group
+    reject(13, 2);   // active tab out of range
+    reject(23, 0);   // repeated rank
+    reject(35, 3);   // rank beyond count
+    reject(36, 3);   // duplicate key in last group
+    reject(36, 9);   // unknown key in last group
+    auto bad = saved;
+    bad[9] = std::byte{0xc0};
+    bad[10] = std::byte{0x7f}; // NaN
+    EXPECT_FALSE(dock.restoreLayout(std::span{bad}.first(bytes.size())));
+    for (usize offset : {11U, 16U}) std::copy_n(saved.begin() + 6, 5, bad.begin() + offset);
+    bad[9] = saved[9];
+    bad[10] = saved[10];
+    EXPECT_FALSE(dock.restoreLayout(std::span{bad}.first(bytes.size()))); // too many splits
+    EXPECT_EQ(dock.revision(), revision);
+    EXPECT_EQ(dock.panelRect(3), rect);
+    DockBytes after{};
+    EXPECT_EQ(dock.saveLayout(after).value(), size);
+    EXPECT_EQ(after, before);
+}
+
+TEST_F(UIEditingControlTest, DockLayoutAtMaximumDepthFitsExactBufferAndCanBeRedocked)
+{
+    UIDockLayout dock;
+    DockBytes saved{};
+    EXPECT_FALSE(dock.saveLayout(saved));
+    EXPECT_FALSE(dock.restoreLayout(saved));
+    EXPECT_FALSE(dock.resetLayout());
+    std::array<UIDockPanel, UIDockLayout::Capacity> panels{};
+    for (usize i = 0; i < panels.size(); ++i) panels[i] = {i + 1, "Panel"};
+    ASSERT_TRUE(dock.build(tree, root.rootNodeId(), panels, {640, 480}));
+    for (u64 key = 2; key <= panels.size(); ++key)
+        ASSERT_TRUE(dock.dock(key, 1, UIDockPlacement::Right, 0.1F));
+    const auto left = dock.panelRect(1);
+    saved.fill(std::byte{0xa5});
+    const auto unchanged = saved;
+    auto tooSmall = dock.saveLayout(std::span{saved}.first(saved.size() - 1));
+    ASSERT_FALSE(tooSmall);
+    EXPECT_EQ(tooSmall.error().code, UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(saved, unchanged);
+    ASSERT_EQ(dock.saveLayout(saved).value(), saved.size());
+    ASSERT_TRUE(dock.resetLayout());
+    ASSERT_TRUE(dock.restoreLayout(saved));
+    EXPECT_EQ(dock.panelRect(1), left);
+    for (const auto& panel : panels) EXPECT_TRUE(dock.active(panel.key));
+    ASSERT_TRUE(dock.dock(2, 1, UIDockPlacement::Center));
+    ASSERT_TRUE(dock.dock(2, 1, UIDockPlacement::Bottom, 0.9F));
+    ASSERT_TRUE(dock.sync(tree));
+    commit();
+    EXPECT_GT(dock.panelRect(2).y, dock.panelRect(1).bottom());
+}
+
+TEST_F(UIEditingControlTest, DockLayoutPersistenceDoesNotInterruptTabOrDividerCapture)
+{
+    UIDockLayout dock;
+    const std::array panels{UIDockPanel{1, "Scene"}, UIDockPanel{2, "Assets"}};
+    ASSERT_TRUE(dock.build(tree, root.rootNodeId(), panels, {606, 406}));
+    DockBytes saved{};
+    const auto size = dock.saveLayout(saved).value();
+    ASSERT_TRUE(dock.dock(2, 1, UIDockPlacement::Right));
+    ASSERT_TRUE(dock.sync(tree));
+    commit();
+    for (const auto start : {point(dock.panel(2)->tab), point(dock.root(), 303, 60)})
+    {
+        send(Kind::ButtonDown, start);
+        send(Kind::Move, point(dock.root(), 140, 100));
+        ASSERT_TRUE(dock.dragging());
+        const auto revision = dock.revision();
+        DockBytes output{};
+        EXPECT_FALSE(dock.saveLayout(output));
+        EXPECT_FALSE(dock.restoreLayout(std::span{saved}.first(size)));
+        EXPECT_FALSE(dock.resetLayout());
+        EXPECT_EQ(dock.revision(), revision);
+        EXPECT_TRUE(context->input().pointerCapture(Platform::PrimaryPointerId));
+        ASSERT_TRUE(context->input().cancelPointerInteraction(window));
+        EXPECT_FALSE(dock.dragging());
+        EXPECT_FLOAT_EQ(dock.panelRect(1).width, 300);
+    }
+    ASSERT_TRUE(dock.restoreLayout(std::span{saved}.first(size)));
+    EXPECT_FLOAT_EQ(dock.panelRect(1).width, 606);
 }
 
 TEST_F(UIEditingControlTest, GradientInterpolatesAlphaAndCurveReordersWithoutChangingKeys)

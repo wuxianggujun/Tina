@@ -936,6 +936,43 @@ Ctrl 或 Super 切换，Shift 扩展，二者组合追加连续范围。范围�
 canvasCommandCapacity 和 paintSnapshotCapacity，多个密集画布共用一个上下文时要为总量预留空间。
 控件本身不持有地图、场景或动画文档，宿主通过稳定键同步数据和撤销历史。
 
+### 保存和恢复停靠布局
+
+`UIDockLayout` 按面板的非零稳定键保存分组、分隔方向和比例、标签顺序及各组的当前标签。
+`build` 后即可恢复。面板标题、注册顺序和窗口大小可以变化，键集合必须相同。恢复按当前尺寸重新布局，
+已有的 tab、content 和子节点保持原来的 ID，未提交的文本也会保留。快照不包含控件内容或业务数据。
+
+宿主决定何时落盘以及不同工作区各用哪个文件。下面的保存函数只写入实际编码的字节。
+
+```cpp
+#include <tina/core/io/ReadFile.hpp>
+#include <tina/core/io/WriteFile.hpp>
+#include <tina/ui/UIDockLayout.hpp>
+#include <memory_resource>
+
+Tina::Core::Status saveWorkspace(const Tina::UI::UIDockLayout& dock, std::string_view path)
+{
+    std::array<std::byte, Tina::UI::UIDockLayout::MaxLayoutBytes> bytes{};
+    auto size = dock.saveLayout(bytes);
+    if (!size) return Tina::Core::failure(size.error());
+    return Tina::Core::writeFile(path, std::span{bytes}.first(*size));
+}
+
+Tina::Core::Status loadWorkspace(Tina::UI::UIDockLayout& dock, std::string_view path)
+{
+    auto bytes = Tina::Core::readFile(path, {
+        .maxBytes = Tina::UI::UIDockLayout::MaxLayoutBytes,
+        .memoryResource = std::pmr::get_default_resource()});
+    if (!bytes) return Tina::Core::failure(bytes.error());
+    return dock.restoreLayout(*bytes);
+}
+```
+
+在 UI 所属线程、拖动结束后调用。文件 I/O 可以由宿主单独安排，控件只读写调用方提供的字节。
+版本不匹配、键缺失或重复、比例越界、截断或多余字节都会让恢复失败，原布局和 revision 保持不变。
+`resetLayout()` 将所有标签按本次 build 的顺序合到一个组，激活首项。要回到应用自定义的多栏默认布局，
+可保存初始化后的快照再恢复。恢复或重置后调用 `dock.sync(tree)` 或 `updater.syncControl(dock)` 发布。
+
 ## 控件绘制矩阵
 
 | 控件 | 语义/交互 | 当前实际绘制 |

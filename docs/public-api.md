@@ -751,6 +751,12 @@ UIRoutedPointerEvent 的 currentRect 和 localPosition 取自当前监听节点�
 UIListViewDataSource 与 UITreeViewDataSource 的 multiSelection 是可选的独占借用，绑定或清除时重置。
 setListViewSelectedIndex、setTreeViewSelectedIndex 及键盘导航可传 UISelectionMode。详见 [控件说明](ui.md#属性编辑停靠与画布交互)。
 
+`UIDockLayout::saveLayout(output)` 返回实际字节数，`MaxLayoutBytes` 可容纳任意有效布局。
+缓冲区过小时返回 `CapacityExceeded` 并保留输出。`restoreLayout(bytes)` 只接受完整的 TDCK schema 1
+小端快照，按稳定键恢复同一组面板。`resetLayout()` 恢复本次构建的初始顺序和激活项。
+三项操作均要求已挂载且未拖动。恢复失败、恢复相同布局或重复重置不会改变 revision。
+宿主负责持久化和调用原有的 sync 接口，见[保存和恢复停靠布局](ui.md#保存和恢复停靠布局)。
+
 `UITilePalette` 是 `VirtualGridView` 的图集选块组件，`Create(config)` 校验图集和切片尺寸，`dataSource()` 借用该对象，
 `tileAt(column, row)` 与 `tileForKey(key)` 返回可选图块。坐标从零开始，键为图集行优先序号加一，只在该图集绑定内有效。
 `UIVirtualGridViewItemPresentation::sampling` 默认 Linear，图块默认 Nearest。无标题图片可使用 `imageAccessibleName`。

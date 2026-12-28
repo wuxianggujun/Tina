@@ -5,13 +5,37 @@
 #include <tina/ui/UIErrors.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <numeric>
 
 namespace Tina::UI {
 namespace {
 constexpr float TabHeight = 28.0F;
 constexpr float Divider = 6.0F;
 constexpr float MinFraction = 0.1F;
+
+// Preorder records never refer to a group slot, pointer or retained node ID.
+// H/V: first-child fraction (binary32), then both subtrees. T: tab count,
+// active slot within this leaf, then (global tab rank, stable key) per tab.
+constexpr std::array LayoutMagic{std::byte{'T'}, std::byte{'D'}, std::byte{'C'}, std::byte{'K'}};
+constexpr std::byte Horizontal{'H'};
+constexpr std::byte Vertical{'V'};
+constexpr std::byte Tabs{'T'};
+
+template <typename UInt>
+void writeLittleEndian(std::span<std::byte> output, usize& pos, UInt value) noexcept
+{
+    for (usize i = 0; i < sizeof(UInt); ++i) output[pos++] = static_cast<std::byte>((value >> (i * 8)) & 0xffU);
+}
+
+template <typename UInt>
+UInt readLittleEndian(std::span<const std::byte> bytes, usize& pos) noexcept
+{
+    UInt value = 0;
+    for (usize i = 0; i < sizeof(UInt); ++i) value |= std::to_integer<UInt>(bytes[pos++]) << (i * 8);
+    return value;
+}
 
 UILayoutStyle overlay(UILogicalRect box, bool visible = true) noexcept
 {
@@ -104,13 +128,11 @@ Core::Status UIDockLayout::build(UITreeUpdater& tree, UINodeId parent,
     container.visual.boxPaint = makeSolidBox(rgb(0x161c26));
     auto build = tree.beginBuildTransaction(parent, container, budget);
     if (!build) return Core::failure(build.error());
-    m_groups = {};
     m_panels = {};
     m_count = static_cast<u8>(panels.size());
     auto rollback = Core::makeScopeExit([this]() noexcept { m_count = 0; });
     m_size = size;
-    m_groups[0] = {.used = true, .active = 0};
-    updateGeometry();
+    setDefaultLayout();
     for (u8 i = 0; i < m_count; ++i)
     {
         auto& item = m_panels[i];
@@ -136,14 +158,156 @@ Core::Status UIDockLayout::build(UITreeUpdater& tree, UINodeId parent,
     auto node = build->commit();
     if (!node) return Core::failure(node.error());
     if (auto status = bind(tree, *node); !status) return status;
-    m_tab = m_split = None;
-    m_preview = {};
     if (auto status = sync(tree); !status)
     {
         rollbackMount(tree);
         return status;
     }
     rollback.release();
+    return Core::success();
+}
+
+Core::Status UIDockLayout::checkLayoutAccess() const
+{
+    if (!mounted()) return Core::failure(UIErrorCode::InvalidNode, "Dock layout is not mounted");
+    if (dragging()) return Core::failure(UIErrorCode::InvalidControlValue, "Dock layout drag in progress");
+    return Core::success();
+}
+
+void UIDockLayout::setDefaultLayout() noexcept
+{
+    m_groups = {};
+    m_groups[0] = {.used = true, .active = 0};
+    std::iota(m_order.begin(), m_order.end(), u8{0});
+    for (u8 i = 0; i < m_count; ++i) m_panels[i].group = 0;
+    m_tab = m_split = None;
+    m_preview = {};
+    updateGeometry();
+}
+
+Core::Status UIDockLayout::resetLayout()
+{
+    if (auto status = checkLayoutAccess(); !status) return status;
+    if (m_groups[0].active != 0 || !std::is_sorted(m_order.begin(), m_order.begin() + m_count))
+        setDefaultLayout();
+    return Core::success();
+}
+
+Core::Result<usize> UIDockLayout::saveLayout(std::span<std::byte> output) const
+{
+    if (auto status = checkLayoutAccess(); !status) return Core::failure(status.error());
+    // Check the exact size before writing, even for a caller with a small buffer.
+    usize required = HeaderBytes + PanelBytes * m_count;
+    for (const auto& group : m_groups)
+        if (group.used) required += group.first == None ? TabGroupBytes : SplitBytes;
+    if (output.size() < required)
+        return Core::failure(UIErrorCode::CapacityExceeded, "Dock layout output buffer is too small");
+
+    std::ranges::copy(LayoutMagic, output.begin());
+    usize pos = LayoutMagic.size();
+    output[pos++] = std::byte{LayoutSchemaVersion};
+    output[pos++] = std::byte{m_count};
+    std::array<u8, Capacity> pending{};
+    usize depth = 1;
+    while (depth)
+    {
+        const u8 slot = pending[--depth];
+        const auto& group = m_groups[slot];
+        if (group.first != None)
+        {
+            output[pos++] = group.vertical ? Vertical : Horizontal;
+            writeLittleEndian(output, pos, std::bit_cast<u32>(group.fraction));
+            pending[depth++] = group.second;
+            pending[depth++] = group.first;
+            continue;
+        }
+        output[pos++] = Tabs;
+        const auto countPos = pos++;
+        const auto activePos = pos++;
+        u8 count = 0;
+        for (u8 rank = 0; rank < m_count; ++rank)
+        {
+            const u8 i = m_order[rank];
+            if (m_panels[i].group != slot) continue;
+            if (i == group.active) output[activePos] = std::byte{count};
+            output[pos++] = std::byte{rank};
+            writeLittleEndian(output, pos, m_panels[i].parts.key);
+            ++count;
+        }
+        output[countPos] = std::byte{count};
+    }
+    return pos;
+}
+
+Core::Status UIDockLayout::restoreLayout(std::span<const std::byte> bytes)
+{
+    // Compare canonical bytes so a no-op restore keeps the same revision, even
+    // if previous dock/collapse operations left holes in the group pool.
+    std::array<std::byte, MaxLayoutBytes> current{};
+    auto size = saveLayout(current);
+    if (!size) return Core::failure(size.error());
+    if (std::ranges::equal(bytes, std::span{current}.first(*size))) return Core::success();
+
+    const auto invalid = [] {
+        return Core::failure(UIErrorCode::InvalidControlValue, "Invalid or incompatible dock layout");
+    };
+    if (bytes.size() < HeaderBytes || bytes.size() > MaxLayoutBytes ||
+        !std::ranges::equal(bytes.first(LayoutMagic.size()), LayoutMagic) ||
+        bytes[4] != std::byte{LayoutSchemaVersion} || bytes[5] != std::byte{m_count}) return invalid();
+
+    // Allocate both children together. At most count-1 splits can be valid,
+    // so even malformed input cannot grow the stack past Capacity.
+    decltype(m_groups) groups{};
+    std::array<u8, Capacity> order{}, membership{}, pending{};
+    order.fill(None);
+    membership.fill(None);
+    usize pos = HeaderBytes;
+    usize depth = 1;
+    u8 next = 1;
+    u8 assigned = 0;
+    while (depth)
+    {
+        if (pos == bytes.size()) return invalid();
+        const u8 slot = pending[--depth];
+        auto& group = groups[slot];
+        group.used = true;
+        const auto tag = bytes[pos++];
+        if (tag == Horizontal || tag == Vertical)
+        {
+            if (bytes.size() - pos < SplitBytes - 1 || next >= 2 * m_count - 1) return invalid();
+            group.vertical = tag == Vertical;
+            group.fraction = std::bit_cast<float>(readLittleEndian<u32>(bytes, pos));
+            if (!std::isfinite(group.fraction) || group.fraction < MinFraction || group.fraction > 1.0F - MinFraction)
+                return invalid();
+            group.first = next++;
+            group.second = next++;
+            pending[depth++] = group.second;
+            pending[depth++] = group.first;
+            continue;
+        }
+        if (tag != Tabs || bytes.size() - pos < TabGroupBytes - 1) return invalid();
+        const auto count = std::to_integer<u8>(bytes[pos++]);
+        const auto active = std::to_integer<u8>(bytes[pos++]);
+        if (active >= count || count > m_count - assigned || bytes.size() - pos < PanelBytes * count) return invalid();
+        u8 previous = 0;
+        for (u8 j = 0; j < count; ++j)
+        {
+            const auto rank = std::to_integer<u8>(bytes[pos++]);
+            const auto i = index(readLittleEndian<u64>(bytes, pos));
+            if (rank >= m_count || order[rank] != None || (j && rank <= previous) || i == None || membership[i] != None)
+                return invalid();
+            order[rank] = i;
+            previous = rank;
+            membership[i] = slot;
+            if (j == active) group.active = i;
+            ++assigned;
+        }
+    }
+    if (pos != bytes.size() || assigned != m_count) return invalid();
+    m_groups = groups;
+    m_order = order;
+    for (u8 i = 0; i < m_count; ++i) m_panels[i].group = membership[i];
+    updateGeometry();
     return Core::success();
 }
 
@@ -159,8 +323,9 @@ void UIDockLayout::detach(u8 panelIndex) noexcept
     const u8 old = m_panels[panelIndex].group;
     m_panels[panelIndex].group = None;
     if (m_groups[old].active != panelIndex) return;
-    for (u8 i = 0; i < m_count; ++i)
+    for (u8 rank = 0; rank < m_count; ++rank)
     {
+        const u8 i = m_order[rank];
         if (m_panels[i].group != old) continue;
         m_groups[old].active = i;
         return;
@@ -233,8 +398,9 @@ void UIDockLayout::arrange(u8 index, UILogicalRect rect) noexcept
         for (u8 i = 0; i < m_count; ++i) if (m_panels[i].group == index) ++count;
         const float width = rect.width / count;
         float x = rect.x;
-        for (u8 i = 0; i < m_count; ++i)
+        for (u8 rank = 0; rank < m_count; ++rank)
         {
+            const u8 i = m_order[rank];
             if (m_panels[i].group != index) continue;
             m_panels[i].tab = {x, rect.y, width, (std::min)(TabHeight, rect.height)};
             x += width;
