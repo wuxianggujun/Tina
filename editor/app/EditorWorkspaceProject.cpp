@@ -1035,7 +1035,7 @@ auto EditorWorkspaceState::rebuildLiveCatalogPreview(
     counters_.runtimePreviewValid = false;
     counters_.catalogReady = false;
     animationPreview_.resetAnimator();
-    if (auto status = releasePreviewAssetBindingsDraining(); !status) {
+    if (auto status = releasePreviewAssetBindingsDraining(PreviewRelease::KeepSpriteTextures); !status) {
         return status;
     }
     if (auto status = preparePreviewAssetBindings(); !status) {
@@ -1106,6 +1106,17 @@ auto EditorWorkspaceState::applyCatalogSnapshot(
         ? assetResources_.system->reloadPreparedCatalog(root, std::move(*prepared), config)
         : assetResources_.system->reloadCatalog(root, config);
     if (!reload) return Tina::Core::failure(std::move(reload.error()));
+    // A committed replacement in the Sprite registry already includes a GPU upload.
+    if (sprite) {
+        for (const auto& migration : reload->residentMigrations) {
+            if (migration.kind == Asset::CatalogResidentMigrationKind::Replaced &&
+                assetResources_.system->store().assetKind(migration.current) == AssetFormat::AssetKind::Texture2D &&
+                sprite->bindingKey(migration.current) != 0U) {
+                ++counters_.previewTextureMigrationUploads;
+                ++counters_.previewTextureUploads;
+            }
+        }
+    }
     return Tina::Core::success();
 }
 
@@ -2193,7 +2204,7 @@ auto EditorWorkspaceState::resolveProjectAssetItem(const void* state, u64 logica
         }
         const Tina::Asset::AssetHandle textureHandle = self->loadedAsset(
             textureId, Tina::AssetFormat::AssetKind::Texture2D);
-        if (!textureHandle) {
+        if (!textureHandle || !self->spriteBindings_ || self->spriteBindings_->bindingKey(textureHandle) == 0U) {
             return std::nullopt;
         }
         const Tina::Asset::CookedAssetFile* textureFile =
@@ -2242,7 +2253,8 @@ auto EditorWorkspaceState::resolveProjectAssetItem(const void* state, u64 logica
                self->assetResources_.system.has_value()) {
         const Tina::Asset::AssetHandle spriteHandle =
             self->loadedAsset(asset->assetId, Tina::AssetFormat::AssetKind::Sprite);
-        const Tina::Asset::CookedAssetFile* spriteFile = spriteHandle
+        const Tina::Asset::CookedAssetFile* spriteFile = spriteHandle &&
+                containsHandle(self->boundSpriteAssets_, spriteHandle)
             ? self->assetResources_.system->tryGet(spriteHandle)
             : nullptr;
         std::optional<Tina::Core::AssetId> textureId;

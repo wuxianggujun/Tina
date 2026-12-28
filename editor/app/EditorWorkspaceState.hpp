@@ -2152,6 +2152,10 @@ struct LifecycleCounters final {
     u64 tabOwnedDocumentLoads = 0;
     u64 tabOwnedDocumentSwaps = 0;
     u64 previewAssetBindingRefreshes = 0;
+    u64 previewTextureUploads = 0;
+    u64 previewTextureMigrationUploads = 0;
+    u64 previewTextureBindingHits = 0;
+    u64 previewOptionalCookedBytes = 0;
     u64 renderExtractions = 0;
     u64 gpuViewportSprites = 0;
     u64 gpuViewportMeshes = 0;
@@ -5149,13 +5153,16 @@ class EditorWorkspaceState final : public Tina::IGameState {
                                              Tina::Asset::AssetHandle handle) noexcept;
     [[nodiscard]] Tina::Core::Status preparePreviewAssetBindings();
     [[nodiscard]] bool previewAssetBindingsHaveActiveFrameBorrows() const noexcept;
-    [[nodiscard]] Tina::Core::Status releasePreviewAssetBindings() noexcept;
+    enum class PreviewRelease { All, KeepSpriteTextures };
+    [[nodiscard]] Tina::Core::Status releasePreviewAssetBindings(
+        PreviewRelease mode = PreviewRelease::All) noexcept;
     // Releases the preview registries, draining GPU retirements and retrying
     // once when the first attempt fails. Retirement is asynchronous, so a
     // single failed release does not mean the bindings are unrecoverable.
     // Returns the first failure only if the registries are still engaged, in
     // which case the next rebuild must not emplace over them.
-    [[nodiscard]] Tina::Core::Status releasePreviewAssetBindingsDraining() noexcept;
+    [[nodiscard]] Tina::Core::Status releasePreviewAssetBindingsDraining(
+        PreviewRelease mode = PreviewRelease::All) noexcept;
     [[nodiscard]] Tina::Core::Status validateRuntimePreview();
     [[nodiscard]] Tina::Core::Status validateWorld3DRuntimePreview();
     [[nodiscard]] Tina::Core::Status publishRuntimePreviewStatus(
@@ -6163,6 +6170,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     Tina::Scene::EntityId previewCamera2D_{};
     Tina::Scene::EntityId previewCamera3D_{};
     std::optional<Tina::Asset::Sprite2DBindingRegistry> spriteBindings_{};
+    // Catalog reload may replace the handles while preserving these IDs.
+    std::vector<Tina::Core::AssetId> boundPreviewTextureIds_{};
     std::optional<Tina::Asset::Mesh3DBindingRegistry> mesh3DBindings_{};
     // Owns the GpuShaderId and AssetLease of every cooked Shader the previewed
     // documents reach: a Sprite2D/Mesh3D component naming one, or a cooked mesh

@@ -467,9 +467,10 @@ kind 打开只读 Asset Inspector。Fx2D 没有 pinned tab：首次打开把隐�
 保护和 2D/3D workspace 路由。EditorApp 的固定 slot 对每个 Catalog authoring tab 独立拥有 document/history/session；
 切换时只 swap 同 kind active owner，重复打开既有 key 只激活而不 reload。dirty 的非 pinned tab 仍可点击 Close，随后
 Modal 提供 Save/Save As、Discard、Cancel；Cancel 不改变 tab、document 或 selection，保存失败保留 Modal 与 dirty 状态。
-Project Browser 的 Refresh 在下一帧 Render packet 建立前调用 `AssetSystem::reloadCatalog()`，显式携带当前 Sprite/Mesh
-registry participant；成功后重建 browser selection 与 preview binding，失败继续使用旧 Catalog。所有路径只写当前
-schema，不增加 editor-only wire 或旧资产兼容分支。
+Project Browser 的 Refresh 在下一帧 Render packet 建立前调用 `AssetSystem::reloadCatalog()`，并传入当前 Sprite、Mesh 和
+Shader 绑定表。事务失败时继续使用旧 Catalog。成功后重建资源列表和预览，保留仍需要的 Sprite 纹理绑定。未变更的纹理沿用原绑定，
+已由事务迁移的纹理直接使用新绑定，缺失的纹理才会上传。不再需要的纹理会在 GPU 安全后回收。Mesh 与 Shader 仍重建绑定。
+所有路径只写当前 schema。
 
 长文本显示统一使用框架级单行 `Ellipsis`：document tab、状态栏文档路径与 Project Browser selected summary
 直接设置节点 overflow，Project Browser grid 通过 `UIVirtualGridViewStyle::itemTextOverflow` 配置私有 materialized item；
@@ -586,7 +587,11 @@ Prefab2D 和导航烘焙写入 `.tina/cache/authoring/stages/<stage>/catalog`。
 sRGB 线性过滤单图采用 BC3，其他图保持 RGBA8。可以显式选择 RGBA8 或 BC3。BC3 有损，原文件始终保留。
 输入列数和行数，点击 Apply / Slice 一次应用整组设置。网格必须整除图像，最多 1024 格。多格自动关闭 mip，像素画建议 Point。
 每格在 Project Assets 中按 [行,列] 标识，从 1 起算，可拖入 World2D 或用于动画。1 × 1 取消切片。Revert 放弃未应用的调整。
-预览先加载场景依赖，再按每批最多 256 项加载缩略图。额外预览按烹制文件大小累计限制为 128 MiB，超出时回退到资源类型图标。
+预览先加载场景依赖，再按 Catalog 顺序选择缩略图，先选纹理与图集，再选依赖它们的 Sprite，每批最多加载 256 项。
+每次刷新都按选中缩略图的 cooked 文件大小累计 128 MiB 预算，CPU 中已加载的可选项仍计入预算。超出预算时显示资源类型图标。
+这个预算控制缩略图选择。场景必需资源优先保留，取消缩略图也不会让 CPU 中其他消费者的资源句柄失效。
+会话报告中的 `previewTextureUploads` 和 `previewTextureMigrationUploads` 分别记录 Sprite 纹理的总上传次数与其中由 Catalog 事务完成的次数，
+`previewTextureBindingHits` 记录绑定复用次数，`previewOptionalCookedBytes` 记录最近一次选择占用的预算。
 在显卡驱动或交换链初始化失败的机器上，可给编辑器进程设置环境变量 TINA_EDITOR_RENDERER，支持 auto、d3d11、d3d12、opengl、vulkan。
 实际可用后端取决于驱动和构建选项。未设置时保持引擎默认选择。MSVC 只对 Workspace 和应用入口预编译私有工作区头。
 

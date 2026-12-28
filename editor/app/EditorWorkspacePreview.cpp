@@ -286,12 +286,9 @@ auto EditorWorkspaceState::preparePreviewAssetBindings() -> Tina::Core::Status{
         return Tina::Core::failure(Tina::Core::CoreErrorCode::Internal,
                                    "Tina Editor Catalog or RenderDevice is unavailable");
     }
-    // Both registry destructors call std::terminate() when a binding is still
-    // live, so emplacing over a surviving registry would abort the process
-    // instead of surfacing an error. A prior release that failed to retire
-    // leaves the optional engaged; fail closed here and let the caller retry.
-    if (spriteBindings_.has_value() || mesh3DBindings_.has_value() ||
-        shaderBindings_.has_value()) {
+    // The Sprite registry is reconciled below. A live Mesh or Shader registry
+    // means its previous release failed. Never emplace over a live registry.
+    if (mesh3DBindings_ || shaderBindings_ || previewAssetBindingsHaveActiveFrameBorrows()) {
         return Tina::Core::failure(
             Tina::Asset::AssetErrorCode::CatalogReloadBusy,
             "Preview binding rebuild requires the previous registries to be retired");
@@ -308,6 +305,7 @@ auto EditorWorkspaceState::preparePreviewAssetBindings() -> Tina::Core::Status{
     counters_.catalogUnresolvedReferences = 0;
     counters_.catalogResolved2DSprites = 0;
     counters_.catalogResolved3DMeshes = 0;
+    counters_.previewOptionalCookedBytes = 0;
     previewResolvedSpriteCount_ = 0;
     previewResolvedMeshCount_ = 0;
 
@@ -449,8 +447,19 @@ auto EditorWorkspaceState::preparePreviewAssetBindings() -> Tina::Core::Status{
     // The Store grows on demand. Budget optional preview bytes independently of
     // its initial slot reserve. Visit textures first so a sheet is counted once.
     constexpr Core::usize batchSize = 256;
-    Core::u64 remainingBytes = 128ULL * 1024ULL * 1024ULL;
+    constexpr Core::u64 previewBudgetBytes = 128ULL * 1024ULL * 1024ULL;
+    Core::u64 remainingBytes = previewBudgetBytes;
+    using Kind = AssetFormat::AssetKind;
     std::vector<bool> previewTexture(catalog.entryCount());
+    for (const auto& reference : references) {
+        if (reference.kind != Kind::Sprite && reference.kind != Kind::Tileset) continue;
+        if (const auto index = catalog.find(reference.assetId)) {
+            if (const auto dep = catalog.dependency(*index, 0);
+                dep && dep->expectedKind == Kind::Texture2D) {
+                previewTexture[dep->targetEntryIndex] = true;
+            }
+        }
+    }
     const auto loadOptional = [&](auto&& self, std::span<const Core::AssetId> batch) -> void {
         if (batch.empty()) return; // an empty request would load the entire catalog
         if (auto loaded = assetResources_.system->load(batch)) {
@@ -465,7 +474,6 @@ auto EditorWorkspaceState::preparePreviewAssetBindings() -> Tina::Core::Status{
     };
     loadIds.clear();
     loadIds.reserve(batchSize);
-    using Kind = AssetFormat::AssetKind;
     for (const auto kind : {Kind::Texture2D, Kind::Sprite}) {
         for (u32 i = 0; i < catalog.entryCount(); ++i) {
             const auto entry = catalog.entry(i);
@@ -479,10 +487,16 @@ auto EditorWorkspaceState::preparePreviewAssetBindings() -> Tina::Core::Status{
                 const auto dep = catalog.dependency(i, 0);
                 if (!dep || entry->dependencyCount != 1 || dep->expectedKind != Kind::Texture2D ||
                     !previewTexture[dep->targetEntryIndex]) continue;
+                const auto texture = catalog.entry(dep->targetEntryIndex);
+                if (!texture || !loadedAsset(texture->assetId, Kind::Texture2D)) continue;
             }
-            if (!assetResources_.system->find(id)) {
+            // Count selected optional assets even if a previous refresh loaded them.
+            // A Texture2D already required by a Sprite or Tileset costs no extra space.
+            if (kind != Kind::Texture2D || !previewTexture[i]) {
                 if (entry->cookedFileBytes > remainingBytes) continue;
                 remainingBytes -= entry->cookedFileBytes;
+            }
+            if (!assetResources_.system->find(id)) {
                 loadIds.push_back(id);
             }
             if (kind == Kind::Texture2D) previewTexture[i] = true;
@@ -495,6 +509,7 @@ auto EditorWorkspaceState::preparePreviewAssetBindings() -> Tina::Core::Status{
         loadOptional(loadOptional, loadIds);
         loadIds.clear();
     }
+    counters_.previewOptionalCookedBytes = previewBudgetBytes - remainingBytes;
 
     std::vector<Tina::Asset::AssetHandle> spriteAssets;
     std::vector<Tina::Asset::AssetHandle> tilesetAssets;
@@ -554,7 +569,25 @@ auto EditorWorkspaceState::preparePreviewAssetBindings() -> Tina::Core::Status{
         }
         addTexture(texture, mandatory);
     }
-    if (!spriteTextureAssets.empty()) {
+    if (spriteBindings_) {
+        for (const auto id : boundPreviewTextureIds_) {
+            const auto handle = loadedAsset(id, Kind::Texture2D);
+            // The Catalog transaction retired removed generations itself.
+            if (!handle || textureIds.contains(handle.id) || spriteBindings_->bindingKey(handle) == 0U) {
+                continue;
+            }
+            if (auto status = spriteBindings_->retireTextureBinding(handle); !status) {
+                (void)device->drainGpuRetirements();
+                (void)assetResources_.system->drainGpuRetirements();
+                if (auto retry = spriteBindings_->retireTextureBinding(handle); !retry) {
+                    return status;
+                }
+            }
+        }
+    }
+    boundPreviewTextureIds_.clear();
+    boundPreviewTextureIds_.reserve(spriteTextureAssets.size());
+    if (!spriteBindings_ && !spriteTextureAssets.empty()) {
         auto registry = Tina::Asset::Sprite2DBindingRegistry::Create(
             *assetResources_.system, *device,
             Tina::Asset::Sprite2DBindingRegistryConfig{
@@ -567,8 +600,14 @@ auto EditorWorkspaceState::preparePreviewAssetBindings() -> Tina::Core::Status{
             }
         } else {
             spriteBindings_.emplace(std::move(*registry));
-            for (Core::usize i = 0; i < spriteTextureAssets.size(); ++i) {
-                const auto textureAsset = spriteTextureAssets[i];
+        }
+    }
+    if (spriteBindings_) {
+        for (Core::usize i = 0; i < spriteTextureAssets.size(); ++i) {
+            const auto textureAsset = spriteTextureAssets[i];
+            if (spriteBindings_->bindingKey(textureAsset) != 0U) {
+                ++counters_.previewTextureBindingHits;
+            } else {
                 const bool requiredTexture = i < requiredTextures;
                 const Tina::Asset::CookedAssetFile* textureFile =
                     assetResources_.system->tryGet(textureAsset);
@@ -586,6 +625,7 @@ auto EditorWorkspaceState::preparePreviewAssetBindings() -> Tina::Core::Status{
                     }
                     return Tina::Core::failure(std::move(texture.error()));
                 }
+                ++counters_.previewTextureUploads;
                 Tina::Render::GpuTextureId gpuTexture = *texture;
                 auto textureCleanup = Tina::Core::makeScopeExit([device, &gpuTexture]() noexcept {
                     if (gpuTexture) {
@@ -600,20 +640,21 @@ auto EditorWorkspaceState::preparePreviewAssetBindings() -> Tina::Core::Status{
                     return Tina::Core::failure(std::move(binding.error()));
                 }
                 textureCleanup.release();
-                ++counters_.catalogGpuTextures;
-                ++counters_.catalogSpriteBindings;
             }
-            imageResolver_.setCatalogTextureResolver(
-                spriteBindings_->texture2DFrameResourceResolver());
-            for (const Tina::Asset::AssetHandle sprite : spriteAssets) {
-                if (spriteBindings_->resolveSprite(sprite) != 0) {
-                    boundSpriteAssets_.push_back(sprite);
-                }
+            boundPreviewTextureIds_.push_back(assetResources_.system->store().assetId(textureAsset));
+            ++counters_.catalogGpuTextures;
+            ++counters_.catalogSpriteBindings;
+        }
+        imageResolver_.setCatalogTextureResolver(
+            spriteBindings_->texture2DFrameResourceResolver());
+        for (const Tina::Asset::AssetHandle sprite : spriteAssets) {
+            if (spriteBindings_->resolveSprite(sprite) != 0) {
+                boundSpriteAssets_.push_back(sprite);
             }
-            for (const Tina::Asset::AssetHandle tileset : tilesetAssets) {
-                if (spriteBindings_->resolveTileset(tileset) != 0) {
-                    boundTilesetAssets_.push_back(tileset);
-                }
+        }
+        for (const Tina::Asset::AssetHandle tileset : tilesetAssets) {
+            if (spriteBindings_->resolveTileset(tileset) != 0) {
+                boundTilesetAssets_.push_back(tileset);
             }
         }
     }
@@ -825,7 +866,8 @@ auto EditorWorkspaceState::previewAssetBindingsHaveActiveFrameBorrows() const no
             shaderBindings_->hasActiveFrameBorrows());
 }
 
-auto EditorWorkspaceState::releasePreviewAssetBindings() noexcept -> Tina::Core::Status{
+auto EditorWorkspaceState::releasePreviewAssetBindings(PreviewRelease mode) noexcept
+    -> Tina::Core::Status{
     queuedAudioPreview_.reset();
     if (auto status = stopAudioPreview(); !status) return status;
     audioInspectorInfo_ = {};
@@ -854,18 +896,19 @@ auto EditorWorkspaceState::releasePreviewAssetBindings() noexcept -> Tina::Core:
             mesh3DBindings_.reset();
         }
     }
-    if (spriteBindings_.has_value()) {
-        if (auto status = spriteBindings_->retireAllTextureBindings(); !status) {
+    imageResolver_.clearCatalogTextureResolver();
+    if (spriteBindings_) {
+        auto status = mode == PreviewRelease::All
+            ? spriteBindings_->retireAllTextureBindings()
+            : spriteBindings_->drainPendingRetirements();
+        if (!status) {
             if (!firstFailure.has_value()) {
                 firstFailure.emplace(std::move(status.error()));
             }
-        } else {
+        } else if (mode == PreviewRelease::All) {
             spriteBindings_.reset();
-            imageResolver_.clearCatalogTextureResolver();
+            boundPreviewTextureIds_.clear();
         }
-    }
-    if (!spriteBindings_.has_value()) {
-        imageResolver_.clearCatalogTextureResolver();
     }
     boundSpriteAssets_.clear();
     boundTilesetAssets_.clear();
@@ -878,9 +921,9 @@ auto EditorWorkspaceState::releasePreviewAssetBindings() noexcept -> Tina::Core:
     return Tina::Core::success();
 }
 
-auto EditorWorkspaceState::releasePreviewAssetBindingsDraining() noexcept
+auto EditorWorkspaceState::releasePreviewAssetBindingsDraining(PreviewRelease mode) noexcept
     -> Tina::Core::Status{
-    auto released = releasePreviewAssetBindings();
+    auto released = releasePreviewAssetBindings(mode);
     if (released) {
         return Tina::Core::success();
     }
@@ -891,7 +934,7 @@ auto EditorWorkspaceState::releasePreviewAssetBindingsDraining() noexcept
     if (assetResources_.system.has_value()) {
         (void)assetResources_.system->drainGpuRetirements();
     }
-    if (auto retry = releasePreviewAssetBindings(); retry) {
+    if (auto retry = releasePreviewAssetBindings(mode); retry) {
         return Tina::Core::success();
     }
     return Tina::Core::failure(std::move(firstFailure));

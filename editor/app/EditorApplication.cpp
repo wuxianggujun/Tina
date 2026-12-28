@@ -1681,6 +1681,10 @@ Tina::Core::Status validateEditorProjectWritePath(
     writer.member("tabOwnedDocumentLoads", counters.tabOwnedDocumentLoads);
     writer.member("tabOwnedDocumentSwaps", counters.tabOwnedDocumentSwaps);
     writer.member("previewAssetBindingRefreshes", counters.previewAssetBindingRefreshes);
+    writer.member("previewTextureUploads", counters.previewTextureUploads);
+    writer.member("previewTextureMigrationUploads", counters.previewTextureMigrationUploads);
+    writer.member("previewTextureBindingHits", counters.previewTextureBindingHits);
+    writer.member("previewOptionalCookedBytes", counters.previewOptionalCookedBytes);
     writer.member("documentTabsReady", counters.documentTabsReady);
     writer.member("editorActionsReady", counters.editorActionsReady);
     writer.member("authoringEdits", counters.authoringEdits);
