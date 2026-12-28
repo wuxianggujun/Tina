@@ -168,7 +168,7 @@ layout candidate transaction 与 `ui_motion_layout_v1` 已落地并通过统一�
 | Localization | immutable locale 表、稳定 key、cook producer、Asset bridge 与测试接线 | 产品语言选择/回退、缺失文本与字体组合验收 |
 | Network | UDP/TCP/listener、readiness、IByteStream、HTTP/1.1、WebSocket、DNS 与可选 mbedTLS；`samples/network` 消费 | 当前基线 POSIX、非 loopback、TLS 信任库与 installed consumer 独立验收；不承诺可靠 UDP/netcode/证书固定或 OS 完整信任裁决 |
 | Save | primary/backup + digest/health、显式 repair、版本化不透明 payload、产品 migration、同步/异步 handle | [Save](save.md) 已补主题文档；下一步是产品 consumer。原子可见性不等于掉电持久化，也无云同步/加密承诺 |
-| Editor | current-schema documents、history/tabs、project/import、保存与 dirty-close、2D/3D viewport、隔离 PlaySession | 真实导入/保存重开/Play→Stop/退出优先于新增面板；取消仍同步 join，需要测尾延迟，不以 auto-demo 代替人工验收 |
+| Editor | current-schema documents、history/tabs、project/import、保存与 dirty-close、2D/3D viewport、隔离 PlaySession | 导入取消跨帧轮询，后台停止后再回滚，退出时等待线程回收。真实导入、保存重开、Play→Stop 与退出需要独立验收 |
 | SDK / 性能 | 单一 GameSDK archive、feature/tuple/build-id、安装 consumer 机制；Trace/bench 与确定性 workload | 发布包与源码指纹对账；固定机 hard gate、median/MAD、dirty-range 与真实负载的尾延迟仍需测量 |
 
 ## 游戏侧正确姿势（摘要）

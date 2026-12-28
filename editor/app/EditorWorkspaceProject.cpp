@@ -363,7 +363,7 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         !pendingSourceImportFiles_.pathsUtf8.empty() ||
         sourceImportStartPending_ || retrySourceImportPending_ ||
         fileDropPending ||
-        importState == ImportState::Running ||
+        sourceImportService_.workerActive() ||
         importState == ImportState::Ready;
     std::string_view importProgressSummary = "Preparing project import...";
     std::string_view importStatusLabel = "Preparing";
@@ -384,7 +384,7 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
             : "Import ready. Committing Catalog...";
         importStatusLabel = sourceImportDirtyGateReported_ ? "Waiting" : "Committing";
         importProgressValue = ImportReadyToCommitProgress;
-    } else if (importState == ImportState::Running) {
+    } else if (sourceImportService_.workerActive()) {
         using ImportPhase =
             Tina::EditorApp::Detail::EditorSourceImportPhase;
         switch (sourceImportService_.phase()) {
@@ -402,6 +402,10 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
             importProgressSummary = "Cooking and validating resources...";
             importStatusLabel = "Cooking";
             importProgressValue = ImportCookingProgress;
+            break;
+        case ImportPhase::Cancelling:
+            importProgressSummary = "Cancelling import. Keeping current resources...";
+            importStatusLabel = "Cancelling";
             break;
         case ImportPhase::ReadyToCommit:
             importProgressSummary = "Import ready; committing Catalog...";
@@ -2164,6 +2168,7 @@ auto EditorWorkspaceState::resolveProjectAssetItem(const void* state, u64 logica
         assetImportStatus == EditorAssetImportStatus::Preparing ||
         assetImportStatus == EditorAssetImportStatus::Copying ||
         assetImportStatus == EditorAssetImportStatus::Cooking ||
+        assetImportStatus == EditorAssetImportStatus::Cancelling ||
         assetImportStatus == EditorAssetImportStatus::ReadyToCommit;
     const bool assetImportError =
         assetImportStatus == EditorAssetImportStatus::Error;

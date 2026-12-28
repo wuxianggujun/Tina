@@ -3214,13 +3214,14 @@ enum class FileDropFeedbackState : u8 {
 };
 
 // Per-AssetId import history kept by the active Editor project. The source
-// import worker still owns all phase transitions; this is only the owner-thread
+// import service owns phase transitions; this is only the owner-thread
 // projection used by Project Assets and the source-import grid.
 enum class EditorAssetImportStatus : u8 {
     Ready = 0,
     Preparing,
     Copying,
     Cooking,
+    Cancelling,
     ReadyToCommit,
     Committed,
     Error,
@@ -4898,6 +4899,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     // Only true permits the caller to publish and consume the Ready stage.
     [[nodiscard]] Tina::Core::Result<bool> commitSourceImportCatalog(
         Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready);
+    void updateSourceImportProgress();
     [[nodiscard]] Tina::Core::Status updateSourceImport();
     [[nodiscard]] Tina::Core::Status updateSourceWatch();
     [[nodiscard]] Core::Status publishProjectCatalog();
@@ -5437,7 +5439,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     SceneClipboardKind sceneClipboardKind_ = SceneClipboardKind::Empty;
     std::vector<Tina::AssetFormat::World2DEntityDesc> sceneClipboardWorld2D_{};
     std::vector<Tina::AssetFormat::PrefabNodeDesc> sceneClipboardWorld3D_{};
-    // Destruction joins the worker before releasing its project lock.
+    // Declare the transaction first so the service joins any cancellation
+    // using it before destruction releases the project lock.
     std::optional<Tina::EditorApp::Detail::EditorSourceImportTransaction> sourceImportTransaction_{};
     Tina::EditorApp::Detail::EditorSourceImportService sourceImportService_;
     std::optional<Tina::PlatformEventSubscription> platformEventSubscription_{};

@@ -19,7 +19,8 @@ bool EditorWorkspaceState::isFatalSourceImportError(
          error.message.find("requires Idle state") != std::string::npos ||
          error.message.find("requires Ready state") != std::string::npos ||
          error.message.find("requires Failed state") != std::string::npos ||
-         error.message.find("requires Running state") != std::string::npos);
+         error.message.find("requires Running or Ready state") != std::string::npos ||
+         error.message.find("requires Cancelling state") != std::string::npos);
     return error.code == Tina::Core::CoreErrorCode::OutOfMemory ||
            error.code == Tina::Core::CoreErrorCode::Internal ||
            error.code == Tina::Asset::AssetErrorCode::AllocationFailed ||
@@ -41,6 +42,8 @@ EditorAssetImportStatus EditorWorkspaceState::assetImportStatusForPhase(
         return EditorAssetImportStatus::Copying;
     case Phase::Cooking:
         return EditorAssetImportStatus::Cooking;
+    case Phase::Cancelling:
+        return EditorAssetImportStatus::Cancelling;
     case Phase::ReadyToCommit:
         return EditorAssetImportStatus::ReadyToCommit;
     case Phase::Failed:
@@ -77,6 +80,8 @@ std::string_view EditorWorkspaceState::projectAssetImportStatusLabel(
         return "Copying";
     case EditorAssetImportStatus::Cooking:
         return "Cooking";
+    case EditorAssetImportStatus::Cancelling:
+        return "Cancelling";
     case EditorAssetImportStatus::ReadyToCommit:
         return "Ready";
     case EditorAssetImportStatus::Committed:
@@ -1054,6 +1059,40 @@ Core::Status EditorWorkspaceState::updateSourceWatch() try
     return Core::failure(Core::CoreErrorCode::OutOfMemory, "Could not queue Source updates");
 }
 
+void EditorWorkspaceState::updateSourceImportProgress()
+{
+    using Phase = Tina::EditorApp::Detail::EditorSourceImportPhase;
+    const Phase phase = sourceImportService_.phase();
+    if (phase == sourceImportObservedPhase_) return;
+    sourceImportObservedPhase_ = phase;
+    sourceImportUiRefreshPending_ = true;
+    setCurrentImportAssetHistory(assetImportStatusForPhase(phase));
+    switch (phase) {
+    case Phase::Preparing:
+        authoringFeedback_ =
+            "Source import is validating and planning the selected batch";
+        break;
+    case Phase::Copying:
+        authoringFeedback_ =
+            "Source import is copying external files into the Project in the background";
+        break;
+    case Phase::Cooking:
+        authoringFeedback_ =
+            "Source import is cooking and validating a fresh Catalog stage";
+        break;
+    case Phase::Cancelling:
+        authoringFeedback_ = "Cancelling source import. The current Catalog remains active";
+        if (fileDropFeedbackState_ == FileDropFeedbackState::Processing) {
+            setFileDropFeedback(FileDropFeedbackState::Processing, "Cancelling import of dropped files");
+        }
+        break;
+    case Phase::Idle:
+    case Phase::ReadyToCommit:
+    case Phase::Failed:
+        break;
+    }
+}
+
 auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
     if (pendingProjectSwitch_.has_value()) {
         return Tina::Core::success();
@@ -1098,51 +1137,47 @@ auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
         }
         sourceImportUiRefreshPending_ = true;
     }
-    if (cancelSourceImportPending_) {
-        cancelSourceImportPending_ = false;
-        using State =
-            Tina::EditorApp::Detail::EditorSourceImportServiceState;
-        const auto state = sourceImportService_.state();
-        if (state == State::Running || (state == State::Ready && !sourceImportPublishPending_)) {
-            if (auto status = state == State::Running ? sourceImportService_.cancel()
-                                                      : sourceImportService_.discardReady(); !status) {
-                return status;
-            }
-            clearSourceImportCandidate();
-            bool rollbackPending = false;
-            if (auto rollback = rollbackSourceImportTransaction(); !rollback) {
-                if (isFatalSourceImportError(rollback.error())) {
-                    return rollback;
-                }
-                if (auto feedback = reportAuthoringFailure(
-                        "Import cancelled. Rollback pending. ",
-                        rollback.error()); !feedback) {
-                    return feedback;
-                }
-                rollbackPending = true;
-                sourceImportFailureMessageUtf8_ = std::move(rollback.error().message);
-            }
-            setAssetImportHistory(sourceImportUnitOutputs_, EditorAssetImportStatus::Committed);
-            sourceImportRetry_ = {};
-            sourceImportObservedPhase_ =
-                Tina::EditorApp::Detail::EditorSourceImportPhase::Idle;
-            sourceImportPublishPending_ = false;
-            sourceImportLastFailed_ = rollbackPending;
-            if (!rollbackPending) {
-                sourceImportFailureMessageUtf8_.clear();
-                authoringFeedback_ = "Source import cancelled. Previous Catalog preserved";
-            }
-            counters_.sourceImportRunning = false;
-            counters_.sourceImportReady = false;
-            finishSourceImportProfile();
-            sourceImportUiRefreshPending_ = true;
-            if (fileDropFeedbackState_ ==
-                FileDropFeedbackState::Processing) {
-                setFileDropFeedback(
-                    FileDropFeedbackState::Rejected,
-                    "Import cancelled; previous Catalog preserved");
-            }
+    using State = Tina::EditorApp::Detail::EditorSourceImportServiceState;
+    const auto state = sourceImportService_.state();
+    const bool cancelRequested = std::exchange(cancelSourceImportPending_, false);
+    if (cancelRequested && (state == State::Running || (state == State::Ready && !sourceImportPublishPending_))) {
+        if (!sourceImportTransaction_) return Tina::Core::failure(
+            Tina::Core::CoreErrorCode::Internal, "Cannot cancel import without its project transaction");
+        if (auto status = sourceImportService_.requestCancel(&*sourceImportTransaction_); !status) return status;
+        counters_.sourceImportRunning = true;
+        counters_.sourceImportReady = false;
+        sourceImportDirtyGateReported_ = false;
+        updateSourceImportProgress();
+        return Tina::Core::success();
+    }
+    if (state == State::Cancelling) {
+        // The service borrows the transaction until the last file operation
+        // completes. Keep the lock on rollback failure for the normal retry.
+        auto rollback = sourceImportService_.poll();
+        if (sourceImportService_.state() != State::Idle) return rollback;
+        clearSourceImportCandidate();
+        if (!rollback) {
+            if (isFatalSourceImportError(rollback.error())) return rollback;
+            if (auto feedback = reportAuthoringFailure(
+                    "Import cancelled. Rollback pending. ", rollback.error()); !feedback) return feedback;
+            sourceImportRetryAt_ = std::chrono::steady_clock::now() + std::chrono::seconds{1};
+            sourceImportFailureMessageUtf8_ = std::move(rollback.error().message);
+        } else {
+            sourceImportTransaction_.reset();
+            sourceImportFailureMessageUtf8_.clear();
+            authoringFeedback_ = "Source import cancelled. Previous Catalog preserved";
         }
+        setAssetImportHistory(sourceImportUnitOutputs_, EditorAssetImportStatus::Committed);
+        sourceImportRetry_ = {};
+        sourceImportObservedPhase_ = Tina::EditorApp::Detail::EditorSourceImportPhase::Idle;
+        sourceImportLastFailed_ = !rollback;
+        counters_.sourceImportRunning = false;
+        finishSourceImportProfile();
+        sourceImportUiRefreshPending_ = true;
+        if (fileDropFeedbackState_ == FileDropFeedbackState::Processing) {
+            setFileDropFeedback(FileDropFeedbackState::Rejected, "Import cancelled. Previous Catalog preserved");
+        }
+        return Tina::Core::success();
     }
     if (!pendingSourceImportFiles_.pathsUtf8.empty()) {
         retrySourceImportPending_ = false;
@@ -1171,37 +1206,11 @@ auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
             return status;
         }
     }
-    if (auto status = sourceImportService_.poll(); !status) {
-        return status;
-    }
-    using State = Tina::EditorApp::Detail::EditorSourceImportServiceState;
-    counters_.sourceImportRunning = sourceImportService_.state() == State::Running;
-    if (sourceImportService_.state() == State::Running) {
-        using Phase = Tina::EditorApp::Detail::EditorSourceImportPhase;
-        const Phase phase = sourceImportService_.phase();
-        if (phase != sourceImportObservedPhase_) {
-            sourceImportObservedPhase_ = phase;
-            sourceImportUiRefreshPending_ = true;
-            setCurrentImportAssetHistory(assetImportStatusForPhase(phase));
-            switch (phase) {
-            case Phase::Preparing:
-                authoringFeedback_ =
-                    "Source import is validating and planning the selected batch";
-                break;
-            case Phase::Copying:
-                authoringFeedback_ =
-                    "Source import is copying external files into the Project in the background";
-                break;
-            case Phase::Cooking:
-                authoringFeedback_ =
-                    "Source import is cooking and validating a fresh Catalog stage";
-                break;
-            case Phase::Idle:
-            case Phase::ReadyToCommit:
-            case Phase::Failed:
-                break;
-            }
-        }
+    if (auto status = sourceImportService_.poll(); !status) return status;
+    counters_.sourceImportRunning = sourceImportService_.workerActive();
+    if (counters_.sourceImportRunning) {
+        updateSourceImportProgress();
+        return Tina::Core::success();
     }
     if (sourceImportService_.state() == State::Failed) {
         setCurrentImportAssetHistory(EditorAssetImportStatus::Error);
@@ -1486,7 +1495,7 @@ auto EditorWorkspaceState::resolveSourceImportCell(
             !self->pendingSourceImportFiles_.pathsUtf8.empty() ||
             self->sourceImportStartPending_) {
             statusText = "Queued";
-        } else if (self->sourceImportService_.state() == State::Running) {
+        } else if (self->sourceImportService_.workerActive()) {
             using Phase = Tina::EditorApp::Detail::EditorSourceImportPhase;
             switch (self->sourceImportService_.phase()) {
             case Phase::Preparing:
@@ -1497,6 +1506,9 @@ auto EditorWorkspaceState::resolveSourceImportCell(
                 break;
             case Phase::Cooking:
                 statusText = "Cooking";
+                break;
+            case Phase::Cancelling:
+                statusText = "Cancelling";
                 break;
             case Phase::Idle:
             case Phase::ReadyToCommit:

@@ -1,6 +1,7 @@
 #include "EditorSourceImportService.hpp"
 
 #include "EditorSourceImportSelection.hpp"
+#include "EditorSourceImportTransaction.hpp"
 #include "core/io/PathUtil.hpp"
 
 #include <tina/asset/AssetErrors.hpp>
@@ -16,10 +17,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <format>
 #include <exception>
 #include <filesystem>
+#include <future>
 #include <memory_resource>
 #include <new>
 #include <optional>
@@ -846,6 +849,7 @@ public:
 
     ~Impl() noexcept
     {
+        if (rollbackTask.valid()) rollbackTask.wait();
         if (workerThread.joinable())
         {
             workerThread.request_stop();
@@ -862,6 +866,22 @@ public:
         return Core::success();
     }
 
+    void clearPendingPaths() noexcept
+    {
+        pendingStageRootUtf8.clear();
+        pendingStatePathUtf8.clear();
+        pendingBaselineRootUtf8.clear();
+        pendingBaselineStatePathUtf8.clear();
+    }
+
+    // A late cancellation can find a complete stage, including the copies
+    // still owned by its ingress. Drop those before releasing the project lock.
+    Core::Status rollbackCancelled() noexcept
+    {
+        cancelledIngress.reset();
+        return rollbackTransaction->rollback();
+    }
+
     std::thread::id ownerThread{};
     EditorSourceImportWorker worker{};
     EditorSourceImportServiceConfig config{};
@@ -874,6 +894,9 @@ public:
     std::string pendingBaselineStatePathUtf8{};
     std::optional<EditorSourceImportReadyStage> ready{};
     std::optional<Core::Error> lastFailure{};
+    EditorSourceImportTransaction* rollbackTransaction = nullptr;
+    std::optional<EditorSourceImportIngress> cancelledIngress{};
+    std::future<Core::Status> rollbackTask{};
 };
 
 EditorSourceImportService::EditorSourceImportService(EditorSourceImportWorker worker,
@@ -952,6 +975,11 @@ Core::Status EditorSourceImportService::start(EditorSourceImportRequest request)
                         Core::CoreErrorCode::Internal,
                         "Editor source import worker failed with an unknown exception"));
                 }
+                // Release the batch (including any ingress rollback) on the worker
+                // before the owner can observe completion and join it.
+                if (stopToken.stop_requested()) completion->result.reset();
+                request = {};
+                worker = {};
                 completion->finished.store(true, std::memory_order_release);
             });
         impl_->completion = std::move(completion);
@@ -960,19 +988,13 @@ Core::Status EditorSourceImportService::start(EditorSourceImportRequest request)
     }
     catch (const std::bad_alloc&)
     {
-        impl_->pendingStageRootUtf8.clear();
-        impl_->pendingStatePathUtf8.clear();
-        impl_->pendingBaselineRootUtf8.clear();
-        impl_->pendingBaselineStatePathUtf8.clear();
+        impl_->clearPendingPaths();
         return Core::failure(Core::CoreErrorCode::OutOfMemory,
                              "Editor source import worker launch allocation failed");
     }
     catch (const std::system_error& error)
     {
-        impl_->pendingStageRootUtf8.clear();
-        impl_->pendingStatePathUtf8.clear();
-        impl_->pendingBaselineRootUtf8.clear();
-        impl_->pendingBaselineStatePathUtf8.clear();
+        impl_->clearPendingPaths();
         Core::Error result{Core::CoreErrorCode::Internal,
                            "Editor source import worker thread launch failed"};
         result.setNativeCode(static_cast<Core::i64>(error.code().value()));
@@ -986,10 +1008,35 @@ Core::Status EditorSourceImportService::poll()
     {
         return status;
     }
-    if (impl_->currentState != EditorSourceImportServiceState::Running ||
-        !impl_->completion->finished.load(std::memory_order_acquire))
+    if (!workerActive() ||
+        (impl_->completion && !impl_->completion->finished.load(std::memory_order_acquire)))
     {
         return Core::success();
+    }
+    if (impl_->currentState == EditorSourceImportServiceState::Cancelling)
+    {
+        if (impl_->rollbackTask.valid()) {
+            if (impl_->rollbackTask.wait_for(std::chrono::seconds{0}) != std::future_status::ready)
+                return Core::success();
+        } else if (impl_->rollbackTransaction) {
+            // Never overlap the cooker with a filesystem rollback. Only the
+            // ingress and transaction cross threads, not the Catalog or UI.
+            if (impl_->workerThread.joinable()) impl_->workerThread.join();
+            if (impl_->completion && impl_->completion->result && *impl_->completion->result) {
+                auto& result = **impl_->completion->result;
+                if (result.ingress) impl_->cancelledIngress.emplace(std::move(*result.ingress));
+            }
+            impl_->completion.reset();
+            try {
+                impl_->rollbackTask = std::async(std::launch::async, &Impl::rollbackCancelled, impl_.get());
+                return Core::success();
+            } catch (const std::system_error&) {
+                // Under thread pressure, finish safely on this poll instead.
+            } catch (const std::bad_alloc&) {
+                // The transaction and all copies are still owned here.
+            }
+        }
+        return joinCancelled();
     }
 
     impl_->workerThread.join();
@@ -998,10 +1045,7 @@ Core::Status EditorSourceImportService::poll()
     if (!result)
     {
         impl_->lastFailure.emplace(std::move(result.error()));
-        impl_->pendingStageRootUtf8.clear();
-        impl_->pendingStatePathUtf8.clear();
-        impl_->pendingBaselineRootUtf8.clear();
-        impl_->pendingBaselineStatePathUtf8.clear();
+        impl_->clearPendingPaths();
         impl_->currentState = EditorSourceImportServiceState::Failed;
         return Core::success();
     }
@@ -1009,10 +1053,7 @@ Core::Status EditorSourceImportService::poll()
     if (const auto status = validateWorkResult(*result); !status)
     {
         impl_->lastFailure.emplace(status.error());
-        impl_->pendingStageRootUtf8.clear();
-        impl_->pendingStatePathUtf8.clear();
-        impl_->pendingBaselineRootUtf8.clear();
-        impl_->pendingBaselineStatePathUtf8.clear();
+        impl_->clearPendingPaths();
         impl_->currentState = EditorSourceImportServiceState::Failed;
         return Core::success();
     }
@@ -1034,34 +1075,57 @@ Core::Status EditorSourceImportService::poll()
         .unitOutputs = std::move(result->unitOutputs),
         .files = result->files,
     });
-    impl_->pendingStageRootUtf8.clear();
-    impl_->pendingStatePathUtf8.clear();
-    impl_->pendingBaselineRootUtf8.clear();
-    impl_->pendingBaselineStatePathUtf8.clear();
+    impl_->clearPendingPaths();
     impl_->currentState = EditorSourceImportServiceState::Ready;
     return Core::success();
 }
 
-Core::Status EditorSourceImportService::cancel()
+Core::Status EditorSourceImportService::requestCancel(EditorSourceImportTransaction* transaction)
 {
     if (const auto status = impl_->ensureOwnerThread(); !status)
     {
         return status;
     }
-    if (impl_->currentState != EditorSourceImportServiceState::Running)
+    if (impl_->currentState == EditorSourceImportServiceState::Cancelling)
     {
-        return invalidState("Editor source import cancel requires Running state");
+        return Core::success();
+    }
+    if (impl_->currentState == EditorSourceImportServiceState::Ready) {
+        if (impl_->ready->ingress) impl_->cancelledIngress.emplace(std::move(*impl_->ready->ingress));
+        impl_->ready.reset();
+    } else if (impl_->currentState != EditorSourceImportServiceState::Running)
+    {
+        return invalidState("Editor source import cancel requires Running or Ready state");
     }
 
-    impl_->workerThread.request_stop();
-    impl_->workerThread.join();
-    impl_->completion.reset();
-    impl_->pendingStageRootUtf8.clear();
-    impl_->pendingStatePathUtf8.clear();
-    impl_->pendingBaselineRootUtf8.clear();
-    impl_->pendingBaselineStatePathUtf8.clear();
-    impl_->currentState = EditorSourceImportServiceState::Idle;
+    impl_->rollbackTransaction = transaction;
+    impl_->currentState = EditorSourceImportServiceState::Cancelling;
+    if (impl_->workerThread.joinable()) impl_->workerThread.request_stop();
     return Core::success();
+}
+
+Core::Status EditorSourceImportService::joinCancelled()
+{
+    if (const auto status = impl_->ensureOwnerThread(); !status)
+    {
+        return status;
+    }
+    if (impl_->currentState != EditorSourceImportServiceState::Cancelling)
+    {
+        return invalidState("Editor source import join requires Cancelling state");
+    }
+
+    // Cancellation wins even if the worker published a result just before request_stop().
+    if (impl_->workerThread.joinable()) impl_->workerThread.join();
+    impl_->completion.reset();
+    Core::Status rollback = Core::success();
+    if (impl_->rollbackTask.valid()) rollback = impl_->rollbackTask.get();
+    else if (impl_->rollbackTransaction) rollback = impl_->rollbackCancelled();
+    else impl_->cancelledIngress.reset();
+    impl_->rollbackTransaction = nullptr;
+    impl_->clearPendingPaths();
+    impl_->currentState = EditorSourceImportServiceState::Idle;
+    return rollback;
 }
 
 Core::Result<std::vector<EditorSourceImportUnit>> EditorSourceImportService::commitReady()
@@ -1120,6 +1184,12 @@ EditorSourceImportServiceState EditorSourceImportService::state() const noexcept
     return impl_->currentState;
 }
 
+bool EditorSourceImportService::workerActive() const noexcept
+{
+    return state() == EditorSourceImportServiceState::Running ||
+           state() == EditorSourceImportServiceState::Cancelling;
+}
+
 EditorSourceImportPhase EditorSourceImportService::phase() const noexcept
 {
     switch (impl_->currentState)
@@ -1130,6 +1200,8 @@ EditorSourceImportPhase EditorSourceImportService::phase() const noexcept
         return impl_->completion != nullptr
                    ? impl_->completion->phase.load(std::memory_order_acquire)
                    : EditorSourceImportPhase::Preparing;
+    case EditorSourceImportServiceState::Cancelling:
+        return EditorSourceImportPhase::Cancelling;
     case EditorSourceImportServiceState::Ready:
         return EditorSourceImportPhase::ReadyToCommit;
     case EditorSourceImportServiceState::Failed:

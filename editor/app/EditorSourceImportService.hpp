@@ -18,6 +18,8 @@
 
 namespace Tina::EditorApp::Detail {
 
+class EditorSourceImportTransaction;
+
 enum class EditorSourceImportUnitKind : Core::u8 {
     CatalogRecipe = 0,
     Gltf = 1,
@@ -152,6 +154,7 @@ enum class EditorSourceImportServiceState : Core::u8 {
     Running = 1,
     Ready = 2,
     Failed = 3,
+    Cancelling = 4,
 };
 
 enum class EditorSourceImportPhase : Core::u8 {
@@ -161,6 +164,7 @@ enum class EditorSourceImportPhase : Core::u8 {
     Cooking = 3,
     ReadyToCommit = 4,
     Failed = 5,
+    Cancelling = 6,
 };
 
 // Owner-thread state machine. The worker receives one immutable owned request and must not touch
@@ -179,12 +183,19 @@ public:
 
     [[nodiscard]] Core::Status start(EditorSourceImportRequest request);
     [[nodiscard]] Core::Status poll();
-    [[nodiscard]] Core::Status cancel();
+    // For interactive cancellation, lend the transaction exclusively until Idle.
+    // poll() discards the batch and rolls back its files in the background. A
+    // rollback error returns with Idle so the owner can retain the lock and retry.
+    // Shutdown can omit the transaction and roll it back after releasing live assets.
+    [[nodiscard]] Core::Status requestCancel(EditorSourceImportTransaction* transaction = nullptr);
+    // Shutdown only. Interactive callers continue polling on subsequent frames.
+    [[nodiscard]] Core::Status joinCancelled();
     [[nodiscard]] Core::Result<std::vector<EditorSourceImportUnit>> commitReady();
     [[nodiscard]] Core::Status discardReady();
     [[nodiscard]] Core::Status dismissFailure();
 
     [[nodiscard]] EditorSourceImportServiceState state() const noexcept;
+    [[nodiscard]] bool workerActive() const noexcept;
     [[nodiscard]] EditorSourceImportPhase phase() const noexcept;
     [[nodiscard]] EditorSourceImportReadyStage* readyStage() noexcept;
     [[nodiscard]] const EditorSourceImportReadyStage* readyStage() const noexcept;

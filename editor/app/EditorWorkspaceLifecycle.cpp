@@ -145,7 +145,7 @@ auto EditorWorkspaceState::refreshFileDropFeedbackUi(
             Tina::EditorApp::Detail::EditorSourceImportServiceState;
         if (sourceImportService_.state() == ImportState::Ready) {
             progress = 0.95F;
-        } else if (sourceImportService_.state() == ImportState::Running) {
+        } else if (sourceImportService_.workerActive()) {
             using ImportPhase =
                 Tina::EditorApp::Detail::EditorSourceImportPhase;
             switch (fileDropFeedbackPhase_) {
@@ -157,6 +157,10 @@ auto EditorWorkspaceState::refreshFileDropFeedbackUi(
                 break;
             case ImportPhase::Cooking:
                 progress = 0.75F;
+                break;
+            case ImportPhase::Cancelling:
+                stateText = "Cancelling drop";
+                progressLayout.visibility = UI::UIVisibility::Collapsed;
                 break;
             case ImportPhase::ReadyToCommit:
                 progress = 0.95F;
@@ -220,6 +224,12 @@ auto EditorWorkspaceState::refreshFileDropFeedbackUi(
 }
 
 auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept -> void{
+    using ImportState = Tina::EditorApp::Detail::EditorSourceImportServiceState;
+    // Let cooperative cancellation run alongside the rest of shutdown. Keep
+    // the project transaction locked until the worker and its copies are done.
+    if (sourceImportService_.state() == ImportState::Running) {
+        (void)sourceImportService_.requestCancel();
+    }
     sourceWatch_.reset();
     if (catalogExport_.valid()) catalogExport_.wait();
     // Preserve the final frame diagnostics before teardown can drain GPU work.
@@ -252,8 +262,6 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
     previewAssetBindingsFailureFeedbackPending_ = false;
     fileDropFeedbackState_ = FileDropFeedbackState::Hidden;
     fileDropFeedbackDetail_.clear();
-    using ImportState =
-        Tina::EditorApp::Detail::EditorSourceImportServiceState;
     // Only retry a marker write that actually failed. A fatal error during
     // live Catalog installation may have left the rest of the state incomplete.
     if (sourceImportPublishPending_ && sourceImportLastFailed_) {
@@ -273,8 +281,8 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
         }
     }
     sourceImportRetry_ = {};
-    if (sourceImportService_.state() == ImportState::Running) {
-        (void)sourceImportService_.cancel();
+    if (sourceImportService_.state() == ImportState::Cancelling) {
+        (void)sourceImportService_.joinCancelled();
     } else if (sourceImportService_.state() == ImportState::Ready) {
         (void)sourceImportService_.discardReady();
     } else if (sourceImportService_.state() == ImportState::Failed) {
@@ -283,6 +291,7 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
     clearSourceImportCandidate();
     finishSourceImportProfile();
     counters_.sourceImportRunning = false;
+    counters_.sourceImportReady = false;
     if (playSession_.has_value()) {
         (void)playSession_->stop();
         playSession_.reset();
@@ -2820,7 +2829,7 @@ auto EditorWorkspaceState::playStartReady() const noexcept -> bool{
            !sourceImportStartPending_ &&
            pendingSourceImportFiles_.pathsUtf8.empty() &&
            sourceImportService_.state() == ImportState::Idle &&
-           !sourceImportPublishPending_ &&
+           !sourceImportPublishPending_ && !sourceImportTransaction_ &&
            !pendingProjectSwitch_.has_value() &&
            !catalogRefreshPending_ &&
            !projectBrowserUiRefreshPending_ &&

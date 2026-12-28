@@ -40,7 +40,6 @@ UIA 继续要求可复现的外部 action 结果与 Narrator/Inspect 人工记�
 
 | Backlog | 目标 |
 | --- | --- |
-| EDITOR-CANCEL-LATENCY-001 | 在 2D-EDITOR 的真实导入/保存/Play/退出闭环中测取消尾延迟；必要时采用跨帧 Cancelling owner，不 detach/强杀 |
 | SAVE-CONSUMER-001 | 一个真实游戏验证保存重进、备份恢复、显式修复、迁移和异步 Busy，而不是再扩充存储 API |
 | DOC-CHECK-PATH-001 | 规范化文档检查器的显式根路径并识别 runtime target helper，避免误报掩盖真断链 |
 | GAMEPLAY2D-001 | InProgress：`Scene2DRuntime` 实例化四种 authored resource 节点、固定每帧顺序，并经 `fixedUpdatePhysics()` 统一驱动 `Scene2DPhysicsBridge`（`step → applyTo → updateWorldTransforms`）；`tileMap()`/`tileLayers()` 暴露 resident 地图给 GridCollision/PhysicsSync/DirtyCache/picking，runtime 因此不可移动。ADR 0031 的 D1-D7 已全部落地。`samples/2d_authored_scene` 是 tests 之外第一个消费者：写出真实 `.tworld` → `loadWorld2DSceneFromFile` → `Scene2DRuntime` 全套，headless 无需 GPU，并以 `evidenceSchema 1` 接入 product-2d gate（29 个字段 JSON 数值比较 + fxOrigin + 落箱物理）。**证据（2026-08-27）：** `tina_physics2d_tests` 76/76（含 Scene2DRuntime 15）；authored-scene sample 300 帧 `status=ok`、exit 0、两次运行逐字节一致，60 帧亦通过。**待：** ADR 0030/0031 仍是 Proposed，待 maintainer 审阅 |
@@ -148,6 +147,7 @@ Later 项进入 Now 前必须先补清楚产品场景、容量边界、失败语
 
 | 阶段/任务 | 完成结果 |
 | --- | --- |
+| EDITOR-CANCEL-LATENCY-001 | 点击取消后可继续查看原场景。后台完成文件清理和事务回滚后恢复导入、切换项目和 Play。退出仍需等待后台任务结束。见 [取消验收记录](testing.md#editor-导入取消实测) |
 | RENDER-002-TRANSPARENT | Material/Scene/Prefab/RenderScene/Null/bgfx 的显式 `Opaque`/`Blend` 与统一 static/skinned back-to-front 全序已贯通；pass 固定 CSM×4→Spot→Point×6→Opaque3D→Transparent3D→Sprite2D→UI。2026-08-15 schema 16 集中 Windows gate 的11个 GoogleTest executable、300帧主 sample、透明 on/off RGB 差分及既有 IBL/skin-animation/point-shadow A/B 全部通过，raw capture 已回收 |
 | 3D-SKIN-001 | A1-A4 已关闭：SkinnedMesh/AnimationClip3D wire/cook/typed、joint remap、`SkinnedMeshRenderer3D`/`Animator3D` CPU pose、packet-local palette 与 bgfx GPU skinning 贯通。2026-08-14 schema 15 集中 gate 的11个 GoogleTest executable 全部 exit 0；300帧固定 total/static/skinned mesh=`3/2/1`、joints=`2`、skinned Prefab instances=`3`、pose changes=`300`、packet fingerprint changes=`299`；30帧 skin on/off fingerprint 各自稳定且跨模式不同，RGB L1 达到门槛 |
 | 2D-ANIM-EVENTS | SpriteAnimationClip 收敛为唯一现行 schema v2 notify events（非零 u32 tag + u16 定点帧内 normalized offset，每帧64/单 clip 16384 上限）；recipe `#tag@offset` 后缀；`SpriteAnimator2D::update()` 零分配上报 `crossedEvents`（半开区间、Once 终点闭合、PingPong 镜像反向、overflow 截断）；v1 拒绝无迁移 |
