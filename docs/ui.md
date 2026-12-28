@@ -597,6 +597,11 @@ definition/track/keyframe/active-index 容量和 owner conflict，再原子发�
 retarget；active cancel/destroy 与 reduced-motion play 落 final target，inactive cancel 为 no-op，inactive
 destroy 只释放 definition。不同 Context、stale generation、direct/Style transition owner 冲突均 fail closed。
 
+每条轨道从上次成功采样的区间开始查找。连续向前播放时，同一区间只检查一次，跨过的区间按需向前遍历。
+`lastSampledKeyframeSegmentCount` 统计本次实际检查的区间总数，直接读取末帧时为零。时间回退到当前区间
+起点或更早时从头定位，内部关键帧仍归入以它结束的区间。重新播放时从首段开始，retarget 先按旧时间轴
+采出新的起始值。区间位置与插值一起提交或丢弃，布局提交失败时重试仍以最后成功的位置和当前绝对时间为准。
+
 销毁子树时，每个节点通过已有的 9 个属性槽查找活动时间轴，并校验窗口和节点代际。没有活动时间轴时跳过查询。
 一条时间轴即使绑定该节点的多个属性或子树中的多个节点，也只取消一次。取消时清除整条时间轴的属性占用，
 存活节点落到各自的最终值，无关时间轴继续播放。查找无需遍历其他时间轴，也不增加索引内存。时间轴定义保留，

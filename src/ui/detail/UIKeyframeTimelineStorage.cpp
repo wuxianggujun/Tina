@@ -374,10 +374,8 @@ void UIKeyframeTimelineStorage::copyDefinition(
                 keyframes_[track.lastKeyframe].nextInTrack = keyframeIndex;
             }
             track.lastKeyframe = keyframeIndex;
-            ++track.keyframeCount;
             ++timeline.keyframeCount;
         }
-        track.presentation = firstValue(track);
     }
 }
 
@@ -539,8 +537,9 @@ void UIKeyframeTimelineStorage::activate(
             // Retarget starts from the absolute-time sample without publishing
             // it. The next UI snapshot transaction decides whether that value
             // becomes the new committed presentation.
-            track.effectiveStart = sampleTrackValue(track, normalized).value;
+            track.effectiveStart = sampleTrackValue(track, normalized).presentation.value;
             track.hasEffectiveStart = true;
+            track.presentation.segmentStart = track.firstKeyframe;
         }
         ++retargetCount_;
     }
@@ -550,7 +549,7 @@ void UIKeyframeTimelineStorage::activate(
              trackIndex = tracks_[trackIndex].nextInTimeline)
         {
             TrackSlot& track = tracks_[trackIndex];
-            track.presentation = firstValue(track);
+            track.presentation = {firstValue(track), track.firstKeyframe};
             track.hasEffectiveStart = false;
         }
         timeline.active = true;
@@ -742,10 +741,17 @@ UIKeyframeTimelineStorage::SampledTrack UIKeyframeTimelineStorage::sampleTrackVa
     {
         // The final keyframe is copied directly; no keyframe segment was
         // traversed for this sample.
-        return SampledTrack{.value = finalValue(track), .segmentCount = 0};
+        return SampledTrack{.presentation = {finalValue(track), track.presentation.segmentStart}};
     }
 
-    u32 lowerIndex = track.firstKeyframe;
+    u32 lowerIndex = track.presentation.segmentStart;
+    // Interior keyframes belong to the segment ending there. If time moved
+    // back to or before the cached lower bound, recover the original interval.
+    if (lowerIndex != track.firstKeyframe &&
+        normalizedTime <= keyframes_[lowerIndex].keyframe.normalizedTime)
+    {
+        lowerIndex = track.firstKeyframe;
+    }
     u32 upperIndex = keyframes_[lowerIndex].nextInTrack;
     usize segmentCount = 1;
     while (upperIndex != InvalidSlot &&
@@ -757,7 +763,10 @@ UIKeyframeTimelineStorage::SampledTrack UIKeyframeTimelineStorage::sampleTrackVa
     }
     if (upperIndex == InvalidSlot)
     {
-        return SampledTrack{.value = finalValue(track), .segmentCount = segmentCount};
+        return SampledTrack{
+            .presentation = {finalValue(track), track.firstKeyframe},
+            .segmentCount = segmentCount,
+        };
     }
 
     const UIKeyframe& lower = keyframes_[lowerIndex].keyframe;
@@ -771,36 +780,9 @@ UIKeyframeTimelineStorage::SampledTrack UIKeyframeTimelineStorage::sampleTrackVa
             ? track.effectiveStart
             : lower.value;
     return SampledTrack{
-        .value = interpolate(from, upper.value, eased),
+        .presentation = {interpolate(from, upper.value, eased), lowerIndex},
         .segmentCount = segmentCount,
     };
-}
-
-usize UIKeyframeTimelineStorage::sampleTrack(
-    TrackSlot& track, float normalizedTime) noexcept
-{
-    const SampledTrack sampled = sampleTrackValue(track, normalizedTime);
-    track.presentation = sampled.value;
-    return sampled.segmentCount;
-}
-
-usize UIKeyframeTimelineStorage::sampleTimeline(
-    u32 timelineIndex, Core::MonotonicTimePoint now) noexcept
-{
-    TimelineSlot& timeline = timelines_[timelineIndex];
-    const double elapsed = Core::durationBetween(timeline.startTime, now).count();
-    const double afterDelay = elapsed - timeline.delay.count();
-    const float normalized = afterDelay <= 0.0
-                                 ? 0.0F
-                                 : static_cast<float>(std::clamp(
-                                       afterDelay / timeline.duration.count(), 0.0, 1.0));
-    usize segmentCount = 0;
-    for (u32 trackIndex = timeline.firstTrack; trackIndex != InvalidSlot;
-         trackIndex = tracks_[trackIndex].nextInTimeline)
-    {
-        segmentCount += sampleTrack(tracks_[trackIndex], normalized);
-    }
-    return segmentCount;
 }
 
 void UIKeyframeTimelineStorage::beginCandidateSample(Core::MonotonicTimePoint now) noexcept
@@ -834,7 +816,7 @@ void UIKeyframeTimelineStorage::beginCandidateSample(Core::MonotonicTimePoint no
         {
             TrackSlot& track = tracks_[trackIndex];
             const SampledTrack sampled = sampleTrackValue(track, normalized);
-            track.candidatePresentation = sampled.value;
+            track.candidatePresentation = sampled.presentation;
             track.hasCandidatePresentation = true;
             candidateTrackIndices_.push_back(trackIndex);
             lastSampledSegmentCount_ += sampled.segmentCount;
@@ -1061,8 +1043,8 @@ UIKeyframeTimelineStorage::presentationFor(UINodeId node) const noexcept
         }
         const UIKeyframeValue& presentation =
             candidateSamplePending_ && owner->hasCandidatePresentation
-                ? owner->candidatePresentation
-                : owner->presentation;
+                ? owner->candidatePresentation.value
+                : owner->presentation.value;
         switch (owner->property)
         {
         case UIAnimatableProperty::BackgroundColor:

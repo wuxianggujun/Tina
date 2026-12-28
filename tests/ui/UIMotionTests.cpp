@@ -1433,6 +1433,111 @@ TEST(UIMotionTests, StyleTransitionEnableDrainsDeferredRootsBeforeCapacityPrefli
     EXPECT_EQ(context->statistics().motion.reservedTrackCount, 1U);
 }
 
+TEST(UIMotionTests, LongTimelineVisitsOnlyTheCurrentAndNewSegmentsDuringForwardPlayback)
+{
+    auto context = createMotionContext();
+    ASSERT_NE(context, nullptr);
+    auto root = context->authoring().rootBuilder().createRoot();
+    ASSERT_TRUE(root);
+    const auto node = root->rootNodeId();
+
+    constexpr usize segmentCount = 1024;
+    std::array<UI::UIKeyframe, segmentCount + 1> frames{};
+    for (usize i = 0; i < frames.size(); ++i)
+    {
+        frames[i] = {
+            .normalizedTime = static_cast<float>(i) / static_cast<float>(segmentCount),
+            .value = UI::UIKeyframeValue::Scalar(static_cast<float>(i)),
+            .easingToNext = UI::UIEasing::EaseOut,
+        };
+    }
+    const std::array tracks{
+        UI::UITimelineTrackDesc{node, UI::UIAnimatableProperty::LayoutWidth, frames},
+    };
+    CountingMemoryResource resource;
+    UI::Detail::UIKeyframeTimelineStorage storage(8, 1, 1, frames.size(), 1, resource);
+    const usize allocations = resource.allocationCalls();
+    const auto id = storage.create({.duration = Core::Duration{segmentCount}, .tracks = tracks});
+    ASSERT_TRUE(id);
+    FakeMotionClock clock;
+    ASSERT_TRUE(storage.play(*id, clock.now()));
+
+    usize visits = 0;
+    for (usize i = 0; i < segmentCount; ++i)
+    {
+        clock.advance(Core::Duration{0.5});
+        ASSERT_EQ(storage.sample(clock.now()), 1U);
+        ASSERT_FLOAT_EQ(storage.presentationFor(node).layoutWidth, static_cast<float>(i) + 0.75F);
+        ASSERT_EQ(storage.lastSampledSegmentCount(), i == 0 ? 1U : 2U);
+        visits += storage.lastSampledSegmentCount();
+
+        // An exact interior keyframe still belongs to the previous segment.
+        clock.advance(Core::Duration{0.5});
+        const bool complete = i + 1 == segmentCount;
+        ASSERT_EQ(storage.sample(clock.now()), complete ? 0U : 1U);
+        ASSERT_EQ(storage.lastSampledSegmentCount(), complete ? 0U : 1U);
+        visits += storage.lastSampledSegmentCount();
+        if (!complete)
+        {
+            ASSERT_FLOAT_EQ(storage.presentationFor(node).layoutWidth, static_cast<float>(i + 1));
+        }
+    }
+    EXPECT_EQ(visits, 3 * segmentCount - 2);
+    ASSERT_EQ(storage.lastTargets().size(), 1U);
+    EXPECT_FLOAT_EQ(storage.lastTargets().front().value.scalar, static_cast<float>(segmentCount));
+    EXPECT_EQ(resource.allocationCalls(), allocations);
+}
+
+TEST(UIMotionTests, TimelineRecoversEarlierSegmentsAndRestartsFromTheRetargetSample)
+{
+    auto context = createMotionContext();
+    ASSERT_NE(context, nullptr);
+    auto root = context->authoring().rootBuilder().createRoot();
+    ASSERT_TRUE(root);
+    const auto node = root->rootNodeId();
+    const std::array frames{
+        UI::UIKeyframe{0.0F, UI::UIKeyframeValue::Scalar(0.0F)},
+        UI::UIKeyframe{0.25F, UI::UIKeyframeValue::Scalar(8.0F)},
+        UI::UIKeyframe{0.5F, UI::UIKeyframeValue::Scalar(4.0F)},
+        UI::UIKeyframe{0.75F, UI::UIKeyframeValue::Scalar(12.0F)},
+        UI::UIKeyframe{1.0F, UI::UIKeyframeValue::Scalar(0.0F)},
+    };
+    const std::array tracks{
+        UI::UITimelineTrackDesc{node, UI::UIAnimatableProperty::CornerRadius, frames},
+    };
+    CountingMemoryResource resource;
+    UI::Detail::UIKeyframeTimelineStorage storage(8, 1, 1, frames.size(), 1, resource);
+    const auto id = storage.create({
+        .duration = Core::Duration{8.0}, .delay = Core::Duration{1.0}, .tracks = tracks,
+    });
+    ASSERT_TRUE(id);
+    ASSERT_TRUE(storage.play(*id, {}));
+    const auto at = [](double seconds) {
+        return Core::MonotonicTimePoint{} +
+               std::chrono::duration_cast<Core::MonotonicDuration>(Core::Duration{seconds});
+    };
+    const auto check = [&](double time, float expected, usize segments) {
+        EXPECT_EQ(storage.sample(at(time)), 1U);
+        EXPECT_FLOAT_EQ(storage.presentationFor(node).cornerRadius, expected);
+        EXPECT_EQ(storage.lastSampledSegmentCount(), segments);
+    };
+    check(8.0, 6.0F, 4);
+    check(7.0, 12.0F, 3); // Exactly the cached lower bound.
+    check(4.0, 6.0F, 2);
+    check(6.0, 8.0F, 2);
+
+    // Retarget samples the old schedule at 8s, keeping the 6s value published.
+    ASSERT_TRUE(storage.play(*id, at(8.0)));
+    EXPECT_FLOAT_EQ(storage.presentationFor(node).cornerRadius, 8.0F);
+    check(8.5, 6.0F, 1);
+    check(10.0, 7.0F, 1);
+    check(16.0, 6.0F, 4);
+    ASSERT_TRUE(storage.cancel(*id));
+    ASSERT_TRUE(storage.play(*id, at(16.0)));
+    check(17.0, 0.0F, 1);
+    check(18.0, 4.0F, 1);
+}
+
 TEST(UIMotionTests, TimelineSamplesTypedTracksWithoutLayoutOrHitRebuild)
 {
     UI::UIContextCapacityConfig config{
@@ -1746,7 +1851,7 @@ TEST(UIMotionTests, MixedLayoutTimelineFailureKeepsPublishedSampleAndRetriesAtAb
         .paintSnapshotCapacity = 1,
         .timelineCapacity = 1,
         .timelineTrackCapacity = 2,
-        .timelineKeyframeCapacity = 4,
+        .timelineKeyframeCapacity = 7,
         .activeTimelineCapacity = 1,
         .applyDefaultProductChrome = false,
     };
@@ -1771,6 +1876,9 @@ TEST(UIMotionTests, MixedLayoutTimelineFailureKeepsPublishedSampleAndRetriesAtAb
 
     const std::array widthFrames{
         UI::UIKeyframe{.normalizedTime = 0.0F, .value = UI::UIKeyframeValue::Scalar(20.0F)},
+        UI::UIKeyframe{.normalizedTime = 0.125F, .value = UI::UIKeyframeValue::Scalar(25.0F)},
+        UI::UIKeyframe{.normalizedTime = 0.375F, .value = UI::UIKeyframeValue::Scalar(35.0F)},
+        UI::UIKeyframe{.normalizedTime = 0.625F, .value = UI::UIKeyframeValue::Scalar(45.0F)},
         UI::UIKeyframe{.normalizedTime = 1.0F, .value = UI::UIKeyframeValue::Scalar(60.0F)},
     };
     const std::array colorFrames{
@@ -1791,6 +1899,10 @@ TEST(UIMotionTests, MixedLayoutTimelineFailureKeepsPublishedSampleAndRetriesAtAb
     });
     ASSERT_TRUE(timeline.has_value()) << timeline.error().message;
     ASSERT_TRUE(context->motion().playTimeline(*timeline).has_value());
+    // Commit width segment 2, then overflow Paint while sampling segment 3.
+    clock.advance(Core::Duration{0.025});
+    ASSERT_TRUE(context->publication().commitLayout({.width = 120.0F, .height = 80.0F}).has_value());
+    ASSERT_EQ(context->statistics().motion.lastSampledKeyframeSegmentCount, 3U);
     ASSERT_TRUE(updater
                     .setBoxPaint(root.rootNodeId(), UI::makeSolidBox(UI::rgba8(1, 2, 3, 255)))
                     .has_value());
@@ -1805,7 +1917,7 @@ TEST(UIMotionTests, MixedLayoutTimelineFailureKeepsPublishedSampleAndRetriesAtAb
     const UI::UILogicalRect publishedRect = publishedLayout->worldRect;
     const UI::UIPremultipliedRgba8Color publishedFill = publishedPaint->solidFill;
 
-    clock.advance(Core::Duration{0.050});
+    clock.advance(Core::Duration{0.025});
     const Core::Status rejected = context->publication().commitLayout({.width = 120.0F, .height = 80.0F});
     ASSERT_FALSE(rejected.has_value());
     EXPECT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
@@ -1834,6 +1946,8 @@ TEST(UIMotionTests, MixedLayoutTimelineFailureKeepsPublishedSampleAndRetriesAtAb
     EXPECT_EQ(recoveredHit->worldRect, recoveredLayout->worldRect);
     EXPECT_EQ(recoveredPaint->worldRect, recoveredLayout->worldRect);
     EXPECT_EQ(recoveredPaint->solidFill, UI::premultiply(UI::rgba8(75, 0, 0, 255)));
+    // Retry visits width segments 2, 3 and 4 plus the single color segment.
+    EXPECT_EQ(context->statistics().motion.lastSampledKeyframeSegmentCount, 4U);
     EXPECT_EQ(context->publication().committedLayout().layoutRevision(), layoutRevision + 1U);
     EXPECT_EQ(context->publication().committedHit().hitRevision(), hitRevision + 1U);
     EXPECT_EQ(context->publication().committedPaint().paintRevision(), paintRevision + 1U);

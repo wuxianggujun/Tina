@@ -132,19 +132,24 @@ class UIKeyframeTimelineStorage final {
         bool active = false;
     };
 
+    // The search cursor is committed or discarded with its interpolated value.
+    struct TrackPresentation final {
+        UIKeyframeValue value{};
+        u32 segmentStart = InvalidSlot;
+    };
+
     struct TrackSlot final {
         UINodeId node{};
         UIAnimatableProperty property = UIAnimatableProperty::BackgroundColor;
         UIKeyframeValueKind valueKind = UIKeyframeValueKind::Color;
-        UIKeyframeValue presentation{};
-        UIKeyframeValue candidatePresentation{};
+        TrackPresentation presentation{};
+        TrackPresentation candidatePresentation{};
         UIKeyframeValue effectiveStart{};
         u32 nextFree = InvalidSlot;
         u32 nextInTimeline = InvalidSlot;
         u32 firstKeyframe = InvalidSlot;
         u32 lastKeyframe = InvalidSlot;
         u32 timelineIndex = InvalidSlot;
-        usize keyframeCount = 0;
         bool occupied = false;
         bool hasCandidatePresentation = false;
         bool hasEffectiveStart = false;
@@ -163,7 +168,7 @@ class UIKeyframeTimelineStorage final {
     };
 
     struct SampledTrack final {
-        UIKeyframeValue value{};
+        TrackPresentation presentation{};
         usize segmentCount = 0;
     };
 
@@ -186,11 +191,8 @@ class UIKeyframeTimelineStorage final {
     [[nodiscard]] Core::Status preflightPlay(u32 timelineIndex) const;
     void activate(u32 timelineIndex, Core::MonotonicTimePoint now) noexcept;
     void deactivate(u32 timelineIndex) noexcept;
-    [[nodiscard]] usize sampleTimeline(
-        u32 timelineIndex, Core::MonotonicTimePoint now) noexcept;
     [[nodiscard]] SampledTrack sampleTrackValue(
         const TrackSlot& track, float normalizedTime) const noexcept;
-    [[nodiscard]] usize sampleTrack(TrackSlot& track, float normalizedTime) noexcept;
     void appendFinalTargets(const TimelineSlot& timeline,
                             UINodeId excludedNode = {}) noexcept;
 
