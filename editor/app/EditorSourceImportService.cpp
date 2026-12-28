@@ -270,12 +270,15 @@ namespace {
 }
 
 struct EditorSourceImportCompletion final {
-    std::optional<Core::Result<EditorSourceImportWorkResult>> result{};
+    std::optional<Core::Result<EditorSourceImportReadyStage>> result{};
     std::atomic<EditorSourceImportPhase> phase = EditorSourceImportPhase::Preparing;
     std::atomic<bool> finished = false;
 };
 
-[[nodiscard]] Core::Status validateWorkResult(const EditorSourceImportWorkResult& result)
+// Only a fully checked batch crosses the worker boundary. Select both paths
+// from the same request that supplied the units, while it is still owned here.
+[[nodiscard]] Core::Result<EditorSourceImportReadyStage> prepareReadyStage(
+    EditorSourceImportWorkResult&& result, EditorSourceImportRequest&& request)
 {
     const auto& statistics = result.statistics;
     if (statistics.mode != EditorSourceImportMode::CleanReuse &&
@@ -331,7 +334,25 @@ struct EditorSourceImportCompletion final {
         return Core::failure(Core::CoreErrorCode::Internal,
                              "Editor source import worker returned inconsistent ingress ownership");
     }
-    return Core::success();
+    return EditorSourceImportReadyStage{
+        .catalog = std::move(result.catalog),
+        .stageRootUtf8 = result.stageCreated ? std::move(request.freshStageRootUtf8)
+                                             : std::move(request.baselineCatalogRootUtf8),
+        .statePathUtf8 = result.stageCreated ? std::move(request.freshStageStatePathUtf8)
+                                             : std::move(request.baselineStatePathUtf8),
+        .statistics = statistics,
+        .stageCreated = result.stageCreated,
+        .intendedUnits = std::move(result.intendedUnits),
+        .ingress = std::move(result.ingress),
+        .selectedPathCount = result.selectedPathCount,
+        .addedUnitCount = result.addedUnitCount,
+        .copiedFileCount = result.copiedFileCount,
+        .reusedFileCount = result.reusedFileCount,
+        .unitOutputs = std::move(result.unitOutputs),
+        .history = std::move(result.history),
+        .files = result.files,
+        .browser = std::move(result.browser),
+    };
 }
 
 [[nodiscard]] Core::Status checkStopped(const std::stop_token stopToken)
@@ -866,14 +887,6 @@ public:
         return Core::success();
     }
 
-    void clearPendingPaths() noexcept
-    {
-        pendingStageRootUtf8.clear();
-        pendingStatePathUtf8.clear();
-        pendingBaselineRootUtf8.clear();
-        pendingBaselineStatePathUtf8.clear();
-    }
-
     // A late cancellation can find a complete batch either side of poll().
     // Retire the owning Browser index with the copies, off the cancel frame.
     void takeCancelledBatch(std::optional<EditorSourceImportIngress>& ingress,
@@ -901,10 +914,6 @@ public:
     EditorSourceImportServiceState currentState = EditorSourceImportServiceState::Idle;
     std::jthread workerThread{};
     std::shared_ptr<EditorSourceImportCompletion> completion{};
-    std::string pendingStageRootUtf8{};
-    std::string pendingStatePathUtf8{};
-    std::string pendingBaselineRootUtf8{};
-    std::string pendingBaselineStatePathUtf8{};
     std::optional<EditorSourceImportReadyStage> ready{};
     std::optional<Core::Error> lastFailure{};
     EditorSourceImportTransaction* rollbackTransaction = nullptr;
@@ -958,10 +967,6 @@ Core::Status EditorSourceImportService::start(PreparedRequest prepared)
     {
         auto completion = std::make_shared<EditorSourceImportCompletion>();
         auto worker = impl_->worker;
-        impl_->pendingStageRootUtf8 = request.freshStageRootUtf8;
-        impl_->pendingStatePathUtf8 = request.freshStageStatePathUtf8;
-        impl_->pendingBaselineRootUtf8 = request.baselineCatalogRootUtf8;
-        impl_->pendingBaselineStatePathUtf8 = request.baselineStatePathUtf8;
         const auto config = impl_->config;
         impl_->workerThread = std::jthread(
             [completion, worker = std::move(worker), request = std::move(request), config](
@@ -975,9 +980,9 @@ Core::Status EditorSourceImportService::start(PreparedRequest prepared)
                         completion->result.emplace(Core::failure(
                             boundedError(std::move(result.error()), config)));
                     }
-                    else
+                    else if (!stopToken.stop_requested())
                     {
-                        completion->result.emplace(std::move(result));
+                        completion->result.emplace(prepareReadyStage(std::move(*result), std::move(request)));
                     }
                 }
                 catch (const std::bad_alloc&)
@@ -1011,13 +1016,11 @@ Core::Status EditorSourceImportService::start(PreparedRequest prepared)
     }
     catch (const std::bad_alloc&)
     {
-        impl_->clearPendingPaths();
         return Core::failure(Core::CoreErrorCode::OutOfMemory,
                              "Editor source import worker launch allocation failed");
     }
     catch (const std::system_error& error)
     {
-        impl_->clearPendingPaths();
         Core::Error result{Core::CoreErrorCode::Internal,
                            "Editor source import worker thread launch failed"};
         result.setNativeCode(static_cast<Core::i64>(error.code().value()));
@@ -1063,44 +1066,16 @@ Core::Status EditorSourceImportService::poll()
     }
 
     impl_->workerThread.join();
-    auto result = std::move(*impl_->completion->result);
-    impl_->completion.reset();
+    auto completion = std::move(impl_->completion);
+    auto& result = *completion->result;
     if (!result)
     {
         impl_->lastFailure.emplace(std::move(result.error()));
-        impl_->clearPendingPaths();
         impl_->currentState = EditorSourceImportServiceState::Failed;
         return Core::success();
     }
 
-    if (const auto status = validateWorkResult(*result); !status)
-    {
-        impl_->lastFailure.emplace(status.error());
-        impl_->clearPendingPaths();
-        impl_->currentState = EditorSourceImportServiceState::Failed;
-        return Core::success();
-    }
-
-    impl_->ready.emplace(EditorSourceImportReadyStage{
-        .catalog = std::move(result->catalog),
-        .stageRootUtf8 = result->stageCreated ? std::move(impl_->pendingStageRootUtf8)
-                                              : std::move(impl_->pendingBaselineRootUtf8),
-        .statePathUtf8 = result->stageCreated ? std::move(impl_->pendingStatePathUtf8)
-                                              : std::move(impl_->pendingBaselineStatePathUtf8),
-        .statistics = result->statistics,
-        .stageCreated = result->stageCreated,
-        .intendedUnits = std::move(result->intendedUnits),
-        .ingress = std::move(result->ingress),
-        .selectedPathCount = result->selectedPathCount,
-        .addedUnitCount = result->addedUnitCount,
-        .copiedFileCount = result->copiedFileCount,
-        .reusedFileCount = result->reusedFileCount,
-        .unitOutputs = std::move(result->unitOutputs),
-        .history = std::move(result->history),
-        .files = result->files,
-        .browser = std::move(result->browser),
-    });
-    impl_->clearPendingPaths();
+    impl_->ready.emplace(std::move(*result));
     impl_->currentState = EditorSourceImportServiceState::Ready;
     return Core::success();
 }
@@ -1149,7 +1124,6 @@ Core::Status EditorSourceImportService::joinCancelled()
     else if (impl_->rollbackTransaction) rollback = impl_->rollbackCancelled();
     else impl_->releaseCancelledBatch();
     impl_->rollbackTransaction = nullptr;
-    impl_->clearPendingPaths();
     impl_->currentState = EditorSourceImportServiceState::Idle;
     return rollback;
 }

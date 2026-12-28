@@ -230,6 +230,7 @@ UI/FreeType tree 增量构建六个目标，五个 GoogleTest executable 为 672
 
 | ID | 完成项 | 证据入口 |
 | --- | --- | --- |
+| EDITOR-SOURCE-READY-001 | 导入线程校验整批来源与输出，配对新阶段或基线路径，工作区一次接收 Ready 或错误 | 见[导入结果后台校验](testing.md#editor-导入结果后台校验) |
 | EDITOR-SOURCE-RETIRE-001 | 大批量导入提交时在后台释放已替换的资源列表、来源映射、单元和重试请求，限制为一个任务并在退出时等待完成 | 见[导入提交后释放旧数据](testing.md#editor-导入提交后释放旧数据) |
 | EDITOR-SOURCE-HISTORY-001 | 后台生成导入输出的 AssetId 来源索引，切换和干净复用时随输出接管，按批次更新参与项的状态 | 见[导入来源索引与批次状态](testing.md#editor-导入来源索引与批次状态) |
 | EDITOR-SOURCE-BROWSER-001 | 导入线程根据合并后的 Catalog 构建资源列表，工作区在切换时恢复当前筛选、搜索和选择 | 见[后台构建导入资源列表](testing.md#editor-后台构建导入资源列表) |
