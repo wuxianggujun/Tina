@@ -133,6 +133,42 @@ TEST(TextureMipChainTests, SrgbDownsampleAveragesInLinearSpace)
     EXPECT_NEAR(channelAt(*linear, 1, 0, 0), 128, 1);
 }
 
+TEST(TextureMipChainTests, SrgbDownsampleMatchesTheTransferCurveForEveryInputByte)
+{
+    // Pair every input code with translucent blue. Reference the continuous
+    // curve in double precision and round only after weighting by coverage.
+    const auto expected = [](Core::u8 code, double otherLinear) {
+        const double encoded = static_cast<double>(code) / 255.0;
+        const double linear = encoded <= 0.04045 ? encoded / 12.92
+                                                 : std::pow((encoded + 0.055) / 1.055, 2.4);
+        const double mixed = (255.0 * linear + 64.0 * otherLinear) / (255.0 + 64.0);
+        const double result = mixed <= 0.0031308 ? mixed * 12.92
+                                                 : 1.055 * std::pow(mixed, 1.0 / 2.4) - 0.055;
+        return static_cast<Core::u8>(std::lround(result * 255.0));
+    };
+
+    auto pixels = solidRgba8(512, 1, 0, 0, 255, 64);
+    for (Core::usize i = 0; i < 256; ++i)
+    {
+        pixels[8 * i] = static_cast<std::byte>(i);
+        pixels[8 * i + 1] = static_cast<std::byte>(255 - i);
+        pixels[8 * i + 2] = static_cast<std::byte>(i);
+        pixels[8 * i + 3] = std::byte{255};
+    }
+    auto chain = buildTexture2DMipChainRgba8(512, 1, pixels, Texture2DColorSpace::Srgb);
+    ASSERT_TRUE(chain.has_value()) << chain.error().message;
+    ASSERT_EQ(chain->levels[1].width, 256);
+    for (Core::usize i = 0; i < 256; ++i)
+    {
+        SCOPED_TRACE(i);
+        const auto code = static_cast<Core::u8>(i);
+        EXPECT_EQ(channelAt(*chain, 1, i, 0), expected(code, 0.0));
+        EXPECT_EQ(channelAt(*chain, 1, i, 1), expected(static_cast<Core::u8>(255 - i), 0.0));
+        EXPECT_EQ(channelAt(*chain, 1, i, 2), expected(code, 1.0));
+        EXPECT_EQ(channelAt(*chain, 1, i, 3), 160);
+    }
+}
+
 // A transparent pixel's RGB is arbitrary. A straight mean would drag that red into the
 // visible half and show up as a halo around the opaque content.
 TEST(TextureMipChainTests, TransparentPixelColorDoesNotBleedIntoTheAverage)

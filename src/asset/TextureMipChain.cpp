@@ -6,6 +6,7 @@
 #include <tina/asset/AssetErrors.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <new>
@@ -15,17 +16,21 @@ namespace {
 
 inline constexpr Core::u32 ChannelsPerPixel = 4;
 
-// Exact sRGB electro-optical transfer function. The 2.2-power approximation is not
-// used: the GPU's sRGB sampler applies this curve, so approximating here would make a
-// generated mip disagree with its own base level about what a stored byte means.
-[[nodiscard]] float srgbByteToLinear(Core::u8 encoded) noexcept
+// Every possible RGBA8 colour byte has one exact sRGB decode. Evaluate the GPU
+// sampler's curve once per byte value, keeping the filtered output in float.
+[[nodiscard]] const std::array<float, 256>& srgbDecodeTable() noexcept
 {
-    const float value = static_cast<float>(encoded) / 255.0F;
-    if (value <= 0.04045F)
-    {
-        return value / 12.92F;
-    }
-    return std::pow((value + 0.055F) / 1.055F, 2.4F);
+    static const auto table = [] {
+        std::array<float, 256> values{};
+        for (Core::usize i = 0; i < values.size(); ++i)
+        {
+            const float value = static_cast<float>(i) / 255.0F;
+            values[i] = value <= 0.04045F ? value / 12.92F
+                                          : std::pow((value + 0.055F) / 1.055F, 2.4F);
+        }
+        return values;
+    }();
+    return table;
 }
 
 [[nodiscard]] Core::u8 linearToSrgbByte(float linear) noexcept
@@ -75,6 +80,7 @@ struct AxisWindow final {
     std::span<std::byte> destination, Core::u16 destinationWidth, Core::u16 destinationHeight,
     bool isSrgb, Core::CancellationToken cancellation)
 {
+    const float* const srgb = isSrgb ? srgbDecodeTable().data() : nullptr;
     for (Core::u32 y = 0; y < destinationHeight; ++y)
     {
         if (auto status = Detail::checkStopped(cancellation); !status) return status;
@@ -107,12 +113,9 @@ struct AxisWindow final {
                     // Alpha is linear even in an sRGB texture: it is coverage, not colour,
                     // so running it through the transfer function would bend blending.
                     const float alpha = static_cast<float>(alphaByte) / 255.0F;
-                    const float linearRed = isSrgb ? srgbByteToLinear(red)
-                                                   : static_cast<float>(red) / 255.0F;
-                    const float linearGreen = isSrgb ? srgbByteToLinear(green)
-                                                     : static_cast<float>(green) / 255.0F;
-                    const float linearBlue = isSrgb ? srgbByteToLinear(blue)
-                                                    : static_cast<float>(blue) / 255.0F;
+                    const float linearRed = isSrgb ? srgb[red] : static_cast<float>(red) / 255.0F;
+                    const float linearGreen = isSrgb ? srgb[green] : static_cast<float>(green) / 255.0F;
+                    const float linearBlue = isSrgb ? srgb[blue] : static_cast<float>(blue) / 255.0F;
 
                     alphaSum += alpha;
                     weightedRed += linearRed * alpha;
