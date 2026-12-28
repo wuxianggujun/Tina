@@ -81,6 +81,8 @@ set(TINA_ASSET_SOURCES
     MediaCook.cpp
     MediaPayloadCache.cpp
     MediaPayloadCache.hpp
+    TextureDecode.cpp
+    TextureDecode.hpp
     TextureImport.cpp
     BitmapFontCook.cpp
     BitmapFontCook.hpp

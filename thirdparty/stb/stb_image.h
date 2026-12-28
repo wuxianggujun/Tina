@@ -603,6 +603,12 @@ STBIDEF int   stbi_zlib_decode_noheader_buffer(char *obuffer, int olen, const ch
 #define STBI_ASSERT(x) assert(x)
 #endif
 
+// Tina local extension (see NOTICE.txt). The optional, non-throwing predicate
+// requests an ordinary decoder unwind, including all intermediate buffers.
+#ifndef STBI_CANCELLED
+#define STBI_CANCELLED(phase) 0
+#endif
+
 #ifdef __cplusplus
 #define STBI_EXTERN extern "C"
 #else
@@ -1196,8 +1202,10 @@ static stbi_uc *stbi__convert_16_to_8(stbi__uint16 *orig, int w, int h, int chan
    reduced = (stbi_uc *) stbi__malloc(img_len);
    if (reduced == NULL) return stbi__errpuc("outofmem", "Out of memory");
 
-   for (i = 0; i < img_len; ++i)
+   for (i = 0; i < img_len; ++i) {
+      if ((i & 65535) == 0 && STBI_CANCELLED("reduce16")) { STBI_FREE(orig); STBI_FREE(reduced); return NULL; }
       reduced[i] = (stbi_uc)((orig[i] >> 8) & 0xFF); // top half of each byte is sufficient approx of 16->8 bit scaling
+   }
 
    STBI_FREE(orig);
    return reduced;
@@ -1270,6 +1278,7 @@ static unsigned char *stbi__load_and_postprocess_8bit(stbi__context *s, int *x, 
 
    if (ri.bits_per_channel != 8) {
       result = stbi__convert_16_to_8((stbi__uint16 *) result, *x, *y, req_comp == 0 ? *comp : req_comp);
+      if (result == NULL) return NULL;
       ri.bits_per_channel = 8;
    }
 
@@ -1769,6 +1778,7 @@ static unsigned char *stbi__convert_format(unsigned char *data, int img_n, int r
    for (j=0; j < (int) y; ++j) {
       unsigned char *src  = data + j * x * img_n   ;
       unsigned char *dest = good + j * x * req_comp;
+      if (STBI_CANCELLED("convertChannels")) { STBI_FREE(data); STBI_FREE(good); return NULL; }
 
       #define STBI__COMBO(a,b)  ((a)*8+(b))
       #define STBI__CASE(a,b)   case STBI__COMBO(a,b): for(i=x-1; i >= 0; --i, src += a, dest += b)
@@ -1826,6 +1836,7 @@ static stbi__uint16 *stbi__convert_format16(stbi__uint16 *data, int img_n, int r
    for (j=0; j < (int) y; ++j) {
       stbi__uint16 *src  = data + j * x * img_n   ;
       stbi__uint16 *dest = good + j * x * req_comp;
+      if (STBI_CANCELLED("convertChannels")) { STBI_FREE(data); STBI_FREE(good); return NULL; }
 
       #define STBI__COMBO(a,b)  ((a)*8+(b))
       #define STBI__CASE(a,b)   case STBI__COMBO(a,b): for(i=x-1; i >= 0; --i, src += a, dest += b)
@@ -2961,6 +2972,7 @@ static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
          int w = (z->img_comp[n].x+7) >> 3;
          int h = (z->img_comp[n].y+7) >> 3;
          for (j=0; j < h; ++j) {
+            if (STBI_CANCELLED("jpegScan")) return 0;
             for (i=0; i < w; ++i) {
                int ha = z->img_comp[n].ha;
                if (!stbi__jpeg_decode_block(z, data, z->huff_dc+z->img_comp[n].hd, z->huff_ac+ha, z->fast_ac[ha], n, z->dequant[z->img_comp[n].tq])) return 0;
@@ -2980,6 +2992,7 @@ static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
          int i,j,k,x,y;
          STBI_SIMD_ALIGN(short, data[64]);
          for (j=0; j < z->img_mcu_y; ++j) {
+            if (STBI_CANCELLED("jpegScan")) return 0;
             for (i=0; i < z->img_mcu_x; ++i) {
                // scan an interleaved mcu... process scan_n components in order
                for (k=0; k < z->scan_n; ++k) {
@@ -3018,6 +3031,7 @@ static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
          int w = (z->img_comp[n].x+7) >> 3;
          int h = (z->img_comp[n].y+7) >> 3;
          for (j=0; j < h; ++j) {
+            if (STBI_CANCELLED("jpegScan")) return 0;
             for (i=0; i < w; ++i) {
                short *data = z->img_comp[n].coeff + 64 * (i + j * z->img_comp[n].coeff_w);
                if (z->spec_start == 0) {
@@ -3040,6 +3054,7 @@ static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
       } else { // interleaved
          int i,j,k,x,y;
          for (j=0; j < z->img_mcu_y; ++j) {
+            if (STBI_CANCELLED("jpegScan")) return 0;
             for (i=0; i < z->img_mcu_x; ++i) {
                // scan an interleaved mcu... process scan_n components in order
                for (k=0; k < z->scan_n; ++k) {
@@ -3077,7 +3092,7 @@ static void stbi__jpeg_dequantize(short *data, stbi__uint16 *dequant)
       data[i] *= dequant[i];
 }
 
-static void stbi__jpeg_finish(stbi__jpeg *z)
+static int stbi__jpeg_finish(stbi__jpeg *z)
 {
    if (z->progressive) {
       // dequantize and idct the data
@@ -3086,6 +3101,7 @@ static void stbi__jpeg_finish(stbi__jpeg *z)
          int w = (z->img_comp[n].x+7) >> 3;
          int h = (z->img_comp[n].y+7) >> 3;
          for (j=0; j < h; ++j) {
+            if (STBI_CANCELLED("jpegIdct")) return 0;
             for (i=0; i < w; ++i) {
                short *data = z->img_comp[n].coeff + 64 * (i + j * z->img_comp[n].coeff_w);
                stbi__jpeg_dequantize(data, z->dequant[z->img_comp[n].tq]);
@@ -3094,6 +3110,7 @@ static void stbi__jpeg_finish(stbi__jpeg *z)
          }
       }
    }
+   return 1;
 }
 
 static int stbi__process_marker(stbi__jpeg *z, int m)
@@ -3442,7 +3459,7 @@ static int stbi__decode_jpeg_image(stbi__jpeg *j)
       }
    }
    if (j->progressive)
-      stbi__jpeg_finish(j);
+      return stbi__jpeg_finish(j);
    return 1;
 }
 
@@ -3918,13 +3935,14 @@ static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp
          else                               r->resample = stbi__resample_row_generic;
       }
 
-      // can't error after this so, this is safe
+      // Cancellation during resampling also owns this output buffer.
       output = (stbi_uc *) stbi__malloc_mad3(n, z->s->img_x, z->s->img_y, 1);
       if (!output) { stbi__cleanup_jpeg(z); return stbi__errpuc("outofmem", "Out of memory"); }
 
       // now go ahead and resample
       for (j=0; j < z->s->img_y; ++j) {
          stbi_uc *out = output + n * z->s->img_x * j;
+         if (STBI_CANCELLED("jpegResample")) { STBI_FREE(output); stbi__cleanup_jpeg(z); return NULL; }
          for (k=0; k < decode_n; ++k) {
             stbi__resample *r = &res_comp[k];
             int y_bot = r->ystep >= (r->vs >> 1);
@@ -4309,8 +4327,12 @@ static const int stbi__zdist_extra[32] =
 static int stbi__parse_huffman_block(stbi__zbuf *a)
 {
    char *zout = a->zout;
+   unsigned int symbols = 0;
    for(;;) {
       int z = stbi__zhuffman_decode(a, &a->z_length);
+      // One DEFLATE symbol can emit up to 258 bytes. Large blocks need
+      // checkpoints even when the entire compressed input is in memory.
+      if ((++symbols & 1023u) == 0 && STBI_CANCELLED("pngInflate")) return 0;
       if (z < 256) {
          if (z < 0) return stbi__err("bad huffman code","Corrupt PNG"); // error in huffman codes
          if (zout >= a->zout_end) {
@@ -4487,6 +4509,7 @@ static int stbi__parse_zlib(stbi__zbuf *a, int parse_header)
    a->code_buffer = 0;
    a->hit_zeof_once = 0;
    do {
+      if (STBI_CANCELLED("pngInflate")) return 0;
       final = stbi__zreceive(a,1);
       type = stbi__zreceive(a,2);
       if (type == 0) {
@@ -4742,6 +4765,7 @@ static int stbi__create_png_image_raw(stbi__png *a, stbi_uc *raw, stbi__uint32 r
       int nk = width * filter_bytes;
       int filter = *raw++;
 
+      if (STBI_CANCELLED("pngFilter")) { all_ok = 0; break; }
       // check filter type
       if (filter > 4) {
          all_ok = stbi__err("invalid filter","Corrupt PNG");
@@ -4886,6 +4910,7 @@ static int stbi__create_png_image(stbi__png *a, stbi_uc *image_data, stbi__uint3
             return 0;
          }
          for (j=0; j < y; ++j) {
+            if (STBI_CANCELLED("pngInterlace")) { STBI_FREE(final); return 0; }
             for (i=0; i < x; ++i) {
                int out_y = j*yspc[p]+yorig[p];
                int out_x = i*xspc[p]+xorig[p];
@@ -4915,11 +4940,13 @@ static int stbi__compute_transparency(stbi__png *z, stbi_uc tc[3], int out_n)
 
    if (out_n == 2) {
       for (i=0; i < pixel_count; ++i) {
+         if ((i & 65535u) == 0 && STBI_CANCELLED("pngAlpha")) return 0;
          p[1] = (p[0] == tc[0] ? 0 : 255);
          p += 2;
       }
    } else {
       for (i=0; i < pixel_count; ++i) {
+         if ((i & 65535u) == 0 && STBI_CANCELLED("pngAlpha")) return 0;
          if (p[0] == tc[0] && p[1] == tc[1] && p[2] == tc[2])
             p[3] = 0;
          p += 4;
@@ -4940,11 +4967,13 @@ static int stbi__compute_transparency16(stbi__png *z, stbi__uint16 tc[3], int ou
 
    if (out_n == 2) {
       for (i = 0; i < pixel_count; ++i) {
+         if ((i & 65535u) == 0 && STBI_CANCELLED("pngAlpha")) return 0;
          p[1] = (p[0] == tc[0] ? 0 : 65535);
          p += 2;
       }
    } else {
       for (i = 0; i < pixel_count; ++i) {
+         if ((i & 65535u) == 0 && STBI_CANCELLED("pngAlpha")) return 0;
          if (p[0] == tc[0] && p[1] == tc[1] && p[2] == tc[2])
             p[3] = 0;
          p += 4;
@@ -4961,12 +4990,13 @@ static int stbi__expand_png_palette(stbi__png *a, stbi_uc *palette, int len, int
    p = (stbi_uc *) stbi__malloc_mad2(pixel_count, pal_img_n, 0);
    if (p == NULL) return stbi__err("outofmem", "Out of memory");
 
-   // between here and free(out) below, exitting would leak
+   // On cancellation the caller still owns a->out.
    temp_out = p;
 
    if (pal_img_n == 3) {
       for (i=0; i < pixel_count; ++i) {
          int n = orig[i]*4;
+         if ((i & 65535u) == 0 && STBI_CANCELLED("pngPalette")) { STBI_FREE(temp_out); return 0; }
          p[0] = palette[n  ];
          p[1] = palette[n+1];
          p[2] = palette[n+2];
@@ -4975,6 +5005,7 @@ static int stbi__expand_png_palette(stbi__png *a, stbi_uc *palette, int len, int
    } else {
       for (i=0; i < pixel_count; ++i) {
          int n = orig[i]*4;
+         if ((i & 65535u) == 0 && STBI_CANCELLED("pngPalette")) { STBI_FREE(temp_out); return 0; }
          p[0] = palette[n  ];
          p[1] = palette[n+1];
          p[2] = palette[n+2];
@@ -5094,6 +5125,7 @@ static int stbi__parse_png_file(stbi__png *z, int scan, int req_comp)
 
    for (;;) {
       stbi__pngchunk c = stbi__get_chunk_header(s);
+      if (STBI_CANCELLED("pngChunk")) return 0;
       switch (c.type) {
          case STBI__PNG_TYPE('C','g','B','I'):
             is_iphone = 1;

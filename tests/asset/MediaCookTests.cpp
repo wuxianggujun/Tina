@@ -18,6 +18,7 @@
 #include "../../src/asset/GltfFileSnapshot.hpp"
 #include "../../src/asset/MediaPayloadCache.hpp"
 #include "../../src/asset/SourceImportCook.hpp"
+#include "../../src/asset/TextureDecode.hpp"
 #include "../../src/asset/TextureImport.hpp"
 #include "../../src/asset_format/AudioClipVerification.hpp"
 #include "support/AudioFixtures.hpp"
@@ -459,6 +460,54 @@ TEST_F(MediaCookTests, CancelledTextureCookSkipsColdAndWarmCacheAndCanRetry)
     EXPECT_EQ(std::filesystem::last_write_time(file), stamp);
     EXPECT_EQ(hit->request.assets.front().assetId, retry->request.assets.front().assetId);
     EXPECT_EQ(hit->request.assets.front().payload, retry->request.assets.front().payload);
+}
+
+TEST_F(MediaCookTests, TextureDecodeStopsInsidePngAndProgressiveJpegAndCanRetry)
+{
+    const auto png = std::as_bytes(std::span{Tests::ImageFixtures::TinyPng});
+    const auto jpeg = std::as_bytes(std::span{Tests::ImageFixtures::ProgressiveJpeg});
+    const auto interrupt = [](std::span<const std::byte> bytes, int width, int height,
+                              std::string_view target, int at) {
+        SCOPED_TRACE(target);
+        int visits = 0;
+        auto result = Detail::decodeTextureRgba8(bytes, width, height, [&](std::string_view phase) noexcept {
+            return phase == target && ++visits == at;
+        });
+        ASSERT_FALSE(result);
+        EXPECT_EQ(visits, at);
+        EXPECT_EQ(result.error().code, AssetErrorCode::SourceImportCancelled);
+        ASSERT_FALSE(result.error().context.empty());
+        EXPECT_EQ(result.error().context.front().operation, "decodeTextureRgba8");
+        EXPECT_EQ(result.error().context.front().detail, target);
+    };
+    interrupt(png, 2, 2, "pngChunk", 2);
+    interrupt(png, 2, 2, "pngInflate", 1);
+    interrupt(png, 2, 2, "pngFilter", 2);
+    interrupt(jpeg, 8, 16, "jpegScan", 2);
+    interrupt(jpeg, 8, 16, "jpegIdct", 2);
+    interrupt(jpeg, 8, 16, "jpegResample", 16);
+    interrupt(jpeg, 8, 16, "finish", 1);
+
+    const auto retry = Detail::decodeTextureRgba8(jpeg, 8, 16, {});
+    ASSERT_TRUE(retry) << retry.error().message;
+    for (int i = 0; i < 8 * 16 * 4; ++i)
+        EXPECT_EQ((*retry)[i], i % 4 == 3 ? std::byte{255} : std::byte{128});
+    const auto color = Detail::decodeTextureRgba8(png, 2, 2, {});
+    ASSERT_TRUE(color) << color.error().message;
+    EXPECT_EQ((*color)[0], std::byte{255});
+    EXPECT_EQ((*color)[1], std::byte{0});
+}
+
+TEST_F(MediaCookTests, TextureDecodeStillRejectsTruncatedDataAndWrongDimensions)
+{
+    const auto png = std::as_bytes(std::span{Tests::ImageFixtures::TinyPng});
+    const auto active = [](std::string_view) noexcept { return false; };
+    auto truncated = Detail::decodeTextureRgba8(png.first(45), 2, 2, active);
+    ASSERT_FALSE(truncated);
+    EXPECT_EQ(truncated.error().code, AssetErrorCode::InvalidCatalogConfig);
+    auto mismatch = Detail::decodeTextureRgba8(png, 1, 2, active);
+    ASSERT_FALSE(mismatch);
+    EXPECT_EQ(mismatch.error().code, AssetErrorCode::InvalidCatalogConfig);
 }
 
 TEST_F(MediaCookTests, TextureEncoderStopsBeforeMipGenerationOrDirectBc3Compression)

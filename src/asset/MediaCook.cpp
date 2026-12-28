@@ -5,6 +5,7 @@
 #include "DerivedAssetId.hpp"
 #include "MediaPayloadCache.hpp"
 #include "SourceImportCook.hpp"
+#include "TextureDecode.hpp"
 #include "TextureImport.hpp"
 #include "stb_image.h"
 
@@ -22,7 +23,6 @@
 #include <cstdint>
 #include <filesystem>
 #include <limits>
-#include <memory>
 #include <new>
 #include <span>
 #include <string_view>
@@ -275,14 +275,11 @@ try
                view->pixelFormat == (settings.compression == TextureImportCompression::Bc3 ? AssetFormat::Texture2DPixelFormat::Bc3Rgba :
                                                            AssetFormat::Texture2DPixelFormat::Rgba8Unorm);
     }, [&]() -> Core::Result<std::vector<std::byte>> {
-        int width = 0, height = 0, components = 0;
-        std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels{
-            stbi_load_from_memory(encoded, encodedSize, &width, &height, &components, 4), &stbi_image_free};
-        if (!pixels || width != headerWidth || height != headerHeight) {
-            return Core::failure(AssetErrorCode::InvalidCatalogConfig, "image decode failed");
-        }
-        return Detail::encodeImportedTexture(static_cast<Core::u16>(width), static_cast<Core::u16>(height),
-            {reinterpret_cast<const std::byte*>(pixels.get()), static_cast<Core::usize>(pixelBytes64)},
+        auto pixels = decodeTextureRgba8(encodedBytes, headerWidth, headerHeight,
+            [cancellation](std::string_view) noexcept { return cancellation.cancellationRequested(); });
+        if (!pixels) return Core::failure(std::move(pixels.error()));
+        return Detail::encodeImportedTexture(static_cast<Core::u16>(headerWidth), static_cast<Core::u16>(headerHeight),
+            {pixels->get(), static_cast<Core::usize>(pixelBytes64)},
             settings, cancellation);
     }, mediaCacheCheckpoint(cancellation));
     if (!texturePayload)

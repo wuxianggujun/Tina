@@ -1,3 +1,8 @@
 ﻿stb_image.h - public domain / MIT-like dual license (see header).
 https://github.com/nothings/stb
-Used PRIVATE by Tina GltfCook for PNG/JPEG baseColor textures only.
+Used privately by Tina's glTF, standalone texture and bitmap font cookers.
+Local changes to v2.30 add optional STBI_CANCELLED(phase) checks in PNG
+inflation, reconstruction and conversion, and in JPEG scan, progressive
+IDCT and resampling. The implementation in src/asset/TextureDecode.cpp
+binds the predicate only during a standalone image decode. Preserve these
+checks and their buffer cleanup when updating from upstream.

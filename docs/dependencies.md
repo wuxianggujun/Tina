@@ -38,11 +38,13 @@
 | Tracy | 可选开发定位 profiler | vcpkg feature `profile-tracy`，要求 `tracy >= 0.13.1` | `tina_trace_tracy` PRIVATE；`TINA_TRACE_BACKEND=tracy` |
 | GoogleTest | 单元/集成契约测试 | 默认 vcpkg feature `tests` | tests only；直接运行，不注册 CTest |
 | cgltf v1.15 | glTF/GLB parse/validate | vendored `thirdparty/cgltf` | `src/asset/GltfCook.cpp` PRIVATE |
-| stb_image v2.30 | glTF image decode 为 RGBA8 Texture2D | vendored `thirdparty/stb` | 同一 Cooker TU PRIVATE |
+| stb_image v2.30 | 独立图片、glTF 和位图字体贴图解码 | vendored `thirdparty/stb`，含可选取消检查 | `src/asset/TextureDecode.cpp` PRIVATE |
 | nlohmann/json v3.11.3 | 通用 JSON 解析、受限 DOM 构建与诊断 JSON 序列化 | vendored `thirdparty/nlohmann` 单头文件 | `src/core/text/JsonDocument.cpp`、`JsonWriter.cpp` PRIVATE；公开 Tina JSON API 不泄漏第三方类型 |
 
-`CGLTF_IMPLEMENTATION` 与 `STB_IMAGE_IMPLEMENTATION` 只在 `src/asset/GltfCook.cpp` 定义。公开
-`GltfCook.hpp` 只出现 Tina-owned 类型；cgltf/stb_image token 不能进入 `include/tina`。
+`CGLTF_IMPLEMENTATION` 在 `src/asset/GltfCook.cpp` 定义，`STB_IMAGE_IMPLEMENTATION` 只在
+`src/asset/TextureDecode.cpp` 定义。公开头只出现 Tina-owned 类型，cgltf/stb_image token 不能进入 `include/tina`。
+本地 `STBI_CANCELLED` 扩展沿用解码器的错误清理路径。仅在独立图片的同步解码期间绑定当前线程的取消检查，
+返回时恢复先前状态。更新上游头文件时需保留这些检查和临时缓冲区释放逻辑，运行 `MediaCookTests.TextureDecode*`。
 
 `nlohmann/json` 只在 `src/core/text/JsonDocument.cpp` 与 `src/core/text/JsonWriter.cpp` include。公开
 `JsonDocument.hpp`/`JsonWriter.hpp` 使用 Tina-owned API，SDK consumer 不需要提供 `nlohmann/json.hpp`，也不能通过

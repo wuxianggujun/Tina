@@ -216,7 +216,7 @@ flowchart TD
 
 ### PNG/JPEG、alpha 与 Render 数据流
 
-独立 PNG/JPEG 由 Cooker 私有的 `MediaCook/stb_image` 解码为 RGBA8，`TextureMipChain` 生成可选 mip 后写入 Texture2D schema v2；Runtime 只消费 Cooked payload，不公开 decoder。Sprite2D fragment 采样 alpha 并按 premultiplied alpha 合成，UI ImageQuad 走独立 RGBA shader；3D 材质已有 `Opaque`/`Mask`/`Blend`。水资源若显示不透明，应先定位 source alpha、Cooked payload、binding、材质 alpha mode 或自定义 shader，而不是假设公共 alpha 通路不存在。水波参数与 shader helper 已有源码，完整折射、深度淡化和 OIT 仍属后续能力；不能再把 Material MASK 列为未实现。
+独立 PNG/JPEG 由 `MediaCook` 调用 Cooker 私有的 `TextureDecode` 解码为 RGBA8，解码期间可响应导入取消，`TextureMipChain` 生成可选 mip 后写入 Texture2D schema v2；Runtime 只消费 Cooked payload，不公开 decoder。Sprite2D fragment 采样 alpha 并按 premultiplied alpha 合成，UI ImageQuad 走独立 RGBA shader；3D 材质已有 `Opaque`/`Mask`/`Blend`。水资源若显示不透明，应先定位 source alpha、Cooked payload、binding、材质 alpha mode 或自定义 shader，而不是假设公共 alpha 通路不存在。水波参数与 shader helper 已有源码，完整折射、深度淡化和 OIT 仍属后续能力；不能再把 Material MASK 列为未实现。
 
 ## 启动事务
 
