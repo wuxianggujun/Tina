@@ -118,6 +118,7 @@ add_executable(tina_ui_tests
     header_isolation/UIScrollViewHeader.cpp
     header_isolation/UIListViewHeader.cpp
     header_isolation/UITreeViewHeader.cpp
+    header_isolation/UITilePaletteHeader.cpp
     header_isolation/UIVirtualGridViewHeader.cpp
     header_isolation/UIVirtualStickHeader.cpp
     header_isolation/UIDropdownHeader.cpp

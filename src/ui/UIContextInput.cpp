@@ -1406,7 +1406,7 @@ UINodeId UIContext::Impl::collectionNavigationFocus(BuiltinElementKind kind) con
         {
             return consumeWithoutChange();
         }
-        auto resolved = resolveListViewLogicalItem(listView, state.selection.logicalIndex);
+        auto resolved = resolveListViewLogicalItem(listView, state.selection.logicalIndex, itemCount);
         if (!resolved)
         {
             return Core::failure(resolved.error());
@@ -1471,7 +1471,7 @@ UINodeId UIContext::Impl::collectionNavigationFocus(BuiltinElementKind kind) con
     bool found = false;
     for (u64 visited = 0; visited < itemCount; ++visited)
     {
-        auto resolved = resolveListViewLogicalItem(listView, candidate);
+        auto resolved = resolveListViewLogicalItem(listView, candidate, itemCount);
         if (!resolved)
         {
             return Core::failure(resolved.error());
@@ -1621,7 +1621,7 @@ UIContext::Impl::routeVirtualGridViewCommand(UIVirtualGridViewCommand command, b
         if (state.selection.hasValue() && state.selection.logicalIndex < itemCount)
         {
             auto resolved = resolveVirtualGridViewLogicalItem(
-                virtualGridView, state.selection.logicalIndex);
+                virtualGridView, state.selection.logicalIndex, itemCount);
             if (!resolved)
             {
                 return Core::failure(resolved.error());
@@ -1670,7 +1670,7 @@ UIContext::Impl::routeVirtualGridViewCommand(UIVirtualGridViewCommand command, b
     for (u64 visited = 0; visited < itemCount; ++visited)
     {
         auto resolved = resolveVirtualGridViewLogicalItem(
-            virtualGridView, candidateIndex);
+            virtualGridView, candidateIndex, itemCount);
         if (!resolved)
         {
             return Core::failure(resolved.error());
@@ -2166,11 +2166,12 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
     u64 selectedIndex = 0;
     UITreeViewItemDescriptor selectedDescriptor{};
     bool hasSelectedItem = false;
-    if (state.selection.hasValue())
+    if (state.selection.hasValue() && itemCount != 0 &&
+        command != UITreeViewCommand::FirstItem && command != UITreeViewCommand::LastItem)
     {
         if (state.selection.logicalIndex < itemCount)
         {
-            auto resolved = resolveTreeViewLogicalItem(treeView, state.selection.logicalIndex);
+            auto resolved = resolveTreeViewLogicalItem(treeView, state.selection.logicalIndex, itemCount);
             if (!resolved)
             {
                 return Core::failure(resolved.error());
@@ -2182,11 +2183,34 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
                 hasSelectedItem = true;
             }
         }
-        if (!hasSelectedItem)
+        if (!hasSelectedItem && state.dataSource.findVisibleIndex != nullptr)
+        {
+            const auto index = state.dataSource.findVisibleIndex(state.dataSource.state, state.selection.key);
+            if (index)
+            {
+                auto resolved = resolveTreeViewLogicalItem(treeView, *index, itemCount);
+                if (!resolved)
+                {
+                    return Core::failure(resolved.error());
+                }
+                if (resolved->key != state.selection.key)
+                {
+                    return fail(UIErrorCode::InvalidControlValue, "UI TreeView reverse lookup returned a different key");
+                }
+                selectedIndex = *index;
+                selectedDescriptor = *resolved;
+                hasSelectedItem = true;
+            }
+        }
+        else if (!hasSelectedItem)
         {
             for (u64 logicalIndex = 0; logicalIndex < itemCount; ++logicalIndex)
             {
-                auto resolved = resolveTreeViewLogicalItem(treeView, logicalIndex);
+                if (logicalIndex == state.selection.logicalIndex)
+                {
+                    continue;
+                }
+                auto resolved = resolveTreeViewLogicalItem(treeView, logicalIndex, itemCount);
                 if (!resolved)
                 {
                     return Core::failure(resolved.error());
@@ -2213,6 +2237,7 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
         state.pendingActivation = {.key = selectedDescriptor.key,
                                    .logicalIndex = selectedIndex,
                                    .level = selectedDescriptor.level};
+        state.selection = state.pendingActivation;
         treeViewCommandPressLatch.latch(command);
         return UITreeViewCommandResult{
             .consumed = true,
@@ -2304,7 +2329,7 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
                                               command == UITreeViewCommand::PreviousPage));
         for (u64 visited = 0; visited < itemCount; ++visited)
         {
-            auto resolved = resolveTreeViewLogicalItem(treeView, candidate);
+            auto resolved = resolveTreeViewLogicalItem(treeView, candidate, itemCount);
             if (!resolved)
             {
                 return Core::failure(resolved.error());
@@ -2341,7 +2366,7 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
         u32 ancestorLevel = selectedDescriptor.level;
         for (u64 logicalIndex = selectedIndex; logicalIndex-- > 0;)
         {
-            auto resolved = resolveTreeViewLogicalItem(treeView, logicalIndex);
+            auto resolved = resolveTreeViewLogicalItem(treeView, logicalIndex, itemCount);
             if (!resolved)
             {
                 return Core::failure(resolved.error());
@@ -2373,7 +2398,7 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
         const u64 childLevel = static_cast<u64>(selectedDescriptor.level) + 1;
         for (u64 logicalIndex = selectedIndex + 1; logicalIndex < itemCount; ++logicalIndex)
         {
-            auto resolved = resolveTreeViewLogicalItem(treeView, logicalIndex);
+            auto resolved = resolveTreeViewLogicalItem(treeView, logicalIndex, itemCount);
             if (!resolved)
             {
                 return Core::failure(resolved.error());

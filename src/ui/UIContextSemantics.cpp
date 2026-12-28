@@ -204,6 +204,11 @@ namespace Tina::UI {
                 useCandidateVirtualGridPresentation
                     ? item->presentation
                     : item->committedPresentation;
+            if (!state.hasExplicitName && source.name.empty() &&
+                (presentation.preview || presentation.icon))
+            {
+                source.name = presentation.imageAccessibleName;
+            }
             if (!presentation.statusLabel.empty())
             {
                 source.description = presentation.statusLabel;

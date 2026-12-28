@@ -475,8 +475,8 @@ struct UIContext::Impl final {
                           LayoutPassStatistics& statistics) noexcept;
 
 
-    [[nodiscard]] Core::Status bindListViewItem(u32 itemIndex, u64 logicalIndex,
-                                                const UIListViewItemDescriptor& descriptor);
+    [[nodiscard]] Core::Status bindCollectionText(u32 index, std::string_view value,
+                                                  LayoutPassStatistics& statistics);
 
 
     void collapseListViewItems(u32 listViewIndex, UILogicalRect contentRect, UILogicalRect parentWorldRect,
@@ -484,12 +484,12 @@ struct UIContext::Impl final {
 
 
     [[nodiscard]] Core::Status arrangeListViewItems(u32 listViewIndex, UILogicalRect unscrolledContentRect,
-                                                    UILogicalRect parentWorldRect, UILogicalRect descendantClip);
+                                                    UILogicalRect parentWorldRect, UILogicalRect descendantClip,
+                                                    LayoutPassStatistics& statistics);
 
 
-    [[nodiscard]] Core::Status bindVirtualGridViewItem(
-        UINodeId item, u64 logicalIndex,
-        const UIVirtualGridViewItemDescriptor& descriptor);
+    [[nodiscard]] Core::Status bindCollectionImage(
+        u32 index, const std::optional<UIImageSource>& source, UIImageSampling sampling = UIImageSampling::Linear);
 
 
     void collapseVirtualGridViewItems(
@@ -499,11 +499,7 @@ struct UIContext::Impl final {
 
     [[nodiscard]] Core::Status arrangeVirtualGridViewItems(
         UINodeId virtualGridView, UILogicalRect unscrolledContentRect,
-        UILogicalRect parentWorldRect, UILogicalRect descendantClip);
-
-
-    [[nodiscard]] Core::Status bindDataGridText(
-        UINodeId node, std::string_view value);
+        UILogicalRect parentWorldRect, UILogicalRect descendantClip, LayoutPassStatistics& statistics);
 
 
     void collapseDataGrid(
@@ -513,11 +509,7 @@ struct UIContext::Impl final {
 
     [[nodiscard]] Core::Status arrangeDataGrid(
         UINodeId dataGrid, UILogicalRect unscrolledContentRect,
-        UILogicalRect parentWorldRect, UILogicalRect descendantClip);
-
-
-    [[nodiscard]] Core::Status bindTreeViewItem(u32 itemIndex, u64 logicalIndex,
-                                                const UITreeViewItemDescriptor& descriptor);
+        UILogicalRect parentWorldRect, UILogicalRect descendantClip, LayoutPassStatistics& statistics);
 
 
     void collapseTreeViewItems(u32 treeViewIndex, UILogicalRect contentRect, UILogicalRect parentWorldRect,
@@ -525,7 +517,8 @@ struct UIContext::Impl final {
 
 
     [[nodiscard]] Core::Status arrangeTreeViewItems(u32 treeViewIndex, UILogicalRect unscrolledContentRect,
-                                                    UILogicalRect parentWorldRect, UILogicalRect descendantClip);
+                                                    UILogicalRect parentWorldRect, UILogicalRect descendantClip,
+                                                    LayoutPassStatistics& statistics);
 
 
     [[nodiscard]] Core::Status arrangeChildren(u32 parentIndex, UILogicalRect viewportRect,
@@ -539,15 +532,9 @@ struct UIContext::Impl final {
     [[nodiscard]] UICommittedContentPlacement contentPlacementFor(u32 index) const noexcept;
 
 
-    [[nodiscard]] bool hasVirtualGridPreview(u32 index) const noexcept;
-
-
-    [[nodiscard]] UICommittedContentPlacement virtualGridImagePlacement(
-        const UICommittedLayoutEntry& layoutEntry) const noexcept;
-
-
-    [[nodiscard]] UICommittedContentPlacement virtualGridTextPlacement(
-        const UICommittedLayoutEntry& layoutEntry) const noexcept;
+    // Splits the committed content box on a local copy for both paint passes.
+    [[nodiscard]] UICommittedContentPlacement splitCollectionImage(
+        UICommittedLayoutEntry& textEntry) const noexcept;
 
 
     void buildCommittedLayout(std::pmr::vector<UICommittedLayoutEntry>& output,
@@ -747,6 +734,7 @@ struct UIContext::Impl final {
 
     void appendImagePaint(std::pmr::vector<UICommittedPaintEntry>& output,
                           const UICommittedLayoutEntry& layoutEntry,
+                          const UICommittedContentPlacement& imagePlacement, const UIImageContent& image,
                           u32& nextPaintOrdinal) const noexcept;
 
 
@@ -2509,8 +2497,8 @@ struct UIContext::Impl final {
     [[nodiscard]] Core::Status validateListViewUpdater(UINodeId updaterRoot, UINodeId listView) const;
 
 
-    [[nodiscard]] Core::Result<UIListViewItemDescriptor> resolveListViewLogicalItem(UINodeId listView,
-                                                                                   u64 logicalIndex) const;
+    [[nodiscard]] Core::Result<UIListViewItemDescriptor> resolveListViewLogicalItem(
+        UINodeId listView, u64 logicalIndex, std::optional<u64> knownCount = {}) const;
 
 
     [[nodiscard]] Core::Status setListViewDataSourceFromUpdater(UINodeId updaterRoot, UINodeId listView,
@@ -2568,7 +2556,7 @@ struct UIContext::Impl final {
 
     [[nodiscard]] Core::Result<UIVirtualGridViewItemDescriptor>
     resolveVirtualGridViewLogicalItem(
-        UINodeId virtualGridView, u64 logicalIndex) const;
+        UINodeId virtualGridView, u64 logicalIndex, std::optional<u64> knownCount = {}) const;
 
 
     [[nodiscard]] Core::Status setVirtualGridViewDataSourceFromUpdater(
@@ -2697,8 +2685,8 @@ struct UIContext::Impl final {
     [[nodiscard]] Core::Status validateTreeViewUpdater(UINodeId updaterRoot, UINodeId treeView) const;
 
 
-    [[nodiscard]] Core::Result<UITreeViewItemDescriptor> resolveTreeViewLogicalItem(UINodeId treeView,
-                                                                                    u64 logicalIndex) const;
+    [[nodiscard]] Core::Result<UITreeViewItemDescriptor> resolveTreeViewLogicalItem(
+        UINodeId treeView, u64 logicalIndex, std::optional<u64> knownCount = {}) const;
 
 
     [[nodiscard]] Core::Status setTreeViewDataSourceFromUpdater(UINodeId updaterRoot, UINodeId treeView,

@@ -409,6 +409,8 @@ void UIContext::Impl::detachLifetime(UIContext* context) noexcept
         .lastLayoutPassCount = lastLayoutPass.passCount,
         .lastLayoutMeasuredNodeCount = lastLayoutPass.measuredNodeCount,
         .lastLayoutArrangedNodeCount = lastLayoutPass.arrangedNodeCount,
+        .lastLayoutCollectionTextMeasureCount = lastLayoutPass.collectionTextMeasureCount,
+        .lastLayoutCollectionTextReuseCount = lastLayoutPass.collectionTextReuseCount,
         .lastLayoutPercentMeasureFallbackCount = lastLayoutPass.percentMeasureFallbackCount,
         .lastHitRebuildCount = lastHitRebuildCount,
         .lastPaintCacheRebuildCount = lastPaintCacheRebuildCount,

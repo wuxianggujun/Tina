@@ -354,6 +354,12 @@ inline constexpr float VirtualGridListPreviewExtent = 40.0F;
 inline constexpr float VirtualGridListItemHeightThreshold = 72.0F;
 inline constexpr float VirtualGridPreviewGap = 4.0F;
 
+[[nodiscard]] constexpr bool ownsCollectionImage(BuiltinElementKind kind) noexcept
+{
+    return kind == BuiltinElementKind::ListViewItem || kind == BuiltinElementKind::TreeViewItem ||
+           kind == BuiltinElementKind::VirtualGridViewItem;
+}
+
 inline void configureCollectionRowLayout(UILayoutStyle& layout, float rowHeight,
                                   float leftPadding = CollectionRowHorizontalPadding) noexcept
 {

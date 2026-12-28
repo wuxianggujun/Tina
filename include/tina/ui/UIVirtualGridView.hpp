@@ -34,6 +34,9 @@ struct UIVirtualGridViewItemPresentation final {
     // One committed Image slot is used per item: preview wins, icon fallback.
     std::optional<UIImageSource> preview{};
     std::optional<UIImageSource> icon{};
+    UIImageSampling sampling = UIImageSampling::Linear;
+    // An image-only item may supply an accessible name without a visible caption.
+    std::string_view imageAccessibleName{};
 
     auto operator<=>(const UIVirtualGridViewItemPresentation&) const = default;
 };

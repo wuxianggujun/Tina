@@ -26,9 +26,8 @@ class UIImageContentStorage final {
     [[nodiscard]] Core::Status setTint(u32 nodeIndex, UIStraightSrgba8Color tint);
     void release(u32 nodeIndex) noexcept;
 
-    // Layout candidate transactions reuse storage allocated during Context
-    // creation. Rollback restores the complete sparse slot state without
-    // allocating or changing the committed image presentation.
+    // The first candidate write snapshots into preallocated storage. Layout
+    // passes that only read or rebind identical images do not copy either pool.
     void beginCandidateTransaction() noexcept;
     void commitCandidateTransaction() noexcept;
     void rollbackCandidateTransaction() noexcept;
@@ -40,6 +39,8 @@ class UIImageContentStorage final {
     [[nodiscard]] usize highWater() const noexcept;
 
   private:
+    void snapshotBeforeWrite() noexcept;
+
     static constexpr u32 InvalidSlot = (std::numeric_limits<u32>::max)();
 
     struct Slot final {
@@ -59,6 +60,7 @@ class UIImageContentStorage final {
     usize rollbackActiveCount_ = 0;
     usize rollbackHighWater_ = 0;
     bool candidateTransactionActive_ = false;
+    bool candidateHasSnapshot_ = false;
 };
 
 } // namespace Tina::UI::Detail

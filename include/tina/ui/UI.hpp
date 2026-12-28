@@ -61,6 +61,7 @@
 #include <tina/ui/UIStyleController.hpp>
 #include <tina/ui/UISurface.hpp>
 #include <tina/ui/UITabView.hpp>
+#include <tina/ui/UITilePalette.hpp>
 #include <tina/ui/UIText.hpp>
 #include <tina/ui/UITextEdit.hpp>
 #include <tina/ui/UITextSystem.hpp>

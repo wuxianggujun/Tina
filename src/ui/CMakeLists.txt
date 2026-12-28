@@ -26,6 +26,7 @@ set(TINA_UI_PUBLIC_HEADERS
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UISnackbar.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UISplitView.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UITabView.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UITilePalette.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIStyle.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UISurface.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIMotion.hpp
@@ -105,6 +106,7 @@ tina_add_runtime_module(tina_ui
     UITextSystem.cpp
     UIContextConfig.cpp
     UISnackbar.cpp
+    UITilePalette.cpp
     detail/UIComponentRecipes.cpp
     detail/UIStudioComponentRecipes.cpp
     detail/UIDataGridLayout.hpp

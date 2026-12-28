@@ -858,11 +858,12 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         presentationPaintWorldRect(layoutEntry.node, nodeIndex, layoutEntry.worldRect);
     paintEntryCount += countBoxChromePaintEntries(boxPaint, paintWorld, !resolvedFill.isTransparent());
     paintEntryCount += countCanvasPaintEntries(layoutEntry);
+    UICommittedLayoutEntry textLayoutEntry = layoutEntry;
     if (const UIImageContent* image = imageContentStorage.get(nodeIndex); image != nullptr)
     {
+        const auto placement = splitCollectionImage(textLayoutEntry);
         const UIStraightSrgba8Color tint = resolvedImageTintColor(nodeIndex, *image);
-        if (tint.alpha != 0 && layoutEntry.contentPlacement.contentBox.width > 0.0F &&
-            layoutEntry.contentPlacement.contentBox.height > 0.0F)
+        if (tint.alpha != 0 && placement.contentBox.width > 0.0F && placement.contentBox.height > 0.0F)
         {
             ++paintEntryCount;
         }
@@ -873,8 +874,6 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         return Core::failure(controlPaintBatch.error());
     }
     paintEntryCount += controlPaintBatch->size();
-    UICommittedLayoutEntry textLayoutEntry = layoutEntry;
-    textLayoutEntry.contentPlacement = virtualGridTextPlacement(layoutEntry);
     auto textCount = Detail::UITextEditPaintEmitter::countEntries(textPaintScratch,
         resolveTextEditPaintStateFor(
             textLayoutEntry, false, useCandidateTextEditVisualState));
@@ -981,11 +980,9 @@ UIContext::Impl::rebuildDirtyPaintCaches(
 }
 
 Core::Status UIContext::Impl::appendTextGlyphPaints(std::pmr::vector<UICommittedPaintEntry>& output,
-                           const UICommittedLayoutEntry& layoutEntry, u32& nextPaintOrdinal,
+                           const UICommittedLayoutEntry& textLayoutEntry, u32& nextPaintOrdinal,
                            bool useCandidateTextEditVisualState) noexcept
 {
-    UICommittedLayoutEntry textLayoutEntry = layoutEntry;
-    textLayoutEntry.contentPlacement = virtualGridTextPlacement(layoutEntry);
     const auto appended = Detail::UITextEditPaintEmitter::append(textPaintScratch,
         output, textLayoutEntry, nextPaintOrdinal,
         resolveTextEditPaintStateFor(
@@ -1052,23 +1049,21 @@ Core::Status UIContext::Impl::appendTextGlyphPaints(std::pmr::vector<UICommitted
 
 void UIContext::Impl::appendImagePaint(std::pmr::vector<UICommittedPaintEntry>& output,
                       const UICommittedLayoutEntry& layoutEntry,
+                      const UICommittedContentPlacement& imagePlacement, const UIImageContent& image,
                       u32& nextPaintOrdinal) const noexcept
 {
     const u32 nodeIndex = layoutEntry.node.index();
-    const UIImageContent* image = imageContentStorage.get(nodeIndex);
     const NodeRecord* record = recordByIndex(nodeIndex);
-    if (image == nullptr || record == nullptr)
+    if (record == nullptr)
     {
         return;
     }
-    const UIStraightSrgba8Color tint = resolvedImageTintColor(nodeIndex, *image);
+    const UIStraightSrgba8Color tint = resolvedImageTintColor(nodeIndex, image);
     if (tint.alpha == 0)
     {
         return;
     }
-    const UICommittedContentPlacement imagePlacement =
-        virtualGridImagePlacement(layoutEntry);
-    const UILogicalRect destination = resolveImageDestination(imagePlacement, *image);
+    const UILogicalRect destination = resolveImageDestination(imagePlacement, image);
     if (destination.width <= 0.0F || destination.height <= 0.0F)
     {
         return;
@@ -1082,8 +1077,8 @@ void UIContext::Impl::appendImagePaint(std::pmr::vector<UICommittedPaintEntry>& 
         .paintOrdinal = nextPaintOrdinal,
         .solidFill = premultiply(tint),
         .kind = UICommittedPaintKind::Image,
-        .imageSource = image->source,
-        .imageSampling = image->sampling,
+        .imageSource = image.source,
+        .imageSampling = image.sampling,
     });
     ++nextPaintOrdinal;
 }
@@ -1108,27 +1103,28 @@ void UIContext::Impl::appendImagePaint(std::pmr::vector<UICommittedPaintEntry>& 
         return Core::failure(controlPaintBatch.error());
     }
     const NodeRecord* record = recordByIndex(nodeIndex);
-    const bool virtualGridItem =
-        record != nullptr &&
-        record->kind == BuiltinElementKind::VirtualGridViewItem;
-    if (virtualGridItem)
+    const bool collectionItem = record != nullptr && ownsCollectionImage(record->kind);
+    if (collectionItem)
     {
-        // The item batch contains the opaque selected-card background. It
-        // must sit behind the thumbnail instead of covering it.
+        // Opaque selection backgrounds belong behind row icons and thumbnails.
         controlPaintBatch->appendTo(
             output, layoutEntry.node, layoutEntry.effectiveClip,
             nextPaintOrdinal);
-        appendImagePaint(output, layoutEntry, nextPaintOrdinal);
     }
-    else
+    UICommittedLayoutEntry textLayoutEntry = layoutEntry;
+    if (const auto* image = imageContentStorage.get(nodeIndex))
     {
-        appendImagePaint(output, layoutEntry, nextPaintOrdinal);
+        const auto imagePlacement = splitCollectionImage(textLayoutEntry);
+        appendImagePaint(output, layoutEntry, imagePlacement, *image, nextPaintOrdinal);
+    }
+    if (!collectionItem)
+    {
         controlPaintBatch->appendTo(
             output, layoutEntry.node, layoutEntry.effectiveClip,
             nextPaintOrdinal);
     }
     if (auto status = appendTextGlyphPaints(
-        output, layoutEntry, nextPaintOrdinal, useCandidateTextEditVisualState); !status) { return status; }
+        output, textLayoutEntry, nextPaintOrdinal, useCandidateTextEditVisualState); !status) { return status; }
     for (usize paintEntryIndex = firstPaintEntry;
          paintEntryIndex < output.size(); ++paintEntryIndex)
     {

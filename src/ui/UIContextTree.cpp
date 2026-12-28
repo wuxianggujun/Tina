@@ -1464,6 +1464,7 @@ UIContext::Impl::createTreeViewComposite(UINodeId parent, UITreeViewCreateConfig
         const UINodeId item = *itemResult;
         UILayoutStyle& itemLayout = layoutStylesByIndex[item.index()];
         configureCollectionRowLayout(itemLayout, state.style.rowHeight);
+        textStatesByIndex[item.index()].overflow = state.style.rowTextOverflow;
     }
     rollback.release();
     return treeView;
@@ -3167,10 +3168,10 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
         return fail(UIErrorCode::InvalidNode, "UI node is not owned by the updater root");
     }
     const NodeRecord* record = recordByIndex(node.index());
-    if (record != nullptr && record->kind == BuiltinElementKind::VirtualGridViewItem)
+    if (record != nullptr && ownsCollectionImage(record->kind))
     {
         return fail(UIErrorCode::InvalidElementDescriptor,
-                    "UI VirtualGridView item images are owned by the data source");
+                    "UI collection item images are owned by the data source");
     }
     if (node.index() < textStatesByIndex.size() && textStatesByIndex[node.index()].hasContent)
     {
@@ -3246,10 +3247,10 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
         return fail(UIErrorCode::InvalidNode, "UI node is not owned by the updater root");
     }
     const NodeRecord* record = recordByIndex(node.index());
-    if (record != nullptr && record->kind == BuiltinElementKind::VirtualGridViewItem)
+    if (record != nullptr && ownsCollectionImage(record->kind))
     {
         return fail(UIErrorCode::InvalidElementDescriptor,
-                    "UI VirtualGridView item images are owned by the data source");
+                    "UI collection item images are owned by the data source");
     }
     if (imageContentStorage.get(node.index()) == nullptr)
     {
@@ -3392,6 +3393,11 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
     if (!isNodeWithinRoot(updaterRoot, node))
     {
         return fail(UIErrorCode::InvalidNode, "UI node is not owned by the updater root");
+    }
+    if (ownsCollectionImage((*nodeResult)->kind))
+    {
+        return fail(UIErrorCode::InvalidElementDescriptor,
+                    "UI collection item images are owned by the data source");
     }
     const UIImageContent* current = imageContentStorage.get(node.index());
     if (current == nullptr)

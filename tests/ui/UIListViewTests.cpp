@@ -51,13 +51,18 @@ struct ListDataSource final {
     u64 failingIndex = (std::numeric_limits<u64>::max)();
     UI::UIListViewItemKey keyBase = 0;
     std::string label = "Virtual row";
+    mutable u64 countQueries = 0;
+    std::optional<UI::UIImageSource> icon{};
+    u64 iconIndex = 0;
 
     [[nodiscard]] UI::UIListViewDataSource view() const noexcept
     {
         return UI::UIListViewDataSource{
             .state = this,
             .itemCount = [](const void* state) noexcept {
-                return static_cast<const ListDataSource*>(state)->count;
+                const auto* source = static_cast<const ListDataSource*>(state);
+                ++source->countQueries;
+                return source->count;
             },
             .resolveItem = [](const void* state, u64 logicalIndex,
                               UI::UIListViewItemDescriptor& output) noexcept {
@@ -70,6 +75,7 @@ struct ListDataSource final {
                     .key = source.keyBase + logicalIndex + 1,
                     .label = source.label,
                     .enabled = logicalIndex != source.disabledIndex,
+                    .icon = logicalIndex == source.iconIndex ? source.icon : std::nullopt,
                 };
                 return true;
             },
@@ -254,6 +260,87 @@ TEST_F(UIListViewTest, VirtualizesOneHundredThousandItemsWithFixedNodePool)
     ASSERT_NE(accessibleRow, nullptr);
     EXPECT_EQ(accessibleRow->virtualItemKey, row->virtualItemKey);
     EXPECT_EQ(accessibleRow->virtualItemIndex, row->virtualItemIndex);
+}
+
+TEST_F(UIListViewTest, UnchangedLabelsReuseMetricsWithoutSuppressingKeyOrLabelChanges)
+{
+    ListDataSource source{.count = 100'000, .keyBase = 100};
+    auto context = createContext(window, ContextNodeCapacity);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto list = updater.createElement(root.rootNodeId(),
+        UI::makeListViewElement({.materializedItemCapacity = 12})).value();
+    constexpr UI::UILogicalSize viewport{140.0F, 100.0F};
+    assertOk(updater.setLayoutStyle(root.rootNodeId(), fixedSize(140.0F, 100.0F)));
+    assertOk(updater.setLayoutStyle(list, fixedSize(140.0F, 100.0F)));
+    assertOk(updater.setListViewStyle(list, {.rowHeight = 20.0F, .overscanRows = 0}));
+    assertOk(updater.setListViewDataSource(list, source.view()));
+    assertOk(context->publication().commitLayout(viewport));
+    const auto warm = context->statistics();
+    EXPECT_EQ(warm.lastLayoutCollectionTextMeasureCount, 5U);
+    source.countQueries = 0;
+    source.keyBase = 200;
+    source.disabledIndex = 0;
+    assertOk(updater.invalidateListViewItems(list));
+    assertOk(context->publication().commitLayout(viewport));
+    const auto refreshed = context->statistics();
+    EXPECT_EQ(source.countQueries, refreshed.lastLayoutPassCount);
+    EXPECT_EQ(refreshed.lastLayoutCollectionTextMeasureCount, 0U);
+    EXPECT_EQ(refreshed.lastLayoutCollectionTextReuseCount, 5U * refreshed.lastLayoutPassCount);
+    EXPECT_EQ(refreshed.pmrAllocationCount, warm.pmrAllocationCount);
+    const auto* row = findVirtualItem(context->publication().committedSemantics(), 0);
+    ASSERT_NE(row, nullptr);
+    EXPECT_EQ(row->virtualItemKey, 201U);
+    EXPECT_FALSE(row->enabled);
+    source.label.front() = 'M';
+    assertOk(updater.invalidateListViewItems(list));
+    assertOk(context->publication().commitLayout(viewport));
+    EXPECT_EQ(context->statistics().lastLayoutCollectionTextMeasureCount, 5U);
+    EXPECT_EQ(findVirtualItem(context->publication().committedSemantics(), 0)->name, "Mirtual row");
+    assertOk(context->publication().commitLayout(viewport));
+    EXPECT_EQ(context->statistics().lastLayoutCollectionTextReuseCount, 0U);
+}
+
+TEST_F(UIListViewTest, FullPoolMovesTheOnlyIconAndRollsBackFailedRebinding)
+{
+    Core::AssetId::Bytes bytes{};
+    bytes[0] = std::byte{1};
+    ListDataSource source{.count = 2, .icon = UI::UIImageSource{
+        .texture = *Core::AssetId::fromBytes(bytes), .sourcePixels = {0, 0, 16, 16},
+        .texturePixelExtent = {16, 16}, .intrinsicLogicalSize = {16.0F, 16.0F}}, .iconIndex = 1};
+    auto context = UI::UIContext::Create(window, {.nodeCapacity = 64, .imageContentCapacity = 1,
+        .applyDefaultProductChrome = false}, *std::pmr::get_default_resource()).value();
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto list = updater.createElement(root.rootNodeId(),
+        UI::makeListViewElement({.materializedItemCapacity = 2})).value();
+    constexpr UI::UILogicalSize viewport{140.0F, 56.0F};
+    assertOk(updater.setLayoutStyle(root.rootNodeId(), fixedSize(140.0F, 56.0F)));
+    assertOk(updater.setLayoutStyle(list, fixedSize(140.0F, 56.0F)));
+    EXPECT_FALSE(updater.setListViewStyle(list, {.iconGap = -1.0F}));
+    assertOk(updater.setListViewDataSource(list, source.view()));
+    assertOk(context->publication().commitLayout(viewport));
+    const auto first = findVirtualItem(context->publication().committedSemantics(), 0)->node;
+    const auto second = findVirtualItem(context->publication().committedSemantics(), 1)->node;
+    ASSERT_TRUE(updater.image(second));
+    EXPECT_FALSE(updater.clearImage(second));
+    EXPECT_FALSE(updater.setImageTint(second, UI::rgba8(255, 0, 0)));
+    source.iconIndex = 0;
+    source.failingIndex = 1;
+    assertOk(updater.invalidateListViewItems(list));
+    EXPECT_FALSE(context->publication().commitLayout(viewport));
+    EXPECT_TRUE(updater.image(second));
+    EXPECT_FALSE(updater.image(first));
+    source.failingIndex = 99;
+    assertOk(context->publication().commitLayout(viewport));
+    EXPECT_TRUE(updater.image(first));
+    EXPECT_FALSE(updater.image(second));
+    EXPECT_EQ(context->statistics().activeImageContentCount, 1U);
+    source.count = 0;
+    assertOk(updater.invalidateListViewItems(list));
+    assertOk(context->publication().commitLayout(viewport));
+    EXPECT_EQ(context->statistics().activeImageContentCount, 0U);
 }
 
 TEST_F(UIListViewTest, PointerSelectionWheelAndScrollbarUseCommittedVirtualRows)

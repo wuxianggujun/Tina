@@ -898,15 +898,15 @@ namespace Tina::UI {
     return Core::success();
 }
 
-[[nodiscard]] Core::Result<UIListViewItemDescriptor> UIContext::Impl::resolveListViewLogicalItem(UINodeId listView,
-                                                                               u64 logicalIndex) const
+[[nodiscard]] Core::Result<UIListViewItemDescriptor> UIContext::Impl::resolveListViewLogicalItem(
+    UINodeId listView, u64 logicalIndex, std::optional<u64> knownCount) const
 {
     const ListViewState& state = listViewStatesByNodeIndex[listView.index()];
     if (!state.dataSource.hasValue())
     {
         return fail(UIErrorCode::InvalidControlValue, "UI ListView has no data source");
     }
-    const u64 itemCount = state.dataSource.itemCount(state.dataSource.state);
+    const u64 itemCount = knownCount ? *knownCount : state.dataSource.itemCount(state.dataSource.state);
     if (logicalIndex >= itemCount)
     {
         return fail(UIErrorCode::InvalidControlValue, "UI ListView logical item index is out of range");
@@ -1268,7 +1268,7 @@ Core::Result<UIListViewSelection> UIContext::Impl::takeListViewActivationFromUpd
 
 [[nodiscard]] Core::Result<UIVirtualGridViewItemDescriptor>
 UIContext::Impl::resolveVirtualGridViewLogicalItem(
-    UINodeId virtualGridView, u64 logicalIndex) const
+    UINodeId virtualGridView, u64 logicalIndex, std::optional<u64> knownCount) const
 {
     const VirtualGridViewState* state =
         virtualGridViewStorage.tryView(virtualGridView);
@@ -1277,8 +1277,7 @@ UIContext::Impl::resolveVirtualGridViewLogicalItem(
         return fail(UIErrorCode::InvalidControlValue,
                     "UI VirtualGridView has no data source");
     }
-    const u64 itemCount =
-        state->dataSource.itemCount(state->dataSource.state);
+    const u64 itemCount = knownCount ? *knownCount : state->dataSource.itemCount(state->dataSource.state);
     if (logicalIndex >= itemCount)
     {
         return fail(UIErrorCode::InvalidControlValue,
@@ -1291,15 +1290,25 @@ UIContext::Impl::resolveVirtualGridViewLogicalItem(
         return fail(UIErrorCode::InvalidControlValue,
                     "UI VirtualGridView data source failed to resolve an item");
     }
+    if (descriptor.label.size() > (std::numeric_limits<u32>::max)() ||
+        descriptor.presentation.secondaryLabel.size() > (std::numeric_limits<u32>::max)() ||
+        descriptor.presentation.statusLabel.size() > (std::numeric_limits<u32>::max)() ||
+        descriptor.presentation.imageAccessibleName.size() > (std::numeric_limits<u32>::max)())
+    {
+        return fail(UIErrorCode::CapacityExceeded, "UI VirtualGridView item labels are too large");
+    }
     if (descriptor.key == InvalidUIVirtualGridViewItemKey ||
+        !Detail::isValidImageSampling(descriptor.presentation.sampling) ||
         containsLineBreak(descriptor.label) ||
         containsLineBreak(descriptor.presentation.secondaryLabel) ||
+        containsLineBreak(descriptor.presentation.imageAccessibleName) ||
         containsLineBreak(descriptor.presentation.statusLabel))
     {
         return fail(UIErrorCode::InvalidControlValue,
-                    "UI VirtualGridView item requires non-zero key and single-line labels");
+                    "UI VirtualGridView item requires non-zero key, valid sampling and single-line labels");
     }
     if (!Core::isStrictUtf8WithoutNul(descriptor.label) ||
+        !Core::isStrictUtf8WithoutNul(descriptor.presentation.imageAccessibleName) ||
         !Core::isStrictUtf8WithoutNul(descriptor.presentation.secondaryLabel) ||
         !Core::isStrictUtf8WithoutNul(descriptor.presentation.statusLabel))
     {
@@ -2256,15 +2265,15 @@ UIContext::Impl::dataGridSelectionFromUpdater(
     return Core::success();
 }
 
-[[nodiscard]] Core::Result<UITreeViewItemDescriptor> UIContext::Impl::resolveTreeViewLogicalItem(UINodeId treeView,
-                                                                                u64 logicalIndex) const
+[[nodiscard]] Core::Result<UITreeViewItemDescriptor> UIContext::Impl::resolveTreeViewLogicalItem(
+    UINodeId treeView, u64 logicalIndex, std::optional<u64> knownCount) const
 {
     const TreeViewState& state = treeViewStatesByNodeIndex[treeView.index()];
     if (!state.dataSource.hasValue())
     {
         return fail(UIErrorCode::InvalidControlValue, "UI TreeView has no data source");
     }
-    const u64 itemCount = state.dataSource.itemCount(state.dataSource.state);
+    const u64 itemCount = knownCount ? *knownCount : state.dataSource.itemCount(state.dataSource.state);
     if (logicalIndex >= itemCount)
     {
         return fail(UIErrorCode::InvalidControlValue, "UI TreeView logical item index is out of range");
@@ -2391,6 +2400,7 @@ UIContext::Impl::dataGridSelectionFromUpdater(
         }
         configureCollectionRowLayout(layoutStylesByIndex[child], state.style.rowHeight,
                                      layoutStylesByIndex[child].padding.left);
+        textStatesByIndex[child].overflow = state.style.rowTextOverflow;
         child = childRecord->nextSiblingIndex;
     }
     return Core::success();

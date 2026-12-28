@@ -239,7 +239,7 @@ class UITreeUpdater final {
     // payload is a no-op. Assigning to a node that had no image consumes one
     // pool slot. Intrinsic size, fit, or alignment changes dirty Measure;
     // texture/source-rect/sampling/tint-only changes are paint-only.
-    // VirtualGridView item images stay owned by the data source.
+    // Virtual list, tree and grid item images stay owned by the data source.
     [[nodiscard]] Core::Status setImage(UINodeId node, const UIImageContent& image);
     // Releases retained Image content. No-op when the node has none. Dirties
     // Measure because Auto-sized nodes may have used the intrinsic size.

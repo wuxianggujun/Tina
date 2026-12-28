@@ -121,6 +121,18 @@ struct TreeViewItemState final {
     bool committedEnabled = true;
     bool committedExpandable = false;
     bool committedExpanded = false;
+
+    void clearBinding() noexcept
+    {
+        // Routing still reads committed* until the entire candidate succeeds.
+        key = InvalidUITreeViewItemKey;
+        logicalIndex = 0;
+        level = 0;
+        bound = false;
+        enabled = true;
+        expandable = false;
+        expanded = false;
+    }
 };
 
 } // namespace Tina::UI::Detail

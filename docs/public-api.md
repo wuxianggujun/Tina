@@ -694,7 +694,7 @@ SplitView/Splitter、TabView/Tab。
 Button 与 RadioButton descriptor 可直接使用与 text 互斥的 Image intrinsic content；此时控件必须显式发布
 semantics name 并关闭 content-as-name，使图标、control chrome 与交互状态共享同一 retained node。其他带行为
 Element 不接受 Image content。创建后可用 `setImage` / `clearImage` / `image` 替换或释放同一份 bounded
-Image slot；与 intrinsic text 互斥，VirtualGridView item 除外。
+Image slot。虚拟列表、树和网格的私有行由数据源提供图片，可同时显示文字与图片。
 
 `UILayoutStyle::containerLayout` 为 direct `Flow` child 选择 Flex 或固定容量 Grid。Flex 使用父级
 `flexContainer` 与子项 `flexItem`，并可用 `UIFlexWrap::Wrap` 按最终主轴约束分行；
@@ -733,9 +733,18 @@ ASCII whitespace 边界或 UTF-8 codepoint 边界换行并重新测量高度。`
 `UITextLineClamp::maximumLines` 只约束普通 `Words` 文本；零表示无限，正值在存在隐藏行时按 grapheme cluster
 缩短最后可见行并追加 U+2026。它会重算 intrinsic height 和 paint run，但 Semantics name 保留完整 authored text；
 TextEdit 与 `NoWrap` 明确拒绝非零 clamp。Runtime updater 对应提供 set/query facade。
-虚拟集合通过 `UIListViewStyle::rowTextOverflow`、`UIVirtualGridViewStyle::itemTextOverflow` 以及
+虚拟集合通过 `UIListViewStyle::rowTextOverflow`、`UITreeViewStyle::rowTextOverflow`、`UIVirtualGridViewStyle::itemTextOverflow` 以及
 `UIDataGridStyle::headerTextOverflow/cellTextOverflow` 将相同策略应用到私有 materialized 节点，不要求 DataSource
 预先截断 label/header/cell text。`UITheme::typography` 是 display/title/section/body/control/caption 六级命名字号 ramp。
+
+`UIListViewItemDescriptor::icon` 与 `UITreeViewItemDescriptor::icon` 使用可选的 `UIImageSource`。
+行样式的 `iconExtent` 必须有限且为正，`iconGap` 必须有限且非负。数据源负责虚拟行图片，直接设置、清除或改色会失败。
+`UITreeViewDataSource::findVisibleIndex` 是可选反向查询，仅在键盘命令需要重新定位时使用。
+未提供时可扫描当前可见投影。提供后空结果代表不可见，成功定位仍须通过索引、稳定键和启用状态检查。
+
+`UITilePalette` 是 `VirtualGridView` 的图集选块组件，`Create(config)` 校验图集和切片尺寸，`dataSource()` 借用该对象，
+`tileAt(column, row)` 与 `tileForKey(key)` 返回可选图块。坐标从零开始，键为图集行优先序号加一，只在该图集绑定内有效。
+`UIVirtualGridViewItemPresentation::sampling` 默认 Linear，图块默认 Nearest。无标题图片可使用 `imageAccessibleName`。
 
 `UIVirtualGridViewDataSource` 以 stable non-zero item key 暴露 logical item；创建时固定 materialized item pool，
 layout 按 `minimumItemWidth` 响应式计算等宽列，只提供纵向滚动。`UIDataGridDataSource` 分离 row/column/cell descriptor；

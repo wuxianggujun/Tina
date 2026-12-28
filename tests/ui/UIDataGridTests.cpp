@@ -615,6 +615,27 @@ TEST_F(UIDataGridTest,
     EXPECT_EQ(updater.dataGridMetrics(grid).value(), recoveredMetrics);
 }
 
+TEST_F(UIDataGridTest, RelayoutOnlyRemeasuresChangedCellBytes)
+{
+    DataGridSource source{.rows = 2};
+    auto context = createContext(window, ContextNodeCapacity);
+    auto root = context->authoring().rootBuilder().createRoot().value();
+    auto updater = context->authoring().treeUpdater(root).value();
+    const auto grid = updater.createElement(root.rootNodeId(),
+        UI::makeDataGridElement({.columnCapacity = 3, .materializedRowCapacity = 3})).value();
+    assertOk(updater.setLayoutStyle(root.rootNodeId(), fixedSize(320.0F, 100.0F)));
+    assertOk(updater.setLayoutStyle(grid, fixedSize(320.0F, 100.0F)));
+    assertOk(updater.setDataGridDataSource(grid, source.view()));
+    assertOk(context->publication().commitLayout({320.0F, 100.0F}));
+    EXPECT_EQ(context->statistics().lastLayoutCollectionTextMeasureCount, 9U);
+    source.cells[2] = "Error";
+    assertOk(updater.invalidateDataGridItems(grid));
+    assertOk(context->publication().commitLayout({320.0F, 100.0F}));
+    const auto stats = context->statistics();
+    EXPECT_EQ(stats.lastLayoutCollectionTextMeasureCount, 2U);
+    EXPECT_EQ(stats.lastLayoutCollectionTextReuseCount, 9U * stats.lastLayoutPassCount - 2U);
+}
+
 TEST_F(UIDataGridTest, WheelAndCommitDoNotGrowContextStorageAfterWarmup)
 {
     constexpr u32 ColumnCapacity = 2;

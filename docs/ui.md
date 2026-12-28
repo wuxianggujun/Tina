@@ -203,7 +203,7 @@ Image content slot 并复用 ImageQuad/resolver/pin/Texture2D/DisplayList/GPU sh
 图片发布 Image role，并要求调用方显式给出 name，不能从 AssetId 或资源文件名推导可访问名称。
 `UITreeUpdater::setImage()` / `clearImage()` 在节点创建后替换或释放同一份 bounded Image slot：失败保留旧
 payload，相同 payload 是 no-op；首次分配消耗一个 slot。intrinsic size / fit / alignment 变化 dirty Measure，
-仅 texture/source-rect/sampling/tint 变化是 paint-only。与 intrinsic text 互斥。VirtualGridView item 的图仍由
+仅 texture/source-rect/sampling/tint 变化是 paint-only。普通节点的 intrinsic text 与图片互斥。虚拟列表、树和网格行的图由
 DataSource 拥有，setter 拒绝。Runtime phase facade 提供同一组方法。
 
 `commitLayout(viewport, safeInsets)` 把系统安全区作为 **root content padding**。root border box 仍铺满
@@ -700,9 +700,22 @@ run 定位 caret/selection，多行 box 换行而不省略）；含显式 `\n` �
 Runtime 产品通过 `PrimaryWindowUITreeUpdater::setTextOverflow()/textOverflow()` 使用相同契约与 phase
 capability 校验。
 
-`ListView` 的 materialized row 是框架私有节点；调用方不要预先截断 data source label。需要省略长行名时，
-设置 `UIListViewStyle::rowTextOverflow = UITextOverflow::Ellipsis`，框架会把策略同步到固定容量 row pool，
-paint 使用省略号而 Semantics/UIA 继续发布 data source 的完整 label。
+ListView 和 TreeView 的行由框架管理。两者都支持将 `rowTextOverflow` 设为 `UITextOverflow::Ellipsis`，
+绘制时省略超长标题，Semantics/UIA 保留完整名称。行描述符的 `icon` 只在有图时占用一个图片槽和行首空间。
+默认图标边长 16、间距 6 逻辑像素。树图标位于缩进和展开箭头之后，单击图标选中该行，箭头独立控制展开。
+大树可提供 `findVisibleIndex`，选中项移动后直接按稳定键查询。返回空值表示当前不可见，返回了错误的键或越界索引时命令失败。
+
+ListView、TreeView、VirtualGridView、DataGrid 按槽比较自有文字字节，内容相同就复用度量，仍更新键、禁用、图标和语义。
+`UIContextStatistics` 的 `lastLayoutCollectionTextMeasureCount` 与 `lastLayoutCollectionTextReuseCount`
+统计最近一次成功提交中各轮布局绑定的非空文本，空内容不计。图片池到第一次实际写入时才备份以供回滚。
+
+**地图图块选择**。用 `UITilePalette::Create` 指定图集源矩形、单块像素宽高、四边留白、横纵间距。
+余量必须恰好容纳整数块。将 `palette.dataSource()` 绑定到 `makeVirtualGridViewElement()` 创建的网格，
+使用 `UITilePalette::gridStyle(32.0F)` 设定最小列宽与行高。面板列数依视口变化，图集列数固定。
+选中或激活后把 `selection.key` 交给 `palette.tileForKey()`，得到图集行列和像素矩形。
+例如三列图集的键 3 始终指向第 0 行第 2 列，即使面板已变成两列。图集中的块按需计算，
+每个已物化图块占用一个图片槽，默认最近邻采样。可选的逐块元数据提供无障碍名称及启用状态。
+数据源借用 palette、元数据和名称，替换或解绑数据源之前须保持其地址和寿命稳定。重新绑定图集后丢弃旧键。
 
 `UITheme::typography` 是唯一命名字号 ramp（`display`/`title`/`section`/`body`/`control`/`caption`，
 logical px），由 `validateProductTheme` 要求每级有限且为正。控件 chrome 与
@@ -896,6 +909,7 @@ straight-alpha RGBA 在 shader 中 premultiply 后再应用 committed tint，继
 | `ListView` | 虚拟化 List/ListItem、键盘/手柄选择与滚动 | 固定 row pool + 选中/hover chrome + scrollbar |
 | `TreeView` | 虚拟化 Tree/TreeItem、层级展开/折叠 | 固定 row pool + disclosure/indent + 选中 chrome + scrollbar |
 | `VirtualGridView` | 响应式等宽列、虚拟 item、二维键盘/手柄选择与纵向滚动 | 固定 item pool + 选中/hover chrome + vertical scrollbar；卡片高度（大于 list 阈值）把 caption 水平居中在缩略图下方，list 行仍是图标旁左对齐 |
+| `UITilePalette` | 地图图集选块、禁用项、按稳定键定位 | 复用 VirtualGridView，独立计算图集坐标，默认最近邻采样 |
 | `DataGrid` | 固定列宽/header、虚拟 row/cell、二维选择与双轴滚动 | 固定 column/row/cell pool + header/grid line/selected-row chrome + horizontal/vertical scrollbar |
 
 控件创建入口集中为 `UIRootBuilder`/`UITreeUpdater::createElement(descriptor)`；属性 setter 只修改

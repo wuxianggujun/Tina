@@ -16,6 +16,8 @@ struct LayoutPassStatistics final {
     usize passCount = 0;
     usize measuredNodeCount = 0;
     usize arrangedNodeCount = 0;
+    usize collectionTextMeasureCount = 0;
+    usize collectionTextReuseCount = 0;
     usize percentMeasureFallbackCount = 0;
 };
 
