@@ -11,8 +11,11 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace Detail = Tina::EditorApp::Detail;
 
@@ -36,6 +39,19 @@ void pollUntilSettled(Detail::EditorSourceImportService& service)
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
     FAIL() << "source import worker did not settle";
+}
+
+std::optional<Detail::EditorSourceChanges> nextScan(
+    Detail::EditorSourceWatch& watch, const std::string& root, const std::string& state, bool enabled)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    while (std::chrono::steady_clock::now() < deadline) {
+        auto result = watch.poll(root, state, enabled);
+        if (!result) { ADD_FAILURE() << result.error().message; return {}; }
+        if (*result) return std::move(*result);
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    return {};
 }
 
 void writePngFixture(const std::filesystem::path& path)
@@ -115,15 +131,8 @@ TEST_F(EditorSourceImportServiceTests, WatchDiscoversOnlyStableSupportedLocalFil
     writePngFixture(sourceRoot_ / ".private" / "internal.png");
     writePngFixture(sourceRoot_ / "icon.PNG");
     std::ofstream{sourceRoot_ / "notes.txt"} << "not an asset";
-    auto next = [&](bool enabled) -> std::optional<Detail::EditorSourceChanges> {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
-        while (std::chrono::steady_clock::now() < deadline) {
-            auto result = watch.poll(request.sourceRootUtf8, request.baselineStatePathUtf8, enabled);
-            if (!result) { ADD_FAILURE() << result.error().message; return {}; }
-            if (*result) return std::move(*result);
-            std::this_thread::sleep_for(std::chrono::milliseconds{10});
-        }
-        return {};
+    auto next = [&](bool enabled) {
+        return nextScan(watch, request.sourceRootUtf8, request.baselineStatePathUtf8, enabled);
     };
     watch.rescan();
     auto files = next(false);
@@ -145,6 +154,81 @@ TEST_F(EditorSourceImportServiceTests, WatchDiscoversOnlyStableSupportedLocalFil
     EXPECT_TRUE(files->recheck);
     EXPECT_TRUE(files->added.empty());
     watch.reset();
+}
+
+TEST_F(EditorSourceImportServiceTests, WatchKeepsUnregisteredPngAcrossAnImportCommit)
+{
+    ASSERT_TRUE(std::filesystem::remove(recipePath_));
+    const auto selected = sourceRoot_ / "selected.png";
+    const auto other = sourceRoot_ / "other.png";
+    writePngFixture(selected);
+    writePngFixture(other);
+    auto request = makeRequest();
+    request.units.clear();
+    request.selectedPathsUtf8 = {pathToUtf8(selected)};
+    Detail::EditorSourceImportService service{Detail::makeEditorSourceImportPipelineWorker()};
+    ASSERT_TRUE(service.start(request));
+    pollUntilSettled(service);
+    ASSERT_NE(service.readyStage(), nullptr);
+    ASSERT_TRUE(service.readyStage()->stageCreated);
+
+    // Queue the confirming scan under the old metadata, then publish the new
+    // stage before collecting the result. Both files predate the new metadata.
+    Detail::EditorSourceWatch watch;
+    auto queue = [&] { return watch.poll(request.sourceRootUtf8, request.baselineStatePathUtf8, true); };
+    auto first = queue();
+    ASSERT_TRUE(first && !*first);
+    std::this_thread::sleep_for(std::chrono::milliseconds{1100});
+    auto second = queue();
+    ASSERT_TRUE(second && !*second);
+    auto units = service.commitReady();
+    ASSERT_TRUE(units);
+    auto files = nextScan(watch, request.sourceRootUtf8, request.freshStageStatePathUtf8, true);
+    ASSERT_TRUE(files);
+    EXPECT_FALSE(files->manual);
+    EXPECT_TRUE(files->missing.empty());
+    ASSERT_EQ(files->added, std::vector<std::string>{pathToUtf8(other)});
+
+    request.units = std::move(*units);
+    request.selectedPathsUtf8 = std::move(files->added);
+    request.baselineCatalogRootUtf8 = request.freshStageRootUtf8;
+    request.baselineStatePathUtf8 = request.freshStageStatePathUtf8;
+    ASSERT_TRUE(std::filesystem::create_directory(root_ / "second"));
+    request.freshStageRootUtf8 = pathToUtf8(root_ / "second" / "Catalog");
+    request.freshStageStatePathUtf8 = pathToUtf8(root_ / "second" / "import-state.tmeta");
+    ASSERT_TRUE(service.start(request));
+    pollUntilSettled(service);
+    ASSERT_NE(service.readyStage(), nullptr) << (service.failure() ? service.failure()->message : "no result");
+    EXPECT_EQ(service.readyStage()->statistics.unitsRecooked, 1U);
+    EXPECT_EQ(service.readyStage()->unitOutputs.size(), 2U);
+    ASSERT_TRUE(service.commitReady());
+
+    // Keep the same file ID, size and timestamp when restoring the missing input.
+    std::filesystem::rename(selected, externalRoot_ / "held.png");
+    watch.rescan();
+    files = nextScan(watch, request.sourceRootUtf8, request.freshStageStatePathUtf8, false);
+    ASSERT_TRUE(files);
+    EXPECT_EQ(files->missing, "selected.png");
+    std::filesystem::rename(externalRoot_ / "held.png", selected);
+    files = nextScan(watch, request.sourceRootUtf8, request.freshStageStatePathUtf8, true);
+    ASSERT_TRUE(files);
+    EXPECT_TRUE(files->missing.empty());
+    EXPECT_TRUE(files->recheck);
+    EXPECT_TRUE(files->added.empty());
+}
+
+TEST_F(EditorSourceImportServiceTests, WatchRetriesManualScanAfterSupersededMetadataError)
+{
+    const auto request = makeRequest();
+    std::ofstream{root_ / "obsolete.tmeta", std::ios::binary} << "invalid metadata";
+    Detail::EditorSourceWatch watch;
+    watch.rescan();
+    auto queued = watch.poll(request.sourceRootUtf8, pathToUtf8(root_ / "obsolete.tmeta"), false);
+    ASSERT_TRUE(queued && !*queued);
+    auto files = nextScan(watch, request.sourceRootUtf8, request.baselineStatePathUtf8, false);
+    ASSERT_TRUE(files);
+    EXPECT_TRUE(files->manual);
+    EXPECT_EQ(files->added, std::vector<std::string>{pathToUtf8(recipePath_)});
 }
 
 TEST_F(EditorSourceImportServiceTests, OrdinaryAudioSelectionChoosesStorageOnlyForNewFiles)

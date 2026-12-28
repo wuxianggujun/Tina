@@ -1169,6 +1169,17 @@ Core 的目录替换失败回归保留在 `WriteFileTests.FailedAtomicReplacePre
 
 取消后旧 Catalog 指针、未保存的场景内容、修订号和撤销深度均保持不变。改名回滚遇到同名文件时保留双方文件、日志与锁，移走冲突文件后自动重试成功。随后保存重开场景、Play→Stop、重新导入 PNG 均成功。分别在导入中、已请求取消、后台回滚中退出工作区，耗时约 827、293、325 ms，退出后均可重新取得项目锁。
 
+#### Editor 扫描期间切换导入清单
+
+使用 `tina_editor_app_tests.exe --gtest_filter=EditorSourceImportServiceTests.Watch*` 覆盖自动扫描与手动导入的交叉时序。
+在 Source 中放入两张 PNG，让导入服务为其中一张生成新清单。在旧清单下发起扫描，取回结果前切换到新清单。
+另一个用例在自动导入暂停时请求手动补扫，随即把已损坏的旧清单切换到有效状态。
+
+2026-12-28，Windows MSVC Debug。同一份新增用例与修改前的 `EditorSourceWatch.obj` 链接时，两项均复现问题。
+第一项等待 5 秒仍未收到另一张图片，第二项返回旧清单的文件头截断错误。改动后 EditorApp 38/38 通过，无跳过或禁用。
+新增列表只包含第二张图片，增量导入只重新处理 1 个单元，最终保留 2 个单元的输出。移出再原样放回首张图片后触发复查，
+没有再次新增。暂停期间的手动补扫按新清单返回。以上验证使用真实文件与后台服务，未启动图形界面。
+
 #### Editor 长帧报告验证
 
 用 `tina_editor_app_tests.exe --gtest_filter=EditorFrameProfileTests.*` 核对模拟时间被截短、缩放或暂停时的真实间隔，

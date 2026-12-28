@@ -230,6 +230,7 @@ UI/FreeType tree 增量构建六个目标，五个 GoogleTest executable 为 672
 
 | ID | 完成项 | 证据入口 |
 | --- | --- | --- |
+| EDITOR-SOURCE-WATCH-001 | 切换导入清单时保留待处理的源文件和手动补扫请求，工作区接收后再确认快照 | 见[扫描期间切换导入清单](testing.md#editor-扫描期间切换导入清单) |
 | EDITOR-FRAME-PROFILE-001 | 导入与工作区报告使用真实帧间隔，按帧号关联最长帧的主线程和渲染调用耗时 | 见[长帧报告验证](testing.md#editor-长帧报告验证) |
 | AUDIO-IMPORT-FRAMES-001 | 流式 Opus 按实际输入帧数收尾，导入时核对回读长度 | 直接导入和 recipe 两组帧数偏差均归零，验证旧缓存重建与再次复用。见[流式音频帧数验证](testing.md#流式音频帧数验证) |
 | AUDIO-IMPORT-CANCEL-001 | 流式音频导入在 Opus 编码和回读校验时分块响应取消，覆盖独立音频和 recipe。保留项目事务与原有载荷格式 | Windows Debug 下 48 MiB WAV 普通导入取消后，项目锁重获耗时从单次 8564 ms 降至三次采样 66.9～227.7 ms。覆盖增量、回滚和重导入，见 [流式音频导入取消实测](testing.md#流式音频导入取消实测) |

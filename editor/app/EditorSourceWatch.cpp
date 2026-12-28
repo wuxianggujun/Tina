@@ -42,8 +42,8 @@ struct EditorSourceWatch::Worker final {
     Snapshot accepted, candidate;
     Paths inputs, pendingAdditions;
     std::string statePath;
-    std::optional<EditorSourceFileStamp> stateStamp;
-    bool initialized{}, staged{}, fullScan{};
+    std::optional<EditorSourceFileStamp> initialStateStamp;
+    bool initialized{}, inputsChanged{}, staged{}, fullScan{}, recheckPending{};
     std::optional<EditorSourceChanges> result;
     std::optional<Core::Error> error;
     std::mutex mutex;
@@ -60,6 +60,9 @@ struct EditorSourceWatch::Worker final {
             if (!wake.wait(lock, stop, [this] { return requested; })) return;
             requested = false;
             lock.unlock();
+            // A superseded batch may own a large list of paths. Release it here.
+            result.reset();
+            error.reset();
             try {
                 auto status = scan(pathFromUtf8Bytes(requestedRoot).lexically_normal(), requestedState, stop);
                 if (!status) error = std::move(status.error());
@@ -92,8 +95,11 @@ struct EditorSourceWatch::Worker final {
         }
         inputs.swap(known);
         std::erase_if(pendingAdditions, [&](const auto& file) { return inputs.contains(file); });
-        stateStamp = stamp;
+        // A commit between the first two scans must not move the cutoff past
+        // files that were already new when the watcher started.
+        if (statePath.empty()) initialStateStamp = stamp;
         statePath = state;
+        inputsChanged = true;
         staged = false;
         return Core::success();
     }
@@ -117,13 +123,19 @@ struct EditorSourceWatch::Worker final {
             if (!stamp) return Core::failure(std::move(stamp.error()));
             current.emplace(path, *stamp);
         }
+        // The last delivered snapshot is sufficient for the common idle case.
+        // Drop the old map left by acknowledge() here, off the workspace thread.
+        if (initialized && !inputsChanged && !fullScan && !recheckPending && current == accepted) {
+            candidate.clear();
+            staged = false;
+            return Core::success();
+        }
         if (!staged || current != candidate) {
             candidate.swap(current);
             staged = true;
             return Core::success();
         }
-        if (initialized && !fullScan && accepted == current) return Core::success();
-        EditorSourceChanges changes{.recheck = fullScan && !inputs.empty(), .manual = fullScan};
+        EditorSourceChanges changes{.manual = fullScan};
         for (const auto& input : inputs) {
             if (!current.contains(input)) {
                 changes.missing = pathToUtf8(input.filename());
@@ -136,31 +148,42 @@ struct EditorSourceWatch::Worker final {
         if (std::erase_if(pendingAdditions, [&](const auto& file) { return !current.contains(file); })) {
             // Removing a malformed new file resolves that part of the batch.
             // Resubmit edits to known inputs which it may have held back.
-            changes.recheck = true;
+            recheckPending = true;
         }
         for (const auto& [path, stamp] : current) {
             const auto old = accepted.find(path);
             const bool changed = old == accepted.end() || old->second != stamp;
             // Existing files absent from a saved import set may have been
             // deliberately removed. Only an explicit scan picks them up again.
-            const bool recent = !stateStamp || stamp.modified > stateStamp->modified;
+            const bool recent = initialized || !initialStateStamp || stamp.modified > initialStateStamp->modified;
             if (inputs.contains(path)) {
-                if (changed && (initialized || recent)) changes.recheck = true;
+                if (changed && recent) recheckPending = true;
             } else if (fullScan || pendingAdditions.contains(path) ||
-                       (old == accepted.end() && (initialized || recent))) {
+                       (old == accepted.end() && recent)) {
                 pendingAdditions.insert(path);
                 changes.added.push_back(pathToUtf8(path));
             }
         }
-        if (changes.missing.empty()) accepted.swap(current);
-        else {
-            // Retain other additions until a missing input is restored.
-            for (const auto& input : inputs) if (!current.contains(input)) accepted.erase(input);
-        }
-        initialized = true;
-        fullScan = false;
+        changes.recheck = recheckPending || (fullScan && !inputs.empty());
         result = std::move(changes);
         return Core::success();
+    }
+
+    // Called only after acquiring done, before the next request. An import may
+    // have replaced the metadata while this result waited for the workspace.
+    void acknowledge() noexcept
+    {
+        fullScan = false;
+        if (!result->missing.empty()) {
+            // A restore can put back the identical file, including its stamp.
+            recheckPending = true;
+            return;
+        }
+        accepted.swap(candidate);
+        staged = false;
+        initialized = true;
+        inputsChanged = false;
+        recheckPending = false;
     }
 };
 
@@ -186,15 +209,18 @@ Core::Result<std::optional<EditorSourceChanges>> EditorSourceWatch::poll(
     if (w.busy) {
         if (!w.done.load(std::memory_order_acquire)) return std::nullopt;
         w.busy = false;
-        if (w.statePath != state && !w.error) {
-            w.result.reset();
+        if (w.requestedState != state) {
+            // Discard stale errors as well as deltas. Keep discoveries and any
+            // manual request until two scans agree under the new input set.
             w.staged = false;
-        }
-        if (w.error) {
+            next_ = {};
+        } else if (w.error) {
             next_ = now + std::chrono::seconds{5};
             return Core::failure(std::move(*std::exchange(w.error, std::nullopt)));
+        } else if (w.result) {
+            w.acknowledge();
+            return std::exchange(w.result, std::nullopt);
         }
-        if (w.result) return std::exchange(w.result, std::nullopt);
     }
     if (manual_) {
         w.fullScan = true;
