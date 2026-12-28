@@ -33,6 +33,16 @@
 
 namespace Tina::EditorApp::WorkspaceInternal {
 
+static void writeOperationTiming(Tina::Core::JsonWriter& writer, std::string_view key,
+                                 const EditorFrameTimingStatistics& statistics)
+{
+    writer.beginObjectMember(key);
+    writer.member("samples", statistics.sampleCount);
+    writer.member("totalMilliseconds", statistics.totalSeconds * 1000.0);
+    writer.member("maximumMilliseconds", statistics.maximumSeconds * 1000.0);
+    writer.endObject();
+}
+
 static void writeRenderDiagnostics(Tina::Core::JsonWriter& writer,
                                    const Tina::Render::RenderStatistics* statistics) noexcept;
 
@@ -1685,6 +1695,22 @@ Tina::Core::Status validateEditorProjectWritePath(
     writer.member("previewTextureMigrationUploads", counters.previewTextureMigrationUploads);
     writer.member("previewTextureBindingHits", counters.previewTextureBindingHits);
     writer.member("previewOptionalCookedBytes", counters.previewOptionalCookedBytes);
+    writer.member("sourceImportCatalogCommitFrame", counters.sourceImportCatalogCommitFrame);
+    writeOperationTiming(writer, "sourceImportCatalogCommitTiming", counters.sourceImportCatalogCommitTiming);
+    const auto& thumbnails = counters.previewThumbnails;
+    writer.beginObjectMember("previewThumbnails");
+    writer.member("queued", thumbnails.queued);
+    writer.member("ready", thumbnails.ready);
+    writer.member("failed", thumbnails.failed);
+    writer.member("promoted", thumbnails.promoted);
+    writer.member("frames", thumbnails.frames);
+    writer.member("firstFrame", thumbnails.firstFrame);
+    writer.member("lastFrame", thumbnails.lastFrame);
+    writer.member("maxBatchItems", thumbnails.maxBatchItems);
+    writer.member("maxBatchBytes", thumbnails.maxBatchBytes);
+    writeOperationTiming(writer, "loadTiming", thumbnails.loadTiming);
+    writeOperationTiming(writer, "bindTiming", thumbnails.bindTiming);
+    writer.endObject();
     writer.member("documentTabsReady", counters.documentTabsReady);
     writer.member("editorActionsReady", counters.editorActionsReady);
     writer.member("authoringEdits", counters.authoringEdits);

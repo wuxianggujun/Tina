@@ -2093,6 +2093,21 @@ struct EditorFrameTimingStatistics final {
     double maximumSeconds = 0.0;
 };
 
+// Report only the latest plan, so an import can be distinguished from startup.
+struct PreviewThumbnailStatistics final {
+    u64 queued = 0;
+    u64 ready = 0;
+    u64 failed = 0;
+    u64 promoted = 0;
+    u64 frames = 0;
+    u64 firstFrame = 0;
+    u64 lastFrame = 0;
+    u64 maxBatchItems = 0;
+    u64 maxBatchBytes = 0;
+    EditorFrameTimingStatistics loadTiming{};
+    EditorFrameTimingStatistics bindTiming{};
+};
+
 struct LifecycleCounters final {
     u64 frameUpdates = 0;
     bool diagnosticOutputInputConflict = false;
@@ -2156,6 +2171,9 @@ struct LifecycleCounters final {
     u64 previewTextureMigrationUploads = 0;
     u64 previewTextureBindingHits = 0;
     u64 previewOptionalCookedBytes = 0;
+    PreviewThumbnailStatistics previewThumbnails{};
+    u64 sourceImportCatalogCommitFrame = 0;
+    EditorFrameTimingStatistics sourceImportCatalogCommitTiming{};
     u64 renderExtractions = 0;
     u64 gpuViewportSprites = 0;
     u64 gpuViewportMeshes = 0;
@@ -5152,6 +5170,15 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] static bool containsHandle(std::span<const Tina::Asset::AssetHandle> handles,
                                              Tina::Asset::AssetHandle handle) noexcept;
     [[nodiscard]] Tina::Core::Status preparePreviewAssetBindings();
+    [[nodiscard]] Core::Status bindPreviewTexture(Asset::AssetHandle texture);
+    [[nodiscard]] Core::Status bindPreviewShader(Asset::AssetHandle shader);
+    [[nodiscard]] Core::Status bindPreviewEntry(u32 index);
+    [[nodiscard]] Core::Status ensurePreviewAsset(Core::AssetId id, AssetFormat::AssetKind kind);
+    [[nodiscard]] Asset::AssetHandle resolvedPreviewSprite(Core::AssetId id) const noexcept;
+    [[nodiscard]] Core::Status preparePreviewThumbnails(std::span<const Core::AssetId> scene2D);
+    [[nodiscard]] bool thumbnailFailed(Core::AssetId id) const noexcept;
+    void clearPreviewThumbnails() noexcept;
+    void advancePreviewThumbnails();
     [[nodiscard]] bool previewAssetBindingsHaveActiveFrameBorrows() const noexcept;
     enum class PreviewRelease { All, KeepSpriteTextures };
     [[nodiscard]] Tina::Core::Status releasePreviewAssetBindings(
@@ -6172,13 +6199,19 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::optional<Tina::Asset::Sprite2DBindingRegistry> spriteBindings_{};
     // Catalog reload may replace the handles while preserving these IDs.
     std::vector<Tina::Core::AssetId> boundPreviewTextureIds_{};
+    // Indices belong only to the current immutable Catalog. Scene edits may
+    // promote a queued image to Ready before the thumbnail cursor reaches it.
+    enum class PreviewState : Core::u8 { None, Required, Queued, Ready, Failed };
+    std::vector<PreviewState> previewStates_{};
+    std::vector<u32> previewThumbnails_{};
+    Core::usize previewThumbnailCursor_ = 0;
+    Core::usize previewThumbnailRetryEnd_ = 0;
+    u64 previewThumbnailPlanFrame_ = 0;
     std::optional<Tina::Asset::Mesh3DBindingRegistry> mesh3DBindings_{};
     // Owns the GpuShaderId and AssetLease of every cooked Shader the previewed
     // documents reach: a Sprite2D/Mesh3D component naming one, or a cooked mesh
     // naming its own default fragment stage.
     std::optional<Tina::Asset::ShaderBindingRegistry> shaderBindings_{};
-    std::vector<Tina::Asset::AssetHandle> boundSpriteAssets_{};
-    std::vector<Tina::Asset::AssetHandle> boundTilesetAssets_{};
     std::vector<Tina::Asset::AssetHandle> boundMeshAssets_{};
     std::vector<Tina::Asset::AssetHandle> boundMaterialAssets_{};
     std::vector<Tina::Asset::AssetHandle> boundShaderAssets_{};

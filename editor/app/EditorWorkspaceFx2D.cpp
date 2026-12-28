@@ -663,8 +663,8 @@ auto EditorWorkspaceState::rebuildFx2DPreview() -> Tina::Core::Status
 {
     fxPreview_.reset();
     const auto& desc = fx2DDocument_.value();
-    const Tina::Asset::AssetHandle sprite =
-        loadedAsset(desc.spriteAssetId, Tina::AssetFormat::AssetKind::Sprite);
+    if (auto status = ensurePreviewAsset(desc.spriteAssetId, AssetFormat::AssetKind::Sprite); !status) return status;
+    const auto sprite = resolvedPreviewSprite(desc.spriteAssetId);
     if (!sprite) {
         fxPreviewRevision_ = fx2DDocument_.revision();
         return Tina::Core::success();

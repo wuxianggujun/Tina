@@ -7077,6 +7077,8 @@ auto EditorWorkspaceState::onEnter(Tina::GameStateEnterContext& context) -> Tina
     if (auto status = validateRuntimePreview(); !status) {
         return status;
     }
+    // Reopening a scene can finish without any authoring UI refresh.
+    publishWorkspaceSessionCounters();
     counters_.finalSelectionKey = selectionKey_;
     counters_.finalSelectionIndex = initialSelection->logicalIndex;
     counters_.hierarchyLogicalItems = hierarchyItemCount(this);

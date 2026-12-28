@@ -120,8 +120,7 @@ try {
                 framesResolved = false;
                 break;
             }
-            const Tina::Asset::AssetHandle sprite = loadedAsset(
-                dependency->assetId, Tina::AssetFormat::AssetKind::Sprite);
+            const auto sprite = resolvedPreviewSprite(dependency->assetId);
             if (!sprite) {
                 framesResolved = false;
                 break;
@@ -300,9 +299,9 @@ auto EditorWorkspaceState::applyAnimationPreviewFrame(u32 frameIndex) -> Tina::C
     animationSelectedEventIndex_ = 0U;
     animationPreview_.setSelectedFrameIndex(frameIndex);
     counters_.animationPreviewFrameIndex = frameIndex;
-    const Tina::Asset::AssetHandle sprite = loadedAsset(
-        frame->spriteId, Tina::AssetFormat::AssetKind::Sprite);
-    if (!sprite || !containsHandle(boundSpriteAssets_, sprite)) {
+    if (auto status = ensurePreviewAsset(frame->spriteId, AssetFormat::AssetKind::Sprite); !status) return status;
+    const auto sprite = resolvedPreviewSprite(frame->spriteId);
+    if (!sprite) {
         animationPreview_.setPreviewAvailable(false);
         return Tina::Core::success();
     }
@@ -334,11 +333,9 @@ auto EditorWorkspaceState::rebuildAnimationAnimator() -> Tina::Core::Status{
     if (auto status = animationPreview_.rebuild(
             spriteAnimationDocument_, assetResources_.memory,
             [this](Tina::Core::AssetId spriteId) {
-                const Tina::Asset::AssetHandle sprite = loadedAsset(
-                    spriteId, Tina::AssetFormat::AssetKind::Sprite);
-                return sprite && containsHandle(boundSpriteAssets_, sprite)
-                           ? sprite
-                           : Tina::Asset::AssetHandle{};
+                // An unresolved frame disables the animator, preserving the static scene.
+                if (!ensurePreviewAsset(spriteId, AssetFormat::AssetKind::Sprite)) return Asset::AssetHandle{};
+                return resolvedPreviewSprite(spriteId);
             });
         !status) {
         return status;

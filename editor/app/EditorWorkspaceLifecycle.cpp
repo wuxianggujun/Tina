@@ -551,6 +551,7 @@ auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tin
             }
         }
     }
+    advancePreviewThumbnails();
     if (options_.autoDemo &&
         sourceImportService_.state() ==
             Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle) {
@@ -830,9 +831,9 @@ auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tin
             case 30:
                 if (options_.initialWorkspace == WorkspaceMode::World2D &&
                     tileMapEditingContext()) {
-                    // Return to the World2D document before exercising Save;
-                    // the TileMap tab owns a separate session/path.
-                    (void)queueAutoCommand(EditorCommand::SwitchToWorld2D);
+                    // Stay on the Save stage until the World2D session owns the tab.
+                    // queueAutoCommand would advance past Save on the switch itself.
+                    (void)queueEditorCommand(EditorCommand::SwitchToWorld2D);
                 } else if (!activeWorkspaceSession().hasDocumentPath()) {
                     ++autoAuthoringStage_;
                 } else {
@@ -1202,7 +1203,7 @@ auto EditorWorkspaceState::extractRenderScene(Tina::RenderSceneExtractionContext
             .userData = const_cast<EditorWorkspaceState*>(this),
             .resolve = [](void* data, Tina::Asset::AssetHandle asset, Tina::Render::FrameResourceSink& sink) noexcept {
                 const auto& self = *static_cast<EditorWorkspaceState*>(data);
-                return containsHandle(self.boundTilesetAssets_, asset)
+                return self.spriteBindings_ && self.spriteBindings_->resolveTileset(asset) != 0U
                     ? resolvePreviewTileset(data, asset, sink) : resolvePreviewSprite(data, asset, sink);
             },
         };

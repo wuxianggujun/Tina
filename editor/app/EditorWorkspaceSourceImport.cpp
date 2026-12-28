@@ -834,6 +834,7 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
                                                   previousAuthoringCatalogRoot); !status) {
         return recoverReadyFailure("Source import rejected: ", std::move(status.error()));
     }
+    const auto commitStart = std::chrono::steady_clock::now();
     auto reload = applyCatalogSnapshot(nextCatalogRoot, &ready.catalog);
     if (!reload) {
         if (reload.error().code == Tina::Asset::AssetErrorCode::CatalogReloadBusy) {
@@ -849,6 +850,9 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
             "Source import reload failed; previous Catalog preserved: ",
             std::move(reload.error()));
     }
+    recordEditorFrameTiming(counters_.sourceImportCatalogCommitTiming,
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - commitStart).count());
+    counters_.sourceImportCatalogCommitFrame = counters_.frameUpdates;
     sourceImportPublishPending_ = true;
 
     const auto* committedCatalog = assetResources_.system->catalog();

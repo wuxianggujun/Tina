@@ -1106,6 +1106,8 @@ auto EditorWorkspaceState::applyCatalogSnapshot(
         ? assetResources_.system->reloadPreparedCatalog(root, std::move(*prepared), config)
         : assetResources_.system->reloadCatalog(root, config);
     if (!reload) return Tina::Core::failure(std::move(reload.error()));
+    // Queue indices belong to the old snapshot, even if a later preview rebuild is deferred.
+    clearPreviewThumbnails();
     // A committed replacement in the Sprite registry already includes a GPU upload.
     if (sprite) {
         for (const auto& migration : reload->residentMigrations) {
@@ -2244,17 +2246,10 @@ auto EditorWorkspaceState::resolveProjectAssetItem(const void* state, u64 logica
                     static_cast<Tina::Core::u32>(texture->height));
             }
         }
-        if (!presentation.preview.has_value() && !assetImportPending &&
-            !assetImportError) {
-            presentation.status = UI::UIVirtualGridViewItemStatus::Missing;
-            presentation.statusLabel = "Preview unavailable";
-        }
     } else if (asset->assetKind == Tina::AssetFormat::AssetKind::Sprite &&
                self->assetResources_.system.has_value()) {
-        const Tina::Asset::AssetHandle spriteHandle =
-            self->loadedAsset(asset->assetId, Tina::AssetFormat::AssetKind::Sprite);
-        const Tina::Asset::CookedAssetFile* spriteFile = spriteHandle &&
-                containsHandle(self->boundSpriteAssets_, spriteHandle)
+        const auto spriteHandle = self->resolvedPreviewSprite(asset->assetId);
+        const Tina::Asset::CookedAssetFile* spriteFile = spriteHandle
             ? self->assetResources_.system->tryGet(spriteHandle)
             : nullptr;
         std::optional<Tina::Core::AssetId> textureId;
@@ -2313,11 +2308,10 @@ auto EditorWorkspaceState::resolveProjectAssetItem(const void* state, u64 logica
                 }
             }
         }
-        if (!presentation.preview.has_value() && !assetImportPending &&
-            !assetImportError) {
-            presentation.status = UI::UIVirtualGridViewItemStatus::Missing;
-            presentation.statusLabel = "Preview unavailable";
-        }
+    }
+    if (!presentation.preview && !assetImportPending && !assetImportError && self->thumbnailFailed(asset->assetId)) {
+        presentation.status = UI::UIVirtualGridViewItemStatus::Missing;
+        presentation.statusLabel = "Preview unavailable";
     }
 
     output = UI::UIVirtualGridViewItemDescriptor{
