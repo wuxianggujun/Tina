@@ -615,7 +615,7 @@ void reportIngressCopying(void* context) noexcept
     result->intendedUnits = std::move(request.units);
     if (ingress.has_value())
     {
-        if (auto status = ingress->validateCopies(stopToken); !status)
+        if (auto status = ingress->validateFiles(stopToken); !status)
         {
             return Core::failure(std::move(status.error()));
         }

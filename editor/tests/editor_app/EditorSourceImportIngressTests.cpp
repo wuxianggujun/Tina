@@ -9,6 +9,7 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace Detail = Tina::EditorApp::Detail;
 
@@ -185,6 +186,47 @@ TEST_F(EditorSourceImportIngressTests, ReusesSameNameWithIdenticalContent)
     ASSERT_EQ(ingress->projectPathsUtf8().size(), 1U);
     EXPECT_EQ(ingress->projectPathsUtf8().front(), canonicalPathToUtf8(existing));
     ingress->commit();
+}
+
+TEST_F(EditorSourceImportIngressTests, SelectedSourceSharesFrameBudgetAndOnlyCopiesRemainAfterInstall)
+{
+    std::vector<std::string> paths;
+    for (int i = 0; i < 63; ++i) {
+        paths.push_back(pathToUtf8(writeFile(sourceRoot_, std::to_string(i) + ".png", "local")));
+    }
+    paths.push_back(pathToUtf8(sourceRoot_ / "." / "0.png"));
+    const auto shared = writeFile(sourceRoot_, "Imported/Images/shared.png", "same");
+    paths.push_back(pathToUtf8(shared));
+    paths.push_back(pathToUtf8(writeFile(externalRoot_, "shared.png", "same")));
+    paths.push_back(pathToUtf8(writeFile(externalRoot_, "new.png", "new")));
+    {
+        auto ingress = Detail::prepareEditorSourceImportIngress(
+            pathToUtf8(sourceRoot_), paths, Detail::EditorSourceImportUnitCapacity, {}, {});
+        ASSERT_TRUE(ingress) << ingress.error().message;
+        EXPECT_EQ(ingress->projectPathsUtf8().size(), paths.size());
+        EXPECT_EQ(ingress->copiedFileCount(), 1U);
+        EXPECT_EQ(ingress->reusedFileCount(), 1U);
+        Tina::Core::usize cursor = 0;
+        auto first = ingress->recheckFiles(cursor);
+        ASSERT_TRUE(first && !*first);
+        EXPECT_EQ(cursor, 64U);
+        auto second = ingress->recheckFiles(cursor);
+        ASSERT_TRUE(second && *second);
+        EXPECT_EQ(cursor, 65U);
+
+        ingress->catalogInstalled();
+        (void)writeFile(sourceRoot_, "0.png", "new local edit");
+        ASSERT_TRUE(ingress->validateFiles({}));
+        cursor = 0;
+        auto retry = ingress->recheckFiles(cursor);
+        ASSERT_TRUE(retry && *retry);
+        EXPECT_EQ(cursor, 2U);
+        (void)writeFile(sourceRoot_, "Imported/Images/shared.png", "changed copy");
+        EXPECT_FALSE(ingress->validateFiles({}));
+    }
+    EXPECT_EQ(readFile(sourceRoot_ / "0.png"), "new local edit");
+    EXPECT_EQ(readFile(shared), "changed copy");
+    EXPECT_FALSE(std::filesystem::exists(sourceRoot_ / "Imported/Images/new.png"));
 }
 
 TEST_F(EditorSourceImportIngressTests, CopiesRepeatedPhysicalSelectionOnlyOnce)

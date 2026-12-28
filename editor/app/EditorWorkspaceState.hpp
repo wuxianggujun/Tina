@@ -4877,7 +4877,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
         Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready);
     [[nodiscard]] Tina::Core::Status validatePendingSourceImportStage(
         const Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready) const;
-    [[nodiscard]] Tina::Core::Result<bool> recheckSourceImportCopies(
+    [[nodiscard]] Tina::Core::Result<bool> recheckSourceImportFiles(
         const Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready);
     [[nodiscard]] Tina::Core::Status publishCommittedSourceImportState(
         const Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready);
@@ -5458,8 +5458,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::string sourceImportPendingAuthoringRootUtf8_{};
     bool sourceImportOverlayPrepared_ = false;
     bool sourceImportDirtyGateReported_ = false;
-    Tina::Core::usize sourceImportCopyCursor_ = 0;
-    std::chrono::steady_clock::time_point sourceImportCopiesCheckedAt_{};
+    Tina::Core::usize sourceImportFileCursor_ = 0;
+    std::chrono::steady_clock::time_point sourceImportFilesCheckedAt_{};
     std::string sourceImportSupersededCatalogRootUtf8_{};
     std::string sourceImportSupersededAuthoringCatalogRootUtf8_{};
     bool sourceImportStartPending_ = false;

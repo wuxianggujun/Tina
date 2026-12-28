@@ -279,7 +279,7 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
     if (sourceImportPublishPending_ && sourceImportLastFailed_) {
         try {
             if (auto* ready = sourceImportService_.readyStage()) {
-                auto saved = ready->ingress ? ready->ingress->validateCopies({}) : Tina::Core::success();
+                auto saved = ready->ingress ? ready->ingress->validateFiles({}) : Tina::Core::success();
                 if (saved) saved = publishCommittedSourceImportState(*ready);
                 if (!saved) {
                     ++counters_.sourceImportPublishFailures;

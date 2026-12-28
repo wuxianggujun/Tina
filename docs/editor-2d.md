@@ -555,7 +555,10 @@ Editor 在项目日志和候选归属记录写入后改名，以原 AssetId 重�
 检查协作取消，不为几十张图片派生无界 per-file 线程，也不接触 UI、Render 或 `AssetSystem`；pipeline 把精确的 fully
 validated owning `CatalogSnapshot` 交给合并阶段，最终的 live 候选快照由 Ready stage 持有。owner thread 在下一安全帧携带当前 Sprite/Mesh/Shader participant 调用
 `reloadPreparedCatalog()`。主线程核对新来源包、可选编辑包和状态文件的身份、大小和修改时间，避免重复解码包内容。
-本批新建或复用的外部媒体项目副本在 Ready 时每帧最多复核 64 项，`CleanReuse` 也需完成复核。等待期间上次完整复核超过一秒会再检查。
+对本批直接选中的 Source 原文件（含自动扫描新增项），编辑器在预检时记录文件身份、大小和修改时间。后台处理结束和 Ready 提交前，
+原文件与本批新建或复用的外部媒体项目副本一起复核。发现文件被删除、替换或修改时放弃本批候选，保留已有 Catalog 和用户文件。
+同一规范路径只占一项，Ready 每帧合计最多复核 64 项，`CleanReuse` 也需完成复核。等待期间上次完整复核超过一秒会再检查。
+范围限于本批选择的文件，未重新选中的既有单元及其间接依赖仍由导入管线和 Source 监看处理。分帧复核不锁定文件。
 有未保存的 Catalog 文档时，保留待切换的候选并提示用户取消导入后保存，或放弃修改继续。`CatalogReloadBusy` 时复用候选快照和 Browser，
 仅在搜索、类型筛选或选择变化后重建 Browser。其他提交前错误走失败恢复或向上传递。新来源阶段在 Ready 前已包含同级
 `import-state.tmeta`，其 revision 和输出只绑定来源包。导入启动、切换 live Catalog 前和发布前均核对既有来源与编辑指针。
@@ -564,6 +567,7 @@ validated owning `CatalogSnapshot` 交给合并阶段，最终的 live 候选快
 文档或预览的可恢复错误独立重试。Browser 按 Catalog 条目索引关联来源和编辑元数据，每个有输出的来源单元最多解析一次物理路径。
 磁盘提交失败时 Project Assets 显示 `Unsaved`，状态栏显示 `Catalog: live, unsaved`。Ready 保留本批文件和回滚事务，
 自动重试间隔为一秒。Retry 可立即发起重试，Open Output 可查错误。重试先分帧复查副本，再核对候选和两份旧指针，复用 live Catalog，无需重新复制、cook 或 reload。
+切换 live Catalog 后再修改项目原文件属于下一次导入，不会阻塞本次落盘。兼作外部媒体复用目标的文件仍按副本复查。
 退出前针对这个状态完整复查副本并再尝试一次。若仍失败，保留旧阶段，释放 live 快照后尝试回收未发布阶段，退出报告失败。
 有限帧运行达到帧数且已累计两次发布失败时，若仍在等待落盘，直接进入上述退出流程，避免一直等待 Ready 结束。
 

@@ -508,8 +508,8 @@ void EditorWorkspaceState::clearSourceImportCandidate() noexcept
     sourceImportDirtyGateReported_ = false;
     sourceImportBrowser_.reset();
     sourceImportBrowserSelection_.reset();
-    sourceImportCopyCursor_ = 0;
-    sourceImportCopiesCheckedAt_ = {};
+    sourceImportFileCursor_ = 0;
+    sourceImportFilesCheckedAt_ = {};
 }
 
 void EditorWorkspaceState::finishSourceImportProfile() noexcept
@@ -637,19 +637,19 @@ auto EditorWorkspaceState::publishCommittedSourceImportState(
     }
 }
 
-auto EditorWorkspaceState::recheckSourceImportCopies(
+auto EditorWorkspaceState::recheckSourceImportFiles(
     const Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready) -> Tina::Core::Result<bool>
 {
     const auto now = std::chrono::steady_clock::now();
-    if (sourceImportCopiesCheckedAt_ != std::chrono::steady_clock::time_point{} &&
-        now - sourceImportCopiesCheckedAt_ < std::chrono::seconds{1}) return true;
-    sourceImportCopiesCheckedAt_ = {};
+    if (sourceImportFilesCheckedAt_ != std::chrono::steady_clock::time_point{} &&
+        now - sourceImportFilesCheckedAt_ < std::chrono::seconds{1}) return true;
+    sourceImportFilesCheckedAt_ = {};
     if (ready.ingress) {
-        auto checked = ready.ingress->recheckCopies(sourceImportCopyCursor_);
+        auto checked = ready.ingress->recheckFiles(sourceImportFileCursor_);
         if (!checked || !*checked) return checked;
     }
-    sourceImportCopyCursor_ = 0;
-    sourceImportCopiesCheckedAt_ = std::chrono::steady_clock::now();
+    sourceImportFileCursor_ = 0;
+    sourceImportFilesCheckedAt_ = std::chrono::steady_clock::now();
     return true;
 }
 
@@ -735,7 +735,7 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
             return recoverReadyFailure("Source import reuse rejected: ", Tina::Core::Error{
                 Tina::Core::CoreErrorCode::InvalidArgument, "A media rename requires updated import metadata"});
         }
-        auto checked = recheckSourceImportCopies(ready);
+        auto checked = recheckSourceImportFiles(ready);
         if (!checked) return recoverReadyFailure("Source import reuse rejected: ", std::move(checked.error()));
         if (!*checked) return false;
         if (auto status = sourceImportTransaction_->validate(); !status) {
@@ -762,14 +762,14 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
     if (*dirty) {
         if (sourceImportDirtyGateReported_) return false;
         sourceImportDirtyGateReported_ = true;
-        sourceImportCopyCursor_ = 0;
-        sourceImportCopiesCheckedAt_ = {};
+        sourceImportFileCursor_ = 0;
+        sourceImportFilesCheckedAt_ = {};
         sourceImportUiRefreshPending_ = true;
         authoringFeedback_ = "Cancel import to save your edits, or discard the changes to continue importing";
         return false;
     }
     if (std::exchange(sourceImportDirtyGateReported_, false)) sourceImportUiRefreshPending_ = true;
-    auto checked = recheckSourceImportCopies(ready);
+    auto checked = recheckSourceImportFiles(ready);
     if (!checked) return recoverReadyFailure("Source import rejected. ", std::move(checked.error()));
     if (!*checked) return false;
     auto candidateTabs = stageCleanDocumentTabs();
@@ -859,6 +859,7 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
         std::chrono::duration<double>(std::chrono::steady_clock::now() - commitStart).count());
     counters_.sourceImportCatalogCommitFrame = counters_.frameUpdates;
     sourceImportPublishPending_ = true;
+    if (ready.ingress) ready.ingress->catalogInstalled();
 
     const auto* committedCatalog = assetResources_.system->catalog();
     if (committedCatalog == nullptr) {
@@ -1307,7 +1308,7 @@ auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
     }
     const auto publish = [&]() -> Tina::Core::Result<bool> {
         if (retryPublish) {
-            auto checked = recheckSourceImportCopies(*ready);
+            auto checked = recheckSourceImportFiles(*ready);
             if (!checked || !*checked) return checked;
         }
         if (auto saved = publishCommittedSourceImportState(*ready); !saved) {
@@ -1318,8 +1319,8 @@ auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
     if (auto status = publish(); !status) {
         ++counters_.sourceImportPublishFailures;
         if (isFatalSourceImportError(status.error())) return Tina::Core::failure(std::move(status.error()));
-        sourceImportCopyCursor_ = 0;
-        sourceImportCopiesCheckedAt_ = {};
+        sourceImportFileCursor_ = 0;
+        sourceImportFilesCheckedAt_ = {};
         sourceImportRetryAt_ = std::chrono::steady_clock::now() + std::chrono::seconds{1};
         if (retryPublish && sourceImportFailureMessageUtf8_ == status.error().message) {
             return Tina::Core::success();

@@ -38,10 +38,13 @@ public:
     [[nodiscard]] std::span<const std::string> projectPathsUtf8() const noexcept;
     [[nodiscard]] Core::u32 copiedFileCount() const noexcept;
     [[nodiscard]] Core::u32 reusedFileCount() const noexcept;
-    [[nodiscard]] Core::Status validateCopies(std::stop_token stop) const;
-    // After Ready was blocked, recheck a bounded number of files per safe frame.
-    [[nodiscard]] Core::Result<bool> recheckCopies(Core::usize& cursor) const;
+    [[nodiscard]] Core::Status validateFiles(std::stop_token stop) const;
+    // Originals and copies share one budget per safe frame.
+    [[nodiscard]] Core::Result<bool> recheckFiles(Core::usize& cursor) const;
 
+    // Once the live snapshot changes, edits to originals belong to the next
+    // import. Only the external media copies still depend on publication.
+    void catalogInstalled() noexcept;
     void commit() noexcept;
 
 private:
@@ -49,14 +52,15 @@ private:
 
     void rollback() noexcept;
 
-    struct ProjectCopy final {
+    enum class FileOrigin : Core::u8 { Original, ReusedCopy, CreatedCopy };
+    struct ProjectFile final {
         std::filesystem::path path;
         EditorSourceFileStamp stamp;
-        bool created = false;
+        FileOrigin origin;
         [[nodiscard]] Core::Status validate() const;
     };
     std::vector<std::string> projectPathsUtf8_{};
-    std::vector<ProjectCopy> projectCopies_{};
+    std::vector<ProjectFile> projectFiles_{};
     std::vector<std::string> createdDirectoryPathsUtf8_{};
     Core::u32 copiedFileCount_ = 0;
     Core::u32 reusedFileCount_ = 0;

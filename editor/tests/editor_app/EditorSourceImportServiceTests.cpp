@@ -322,6 +322,77 @@ TEST_F(EditorSourceImportServiceTests, WorkerFailureIsOwnedUntilDismissed)
     EXPECT_EQ(service.state(), Detail::EditorSourceImportServiceState::Idle);
 }
 
+TEST_F(EditorSourceImportServiceTests, SelectedSourceReplacedAfterCookRejectsBatchAndKeepsUserFiles)
+{
+    const auto selected = sourceRoot_ / "local.png";
+    const auto replacement = externalRoot_ / "replacement.png";
+    const auto external = externalRoot_ / "external.png";
+    const auto held = externalRoot_ / "held.png";
+    writePngFixture(selected);
+    writePngFixture(replacement);
+    writePngFixture(external);
+    std::filesystem::last_write_time(replacement, std::filesystem::last_write_time(selected));
+    Detail::EditorSourceImportService service{
+        [&](const Detail::EditorSourceImportRequest& request, std::stop_token stop) {
+            auto result = Detail::makeEditorSourceImportPipelineWorker()(request, stop);
+            if (result) {
+                // Keep both files alive so even an identical size and timestamp
+                // cannot mask the replacement behind a recycled file ID.
+                std::filesystem::rename(selected, held);
+                std::filesystem::rename(replacement, selected);
+            }
+            return result;
+        }};
+    auto request = makeRequest();
+    request.units.clear();
+    request.selectedPathsUtf8 = {pathToUtf8(selected), pathToUtf8(external)};
+    ASSERT_TRUE(service.start(std::move(request)));
+    pollUntilSettled(service);
+    ASSERT_TRUE(std::filesystem::is_regular_file(held));
+    ASSERT_TRUE(std::filesystem::is_regular_file(selected));
+    EXPECT_EQ(std::filesystem::file_size(selected), std::filesystem::file_size(held));
+    EXPECT_EQ(std::filesystem::last_write_time(selected), std::filesystem::last_write_time(held));
+    ASSERT_EQ(service.state(), Detail::EditorSourceImportServiceState::Failed);
+    ASSERT_NE(service.failure(), nullptr);
+    EXPECT_EQ(service.failure()->code, Tina::Core::CoreErrorCode::Io);
+    EXPECT_EQ(service.readyStage(), nullptr);
+    EXPECT_TRUE(std::filesystem::is_regular_file(external));
+    EXPECT_FALSE(std::filesystem::exists(sourceRoot_ / "Imported"));
+}
+
+TEST_F(EditorSourceImportServiceTests, SelectedSourceMissingWhileCleanReuseWaitsForCommit)
+{
+    const auto selected = sourceRoot_ / "local.png";
+    writePngFixture(selected);
+    auto request = makeRequest();
+    request.units.clear();
+    request.selectedPathsUtf8 = {pathToUtf8(selected)};
+    Detail::EditorSourceImportService service{Detail::makeEditorSourceImportPipelineWorker()};
+    ASSERT_TRUE(service.start(request));
+    pollUntilSettled(service);
+    auto units = service.commitReady();
+    ASSERT_TRUE(units);
+    request.units = std::move(*units);
+    request.baselineCatalogRootUtf8 = request.freshStageRootUtf8;
+    request.baselineStatePathUtf8 = request.freshStageStatePathUtf8;
+    ASSERT_TRUE(std::filesystem::create_directory(root_ / "next"));
+    request.freshStageRootUtf8 = pathToUtf8(root_ / "next" / "Catalog");
+    request.freshStageStatePathUtf8 = pathToUtf8(root_ / "next" / "import-state.tmeta");
+    ASSERT_TRUE(service.start(request));
+    pollUntilSettled(service);
+    const auto* ready = service.readyStage();
+    ASSERT_NE(ready, nullptr) << (service.failure() ? service.failure()->message : "no result");
+    ASSERT_EQ(ready->statistics.mode, Detail::EditorSourceImportMode::CleanReuse);
+    ASSERT_TRUE(ready->ingress);
+    ASSERT_TRUE(std::filesystem::remove(selected));
+    Tina::Core::usize cursor = 0;
+    auto checked = ready->ingress->recheckFiles(cursor);
+    ASSERT_FALSE(checked);
+    EXPECT_EQ(checked.error().code, Tina::Core::CoreErrorCode::Io);
+    ASSERT_TRUE(service.discardReady());
+    EXPECT_TRUE(std::filesystem::is_regular_file(root_ / "stage" / "import-state.tmeta"));
+}
+
 TEST_F(EditorSourceImportServiceTests, RealPngIngressCooksValidatedReadyCatalog)
 {
     const auto selectedPng = externalRoot_ / "selected.png";

@@ -340,7 +340,7 @@ EditorSourceImportIngress::~EditorSourceImportIngress() noexcept
 EditorSourceImportIngress::EditorSourceImportIngress(
     EditorSourceImportIngress&& other) noexcept
     : projectPathsUtf8_(std::move(other.projectPathsUtf8_)),
-      projectCopies_(std::move(other.projectCopies_)),
+      projectFiles_(std::move(other.projectFiles_)),
       createdDirectoryPathsUtf8_(std::move(other.createdDirectoryPathsUtf8_)),
       copiedFileCount_(other.copiedFileCount_),
       reusedFileCount_(other.reusedFileCount_),
@@ -366,41 +366,49 @@ Core::u32 EditorSourceImportIngress::reusedFileCount() const noexcept
     return reusedFileCount_;
 }
 
-Core::Status EditorSourceImportIngress::ProjectCopy::validate() const
+Core::Status EditorSourceImportIngress::ProjectFile::validate() const
 {
     auto actual = sourceFileStamp(path);
     if (!actual) return Core::failure(std::move(actual.error()));
-    if (*actual != stamp) return Core::failure(ioError("Project copy changed during import", path, {}));
+    if (*actual != stamp) {
+        return Core::failure(ioError(origin == FileOrigin::Original
+            ? "Selected source file changed during import" : "Project copy changed during import", path, {}));
+    }
     return Core::success();
 }
 
-Core::Status EditorSourceImportIngress::validateCopies(std::stop_token stop) const
+Core::Status EditorSourceImportIngress::validateFiles(std::stop_token stop) const
 {
-    for (const auto& file : projectCopies_) {
+    for (const auto& file : projectFiles_) {
         if (auto status = checkStopped(stop); !status) return status;
         if (auto status = file.validate(); !status) return status;
     }
     return Core::success();
 }
 
-Core::Result<bool> EditorSourceImportIngress::recheckCopies(Core::usize& cursor) const
+Core::Result<bool> EditorSourceImportIngress::recheckFiles(Core::usize& cursor) const
 try {
     constexpr Core::usize FilesPerFrame = 64;
-    const auto end = (std::min)(projectCopies_.size(), cursor + FilesPerFrame);
+    const auto end = (std::min)(projectFiles_.size(), cursor + FilesPerFrame);
     for (; cursor < end; ++cursor) {
-        if (auto status = projectCopies_[cursor].validate(); !status) return Core::failure(std::move(status.error()));
+        if (auto status = projectFiles_[cursor].validate(); !status) return Core::failure(std::move(status.error()));
     }
-    return cursor == projectCopies_.size();
+    return cursor == projectFiles_.size();
 } catch (const std::bad_alloc&) {
-    return Core::failure(Core::CoreErrorCode::OutOfMemory, "Import copy validation allocation failed");
+    return Core::failure(Core::CoreErrorCode::OutOfMemory, "Import file validation allocation failed");
 } catch (const std::system_error& e) {
-    return Core::failure(Core::Error{Core::CoreErrorCode::Io, "Cannot inspect project copies"}.setNativeCode(e.code().value()));
+    return Core::failure(Core::Error{Core::CoreErrorCode::Io, "Cannot inspect project files"}.setNativeCode(e.code().value()));
+}
+
+void EditorSourceImportIngress::catalogInstalled() noexcept
+{
+    std::erase_if(projectFiles_, [](const ProjectFile& file) { return file.origin == FileOrigin::Original; });
 }
 
 void EditorSourceImportIngress::commit() noexcept
 {
     committed_ = true;
-    projectCopies_.clear();
+    projectFiles_.clear();
     createdDirectoryPathsUtf8_.clear();
 }
 
@@ -409,8 +417,8 @@ void EditorSourceImportIngress::rollback() noexcept
     if (committed_) {
         return;
     }
-    for (auto file = projectCopies_.rbegin(); file != projectCopies_.rend(); ++file) {
-        if (!file->created) continue;
+    for (auto file = projectFiles_.rbegin(); file != projectFiles_.rend(); ++file) {
+        if (file->origin != FileOrigin::CreatedCopy) continue;
         try {
             const auto directory = file->path.parent_path();
             if (!validatePhysicalDirectory(directory.parent_path(), "Cannot verify import root") ||
@@ -487,8 +495,27 @@ prepareEditorSourceImportIngress(
 
         EditorSourceImportIngress ingress;
         ingress.projectPathsUtf8_.reserve(selectedPathsUtf8.size());
-        ingress.projectCopies_.reserve(selectedPathsUtf8.size());
+        ingress.projectFiles_.reserve(selectedPathsUtf8.size());
         ingress.createdDirectoryPathsUtf8_.reserve(3U);
+
+        // A local selection can also be the identical destination of an
+        // external selection. Check it once, retaining copy checks on retry.
+        using FileOrigin = EditorSourceImportIngress::FileOrigin;
+        std::map<std::filesystem::path, Core::usize, EditorSourcePathLess> existingFiles;
+        const auto trackExisting = [&](const std::filesystem::path& path,
+                                       EditorSourceFileStamp stamp, FileOrigin origin) -> Core::Status {
+            const auto [entry, inserted] = existingFiles.try_emplace(path, ingress.projectFiles_.size());
+            if (inserted) {
+                ingress.projectFiles_.push_back({path, stamp, origin});
+            } else {
+                auto& tracked = ingress.projectFiles_[entry->second];
+                if (tracked.stamp != stamp) {
+                    return Core::failure(ioError("Project file changed during preflight", path, {}));
+                }
+                if (origin == FileOrigin::ReusedCopy) tracked.origin = origin;
+            }
+            return Core::success();
+        };
 
         std::vector<char> buffer;
         std::vector<PlannedCopy> copies;
@@ -532,8 +559,13 @@ prepareEditorSourceImportIngress(
                 return Core::failure(std::move(kind.error()));
             }
 
+            auto selectedStamp = sourceFileStamp(selected);
+            if (!selectedStamp) return Core::failure(std::move(selectedStamp.error()));
             if (pathIsSameOrDescendant(selected, sourceRoot) &&
                 !pathsReferToSameLocation(selected, sourceRoot)) {
+                if (auto status = trackExisting(selected, *selectedStamp, FileOrigin::Original); !status) {
+                    return Core::failure(std::move(status.error()));
+                }
                 ingress.projectPathsUtf8_.push_back(pathToUtf8(selected.lexically_normal()));
                 continue;
             }
@@ -548,8 +580,6 @@ prepareEditorSourceImportIngress(
             }
 
             // Compare physical identities once per selection, even for hard links.
-            auto selectedStamp = sourceFileStamp(selected);
-            if (!selectedStamp) return Core::failure(std::move(selectedStamp.error()));
             const auto identity = std::pair{selectedStamp->volume, selectedStamp->file};
             if (const auto duplicate = externalMappings.find(identity); duplicate != externalMappings.end()) {
                 if (duplicate->second.stamp != *selectedStamp) {
@@ -716,7 +746,7 @@ prepareEditorSourceImportIngress(
             if (!stamp) return Core::failure(std::move(stamp.error()));
             // Storage was reserved before copying. From publication until this
             // registration, the only ownership transfer is a noexcept path move.
-            ingress.projectCopies_.push_back({std::move(copy.destination), *stamp, true});
+            ingress.projectFiles_.push_back({std::move(copy.destination), *stamp, FileOrigin::CreatedCopy});
             ++ingress.copiedFileCount_;
         }
 
@@ -741,7 +771,9 @@ prepareEditorSourceImportIngress(
                     "Editor import source changed while a reusable project copy was selected");
             }
             if (!verification.alreadyTracked) {
-                ingress.projectCopies_.push_back({std::move(verification.destination), *after, false});
+                if (auto status = trackExisting(verification.destination, *after, FileOrigin::ReusedCopy); !status) {
+                    return Core::failure(std::move(status.error()));
+                }
             }
         }
 
