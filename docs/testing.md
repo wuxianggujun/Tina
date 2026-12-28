@@ -1447,6 +1447,33 @@ Core 的目录替换失败回归保留在 `WriteFileTests.FailedAtomicReplacePre
 固定在同一逻辑处理器再测十二对，中位数分别为 527.66 ms 和 538.58 ms，各有六对更快。未能将耗时差异与调度波动分离，
 不据此判断正常导入的吞吐量变化。以上只测 Asset 同步管线，不含编辑器回滚、界面响应或 Release 性能。
 
+#### 大图生成 mip 和写入 Catalog 时的内存峰值
+
+`TextureMipChainTests.SynchronousCookBorrowsOnlyTheBaseAndMatchesTheOwnedChain` 覆盖 1×1、单行、单列、奇数及偶数边长，
+检查同步生成时基础层的地址、其余层的存储量，以及写完后修改输入不会影响载荷和独立持有的 mip 链。
+`Bc3ImportMatchesIndependentCompressionOfEveryOwnedLevel` 逐级比较整链压缩和单独压缩每一层的结果。
+全量及增量写包后的对象读取、基线保留和取消检查由 `CatalogCookTests` 和 `SourceImportPipelineTests` 覆盖。
+
+2026-12-29 在 Windows x64、MSVC Debug 上，将同一测量程序的目标文件分别链接 `4aa7a4f1` 和优化后的 `Tina.lib`。
+每项交替顺序测三对，每次启动独立进程，主线程固定在同一个逻辑处理器。使用空派生缓存、sRGB、线性过滤和完整 mip 链。
+烘焙项调用 `cookTextureSource()` 并写入缓存。完整导入调用 `executeSourceImportPipeline()`，包含写包、映射校验和状态提交。
+工作集增量取进程峰值 `PeakWorkingSetSize` 减去调用前的 `WorkingSetSize`。下表列出每版中位数，文件比对和重新打开均在计时外。
+
+| 原图和操作 | 原工作集增量 | 新工作集增量 | 降幅 | 原耗时 | 新耗时 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4096×4096 PNG，RGBA8 烘焙 | 244.76 MiB | 171.50 MiB | 29.9% | 2441.63 ms | 2468.99 ms |
+| 同图，RGBA8 完整导入 | 257.59 MiB | 172.27 MiB | 33.1% | 3274.11 ms | 2789.50 ms |
+| 同图，自动 BC3 完整导入 | 202.20 MiB | 139.04 MiB | 31.2% | 7735.60 ms | 6988.68 ms |
+| 3841×2881 JPEG，RGBA8 完整导入 | 170.46 MiB | 114.19 MiB | 33.0% | 1426.77 ms | 1387.45 ms |
+
+12 对的工作集峰值增量和进程提交内存峰值增量均下降。每项均有一对新版耗时更长，测量期间观察到其他编译负载，
+不据此推断稳定的速度提升。小图的工作集增量有升有降。测量范围限于 Asset 同步管线，未覆盖 GUI 和 Release。
+
+大图另加 1×1、1×777、255×257 PNG 的 21 组设置对照，覆盖 Point、Linear 色彩空间、显式和自动压缩及关闭 mip。
+33 对的 AssetId 相同，93 组对应输出文件逐字节一致。两版各重开 24 组，均为 `CleanReuse`。另在 4096×4096 PNG 生成 mip
+和自动 BC3 压缩期间分别取消一次，两次都没有写入缓存、候选包或状态。原路径重试后与旧版输出逐字节一致，重开均复用一个对象。
+五个源文件的长度、最后修改时间和内容摘要保持不变。
+
 #### sRGB 纹理生成 mip 链的耗时与输出一致性
 
 `TextureMipChainTests.SrgbDownsampleMatchesTheTransferCurveForEveryInputByte` 将 256 个通道值分别和半透明蓝色混合，

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <new>
+#include <utility>
 
 namespace Tina::Asset {
 namespace {
@@ -181,13 +182,30 @@ buildTexture2DMipChainRgba8(Core::u16 width, Core::u16 height,
                             std::span<const std::byte> rgba8BasePixels,
                             AssetFormat::Texture2DColorSpace colorSpace)
 {
-    return Detail::buildTexture2DMipChainRgba8(width, height, rgba8BasePixels, colorSpace, {});
+    Texture2DMipChainRgba8 chain{};
+    Detail::TextureLevels levels{};
+    auto count = Detail::buildRgba8MipLevels({width, height, rgba8BasePixels}, colorSpace,
+                                            Detail::MipBaseStorage::Copy, chain.bytes, levels, {});
+    if (!count) return Core::failure(std::move(count.error()));
+
+    // The public chain owns even the base. Keep offsets so it can be moved or copied.
+    chain.levelCount = *count;
+    for (Core::u8 index = 0; index < chain.levelCount; ++index)
+    {
+        const auto& level = levels[index];
+        chain.levels[index] = {level.width, level.height,
+            static_cast<Core::u32>(level.bytes.data() - chain.bytes.data()),
+            static_cast<Core::u32>(level.bytes.size())};
+    }
+    return chain;
 }
 
-Core::Result<Texture2DMipChainRgba8> Detail::buildTexture2DMipChainRgba8(
-    Core::u16 width, Core::u16 height, std::span<const std::byte> rgba8BasePixels,
-    AssetFormat::Texture2DColorSpace colorSpace, Core::CancellationToken cancellation)
+Core::Result<Core::u8> Detail::buildRgba8MipLevels(
+    AssetFormat::Texture2DLevelDesc base, AssetFormat::Texture2DColorSpace colorSpace,
+    MipBaseStorage baseStorage, std::vector<std::byte>& storage, TextureLevels& levels,
+    Core::CancellationToken cancellation)
 {
+    const auto [width, height, rgba8BasePixels] = base;
     if (width == 0 || height == 0 || width > AssetFormat::Texture2DWire::MaxDimension ||
         height > AssetFormat::Texture2DWire::MaxDimension)
     {
@@ -201,8 +219,10 @@ Core::Result<Texture2DMipChainRgba8> Detail::buildTexture2DMipChainRgba8(
                              "texture mip chain colour space is unknown");
     }
 
-    const auto baseBytes = static_cast<Tina::Core::usize>(width) * static_cast<Tina::Core::usize>(height) *
-                           ChannelsPerPixel;
+    const auto byteSize = [](const AssetFormat::Texture2DLevelDesc& level) {
+        return static_cast<Core::usize>(level.width) * level.height * ChannelsPerPixel;
+    };
+    const auto baseBytes = byteSize(base);
     if (rgba8BasePixels.size() != baseBytes)
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig,
@@ -216,85 +236,53 @@ Core::Result<Texture2DMipChainRgba8> Detail::buildTexture2DMipChainRgba8(
                              "texture mip chain level count is out of range");
     }
 
-    Tina::Core::usize totalBytes = 0;
+    // Allocate once, before any descriptors borrow storage. During synchronous
+    // import the decoder already owns level zero until the payload is written.
+    levels[0] = base;
+    Core::usize totalBytes = baseStorage == MipBaseStorage::Copy ? baseBytes : 0U;
+    for (Core::u8 index = 1; index < levelCount; ++index)
     {
-        Core::u16 levelWidth = width;
-        Core::u16 levelHeight = height;
-        for (Core::u8 index = 0; index < levelCount; ++index)
-        {
-            totalBytes += static_cast<Tina::Core::usize>(levelWidth) *
-                          static_cast<Tina::Core::usize>(levelHeight) * ChannelsPerPixel;
-            levelWidth = nextMipExtent(levelWidth);
-            levelHeight = nextMipExtent(levelHeight);
-        }
+        const auto& previous = levels[index - 1U];
+        auto& level = levels[index];
+        level.width = nextMipExtent(previous.width);
+        level.height = nextMipExtent(previous.height);
+        totalBytes += byteSize(level);
     }
 
     if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
-    Texture2DMipChainRgba8 chain{};
     try
     {
-        chain.bytes.resize(totalBytes);
+        storage.resize(totalBytes);
     } catch (const std::bad_alloc&)
     {
         return Core::failure(AssetErrorCode::AllocationFailed,
                              "texture mip chain allocation failed");
     }
 
-    const bool isSrgb = colorSpace == AssetFormat::Texture2DColorSpace::Srgb;
-    const std::span<std::byte> owned{chain.bytes};
-
-    Core::u16 levelWidth = width;
-    Core::u16 levelHeight = height;
-    Core::u32 writeOffset = 0;
-    Core::u32 previousOffset = 0;
-    Core::u16 previousWidth = 0;
-    Core::u16 previousHeight = 0;
-
-    for (Core::u8 index = 0; index < levelCount; ++index)
+    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
+    std::span<std::byte> remaining{storage};
+    if (baseStorage == MipBaseStorage::Copy)
     {
-        const auto levelBytes = static_cast<Core::u32>(static_cast<Tina::Core::usize>(levelWidth) *
-                                                       static_cast<Tina::Core::usize>(levelHeight) *
-                                                       ChannelsPerPixel);
-        const std::span<std::byte> destination = owned.subspan(writeOffset, levelBytes);
-
-        if (index == 0)
-        {
-            if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
-            std::copy(rgba8BasePixels.begin(), rgba8BasePixels.end(), destination.begin());
-        } else
-        {
-            // Each level is filtered from the level above rather than from the base, so the
-            // cost stays linear in total pixels and every level sees its parent's already
-            // averaged coverage.
-            const std::span<const std::byte> source =
-                std::span<const std::byte>{chain.bytes}.subspan(
-                    previousOffset, static_cast<Tina::Core::usize>(previousWidth) *
-                                        static_cast<Tina::Core::usize>(previousHeight) *
-                                        ChannelsPerPixel);
-            if (auto status = downsampleRgba8(source, previousWidth, previousHeight, destination,
-                                              levelWidth, levelHeight, isSrgb, cancellation); !status)
-            {
-                return Core::failure(std::move(status.error()));
-            }
-        }
-
-        chain.levels[index] = Texture2DMipChainRgba8::Level{
-            .width = levelWidth,
-            .height = levelHeight,
-            .byteOffset = writeOffset,
-            .byteSize = levelBytes,
-        };
-
-        previousOffset = writeOffset;
-        previousWidth = levelWidth;
-        previousHeight = levelHeight;
-        writeOffset += levelBytes;
-        levelWidth = nextMipExtent(levelWidth);
-        levelHeight = nextMipExtent(levelHeight);
+        std::copy(rgba8BasePixels.begin(), rgba8BasePixels.end(), remaining.begin());
+        levels[0].bytes = remaining.first(baseBytes);
+        remaining = remaining.subspan(baseBytes);
     }
 
-    chain.levelCount = levelCount;
-    return chain;
+    const bool isSrgb = colorSpace == AssetFormat::Texture2DColorSpace::Srgb;
+    for (Core::u8 index = 1; index < levelCount; ++index)
+    {
+        const auto& previous = levels[index - 1U];
+        auto& level = levels[index];
+        const auto destination = remaining.first(byteSize(level));
+        if (auto status = downsampleRgba8(previous.bytes, previous.width, previous.height, destination,
+                                          level.width, level.height, isSrgb, cancellation); !status)
+        {
+            return Core::failure(std::move(status.error()));
+        }
+        level.bytes = destination;
+        remaining = remaining.subspan(destination.size());
+    }
+    return levelCount;
 }
 
 Core::Result<std::vector<std::byte>>
@@ -302,14 +290,12 @@ writeMippedTexture2DPayloadBytesRgba8(Core::u16 width, Core::u16 height,
                                       std::span<const std::byte> rgba8BasePixels,
                                       AssetFormat::Texture2DColorSpace colorSpace)
 {
-    auto chain = buildTexture2DMipChainRgba8(width, height, rgba8BasePixels, colorSpace);
-    if (!chain)
-    {
-        return Core::failure(std::move(chain.error()));
-    }
-    std::array<AssetFormat::Texture2DLevelDesc, AssetFormat::Texture2DWire::MaxLevelCount>
-        levelStorage{};
-    const auto levels = chain->fillLevelDescs(levelStorage);
+    std::vector<std::byte> mipBytes;
+    Detail::TextureLevels levelStorage{};
+    auto count = Detail::buildRgba8MipLevels({width, height, rgba8BasePixels}, colorSpace,
+                                            Detail::MipBaseStorage::Borrow, mipBytes, levelStorage, {});
+    if (!count) return Core::failure(std::move(count.error()));
+    const auto levels = std::span{levelStorage}.first(*count);
     return AssetFormat::writeTexture2DPayloadBytes(AssetFormat::Texture2DPayloadDesc{
         .pixelFormat = AssetFormat::Texture2DPixelFormat::Rgba8Unorm,
         .colorSpace = colorSpace,

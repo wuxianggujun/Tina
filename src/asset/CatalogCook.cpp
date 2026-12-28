@@ -1685,10 +1685,9 @@ catch (const std::bad_alloc&)
     return Core::failure(AssetErrorCode::AllocationFailed, "catalog cook allocation failed");
 }
 
-[[nodiscard]] Core::Result<CatalogSnapshot> publishAndValidateStage(
+[[nodiscard]] Core::Status publishStage(
     std::string_view operation, std::string_view stagingRootUtf8, std::span<const std::byte> manifest,
-    std::span<const CatalogPackageObjectBlob> objects, CatalogPackageOpenConfig config,
-    Core::CancellationToken cancellation)
+    std::span<const CatalogPackageObjectBlob> objects, Core::CancellationToken cancellation)
 {
     if (auto stopped = Detail::checkStopped(cancellation); !stopped)
         return Core::failure(std::move(stopped.error()).withContext(operation, "createStage"));
@@ -1703,7 +1702,16 @@ catch (const std::bad_alloc&)
         });
     if (!published)
         return Core::failure(std::move(published.error()).withContext(operation, "publish"));
+    return Core::success();
+}
 
+// Call only after the synchronous writer and its input owners have gone out of
+// scope. Validation reads the new mapping, never the in-memory cooked objects.
+[[nodiscard]] Core::Result<CatalogSnapshot> validatePublishedStage(
+    std::string_view operation, std::string_view stagingRootUtf8, CatalogPackageOpenConfig config,
+    Core::CancellationToken cancellation)
+try
+{
     // Cancellation can race the atomic replacement. Only the stage owner can roll back a complete package.
     if (auto stopped = Detail::checkStopped(cancellation); !stopped)
         return Core::failure(std::move(stopped.error()).withContext(operation, "validate"));
@@ -1715,6 +1723,10 @@ catch (const std::bad_alloc&)
     if (!catalog)
         return Core::failure(std::move(catalog.error()).withContext(operation, "validate"));
     return catalog;
+}
+catch (const std::bad_alloc&)
+{
+    return Core::failure(AssetErrorCode::AllocationFailed, "staged catalog validation allocation failed");
 }
 
 } // namespace
@@ -1757,14 +1769,16 @@ Core::Result<CatalogSnapshot> Detail::cookAndStageCatalogPackage(
                              "catalog staging validation requires a memory resource");
     }
 
-    auto package = cookPackageInternal(request, CookOutput::Package, config.validation.manifest);
-    if (!package)
+    constexpr std::string_view operation = "cookAndStageCatalogPackage";
     {
-        return Core::failure(std::move(package.error()).withContext("cookAndStageCatalogPackage", "cook"));
+        auto package = cookPackageInternal(request, CookOutput::Package, config.validation.manifest);
+        if (!package)
+            return Core::failure(std::move(package.error()).withContext(operation, "cook"));
+        if (auto status = publishStage(operation, stagingRootUtf8, package->summary.manifestBytes,
+                                       package->objectViews, cancellation); !status)
+            return Core::failure(std::move(status.error()));
     }
-
-    return publishAndValidateStage("cookAndStageCatalogPackage", stagingRootUtf8, package->summary.manifestBytes,
-                                   package->objectViews, config.validation, cancellation);
+    return validatePublishedStage(operation, stagingRootUtf8, config.validation, cancellation);
 }
 
 Core::Result<CatalogSnapshot>
@@ -1828,6 +1842,7 @@ Core::Result<CatalogSnapshot> Detail::cookAndStageIncrementalCatalogPackage(
         return Core::failure(AssetFormat::AssetFormatErrorCode::SizeLimitExceeded,
                              "too many incremental cook entries");
     }
+    constexpr std::string_view operation = "cookAndStageIncrementalCatalogPackage";
     try
     {
         std::vector<Core::AssetId> sortedCleanIds(cleanAssetIds.begin(), cleanAssetIds.end());
@@ -1853,7 +1868,7 @@ Core::Result<CatalogSnapshot> Detail::cookAndStageIncrementalCatalogPackage(
             if (!cooked)
             {
                 return Core::failure(
-                    std::move(cooked.error()).withContext("cookAndStageIncrementalCatalogPackage", "cookDirty"));
+                    std::move(cooked.error()).withContext(operation, "cookDirty"));
             }
             dirtyPackage.emplace(std::move(*cooked));
         }
@@ -1886,7 +1901,7 @@ Core::Result<CatalogSnapshot> Detail::cookAndStageIncrementalCatalogPackage(
             if (!cleanObject)
             {
                 return Core::failure(std::move(cleanObject.error()).withContext(
-                    "cookAndStageIncrementalCatalogPackage", "loadCleanObject"));
+                    operation, "loadCleanObject"));
             }
             if (cleanObject->header().targetPlatform != dirtyRequest.targetPlatform)
             {
@@ -1932,7 +1947,7 @@ Core::Result<CatalogSnapshot> Detail::cookAndStageIncrementalCatalogPackage(
                 if (!view)
                 {
                     return Core::failure(std::move(view.error()).withContext(
-                        "cookAndStageIncrementalCatalogPackage", "parseDirtyObject"));
+                        operation, "parseDirtyObject"));
                 }
                 std::vector<AssetFormat::CookedAssetWriteDependency> dependencies;
                 dependencies.reserve(view->header().dependencyCount);
@@ -2001,7 +2016,7 @@ Core::Result<CatalogSnapshot> Detail::cookAndStageIncrementalCatalogPackage(
         if (auto status = validateCookAssets(validationViews); !status)
         {
             return Core::failure(std::move(status.error()).withContext(
-                "cookAndStageIncrementalCatalogPackage", "validateAssets"));
+                operation, "validateAssets"));
         }
 
         std::vector<AssetFormat::CookedManifestWriteEntry> manifestEntries;
@@ -2032,22 +2047,23 @@ Core::Result<CatalogSnapshot> Detail::cookAndStageIncrementalCatalogPackage(
         if (!manifestBytes)
         {
             return Core::failure(std::move(manifestBytes.error()).withContext(
-                "cookAndStageIncrementalCatalogPackage", "writeManifest"));
+                operation, "writeManifest"));
         }
 
         if (auto status = validateCookedGraph(*manifestBytes, config.validation.manifest); !status)
         {
             return Core::failure(std::move(status.error()).withContext(
-                "cookAndStageIncrementalCatalogPackage", "validateDependencies"));
+                operation, "validateDependencies"));
         }
 
-        return publishAndValidateStage("cookAndStageIncrementalCatalogPackage", stagingRootUtf8,
-                                       *manifestBytes, objectViews, config.validation, cancellation);
+        if (auto status = publishStage(operation, stagingRootUtf8, *manifestBytes, objectViews, cancellation); !status)
+            return Core::failure(std::move(status.error()));
     } catch (const std::bad_alloc&)
     {
         return Core::failure(AssetErrorCode::AllocationFailed,
                              "incremental catalog staging allocation failed");
     }
+    return validatePublishedStage(operation, stagingRootUtf8, config.validation, cancellation);
 }
 
 namespace {

@@ -3,9 +3,11 @@
 
 #include <tina/asset/AssetErrors.hpp>
 #include <tina/asset_format/Texture2DPayload.hpp>
+#include "../../src/asset/TextureImport.hpp"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <vector>
@@ -86,6 +88,86 @@ TEST(TextureMipChainTests, ChainFeedsThePayloadWriterAndRoundTrips)
     EXPECT_EQ(view->height, 4);
     EXPECT_EQ(view->levels().back().width, 1);
     EXPECT_EQ(view->levels().back().height, 1);
+}
+
+TEST(TextureMipChainTests, SynchronousCookBorrowsOnlyTheBaseAndMatchesTheOwnedChain)
+{
+    constexpr std::array<std::pair<Core::u16, Core::u16>, 5> sizes{
+        {{1, 1}, {1, 17}, {15, 1}, {9, 7}, {16, 8}}};
+    const auto check = [](Core::u16 width, Core::u16 height, Texture2DColorSpace space) {
+        SCOPED_TRACE(::testing::Message() << width << "x" << height << " space=" << static_cast<int>(space));
+        auto pixels = solidRgba8(width, height, 0, 0, 0, 0);
+        for (Core::usize i = 0; i < pixels.size(); ++i)
+            pixels[i] = static_cast<std::byte>((i * 37U + 11U) % 256U);
+        const auto original = pixels;
+        auto owned = buildTexture2DMipChainRgba8(width, height, pixels, space);
+        ASSERT_TRUE(owned) << owned.error().message;
+
+        Asset::Detail::TextureLevels borrowed{};
+        std::vector<std::byte> tail;
+        auto count = Asset::Detail::buildRgba8MipLevels({width, height, pixels}, space,
+            Asset::Detail::MipBaseStorage::Borrow, tail, borrowed, {});
+        ASSERT_TRUE(count) << count.error().message;
+        ASSERT_EQ(*count, owned->levelCount);
+        EXPECT_EQ(borrowed[0].bytes.data(), pixels.data());
+        EXPECT_EQ(tail.size() + pixels.size(), owned->bytes.size());
+        Core::usize offset = 0;
+        for (Core::u8 level = 1; level < *count; ++level)
+        {
+            EXPECT_EQ(borrowed[level].bytes.data(), tail.data() + offset);
+            offset += borrowed[level].bytes.size();
+        }
+        EXPECT_EQ(offset, tail.size());
+
+        auto payload = Asset::writeMippedTexture2DPayloadBytesRgba8(width, height, pixels, space);
+        ASSERT_TRUE(payload) << payload.error().message;
+        EXPECT_EQ(pixels, original);
+        pixels.front() = std::byte{0};
+        auto view = AssetFormat::parseTexture2DPayload(*payload);
+        ASSERT_TRUE(view) << view.error().message;
+        ASSERT_EQ(view->levelCount, *count);
+        EXPECT_TRUE(std::ranges::equal(view->basePixels(), original));
+        Asset::Detail::TextureLevels descriptors{};
+        const auto levels = owned->fillLevelDescs(descriptors);
+        for (Core::u8 level = 0; level < *count; ++level)
+            EXPECT_TRUE(std::ranges::equal(view->levels()[level].bytes, levels[level].bytes));
+    };
+    for (const auto& [width, height] : sizes)
+    {
+        check(width, height, Texture2DColorSpace::Linear);
+        check(width, height, Texture2DColorSpace::Srgb);
+    }
+}
+
+TEST(TextureMipChainTests, Bc3ImportMatchesIndependentCompressionOfEveryOwnedLevel)
+{
+    auto pixels = solidRgba8(17, 9, 12, 70, 201, 255);
+    for (Core::usize i = 0; i < pixels.size(); i += 4)
+    {
+        pixels[i] = static_cast<std::byte>(i % 256U);
+        pixels[i + 3U] = static_cast<std::byte>((i * 7U) % 256U);
+    }
+    Asset::TextureImportSettings settings{.compression = Asset::TextureImportCompression::Bc3};
+    auto owned = buildTexture2DMipChainRgba8(17, 9, pixels, settings.colorSpace);
+    ASSERT_TRUE(owned) << owned.error().message;
+    auto payload = Asset::Detail::encodeImportedTexture(17, 9, pixels, settings, {});
+    ASSERT_TRUE(payload) << payload.error().message;
+    auto view = AssetFormat::parseTexture2DPayload(*payload);
+    ASSERT_TRUE(view) << view.error().message;
+    ASSERT_EQ(view->pixelFormat, AssetFormat::Texture2DPixelFormat::Bc3Rgba);
+    ASSERT_EQ(view->levelCount, owned->levelCount);
+    settings.mipmaps = false;
+    Asset::Detail::TextureLevels descriptors{};
+    const auto levels = owned->fillLevelDescs(descriptors);
+    for (Core::usize index = 0; index < levels.size(); ++index)
+    {
+        const auto& level = levels[index];
+        auto single = Asset::Detail::encodeImportedTexture(level.width, level.height, level.bytes, settings, {});
+        ASSERT_TRUE(single) << single.error().message;
+        auto reference = AssetFormat::parseTexture2DPayload(*single);
+        ASSERT_TRUE(reference) << reference.error().message;
+        EXPECT_TRUE(std::ranges::equal(view->levels()[index].bytes, reference->basePixels())) << index;
+    }
 }
 
 // A solid colour must survive downsampling exactly. Averaging gamma-encoded bytes

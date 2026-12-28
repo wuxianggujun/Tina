@@ -278,6 +278,9 @@ try
         auto pixels = decodeTextureRgba8(encodedBytes, headerWidth, headerHeight,
             [cancellation](std::string_view) noexcept { return cancellation.cancellationRequested(); });
         if (!pixels) return Core::failure(std::move(pixels.error()));
+        // The decoder owns its pixels and the source record already has its digest.
+        // Release the encoded snapshot before allocating mips or compressed blocks.
+        std::vector<std::byte>{}.swap(capture->sourceBytes);
         return Detail::encodeImportedTexture(static_cast<Core::u16>(headerWidth), static_cast<Core::u16>(headerHeight),
             {pixels->get(), static_cast<Core::usize>(pixelBytes64)},
             settings, cancellation);

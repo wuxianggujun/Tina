@@ -99,16 +99,16 @@ Core::Result<std::vector<std::byte>> encodeImportedTexture(
     Core::u16 width, Core::u16 height, std::span<const std::byte> pixels,
     TextureImportSettings settings, Core::CancellationToken cancellation)
 {
-    std::array<Texture2DLevelDesc, Texture2DWire::MaxLevelCount> descs{};
-    Texture2DMipChainRgba8 chain;
+    TextureLevels descs{};
+    std::vector<std::byte> mipBytes;
     descs[0] = {width, height, pixels};
     Core::usize count = 1U;
     if (settings.mipmaps) {
-        auto levels = buildTexture2DMipChainRgba8(width, height, pixels, settings.colorSpace, cancellation);
-        if (!levels)
-            return Core::failure(std::move(levels.error()).withContext("encodeImportedTexture", "buildMipChain"));
-        chain = std::move(*levels);
-        count = chain.fillLevelDescs(descs).size();
+        auto levelCount = buildRgba8MipLevels(descs[0], settings.colorSpace, MipBaseStorage::Borrow,
+                                              mipBytes, descs, cancellation);
+        if (!levelCount)
+            return Core::failure(std::move(levelCount.error()).withContext("encodeImportedTexture", "buildMipChain"));
+        count = *levelCount;
     }
     const bool compressed = settings.compression == TextureImportCompression::Bc3;
     const auto format = compressed ? Texture2DPixelFormat::Bc3Rgba : Texture2DPixelFormat::Rgba8Unorm;
@@ -119,6 +119,9 @@ Core::Result<std::vector<std::byte>> encodeImportedTexture(
                 return Core::failure(std::move(status.error()).withContext("encodeImportedTexture", "compressBc3"));
             descs[i].bytes = blocks[i];
         }
+        // Every descriptor now borrows compressed blocks. Drop the RGBA8 tail
+        // before the payload writer allocates the final contiguous buffer.
+        std::vector<std::byte>{}.swap(mipBytes);
     }
     if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
     const auto mip = count == 1U ? Texture2DMipFilterMode::None :
