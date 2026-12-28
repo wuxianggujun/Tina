@@ -521,7 +521,7 @@ void EditorWorkspaceState::finishSourceImportProfile() noexcept
         ? assetResources_.system->store().residentCookedFileBytes() : 0U;
     recordEditorProcessMemory(counters_, memory);
     recordEditorProcessMemoryMaximum(counters_.sourceImportProcessPeak, memory);
-    // The next updateDelta still measures the frame which completed the batch.
+    // The next realDelta still measures the frame which completed the batch.
     sourceImportProfileDeactivatePending_ = true;
 }
 

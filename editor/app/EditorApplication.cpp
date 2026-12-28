@@ -395,9 +395,8 @@ void writeProcessMemoryDelta(
     writer.endObject();
 }
 
-void writeFrameTimingStatistics(
+static void writeFrameTimingFields(
     Tina::Core::JsonWriter& writer,
-    std::string_view key,
     const EditorFrameTimingStatistics& statistics)
 {
     const double averageFrameMilliseconds =
@@ -410,11 +409,57 @@ void writeFrameTimingStatistics(
             ? static_cast<double>(statistics.sampleCount) /
                   statistics.totalSeconds
             : 0.0;
-    writer.beginObjectMember(key);
     writer.member("samples", statistics.sampleCount);
     writer.member("averageFrameMilliseconds", averageFrameMilliseconds);
     writer.member("worstFrameMilliseconds", statistics.maximumSeconds * 1000.0);
     writer.member("averageFramesPerSecond", averageFramesPerSecond);
+}
+
+static void writeRenderFrameTiming(Core::JsonWriter& writer, std::string_view key,
+                                   const std::optional<Render::RenderFrameTiming>& timing)
+{
+    if (!timing) {
+        writer.rawMember(key, "null");
+        return;
+    }
+    writer.beginObjectMember(key);
+    writer.member("frameIndex", timing->frameIndex);
+    writer.member("submitMilliseconds", timing->submitMilliseconds);
+    writer.member("presentMilliseconds", timing->presentMilliseconds);
+    writer.member("uploadMilliseconds", timing->uploadMilliseconds);
+    writer.member("uploadCalls", timing->uploadCalls);
+    writer.endObject();
+}
+
+static void writeFrameTimingStatistics(Core::JsonWriter& writer, std::string_view key,
+                                       const EditorFrameTimingStatistics& statistics)
+{
+    writer.beginObjectMember(key);
+    writeFrameTimingFields(writer, statistics);
+    writer.endObject();
+}
+
+void writeFrameTimingStatistics(Core::JsonWriter& writer, std::string_view key,
+                                const EditorFrameIntervalStatistics& statistics)
+{
+    writer.beginObjectMember(key);
+    writeFrameTimingFields(writer, statistics.intervals);
+    writer.member("clampedFrames", statistics.clampedFrames);
+    const auto& work = statistics.worstFrame;
+    if (work.frameIndex) {
+        writer.beginObjectMember("worstFrame");
+        writer.member("frameIndex", *work.frameIndex);
+        writer.member("updateFrameMilliseconds", work.updateFrameSeconds * 1000.0);
+        writer.member("sourceImportMilliseconds", work.sourceImportSeconds * 1000.0);
+        writer.member("sourceWatchMilliseconds", work.sourceWatchSeconds * 1000.0);
+        writer.member("delayMilliseconds", work.delaySeconds * 1000.0);
+        writer.member("extractSceneMilliseconds", work.extractSceneSeconds * 1000.0);
+        writer.member("updateUiMilliseconds", work.updateUiSeconds * 1000.0);
+        writeRenderFrameTiming(writer, "render", work.render);
+        writer.endObject();
+    } else {
+        writer.rawMember("worstFrame", "null");
+    }
     writer.endObject();
 }
 
@@ -435,17 +480,7 @@ static void writeRenderDiagnostics(Tina::Core::JsonWriter& writer,
     writer.member("lastCulledUIBatches", statistics->lastCulledUIBatches);
     writer.member("lastUIImageResolutions", statistics->lastUIImageResolutions);
     writer.member("idleShadowReleases", statistics->idleShadowReleases);
-    if (const auto& timing = statistics->frameTiming) {
-        writer.beginObjectMember("frameTiming");
-        writer.member("frameIndex", timing->frameIndex);
-        writer.member("submitMilliseconds", timing->submitMilliseconds);
-        writer.member("presentMilliseconds", timing->presentMilliseconds);
-        writer.member("uploadMilliseconds", timing->uploadMilliseconds);
-        writer.member("uploadCalls", timing->uploadCalls);
-        writer.endObject();
-    } else {
-        writer.rawMember("frameTiming", "null");
-    }
+    writeRenderFrameTiming(writer, "frameTiming", statistics->frameTiming);
 
     if (const auto& backend = statistics->backend) {
         writer.beginObjectMember("backend");

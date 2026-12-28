@@ -12,6 +12,18 @@
 namespace Tina::EditorApp::WorkspaceInternal {
 namespace {
 
+[[nodiscard]] auto measureFrameWork(bool enabled, double& seconds,
+                                    EditorFrameTimingStatistics* totals = nullptr) noexcept
+{
+    using Clock = std::chrono::steady_clock;
+    const auto start = enabled ? Clock::now() : Clock::time_point{};
+    return Core::makeScopeExit([enabled, start, &seconds, totals]() noexcept {
+        if (!enabled) return;
+        seconds = std::chrono::duration<double>(Clock::now() - start).count();
+        if (totals) recordEditorFrameTiming(*totals, seconds);
+    });
+}
+
 [[nodiscard]] constexpr char asciiLower(char value) noexcept
 {
     return value >= 'A' && value <= 'Z'
@@ -388,6 +400,8 @@ auto EditorWorkspaceState::initialPolicy() const noexcept -> Tina::GameStatePoli
 }
 
 auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tina::Core::Status{
+    auto& work = counters_.frameWork;
+    auto updateTimer = measureFrameWork(options_.profileUi, work.updateFrameSeconds);
     ++counters_.frameUpdates;
     counters_.lastFrameSeconds =
         static_cast<double>(context.frameTiming().realDelta.count());
@@ -408,22 +422,30 @@ auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tin
         }
     }
     if (options_.profileUi) {
-        const double frameSeconds =
-            static_cast<double>(context.frameTiming().updateDelta.count());
-        recordEditorFrameTiming(counters_.frameTimingOverall, frameSeconds);
-        if (options_.profileUiLayoutDrag &&
-            layoutDebugProfileMutationPendingCommit_) {
-            recordEditorFrameTiming(
-                counters_.layoutDebuggerDragFrameTiming, frameSeconds);
-            // updateDelta covers the frame that committed the mutation
+        const auto& timing = context.frameTiming();
+        auto& period = sourceImportProfileActive_ ? counters_.frameTimingDuringSourceImport
+            : sourceImportProfileSeen_ ? counters_.frameTimingAfterSourceImport
+                                      : counters_.frameTimingBeforeSourceImport;
+        const bool drag = options_.profileUiLayoutDrag && layoutDebugProfileMutationPendingCommit_;
+        // Every interval belongs to one import period, so an overall maximum
+        // must also set a period maximum. Only copy device statistics on peaks.
+        if (device_ && work.frameIndex &&
+            (counters_.lastFrameSeconds > period.intervals.maximumSeconds ||
+             (drag && counters_.lastFrameSeconds > counters_.layoutDebuggerDragFrameTiming.intervals.maximumSeconds))) {
+            work.render = device_->statistics().frameTiming;
+        }
+        counters_.frameTimingOverall.record(timing, work);
+        period.record(timing, work);
+        if (drag) {
+            counters_.layoutDebuggerDragFrameTiming.record(timing, work);
+            // realDelta covers the frame that committed the mutation
             // submitted by the previous updateUI call. Latch a separate flag
             // before updateUI can submit the next mutation.
             layoutDebugProfileCommittedStatisticsPending_ = true;
             layoutDebugProfileMutationPendingCommit_ = false;
         }
+        work = {.frameIndex = timing.frameIndex};
         if (sourceImportProfileActive_) {
-            recordEditorFrameTiming(
-                counters_.frameTimingDuringSourceImport, frameSeconds);
             const EditorProcessMemorySnapshot processMemory =
                 queryEditorProcessMemory();
             recordEditorProcessMemory(counters_, processMemory);
@@ -433,12 +455,6 @@ auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tin
                 sourceImportProfileDeactivatePending_ = false;
                 sourceImportProfileActive_ = false;
             }
-        } else if (sourceImportProfileSeen_) {
-            recordEditorFrameTiming(
-                counters_.frameTimingAfterSourceImport, frameSeconds);
-        } else {
-            recordEditorFrameTiming(
-                counters_.frameTimingBeforeSourceImport, frameSeconds);
         }
     }
     if (playSessionActive()) {
@@ -511,11 +527,15 @@ auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tin
             temporaryProjectMigration_.reset();
         }
     }
-    if (auto status = updateSourceImport(); !status) {
-        return status;
+    {
+        auto timer = measureFrameWork(options_.profileUi, work.sourceImportSeconds);
+        if (auto status = updateSourceImport(); !status) return status;
     }
     if (auto status = pollCatalogExport(); !status) return status;
-    if (auto status = updateSourceWatch(); !status) return status;
+    {
+        auto timer = measureFrameWork(options_.profileUi, work.sourceWatchSeconds);
+        if (auto status = updateSourceWatch(); !status) return status;
+    }
     if (catalogRefreshPending_ && !pendingProjectSwitch_) {
         catalogRefreshPending_ = false;
         if (auto status = refreshProjectCatalog(); !status) {
@@ -1070,6 +1090,7 @@ auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tin
         if (auto status = prepareWorld2DViewport(); !status) { return status; }
     }
     if (options_.frameDelayMilliseconds != 0) {
+        auto timer = measureFrameWork(options_.profileUi, work.delaySeconds);
         std::this_thread::sleep_for(std::chrono::milliseconds{options_.frameDelayMilliseconds});
     }
     return Tina::Core::success();
@@ -1154,6 +1175,7 @@ auto EditorWorkspaceState::catalogPreviewBlocked() const noexcept -> bool
 }
 
 auto EditorWorkspaceState::extractRenderScene(Tina::RenderSceneExtractionContext& context) const -> Tina::Core::Status{
+    auto timer = measureFrameWork(options_.profileUi, counters_.frameWork.extractSceneSeconds);
     ++counters_.renderExtractions;
     counters_.gpuViewportSprites = 0;
     counters_.gpuViewportMeshes = 0;
@@ -1274,18 +1296,8 @@ auto EditorWorkspaceState::extractRenderScene(Tina::RenderSceneExtractionContext
 
 auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Core::Status{
     TINA_TRACE_ZONE("Editor.UI.Update");
-    std::optional<std::chrono::steady_clock::time_point> profileStart{};
-    if (options_.profileUi) {
-        profileStart = std::chrono::steady_clock::now();
-    }
-    auto profileScope = Tina::Core::makeScopeExit([&]() noexcept {
-        if (!profileStart.has_value()) {
-            return;
-        }
-        const double elapsed = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - *profileStart).count();
-        recordEditorFrameTiming(counters_.updateUiTiming, elapsed);
-    });
+    auto timer = measureFrameWork(options_.profileUi, counters_.frameWork.updateUiSeconds,
+                                  &counters_.updateUiTiming);
     if (!context.hasPrimaryWindowUI() || !uiRoot_) {
         return Tina::Core::success();
     }

@@ -989,7 +989,16 @@ state storage，不能只看单一容量字段判断泄漏。`afterEngineDestroy
 `frameTiming.layoutDebuggerDrag` / `layoutDebugger` 输出拖动帧耗时、mutation 与实际 commit 后的
 Measure/Arrange/Hit/Paint 工作量。它是 CPU workload 诊断入口，不替代真实鼠标交互、Tracy capture 或
 GPU/present 测量。
-同一参数也会记录交互式 source import 的 before/worker/commit/peak 内存快照、cooked payload、临时 pool
+
+开启 `--profile-ui` 后，`frameTiming.overall`、`frameTiming.layoutDebuggerDrag` 和
+`sourceImportProfile.frameTiming` 下的 overall/before/during/after 都按 Runtime 的真实帧间隔计算平均值、峰值和 FPS。
+`clampedFrames` 统计模拟时钟截掉部分真实时间的帧数。暂停或调整游戏时间倍率不会改变这些读数的计算方式。
+`worstFrame` 给出最长间隔所对应的上一帧编号和工作区各回调的耗时。导入、源文件监视和主动延时均包含在
+`updateFrameMilliseconds` 中。`updateUiMilliseconds` 只计编辑器回调，UI 提交及平台事件处理等仍占用帧间隔。
+`render` 只列同帧的提交、呈现、上传调用记录，时间可能重叠。跳过呈现或设备无读数时该字段为 null。
+首次采样或跨帧断档没有对应的工作区记录时，保留间隔，`worstFrame` 为 null。退出后不补算最后一次更新的间隔。
+
+`--profile-ui` 也会记录交互式 source import 的 before/worker/commit/peak 内存快照、cooked payload、临时 pool
 峰值和释放后字节、AssetStore resident CPU payload，以及导入前/中/后的 FPS/帧耗时。图片只导入到 Project Assets
 而尚未被场景引用时，完整 Texture2D payload 不属于 resident 数据；worker 和 Catalog validation 的完整文件缓冲
 必须在对应阶段结束时释放。

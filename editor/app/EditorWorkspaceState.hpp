@@ -10,6 +10,7 @@
 #include "EditorCompositeImageResolver.hpp"
 #include "EditorDoubleClick.hpp"
 #include "EditorFileDialog.hpp"
+#include "EditorFrameProfile.hpp"
 #include "EditorIconResources.hpp"
 #include "EditorInspectorTools.hpp"
 #include "EditorSettingsText.hpp"
@@ -2087,12 +2088,6 @@ struct EditorProcessMemorySnapshot final {
     bool sampled = false;
 };
 
-struct EditorFrameTimingStatistics final {
-    u64 sampleCount = 0;
-    double totalSeconds = 0.0;
-    double maximumSeconds = 0.0;
-};
-
 inline constexpr auto PreviewThumbnailTimeBudget = std::chrono::milliseconds{2};
 
 // Report only the latest plan, so an import can be distinguished from startup.
@@ -2127,7 +2122,7 @@ struct LifecycleCounters final {
     // claiming that they cover UI commit or Render submit.
     EditorFrameTimingStatistics updateUiTiming{};
     EditorFrameTimingStatistics layoutDebuggerUiTiming{};
-    EditorFrameTimingStatistics layoutDebuggerDragFrameTiming{};
+    EditorFrameIntervalStatistics layoutDebuggerDragFrameTiming{};
     u64 layoutDebugSnapshotChangedFrames = 0;
     u64 layoutDebugProjectionChangedFrames = 0;
     u64 layoutDebugDragFrames = 0;
@@ -2376,10 +2371,11 @@ struct LifecycleCounters final {
     EditorProcessMemorySnapshot sourceImportProcessAfterWorker{};
     EditorProcessMemorySnapshot sourceImportProcessAfterCommit{};
     EditorProcessMemorySnapshot sourceImportProcessPeak{};
-    EditorFrameTimingStatistics frameTimingOverall{};
-    EditorFrameTimingStatistics frameTimingBeforeSourceImport{};
-    EditorFrameTimingStatistics frameTimingDuringSourceImport{};
-    EditorFrameTimingStatistics frameTimingAfterSourceImport{};
+    EditorFrameWork frameWork{};
+    EditorFrameIntervalStatistics frameTimingOverall{};
+    EditorFrameIntervalStatistics frameTimingBeforeSourceImport{};
+    EditorFrameIntervalStatistics frameTimingDuringSourceImport{};
+    EditorFrameIntervalStatistics frameTimingAfterSourceImport{};
     bool sourceImportRunning = false;
     bool sourceImportReady = false;
     bool sourceImportStateCommitted = false;
@@ -2446,17 +2442,6 @@ inline void recordEditorProcessMemoryMaximum(
         (std::max)(maximum.privateBytes, snapshot.privateBytes);
 }
 
-inline void recordEditorFrameTiming(
-    EditorFrameTimingStatistics& statistics, double frameSeconds) noexcept
-{
-    if (!(frameSeconds > 0.0) || !std::isfinite(frameSeconds)) {
-        return;
-    }
-    ++statistics.sampleCount;
-    statistics.totalSeconds += frameSeconds;
-    statistics.maximumSeconds =
-        (std::max)(statistics.maximumSeconds, frameSeconds);
-}
 enum class EditorCommand : u32 {
     SwitchToWorld2D,
     SwitchToWorld3D,
