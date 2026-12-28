@@ -2093,6 +2093,8 @@ struct EditorFrameTimingStatistics final {
     double maximumSeconds = 0.0;
 };
 
+inline constexpr auto PreviewThumbnailTimeBudget = std::chrono::milliseconds{2};
+
 // Report only the latest plan, so an import can be distinguished from startup.
 struct PreviewThumbnailStatistics final {
     u64 queued = 0;
@@ -2104,8 +2106,13 @@ struct PreviewThumbnailStatistics final {
     u64 lastFrame = 0;
     u64 maxBatchItems = 0;
     u64 maxBatchBytes = 0;
+    u64 yieldsBeforeBind = 0;
+    u64 yieldsDuringBind = 0;
+    u64 slowestBindBytes = 0;
+    EditorFrameTimingStatistics frameTiming{};
     EditorFrameTimingStatistics loadTiming{};
     EditorFrameTimingStatistics bindTiming{};
+    EditorFrameTimingStatistics bindItemTiming{};
 };
 
 struct LifecycleCounters final {
@@ -5178,6 +5185,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Core::Status preparePreviewThumbnails(std::span<const Core::AssetId> scene2D);
     [[nodiscard]] bool thumbnailFailed(Core::AssetId id) const noexcept;
     void clearPreviewThumbnails() noexcept;
+    void failPreviewThumbnail(u32 index) noexcept;
+    void loadPreviewThumbnailBatch();
     void advancePreviewThumbnails();
     [[nodiscard]] bool previewAssetBindingsHaveActiveFrameBorrows() const noexcept;
     enum class PreviewRelease { All, KeepSpriteTextures };
@@ -6204,7 +6213,9 @@ class EditorWorkspaceState final : public Tina::IGameState {
     enum class PreviewState : Core::u8 { None, Required, Queued, Ready, Failed };
     std::vector<PreviewState> previewStates_{};
     std::vector<u32> previewThumbnails_{};
+    // Finish binding the resident range [cursor, bindEnd) before the next load.
     Core::usize previewThumbnailCursor_ = 0;
+    Core::usize previewThumbnailBindEnd_ = 0;
     Core::usize previewThumbnailRetryEnd_ = 0;
     u64 previewThumbnailPlanFrame_ = 0;
     std::optional<Tina::Asset::Mesh3DBindingRegistry> mesh3DBindings_{};

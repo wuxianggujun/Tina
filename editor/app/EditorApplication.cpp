@@ -1708,8 +1708,14 @@ Tina::Core::Status validateEditorProjectWritePath(
     writer.member("lastFrame", thumbnails.lastFrame);
     writer.member("maxBatchItems", thumbnails.maxBatchItems);
     writer.member("maxBatchBytes", thumbnails.maxBatchBytes);
+    writer.member("budgetMilliseconds", static_cast<u64>(PreviewThumbnailTimeBudget.count()));
+    writer.member("yieldsBeforeBind", thumbnails.yieldsBeforeBind);
+    writer.member("yieldsDuringBind", thumbnails.yieldsDuringBind);
+    writer.member("slowestBindBytes", thumbnails.slowestBindBytes);
+    writeOperationTiming(writer, "frameTiming", thumbnails.frameTiming);
     writeOperationTiming(writer, "loadTiming", thumbnails.loadTiming);
     writeOperationTiming(writer, "bindTiming", thumbnails.bindTiming);
+    writeOperationTiming(writer, "bindItemTiming", thumbnails.bindItemTiming);
     writer.endObject();
     writer.member("documentTabsReady", counters.documentTabsReady);
     writer.member("editorActionsReady", counters.editorActionsReady);

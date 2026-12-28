@@ -589,13 +589,18 @@ sRGB 线性过滤单图采用 BC3，其他图保持 RGBA8。可以显式选择 R
 每格在 Project Assets 中按 [行,列] 标识，从 1 起算，可拖入 World2D 或用于动画。1 × 1 取消切片。Revert 放弃未应用的调整。
 Catalog 提交时先加载场景依赖，包括 Prefab2D 子节点、动画帧与 Tileset 使用的纹理。Project Assets 按 Catalog 顺序先选纹理与图集，再选依赖它们的 Sprite。
 每次刷新给可选缩略图分配 128 MiB 的 cooked 文件预算。图集只计一次，场景必需资源免计，CPU 中已加载的可选项仍计入预算。可复用的 GPU 绑定直接保留。
-从预览重建后的下一帧起，每帧最多处理 16 项、合计 4 MiB。单项超过 4 MiB 时单独处理。某批读取失败后，从后续帧起逐项重试，图集失败时跳过依赖它的 Sprite。
+从预览重建后的下一帧起，每帧至多开始一批，最多 16 项、合计 4 MiB。单项超过 4 MiB 时单独处理。某批读取失败后，从后续帧起逐项重试，图集失败时跳过依赖它的 Sprite。
+可选缩略图的批量读取与逐项绑定共用每帧 2 毫秒软预算。读取后及各项绑定之间检查耗时，达到预算时将剩余绑定留给下一帧。
+续帧先处理已读批次中至少一个仍排队的条目，整批结束后才允许下一次读取。单次批量读取或单张纹理上传无法中途暂停，可能单独超过预算。
 等待处理或超出预算的资源显示类型图标，仍可编辑和拖入场景。场景、动画或特效刚引用的资源会立即加载并绑定，队列随后跳过已完成项。
 切换 Catalog 时作废旧队列，移除缩略图不会让其他消费者的 CPU 资源句柄失效。
 会话报告中的 `previewTextureUploads` 和 `previewTextureMigrationUploads` 分别记录 Sprite 纹理的总上传次数与其中由 Catalog 事务完成的次数，
 `previewTextureBindingHits` 记录绑定复用次数，`previewOptionalCookedBytes` 记录最近一次选择占用的预算。
 `sourceImportCatalogCommitFrame` 记录最近一次成功导入的 Catalog 提交帧，`sourceImportCatalogCommitTiming` 只统计成功切换快照的调用耗时。
-`previewThumbnails` 记录最近一轮队列的入队、就绪、失败及提前按需绑定数（`promoted` 是 `ready` 的子集），以及实际处理帧、最大批量、读取和绑定耗时。
+`previewThumbnails` 记录最近一轮队列的入队、就绪、失败及提前按需绑定数（`promoted` 是 `ready` 的子集），以及处理帧数和最大批量。
+`budgetMilliseconds` 是每帧软预算。`yieldsBeforeBind` 与 `yieldsDuringBind` 分别统计首项绑定前和同批绑定途中因达到预算而暂停的次数。
+`frameTiming` 仅统计每帧推进缩略图队列的耗时。`loadTiming` 按批统计读取，`bindTiming` 按发生绑定的帧统计绑定总耗时，
+`bindItemTiming` 按单项统计绑定（含纹理上传），`slowestBindBytes` 为绑定最慢项的 cooked 文件字节数。
 各阶段用单调时钟统计 CPU 侧耗时，单位为毫秒。有限帧运行结束时队列可能尚未完成，可比较 `ready + failed` 与 `queued`。
 在显卡驱动或交换链初始化失败的机器上，可给编辑器进程设置环境变量 TINA_EDITOR_RENDERER，支持 auto、d3d11、d3d12、opengl、vulkan。
 实际可用后端取决于驱动和构建选项。未设置时保持引擎默认选择。MSVC 只对 Workspace 和应用入口预编译私有工作区头。

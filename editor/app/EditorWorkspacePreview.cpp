@@ -662,6 +662,7 @@ void EditorWorkspaceState::clearPreviewThumbnails() noexcept
     previewStates_.clear();
     previewThumbnails_.clear();
     previewThumbnailCursor_ = 0;
+    previewThumbnailBindEnd_ = 0;
     previewThumbnailRetryEnd_ = 0;
 }
 
@@ -741,11 +742,15 @@ Core::Status EditorWorkspaceState::preparePreviewThumbnails(std::span<const Core
     return Core::success();
 }
 
-void EditorWorkspaceState::advancePreviewThumbnails()
+void EditorWorkspaceState::failPreviewThumbnail(u32 index) noexcept
 {
-    if (previewThumbnailCursor_ >= previewThumbnails_.size() || counters_.frameUpdates <= previewThumbnailPlanFrame_ ||
-        catalogPreviewBlocked()) return;
+    previewStates_[index] = PreviewState::Failed;
+    ++counters_.previewThumbnails.failed;
+    projectAssetItemsDirty_ = true;
+}
 
+void EditorWorkspaceState::loadPreviewThumbnailBatch()
+{
     using Kind = AssetFormat::AssetKind;
     using Clock = std::chrono::steady_clock;
     constexpr Core::usize maxItems = 16;
@@ -758,11 +763,6 @@ void EditorWorkspaceState::advancePreviewThumbnails()
     u64 items = 0;
     std::array<Core::AssetId, maxItems> ids{};
     Core::usize count = 0;
-    const auto fail = [this](u32 index) {
-        previewStates_[index] = PreviewState::Failed;
-        ++counters_.previewThumbnails.failed;
-        projectAssetItemsDirty_ = true;
-    };
     // Finish the texture pass before admitting Sprite rows. A failed sheet
     // must never re-enter the load plan as an implicit Sprite dependency.
     const auto kind = catalog.entry(previewThumbnails_[begin])->assetKind;
@@ -772,7 +772,7 @@ void EditorWorkspaceState::advancePreviewThumbnails()
         const auto entry = catalog.entry(index);
         if (entry->assetKind != kind) break;
         if (kind == Kind::Sprite && previewStates_[catalog.dependency(index, 0)->targetEntryIndex] != PreviewState::Ready) {
-            fail(index);
+            failPreviewThumbnail(index);
             continue;
         }
         // A single image larger than the frame budget still gets its own turn.
@@ -781,11 +781,11 @@ void EditorWorkspaceState::advancePreviewThumbnails()
         bytes += entry->cookedFileBytes;
         if (!assetResources_.system->find(entry->assetId)) ids[count++] = entry->assetId;
     }
-    previewThumbnailCursor_ = end;
-    if (items == 0U) return;
+    if (items == 0U) {
+        previewThumbnailCursor_ = end;
+        return;
+    }
     auto& stats = counters_.previewThumbnails;
-    if (stats.frames++ == 0U) stats.firstFrame = counters_.frameUpdates;
-    stats.lastFrame = counters_.frameUpdates;
     stats.maxBatchItems = (std::max)(stats.maxBatchItems, items);
     stats.maxBatchBytes = (std::max)(stats.maxBatchBytes, bytes);
 
@@ -797,21 +797,63 @@ void EditorWorkspaceState::advancePreviewThumbnails()
             // AssetSystem rolled back the batch. Isolate failures in later
             // frames, with no additional reads in this one.
             if (end - begin > 1U) {
-                previewThumbnailCursor_ = begin;
                 previewThumbnailRetryEnd_ = end;
             } else {
-                fail(previewThumbnails_[begin]);
+                failPreviewThumbnail(previewThumbnails_[begin]);
+                previewThumbnailCursor_ = end;
             }
             return;
         }
         counters_.catalogAssetsLoaded += loaded->size();
     }
-    const auto start = Clock::now();
-    for (auto n = begin; n < end; ++n) {
-        const auto index = previewThumbnails_[n];
-        if (previewStates_[index] == PreviewState::Queued && !bindPreviewEntry(index)) fail(index);
+    previewThumbnailBindEnd_ = end;
+}
+
+void EditorWorkspaceState::advancePreviewThumbnails()
+{
+    if (previewThumbnailCursor_ >= previewThumbnails_.size() || counters_.frameUpdates <= previewThumbnailPlanFrame_ ||
+        catalogPreviewBlocked()) return;
+
+    using Clock = std::chrono::steady_clock;
+    using Seconds = std::chrono::duration<double>;
+    const auto frameStart = Clock::now();
+    const auto deadline = frameStart + PreviewThumbnailTimeBudget;
+    auto& stats = counters_.previewThumbnails;
+    if (stats.frames++ == 0U) stats.firstFrame = counters_.frameUpdates;
+    stats.lastFrame = counters_.frameUpdates;
+
+    const bool newBatch = previewThumbnailCursor_ >= previewThumbnailBindEnd_;
+    if (newBatch) loadPreviewThumbnailBatch();
+
+    // Both a load and a single device upload are indivisible. A resumed batch
+    // always gets at least one bind, even if this thread was descheduled.
+    const auto bindStart = Clock::now();
+    bool bound = false;
+    while (previewThumbnailCursor_ < previewThumbnailBindEnd_) {
+        const auto index = previewThumbnails_[previewThumbnailCursor_];
+        if (previewStates_[index] != PreviewState::Queued) {
+            // An edit may have promoted this entry while the batch was paused.
+            ++previewThumbnailCursor_;
+            continue;
+        }
+        const auto itemStart = Clock::now();
+        if ((newBatch || bound) && itemStart >= deadline) {
+            if (bound) ++stats.yieldsDuringBind;
+            else ++stats.yieldsBeforeBind;
+            break;
+        }
+        if (!bindPreviewEntry(index)) failPreviewThumbnail(index);
+        const double seconds = Seconds(Clock::now() - itemStart).count();
+        if (seconds > stats.bindItemTiming.maximumSeconds) {
+            stats.slowestBindBytes = assetResources_.system->catalog()->entry(index)->cookedFileBytes;
+        }
+        recordEditorFrameTiming(stats.bindItemTiming, seconds);
+        bound = true;
+        ++previewThumbnailCursor_;
     }
-    recordEditorFrameTiming(stats.bindTiming, std::chrono::duration<double>(Clock::now() - start).count());
+    const auto end = Clock::now();
+    if (bound) recordEditorFrameTiming(stats.bindTiming, Seconds(end - bindStart).count());
+    recordEditorFrameTiming(stats.frameTiming, Seconds(end - frameStart).count());
 }
 
 auto EditorWorkspaceState::previewAssetBindingsHaveActiveFrameBorrows() const noexcept -> bool{
