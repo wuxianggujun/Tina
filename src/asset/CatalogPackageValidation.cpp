@@ -1,5 +1,8 @@
 #include <tina/asset/CatalogPackageValidation.hpp>
 
+#include "CatalogPackageValidator.hpp"
+#include "SourceImportCook.hpp"
+
 #include <tina/asset/AssetErrors.hpp>
 #include <tina/asset/AssetTypedViews.hpp>
 #include <tina/asset/LocalizationTableLoad.hpp>
@@ -23,8 +26,14 @@ namespace {
 
 } // namespace
 
-Core::Status validateCatalogPackage(CatalogSnapshot& catalog,
-                                          CatalogPackageValidationConfig config)
+Core::Status validateCatalogPackage(CatalogSnapshot& catalog, CatalogPackageValidationConfig config)
+{
+    return Detail::CatalogPackageValidator::validate(catalog, config, {});
+}
+
+Core::Status Detail::CatalogPackageValidator::validate(CatalogSnapshot& catalog,
+                                                       CatalogPackageValidationConfig config,
+                                                       Core::CancellationToken cancellation)
 {
     if (!catalog)
     {
@@ -46,6 +55,7 @@ Core::Status validateCatalogPackage(CatalogSnapshot& catalog,
     {
         for (Core::u32 entryIndex = 0; entryIndex < catalog.entryCount(); ++entryIndex)
         {
+            if (auto stopped = checkStopped(cancellation); !stopped) return stopped;
             const auto entry = catalog.entry(entryIndex);
             if (!entry)
             {
@@ -84,6 +94,7 @@ Core::Status validateCatalogPackage(CatalogSnapshot& catalog,
             }
             if (config.verifyTypedPayload)
             {
+                if (auto stopped = checkStopped(cancellation); !stopped) return stopped;
                 if (entry->assetKind == AssetFormat::AssetKind::Shader)
                 {
                     auto typed = parseShaderFromCooked(*asset);
@@ -126,7 +137,9 @@ Core::Status validateCatalogPackage(CatalogSnapshot& catalog,
                     auto typed = parseBitmapFontFromCooked(*asset);
                     if (!typed) return Core::failure(withEntryContext(std::move(typed.error()), *entry, "typedBitmapFont"));
                     Core::u64 pixelBytes = 0;
-                    for (Core::usize pageIndex = 0; pageIndex < typed->textureIds.size(); ++pageIndex) {
+                    for (Core::usize pageIndex = 0; pageIndex < typed->textureIds.size(); ++pageIndex)
+                    {
+                        if (auto stopped = checkStopped(cancellation); !stopped) return stopped;
                         auto page = loadCookedAssetFromCatalog(catalog, typed->textureIds[pageIndex], config.file);
                         if (!page) return Core::failure(withEntryContext(page.error(), *entry, "bitmapFontPage"));
                         auto texture = parseTexture2DFromCooked(*page);
@@ -255,6 +268,8 @@ Core::Status validateCatalogPackage(CatalogSnapshot& catalog,
                 }
             }
         }
+        // Also covers cancellation during the last object and a package with no entries.
+        if (auto stopped = checkStopped(cancellation); !stopped) return stopped;
     } catch (const std::bad_alloc&)
     {
         return Core::failure(AssetErrorCode::AllocationFailed, "catalog package validation allocation failed");

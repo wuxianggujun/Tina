@@ -11,6 +11,7 @@
 #include <tina/asset_format/TileMapChunkPayload.hpp>
 #include <tina/core/hash/ContentHashDigest.hpp>
 
+#include "../../src/asset/CatalogPackageValidator.hpp"
 #include "support/Utf8Path.hpp"
 #include "support/CatalogPackageTestSupport.hpp"
 
@@ -276,6 +277,71 @@ TEST(CatalogPackageValidationTests, RejectsSizeMismatchWithoutContentVerify)
     std::error_code errorCode;
     std::filesystem::remove_all(catalogRoot, errorCode);
     EXPECT_EQ(resource.outstandingAllocations(), 0U);
+}
+
+TEST(CatalogPackageValidationTests, CancelledImportSkipsPayloadAndRequiresCompleteTypedRetry)
+{
+    TrackingMemoryResource memory;
+    const auto id = TestSupport::assetId(1U);
+    auto texture = AssetFormat::writeCookedTexture2DAssetRgba8(id, 1, 1, TestSupport::defaultPayload());
+    ASSERT_TRUE(texture);
+    const auto package = TestSupport::writeCookedPackage("tina_cancelled_import_validation",
+        {{.assetId = id, .assetKind = AssetFormat::AssetKind::Texture2D, .cookedBytes = std::move(*texture)}});
+    const auto root = toUtf8(package.root);
+    {
+        auto catalog = openCatalogPackage(root, {.manifest = {.catalog = {.memoryResource = &memory}}});
+        ASSERT_TRUE(catalog);
+        const auto before = catalog->packageReader().statistics();
+        CatalogPackageValidationConfig config{.file = {.memoryResource = &memory}, .verifyTypedPayload = true};
+        Core::CancellationSignal signal;
+        signal.requestCancellation();
+        auto cancelled = Detail::CatalogPackageValidator::validate(*catalog, config, Core::CancellationToken{signal});
+        ASSERT_FALSE(cancelled);
+        EXPECT_EQ(cancelled.error().code, AssetErrorCode::SourceImportCancelled);
+        EXPECT_EQ(catalog->packageReader().statistics().payloadValidationPasses, before.payloadValidationPasses);
+
+        auto system = AssetSystem::Create({.memoryResource = &memory, .requireTypedPayloads = true});
+        ASSERT_TRUE(system);
+        auto rejected = system->bindCatalog(root, std::move(*catalog));
+        ASSERT_FALSE(rejected);
+        EXPECT_EQ(rejected.error().code, AssetErrorCode::InvalidCatalogConfig);
+        ASSERT_TRUE(*catalog);
+        Core::CancellationSignal retry;
+        ASSERT_TRUE(Detail::CatalogPackageValidator::validate(*catalog, config, Core::CancellationToken{retry}));
+        EXPECT_EQ(catalog->packageReader().statistics().payloadValidationPasses, before.payloadValidationPasses + 1U);
+        ASSERT_TRUE(system->bindCatalog(root, std::move(*catalog)));
+    }
+    TestSupport::removePackage(package);
+    EXPECT_EQ(memory.outstandingAllocations(), 0U);
+}
+
+TEST(CatalogPackageValidationTests, CancelledEmptyBaselineDoesNotUpgradeContentValidation)
+{
+    TrackingMemoryResource memory;
+    const auto package = TestSupport::writeCookedPackage("tina_cancelled_empty_validation", {});
+    const auto root = toUtf8(package.root);
+    {
+        auto system = AssetSystem::Create({.memoryResource = &memory});
+        ASSERT_TRUE(system);
+        ASSERT_TRUE(system->openAndBindCatalog(root));
+        auto catalog = openCatalogPackage(root, {.manifest = {.catalog = {.memoryResource = &memory}}});
+        ASSERT_TRUE(catalog);
+        ASSERT_EQ(catalog->entryCount(), 0U);
+        CatalogPackageValidationConfig config{.file = {.memoryResource = &memory}};
+        Core::CancellationSignal signal;
+        signal.requestCancellation();
+        auto cancelled = Detail::CatalogPackageValidator::validate(*catalog, config, Core::CancellationToken{signal});
+        ASSERT_FALSE(cancelled);
+        EXPECT_EQ(cancelled.error().code, AssetErrorCode::SourceImportCancelled);
+        auto rejected = system->reloadPreparedCatalog(root, std::move(*catalog));
+        ASSERT_FALSE(rejected);
+        EXPECT_EQ(rejected.error().code, AssetErrorCode::InvalidCatalogConfig);
+        ASSERT_TRUE(*catalog);
+        ASSERT_TRUE(validateCatalogPackage(*catalog, config));
+        ASSERT_TRUE(system->reloadPreparedCatalog(root, std::move(*catalog)));
+    }
+    TestSupport::removePackage(package);
+    EXPECT_EQ(memory.outstandingAllocations(), 0U);
 }
 
 TEST(CatalogPackageValidationTests, MetadataOnlyAcceptsButFullValidationRejectsSameSizeCorruption)

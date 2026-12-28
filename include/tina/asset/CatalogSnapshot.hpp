@@ -14,7 +14,7 @@
 namespace Tina::Asset {
 
 struct CatalogPackageOpenConfig;
-struct CatalogPackageValidationConfig;
+namespace Detail { struct CatalogPackageValidator; }
 
 struct CatalogConfig final {
     // Optional validation ceilings, not preallocated capacities. Zero means use wire bounds.
@@ -85,7 +85,7 @@ class CatalogSnapshot final {
 
   private:
     friend class AssetSystem;
-    friend Core::Status validateCatalogPackage(CatalogSnapshot&, CatalogPackageValidationConfig);
+    friend struct Detail::CatalogPackageValidator;
     enum class Validation : Core::u8 { Manifest, Content, Typed };
     friend Core::Result<CatalogSnapshot> openCatalogPackage(std::string_view, CatalogPackageOpenConfig);
     struct StoredEntry final {

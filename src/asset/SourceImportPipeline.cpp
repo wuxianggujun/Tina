@@ -6,6 +6,7 @@
 #include <tina/asset/CatalogPackage.hpp>
 #include <tina/asset/CatalogPackageChangeDetector.hpp>
 #include <tina/asset/MediaCook.hpp>
+#include "CatalogPackageValidator.hpp"
 #include "SourceImportCook.hpp"
 #include "SourceImportExecutor.hpp"
 #include <tina/asset/SourceImportPlan.hpp>
@@ -502,7 +503,8 @@ executeSourceImportPipelineImpl(const SourceImportPipelineRequest& request,
         auto validation = request.stageConfig.validation.validation;
         validation.verifyContent = true;
         validation.verifyTypedPayload = clean && validation.verifyTypedPayload;
-        if (auto status = validateCatalogPackage(loaded->catalog, validation); !status)
+        if (auto status = Detail::CatalogPackageValidator::validate(loaded->catalog, validation, cancellation);
+            !status)
         {
             return Core::failure(std::move(status.error()).withContext(
                 "executeSourceImportPipeline", "validateBaseline"));
