@@ -5,6 +5,7 @@
 #include <tina/core/id/GenerationPool.hpp>
 #include <tina/ui/UI.hpp>
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <optional>
@@ -17,6 +18,8 @@ using WindowPool = Core::GenerationPool<int, Platform::WindowRegistryTag>;
 
 class VariableAdvanceTextRasterizer final : public UI::IUITextRasterizer {
 public:
+    usize longestShapedTextBytes = 0;
+
     [[nodiscard]] Core::Result<UI::UIFontFaceId> openFace(
         std::span<const std::byte> fontBytes,
         i32 faceIndex) override
@@ -79,6 +82,7 @@ public:
     [[nodiscard]] Core::Result<UI::UITextShapeView> shape(
         UI::UIFontFaceId face, std::string_view utf8, UI::UITextStyle style) override
     {
+        longestShapedTextBytes = (std::max)(longestShapedTextBytes, utf8.size());
         auto prepared = prepareGeometry(face, utf8, style);
         if (!prepared) { return Core::failure(prepared.error()); }
         return UI::UITextShapeView{prepared->metrics, prepared->baselineFromLineTop, prepared->scalars};

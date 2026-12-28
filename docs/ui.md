@@ -628,6 +628,10 @@ hit-test、Up/Down/Home/End、垂直滚动与边界 wheel 透传。CR 仍拒绝�
 维护，不把 UTF-8 byte offset 暴露给游戏；编辑、删除、导航和替换位置会对齐无第三方依赖的 UAX #29
 grapheme 子集。真实字体路径现用 HarfBuzz/FriBidi，字形与 scalar caret map 分离；能力与验证边界见 [MSDF 报告](ui-text-msdf-report.md)。
 
+多行 TextEdit 的换行记录随布局一起构建和发布。只更新命中策略、焦点、选区或滚轮偏移时，跳过用于计算
+换行的整树扫描。绘制容量预检与实际绘制读取同一份已发布行数据和当前滚动位置。文字、字体度量或内容框
+变化会触发重新布局，提交成功后才替换行数据并限制滚动范围。逐行绘制和 IME 预编辑仍按需进行文本整形。
+
 ### 独立文本测量
 
 `context.text().measureText(utf8, style, options = {})` 在绘制前返回按值持有的 `UITextMetrics`，复用节点文本的
