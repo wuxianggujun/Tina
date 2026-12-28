@@ -130,11 +130,35 @@ std::vector<EditorAssetImportHistoryEntry> EditorWorkspaceState::buildAssetImpor
     return history;
 }
 
-void EditorWorkspaceState::adoptSourceImportOutputs(Detail::EditorSourceImportReadyStage& ready) noexcept
+void EditorWorkspaceState::adoptSourceImportOutputs(
+    Detail::EditorSourceImportReadyStage& ready, RetiredSourceImport& retired) noexcept
 {
+    retired.outputs.swap(sourceImportUnitOutputs_);
     sourceImportUnitOutputs_ = std::move(ready.unitOutputs);
     assetImportHistory_ = std::move(ready.history);
     activeImportStatus_ = EditorAssetImportStatus::ReadyToCommit;
+}
+
+void EditorWorkspaceState::releaseRetiredSourceImport(RetiredSourceImport&& retired) noexcept
+{
+    // Avoid dispatch for small collections. Never queue behind a previous
+    // batch or wait for it on an interactive frame.
+    constexpr Core::usize AsyncThreshold = 128;
+    if ((!retired.browser || retired.browser->itemCount() < AsyncThreshold) &&
+        retired.outputs.size() < AsyncThreshold && retired.units.size() < AsyncThreshold &&
+        retired.retry.units.size() < AsyncThreshold && retired.retry.files.pathsUtf8.size() < AsyncThreshold) return;
+    try {
+        if (sourceImportRetirement_.valid() &&
+            sourceImportRetirement_.wait_for(std::chrono::seconds{0}) != std::future_status::ready) return;
+        // Consume by value so destruction happens in the task even if the
+        // future keeps its callable alive until the next import or shutdown.
+        sourceImportRetirement_ = std::async(std::launch::async, [](RetiredSourceImport) noexcept {},
+                                             std::move(retired));
+    } catch (const std::system_error&) {
+        // Launch failure leaves normal scope destruction as the fallback.
+    } catch (const std::bad_alloc&) {
+        // Releasing an old batch cannot invalidate a successful commit.
+    }
 }
 
 void EditorWorkspaceState::clearAssetImportHistory() noexcept
@@ -832,7 +856,8 @@ void EditorWorkspaceState::retireSupersededImportStages() noexcept
 }
 
 auto EditorWorkspaceState::commitSourceImportCatalog(
-    Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready) -> Tina::Core::Result<bool>
+    Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready, RetiredSourceImport& retired)
+    -> Tina::Core::Result<bool>
 {
     const auto recoverReadyFailure =
         [this](std::string_view prefix, Tina::Core::Error error)
@@ -1054,10 +1079,11 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
         }
         authoringFeedback_ += " The Editor remains usable; preview will retry.";
     }
+    retired.browser.emplace(std::move(projectAssets_));
     projectAssets_ = std::move(*browser);
     ++inspectorTools_.catalog;
     browser.reset();
-    adoptSourceImportOutputs(ready);
+    adoptSourceImportOutputs(ready, retired);
     const bool keepAssetInspector = assetInspectorActive_ && previousSelection &&
                                     projectAssets_.selectedAssetId() == previousSelection;
     if (!documentRefreshPending) {
@@ -1083,13 +1109,14 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
 // The marker has been published. Finish ownership transfers before touching UI.
 // commitReady invalidates ready, including its ingress rollback transaction.
 auto EditorWorkspaceState::finalizeSourceImport(
-    Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready) -> Tina::Core::Status
+    Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready, RetiredSourceImport& retired)
+    -> Tina::Core::Status
 {
     const bool stageCreated = ready.stageCreated;
     const auto statistics = ready.statistics;
     // A live reload already transferred these mappings to the Browser. Clean
     // reuse is the only case in which Ready still owns them.
-    if (!stageCreated) adoptSourceImportOutputs(ready);
+    if (!stageCreated) adoptSourceImportOutputs(ready, retired);
     // Ingress owns the actual project destination, including collision suffixes.
     // Resolve it before commitReady releases that owner. Never guess by basename.
     std::optional<ViewportImagePlacement> placement;
@@ -1127,11 +1154,12 @@ auto EditorWorkspaceState::finalizeSourceImport(
         }
         return Tina::Core::failure(std::move(committedUnits.error()));
     }
+    retired.units.swap(sourceImportUnits_);
     sourceImportUnits_.swap(*committedUnits);
     committedPlacement_ = placement;
     if (stageCreated) retireSupersededImportStages();
     sourceImportTransaction_.reset();
-    sourceImportRetry_ = {};
+    retired.retry = std::exchange(sourceImportRetry_, {});
     counters_.sourceImportStateCommitted = true;
     counters_.sourceImportUnitsTotal = statistics.unitsTotal;
     counters_.sourceImportUnitsRecooked = statistics.unitsRecooked;
@@ -1447,14 +1475,18 @@ auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
             ready->statistics.transientMemoryBytesAfterRelease;
         sourceImportProfileWorkerSampled_ = true;
     }
+    RetiredSourceImport retired;
     if (!sourceImportPublishPending_) {
-        auto committed = commitSourceImportCatalog(*ready);
+        auto committed = commitSourceImportCatalog(*ready, retired);
         if (!committed) {
             activeImportStatus_ = EditorAssetImportStatus::Error;
             return Tina::Core::failure(std::move(committed.error()));
         }
         if (!*committed) return Tina::Core::success();
     }
+    // A failed marker write keeps Ready and Retry, but the live Catalog has
+    // already replaced the old Browser and outputs. Release those even then.
+    auto release = Core::makeScopeExit([&]() noexcept { releaseRetiredSourceImport(std::move(retired)); });
     const auto publish = [&]() -> Tina::Core::Result<bool> {
         if (retryPublish) {
             auto checked = recheckSourceImportFiles(*ready);
@@ -1493,7 +1525,7 @@ auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
     const auto copied = ready->copiedFileCount;
     const auto reused = ready->reusedFileCount;
     const auto previousCleanupFailures = counters_.sourceImportCleanupFailures;
-    if (auto status = finalizeSourceImport(*ready); !status) return status;
+    if (auto status = finalizeSourceImport(*ready, retired); !status) return status;
 
     std::string completionFeedback;
     try {

@@ -4834,6 +4834,14 @@ class EditorWorkspaceState final : public Tina::IGameState {
         Tina::Core::AssetId renameAssetId{};
         std::string renameName;
     };
+    // Only detached, value-owned CPU data. The transaction, ingress, Catalog
+    // and preview bindings must finish on the workspace thread.
+    struct RetiredSourceImport final {
+        std::optional<Editor::ProjectAssetBrowserModel> browser;
+        std::vector<Asset::SourceImportPipelineUnitOutput> outputs;
+        std::vector<Detail::EditorSourceImportUnit> units;
+        SourceImportRetry retry;
+    };
     struct SourceImportPreflight final {
         SourceImportRetry request;
         bool temporaryProject = false;
@@ -4898,7 +4906,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] static std::vector<EditorAssetImportHistoryEntry> buildAssetImportHistory(
         std::span<const Asset::SourceImportPipelineUnitOutput> outputs,
         const SourceImportRetry* preparing = nullptr) noexcept;
-    void adoptSourceImportOutputs(Detail::EditorSourceImportReadyStage& ready) noexcept;
+    void adoptSourceImportOutputs(Detail::EditorSourceImportReadyStage& ready, RetiredSourceImport& retired) noexcept;
+    void releaseRetiredSourceImport(RetiredSourceImport&& retired) noexcept;
     void pruneAssetImportHistoryToCatalog() noexcept;
     void clearAssetImportHistory() noexcept;
     void cleanupOwnedSourceImportStage(std::string_view catalogRootUtf8) noexcept;
@@ -4914,7 +4923,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
         const Editor::EditorProjectWorkspace& workspace,
         std::string_view sourceRoot, std::string_view authoringRoot);
     [[nodiscard]] Tina::Core::Status finalizeSourceImport(
-        Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready);
+        Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready, RetiredSourceImport& retired);
     [[nodiscard]] Tina::Core::Status validatePendingSourceImportStage(
         const Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready) const;
     [[nodiscard]] Tina::Core::Result<bool> recheckSourceImportFiles(
@@ -4923,7 +4932,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
         const Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready);
     // Only true permits the caller to publish and consume the Ready stage.
     [[nodiscard]] Tina::Core::Result<bool> commitSourceImportCatalog(
-        Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready);
+        Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready, RetiredSourceImport& retired);
     void updateSourceImportProgress();
     [[nodiscard]] Tina::Core::Status updateSourceImport();
     [[nodiscard]] Tina::Core::Status updateSourceWatch();
@@ -5490,6 +5499,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::vector<EditorAssetImportHistoryEntry> assetImportHistory_{};
     EditorAssetImportStatus activeImportStatus_ = EditorAssetImportStatus::Committed;
     SourceImportRetry sourceImportRetry_{};
+    std::future<void> sourceImportRetirement_;
     // While staging, project switching and Catalog replacement are blocked.
     // Join before destroying the immutable project, metadata, retry or service.
     std::stop_source sourceImportStartupStop_{std::nostopstate};

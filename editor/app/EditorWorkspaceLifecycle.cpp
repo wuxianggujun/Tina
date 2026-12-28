@@ -248,6 +248,7 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
     }
     sourceWatch_.reset();
     if (catalogExport_.valid()) catalogExport_.wait();
+    if (sourceImportRetirement_.valid()) sourceImportRetirement_.wait();
     // Preserve the final frame diagnostics before teardown can drain GPU work.
     counters_.renderStatisticsAtExit = context.renderDevice().statistics();
 #if defined(TINA_EDITOR_AUDIO_MINIAUDIO)
@@ -302,12 +303,14 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
     if (sourceImportPublishPending_ && sourceImportLastFailed_) {
         try {
             if (auto* ready = sourceImportService_.readyStage()) {
+                // Exit releases any remaining batch here without launching more work.
+                RetiredSourceImport retired;
                 auto saved = ready->ingress ? ready->ingress->validateFiles({}) : Tina::Core::success();
                 if (saved) saved = publishCommittedSourceImportState(*ready);
                 if (!saved) {
                     ++counters_.sourceImportPublishFailures;
                     writeEditorError(EditorErrorSeverity::Recoverable, saved.error(), nullptr, "import-exit");
-                } else if (auto status = finalizeSourceImport(*ready); !status) {
+                } else if (auto status = finalizeSourceImport(*ready, retired); !status) {
                     writeEditorError(EditorErrorSeverity::Fatal, status.error(), nullptr, "import-exit");
                 }
             }

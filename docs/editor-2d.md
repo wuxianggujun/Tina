@@ -582,6 +582,9 @@ owner thread 在下一安全帧携带当前 Sprite/Mesh/Shader participant 调�
 需要保留编辑差异时，在私有新来源阶段写入 `authoring-catalog.path`。live Catalog 切换成功后原子替换
 `.tina/cache/source-import/active-catalog.path`，一次选择新来源及其可选编辑快照，再确认重命名、ingress 和完整 intended set。
 文档或预览的可恢复错误独立重试。Browser 按 Catalog 条目索引关联来源和编辑元数据，每个有输出的来源单元最多解析一次物理路径。
+切换后，工作区把旧资源列表和来源映射移出当前项目，发布成功后再移出旧单元和重试请求。
+任一旧列表达到 128 项时，工作区尝试在后台统一释放这批独立数据。每个工作区最多有一个回收任务，任务仍忙或启动失败时就地释放。
+干净复用保留现有资源列表。事务、文件副本、Catalog 和预览绑定继续由原有流程管理。提交时的进程内存采样可能包含待释放数据，退出会等待回收完成。
 磁盘提交失败时 Project Assets 显示 `Unsaved`，状态栏显示 `Catalog: live, unsaved`。Ready 保留本批文件和回滚事务，
 自动重试间隔为一秒。Retry 可立即发起重试，Open Output 可查错误。重试先分帧复查副本，再核对候选和两份旧指针，复用 live Catalog，无需重新复制、cook 或 reload。
 切换 live Catalog 后再修改项目原文件属于下一次导入，不会阻塞本次落盘。兼作外部媒体复用目标的文件仍按副本复查。
