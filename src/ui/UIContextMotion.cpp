@@ -281,7 +281,7 @@ void UIContext::Impl::applyTimelineTarget(const Detail::UIKeyframeTimelineStorag
     };
 }
 
-[[nodiscard]] Detail::UIMotionTrackStorage::NodePresentation
+[[nodiscard]] UIContext::Impl::MotionPresentation
 UIContext::Impl::motionPresentationFor(UINodeId node) const noexcept
 {
     auto presentation = motionTrackStorage.presentationFor(node);
@@ -385,9 +385,9 @@ UIContext::Impl::motionPresentationFor(UINodeId node) const noexcept
     return {};
 }
 
-[[nodiscard]] float UIContext::Impl::currentOpacity(UINodeId node, u32 nodeIndex) const noexcept
+[[nodiscard]] float UIContext::Impl::currentOpacity(
+    const MotionPresentation& presentation, u32 nodeIndex) const noexcept
 {
-    const auto presentation = motionPresentationFor(node);
     if (presentation.hasOpacity)
     {
         return presentation.opacity;
@@ -410,10 +410,9 @@ UIContext::Impl::motionPresentationFor(UINodeId node) const noexcept
     return boxPaintsByIndex[nodeIndex].cornerRadii.topLeft;
 }
 
-[[nodiscard]] Detail::UIMotionTrackStorage::Scalar2 UIContext::Impl::currentVisualOffset(UINodeId node,
-                                                                        u32 nodeIndex) const noexcept
+[[nodiscard]] Detail::UIMotionTrackStorage::Scalar2 UIContext::Impl::currentVisualOffset(
+    const MotionPresentation& presentation, u32 nodeIndex) const noexcept
 {
-    const auto presentation = motionPresentationFor(node);
     if (presentation.hasVisualOffset)
     {
         return presentation.visualOffset;
@@ -426,8 +425,6 @@ UIContext::Impl::motionPresentationFor(UINodeId node) const noexcept
     }
     // Default start for a new VisualOffset track is identity (no paint shift).
     // Authored drop-shadow offsets remain on UIBoxPaint.shadowOffset*.
-    static_cast<void>(node);
-    static_cast<void>(nodeIndex);
     return {};
 }
 
@@ -551,7 +548,7 @@ UIContext::Impl::motionPresentationFor(UINodeId node) const noexcept
     }
     targetOpacity = std::clamp(targetOpacity, 0.0F, 1.0F);
     const u32 index = node.index();
-    const float start = currentOpacity(node, index);
+    const float start = currentOpacity(motionPresentationFor(node), index);
     const Core::MonotonicTimePoint now = motionNow();
     if (reducedMotionEnabled || spec.duration.count() <= 0.0)
     {
@@ -677,7 +674,7 @@ UIContext::Impl::motionPresentationFor(UINodeId node) const noexcept
         return fail(UIErrorCode::InvalidStyle, "UI visual offset target must be finite");
     }
     const u32 index = node.index();
-    const auto start = currentVisualOffset(node, index);
+    const auto start = currentVisualOffset(motionPresentationFor(node), index);
     const Core::MonotonicTimePoint now = motionNow();
     const Detail::UIMotionTrackStorage::Scalar2 target{.x = targetOffsetX, .y = targetOffsetY};
     if (reducedMotionEnabled || spec.duration.count() <= 0.0)
@@ -1101,78 +1098,37 @@ UIContext::Impl::motionPresentationFor(UINodeId node) const noexcept
     return Core::success();
 }
 
-[[nodiscard]] UIBoxPaint UIContext::Impl::presentationBoxPaint(UINodeId node, u32 nodeIndex) const noexcept
+[[nodiscard]] UIContext::Impl::PaintPresentation UIContext::Impl::resolvePaintPresentation(
+    const UICommittedLayoutEntry& layoutEntry) const noexcept
 {
-    UIBoxPaint paint = boxPaintsByIndex[nodeIndex];
-    const auto presentation = motionPresentationFor(node);
-    if (presentation.hasBorderColor)
+    const u32 nodeIndex = layoutEntry.node.index();
+    const auto motion = motionPresentationFor(layoutEntry.node);
+    PaintPresentation result{
+        .chrome = resolvedBoxChrome(layoutEntry.node, motion),
+        .worldRect = layoutEntry.worldRect,
+        .fill = motion.hasBackgroundColor ? premultiply(motion.backgroundColor)
+                                          : resolvedBoxFillCacheByNodeIndex[nodeIndex],
+    };
+    if (motion.hasTextColor)
     {
-        paint.borderLight = presentation.borderColor;
-        paint.borderDark = presentation.borderColor;
+        result.textColor = motion.textColor;
     }
-    if (presentation.hasCornerRadius)
-    {
-        paint.cornerRadii = UILogicalCornerRadii::uniform(
-            presentation.cornerRadius);
-    }
-    // VisualOffset is applied to paint worldRect (not hit/layout) by callers.
-    return paint;
-}
 
-[[nodiscard]] UILogicalRect UIContext::Impl::presentationPaintWorldRect(UINodeId node, u32 nodeIndex,
-                                                       UILogicalRect worldRect) const noexcept
-{
-    // Only residual/active motion offsets shift chrome; default currentVisualOffset
-    // falls back to box shadow offsets for transition *starts*, but paint shift
-    // must not double-count authored drop-shadow offsets.
-    const auto presentation = motionPresentationFor(node);
-    float dx = 0.0F;
-    float dy = 0.0F;
-    if (presentation.hasVisualOffset)
+    // Offset affects only the box. Text, hit testing and layout keep their
+    // original coordinates, and the authored shadow has its own offset.
+    const auto offset = currentVisualOffset(motion, nodeIndex);
+    if (offset.x != 0.0F || offset.y != 0.0F)
     {
-        dx = presentation.visualOffset.x;
-        dy = presentation.visualOffset.y;
+        result.worldRect.x = normalizeFloat(result.worldRect.x + offset.x);
+        result.worldRect.y = normalizeFloat(result.worldRect.y + offset.y);
     }
-    else if (nodeIndex < presentationOffsetValidByNodeIndex.size() &&
-             presentationOffsetValidByNodeIndex[nodeIndex] != 0)
-    {
-        dx = presentationOffsetXByNodeIndex[nodeIndex];
-        dy = presentationOffsetYByNodeIndex[nodeIndex];
-    }
-    if (dx == 0.0F && dy == 0.0F)
-    {
-        return worldRect;
-    }
-    worldRect.x = normalizeFloat(worldRect.x + dx);
-    worldRect.y = normalizeFloat(worldRect.y + dy);
-    return worldRect;
-}
-
-[[nodiscard]] UIPremultipliedRgba8Color UIContext::Impl::presentationBoxFill(UINodeId node,
-                                                            u32 nodeIndex) const noexcept
-{
-    UIPremultipliedRgba8Color fill = resolvedBoxFillCacheByNodeIndex[nodeIndex];
-    const auto presentation = motionPresentationFor(node);
-    if (presentation.hasBackgroundColor)
-    {
-        fill = premultiply(presentation.backgroundColor);
-    }
-    float opacity = 1.0F;
-    if (presentation.hasOpacity)
-    {
-        opacity = presentation.opacity;
-    }
-    else if (nodeIndex < presentationOpacityValidByNodeIndex.size() &&
-             presentationOpacityValidByNodeIndex[nodeIndex] != 0)
-    {
-        opacity = presentationOpacityByNodeIndex[nodeIndex];
-    }
+    const float opacity = currentOpacity(motion, nodeIndex);
     if (opacity < 1.0F)
     {
-        const u8 opacityByte = static_cast<u8>(std::clamp(opacity, 0.0F, 1.0F) * 255.0F + 0.5F);
-        fill = applyOpacity(fill, opacityByte);
+        result.opacity = static_cast<u8>(std::clamp(opacity, 0.0F, 1.0F) * 255.0F + 0.5F);
+        result.fill = applyOpacity(result.fill, result.opacity);
     }
-    return fill;
+    return result;
 }
 
 } // namespace Tina::UI

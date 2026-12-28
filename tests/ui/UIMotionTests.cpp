@@ -1412,6 +1412,99 @@ TEST(UIMotionTests, TimelineSamplesTypedTracksWithoutLayoutOrHitRebuild)
     EXPECT_EQ(finalPaint->solidFill.red, 50);
 }
 
+TEST(UIMotionTests, LabelSharesTimelineOpacityWithDirectTextColorAndBoxOffset)
+{
+    CountingMemoryResource resource;
+    FakeMotionClock clock;
+    UI::UIContextCapacityConfig config{
+        .nodeCapacity = 4,
+        .rootCapacity = 1,
+        .paintSnapshotCapacity = 2, // One fill and one glyph, no spare entries.
+        .textByteCapacity = 32,
+        .motionTrackCapacity = 2,
+        .timelineCapacity = 1,
+        .timelineTrackCapacity = 1,
+        .timelineKeyframeCapacity = 2,
+        .activeTimelineCapacity = 1,
+        .applyDefaultProductChrome = false,
+    };
+    auto contextResult = UI::UIContext::Create(makeMotionWindow(), config, resource);
+    ASSERT_TRUE(contextResult.has_value()) << contextResult.error().message;
+    auto context = std::move(*contextResult);
+    ASSERT_TRUE(context->motion().setMotionClock(&clock).has_value());
+    auto root = context->authoring().rootBuilder().createRoot();
+    ASSERT_TRUE(root.has_value());
+    auto updater = context->authoring().treeUpdater(*root);
+    ASSERT_TRUE(updater.has_value());
+
+    auto label = UI::makeLabelElement("A", fixedSize(40.0F, 24.0F));
+    label.visual.boxPaint = UI::makeSolidBox(UI::rgba8(200, 0, 0));
+    label.textStyle = UI::UITextStyle{.color = UI::rgba8(0, 0, 0)};
+    const auto node = updater->createElement(root->rootNodeId(), label);
+    ASSERT_TRUE(node.has_value()) << node.error().message;
+    constexpr UI::UILogicalSize viewport{80.0F, 60.0F};
+    ASSERT_TRUE(context->publication().commitLayout(viewport).has_value());
+    const auto initial = context->publication().committedPaint().entries();
+    ASSERT_EQ(initial.size(), 2U);
+    const auto box = initial[0].worldRect;
+    const auto glyph = initial[1].worldRect;
+
+    const std::array frames{
+        UI::UIKeyframe{.normalizedTime = 0.0F, .value = UI::UIKeyframeValue::Scalar(1.0F)},
+        UI::UIKeyframe{.normalizedTime = 1.0F, .value = UI::UIKeyframeValue::Scalar(0.5F)},
+    };
+    const std::array tracks{
+        UI::UITimelineTrackDesc{.node = *node, .property = UI::UIAnimatableProperty::Opacity,
+                                .keyframes = frames},
+    };
+    constexpr Core::Duration duration{0.1};
+    auto timeline = context->motion().createTimeline({.duration = duration, .tracks = tracks});
+    ASSERT_TRUE(timeline.has_value()) << timeline.error().message;
+    ASSERT_TRUE(context->motion().playTimeline(*timeline).has_value());
+    ASSERT_TRUE(context->motion().beginTextColorTransition(*node, UI::rgba8(0, 200, 0),
+        {.property = UI::UIAnimatableProperty::TextColor, .duration = duration}).has_value());
+    ASSERT_TRUE(context->motion().beginVisualOffsetTransition(*node, 8.0F, 4.0F,
+        {.property = UI::UIAnimatableProperty::VisualOffset, .duration = duration}).has_value());
+
+    const auto advance = [&] {
+        clock.advance(Core::Duration{0.05});
+        ASSERT_TRUE(context->motion().sampleMotion(clock.now()).has_value());
+        ASSERT_TRUE(context->publication().commitLayout(viewport).has_value());
+    };
+    const auto expectPaint = [&](u8 alpha, u8 green, float dx, float dy) {
+        const auto entries = context->publication().committedPaint().entries();
+        ASSERT_EQ(entries.size(), 2U);
+        EXPECT_EQ(entries[0].node, *node);
+        EXPECT_EQ(entries[0].solidFill, UI::premultiply(UI::rgba8(200, 0, 0, alpha)));
+        EXPECT_FLOAT_EQ(entries[0].worldRect.x, box.x + dx);
+        EXPECT_FLOAT_EQ(entries[0].worldRect.y, box.y + dy);
+        EXPECT_EQ(entries[1].node, *node);
+        EXPECT_EQ(entries[1].solidFill, UI::premultiply(UI::rgba8(0, green, 0, alpha)));
+        EXPECT_EQ(entries[1].worldRect, glyph);
+    };
+    const auto allocations = resource.allocationCalls();
+    advance();
+    expectPaint(191, 100, 4.0F, 2.0F);
+    advance();
+    EXPECT_EQ(context->statistics().motion.activeTimelineCount, 0U);
+    EXPECT_EQ(context->statistics().motion.activeTrackCount, 0U);
+    expectPaint(128, 200, 8.0F, 4.0F);
+
+    // A new direct fade starts from the completed timeline value. At zero
+    // opacity preflight must drop both entries, then restore them on snap.
+    ASSERT_TRUE(context->motion().beginOpacityTransition(*node, 0.0F,
+        {.property = UI::UIAnimatableProperty::Opacity, .duration = duration}).has_value());
+    advance();
+    expectPaint(64, 200, 8.0F, 4.0F);
+    advance();
+    EXPECT_TRUE(context->publication().committedPaint().entries().empty());
+    ASSERT_TRUE(context->motion().beginOpacityTransition(*node, 1.0F,
+        {.property = UI::UIAnimatableProperty::Opacity}).has_value());
+    ASSERT_TRUE(context->publication().commitLayout(viewport).has_value());
+    expectPaint(255, 200, 8.0F, 4.0F);
+    EXPECT_EQ(resource.allocationCalls(), allocations);
+}
+
 TEST(UIMotionTests, LayoutTimelinePublishesLayoutHitAndPaintFromOneSample)
 {
     UI::UIContextCapacityConfig config{

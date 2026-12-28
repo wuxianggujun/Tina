@@ -676,7 +676,8 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
 }
 
 [[nodiscard]] std::optional<Detail::UITextEditPaintState> UIContext::Impl::resolveTextEditPaintStateFor(
-    const UICommittedLayoutEntry& layoutEntry, bool applyDisabledOpacity, bool useCandidateVisualState) const noexcept
+    const UICommittedLayoutEntry& layoutEntry, const PaintPresentation& presentation,
+    bool applyDisabledOpacity, bool useCandidateVisualState) const noexcept
 {
     const UINodeId node = layoutEntry.node;
     const u32 nodeIndex = node.index();
@@ -693,10 +694,9 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
     UIPremultipliedRgba8Color textColor{};
     if (textState != nullptr)
     {
-        const auto motionPresentation = motionPresentationFor(node);
-        if (motionPresentation.hasTextColor)
+        if (presentation.textColor)
         {
-            textColor = premultiply(motionPresentation.textColor);
+            textColor = premultiply(*presentation.textColor);
         }
         else
         {
@@ -707,17 +707,9 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
                             : premultiply(style.color);
             if (applyDisabledOpacity) { textColor = widgetPaintColor(node, textColor); }
         }
-        if (motionPresentation.hasOpacity ||
-            (nodeIndex < presentationOpacityValidByNodeIndex.size() &&
-             presentationOpacityValidByNodeIndex[nodeIndex] != 0))
+        if (presentation.opacity != 255)
         {
-            const float opacity = currentOpacity(node, nodeIndex);
-            if (opacity < 1.0F)
-            {
-                textColor = applyOpacity(
-                    textColor,
-                    static_cast<u8>(std::clamp(opacity, 0.0F, 1.0F) * 255.0F + 0.5F));
-            }
+            textColor = applyOpacity(textColor, presentation.opacity);
         }
     }
     const bool preeditActive = focused && imeComposition.active();
@@ -791,12 +783,9 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
     }
 
     const u32 nodeIndex = layoutEntry.node.index();
-    const UIBoxPaint boxPaint = resolvedBoxChrome(layoutEntry.node, nodeIndex);
-    const UIPremultipliedRgba8Color resolvedFill =
-        presentationBoxFill(layoutEntry.node, nodeIndex);
-    const UILogicalRect paintWorld =
-        presentationPaintWorldRect(layoutEntry.node, nodeIndex, layoutEntry.worldRect);
-    usize paintEntryCount = countBoxChromePaintEntries(boxPaint, paintWorld, !resolvedFill.isTransparent());
+    const auto presentation = resolvePaintPresentation(layoutEntry);
+    usize paintEntryCount = countBoxChromePaintEntries(
+        presentation.chrome, presentation.worldRect, !presentation.fill.isTransparent());
     if (canvasCommandStorage.hasCommands(nodeIndex))
     {
         visitCanvasPaints(canvasCommandStorage, layoutEntry, source.fixedDebugViewport,
@@ -821,7 +810,7 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
     }
     paintEntryCount += controlPaintBatch->size();
     if (const auto state = resolveTextEditPaintStateFor(
-            splitLayout ? *splitLayout : layoutEntry, false, source.useCandidateTextEditVisualState))
+            splitLayout ? *splitLayout : layoutEntry, presentation, false, source.useCandidateTextEditVisualState))
     {
         auto textCount = Detail::UITextEditPaintEmitter::countEntries(textPaintScratch, *state);
         if (!textCount) { return Core::failure(textCount.error()); }
@@ -931,11 +920,12 @@ UIContext::Impl::rebuildDirtyPaintCaches(StyleInteractionNodeSet& interactionCan
     return statistics;
 }
 
-Core::Status UIContext::Impl::appendTextGlyphPaints(std::pmr::vector<UICommittedPaintEntry>& output,
-                           const UICommittedLayoutEntry& textLayoutEntry, u32& nextPaintOrdinal,
-                           bool useCandidateTextEditVisualState) noexcept
+Core::Status UIContext::Impl::appendTextGlyphPaints(
+    std::pmr::vector<UICommittedPaintEntry>& output, const UICommittedLayoutEntry& textLayoutEntry,
+    const PaintPresentation& presentation, u32& nextPaintOrdinal, bool useCandidateTextEditVisualState) noexcept
 {
-    const auto state = resolveTextEditPaintStateFor(textLayoutEntry, true, useCandidateTextEditVisualState);
+    const auto state = resolveTextEditPaintStateFor(
+        textLayoutEntry, presentation, true, useCandidateTextEditVisualState);
     if (!state) { return Core::success(); }
     const auto appended = Detail::UITextEditPaintEmitter::append(
         textPaintScratch, output, textLayoutEntry, nextPaintOrdinal, *state);
@@ -1041,13 +1031,9 @@ void UIContext::Impl::appendImagePaint(std::pmr::vector<UICommittedPaintEntry>& 
 {
     const usize firstPaintEntry = output.size();
     const u32 nodeIndex = layoutEntry.node.index();
-    const UIBoxPaint boxPaint = resolvedBoxChrome(layoutEntry.node, nodeIndex);
-    const UIPremultipliedRgba8Color fill =
-        presentationBoxFill(layoutEntry.node, nodeIndex);
-    const UILogicalRect paintWorld =
-        presentationPaintWorldRect(layoutEntry.node, nodeIndex, layoutEntry.worldRect);
-    appendBoxChromePaints(output, layoutEntry.node, paintWorld, layoutEntry.effectiveClip,
-                          nextPaintOrdinal, boxPaint, fill);
+    const auto presentation = resolvePaintPresentation(layoutEntry);
+    appendBoxChromePaints(output, layoutEntry.node, presentation.worldRect, layoutEntry.effectiveClip,
+                          nextPaintOrdinal, presentation.chrome, presentation.fill);
     const NodeRecord* record = recordByIndex(nodeIndex);
     if (canvasCommandStorage.hasCommands(nodeIndex))
     {
@@ -1088,7 +1074,7 @@ void UIContext::Impl::appendImagePaint(std::pmr::vector<UICommittedPaintEntry>& 
             nextPaintOrdinal);
     }
     if (auto status = appendTextGlyphPaints(output, splitLayout ? *splitLayout : layoutEntry,
-            nextPaintOrdinal, source.useCandidateTextEditVisualState); !status) { return status; }
+            presentation, nextPaintOrdinal, source.useCandidateTextEditVisualState); !status) { return status; }
     for (usize paintEntryIndex = firstPaintEntry;
          paintEntryIndex < output.size(); ++paintEntryIndex)
     {

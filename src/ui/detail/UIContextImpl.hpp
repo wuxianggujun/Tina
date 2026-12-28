@@ -648,7 +648,22 @@ struct UIContext::Impl final {
     [[nodiscard]] usize refreshResolvedStyleCache(u32 nodeIndex) noexcept;
 
 
-    [[nodiscard]] UIBoxPaint resolvedBoxChrome(UINodeId node, u32 nodeIndex) const noexcept;
+    using MotionPresentation = Detail::UIMotionTrackStorage::NodePresentation;
+
+    // Local to one node visit. Preflight and emission must each read the
+    // current candidate, including any pending style activation.
+    struct PaintPresentation final {
+        UIBoxPaint chrome{};
+        UILogicalRect worldRect{};
+        UIPremultipliedRgba8Color fill{};
+        std::optional<UIStraightSrgba8Color> textColor{};
+        u8 opacity = 255;
+    };
+
+    [[nodiscard]] PaintPresentation resolvePaintPresentation(
+        const UICommittedLayoutEntry& layoutEntry) const noexcept;
+
+    [[nodiscard]] UIBoxPaint resolvedBoxChrome(UINodeId node, const MotionPresentation& motion) const noexcept;
 
 
     [[nodiscard]] UIPremultipliedRgba8Color resolvedRadioIndicatorColor(UINodeId node, u32 nodeIndex) const noexcept;
@@ -687,8 +702,8 @@ struct UIContext::Impl final {
     // Preflight and emission share the displayed text, focus and committed
     // content width (ADR 0022). An empty focused field still owns a caret.
     [[nodiscard]] std::optional<Detail::UITextEditPaintState> resolveTextEditPaintStateFor(
-        const UICommittedLayoutEntry& layoutEntry, bool applyDisabledOpacity,
-        bool useCandidateVisualState) const noexcept;
+        const UICommittedLayoutEntry& layoutEntry, const PaintPresentation& presentation,
+        bool applyDisabledOpacity, bool useCandidateVisualState) const noexcept;
 
 
     [[nodiscard]] Core::Status buildTextEditVisualState(
@@ -721,9 +736,9 @@ struct UIContext::Impl final {
     rebuildDirtyPaintCaches(StyleInteractionNodeSet& interactionCandidates) noexcept;
 
 
-    [[nodiscard]] Core::Status appendTextGlyphPaints(std::pmr::vector<UICommittedPaintEntry>& output,
-                               const UICommittedLayoutEntry& layoutEntry, u32& nextPaintOrdinal,
-                               bool useCandidateTextEditVisualState) noexcept;
+    [[nodiscard]] Core::Status appendTextGlyphPaints(
+        std::pmr::vector<UICommittedPaintEntry>& output, const UICommittedLayoutEntry& layoutEntry,
+        const PaintPresentation& presentation, u32& nextPaintOrdinal, bool useCandidateTextEditVisualState) noexcept;
 
 
     [[nodiscard]] static UILogicalRect resolveImageDestination(
@@ -1169,8 +1184,7 @@ struct UIContext::Impl final {
     [[nodiscard]] UIStraightSrgba8Color unpremultiplyColor(UIPremultipliedRgba8Color premul) const noexcept;
 
 
-    [[nodiscard]] Detail::UIMotionTrackStorage::NodePresentation
-    motionPresentationFor(UINodeId node) const noexcept;
+    [[nodiscard]] MotionPresentation motionPresentationFor(UINodeId node) const noexcept;
 
 
     [[nodiscard]] UILayoutStyle presentationLayoutStyle(u32 nodeIndex) const noexcept;
@@ -1185,14 +1199,14 @@ struct UIContext::Impl final {
     [[nodiscard]] UIStraightSrgba8Color currentTextColor(UINodeId node, u32 nodeIndex) const noexcept;
 
 
-    [[nodiscard]] float currentOpacity(UINodeId node, u32 nodeIndex) const noexcept;
+    [[nodiscard]] float currentOpacity(const MotionPresentation& motion, u32 nodeIndex) const noexcept;
 
 
     [[nodiscard]] float currentCornerRadius(UINodeId node, u32 nodeIndex) const noexcept;
 
 
-    [[nodiscard]] Detail::UIMotionTrackStorage::Scalar2 currentVisualOffset(UINodeId node,
-                                                                            u32 nodeIndex) const noexcept;
+    [[nodiscard]] Detail::UIMotionTrackStorage::Scalar2 currentVisualOffset(
+        const MotionPresentation& motion, u32 nodeIndex) const noexcept;
 
 
     [[nodiscard]] Core::Status beginColorPropertyTransition(
@@ -1282,17 +1296,6 @@ struct UIContext::Impl final {
 
 
     [[nodiscard]] Core::Status sampleMotion(Core::MonotonicTimePoint now);
-
-
-    [[nodiscard]] UIBoxPaint presentationBoxPaint(UINodeId node, u32 nodeIndex) const noexcept;
-
-
-    [[nodiscard]] UILogicalRect presentationPaintWorldRect(UINodeId node, u32 nodeIndex,
-                                                           UILogicalRect worldRect) const noexcept;
-
-
-    [[nodiscard]] UIPremultipliedRgba8Color presentationBoxFill(UINodeId node,
-                                                                u32 nodeIndex) const noexcept;
 
 
     [[nodiscard]] Core::Status installStyleSheet(

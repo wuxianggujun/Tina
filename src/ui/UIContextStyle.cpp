@@ -698,11 +698,21 @@ void UIContext::Impl::setResolvedImageTintTokenDependency(u32 nodeIndex, UIStyle
                                      deriveStyleState(idForIndex(nodeIndex), nodeIndex));
 }
 
-[[nodiscard]] UIBoxPaint UIContext::Impl::resolvedBoxChrome(UINodeId node, u32 nodeIndex) const noexcept
+[[nodiscard]] UIBoxPaint UIContext::Impl::resolvedBoxChrome(
+    UINodeId node, const MotionPresentation& motion) const noexcept
 {
-    // Motion presentation (border/radius/visual offset) is applied first;
-    // button pressed/focus-visible chrome may still override for interaction feedback.
-    UIBoxPaint chrome = presentationBoxPaint(node, nodeIndex);
+    // Pressed/focus-visible feedback can override the animated border.
+    const u32 nodeIndex = node.index();
+    UIBoxPaint chrome = boxPaintsByIndex[nodeIndex];
+    if (motion.hasBorderColor)
+    {
+        chrome.borderLight = motion.borderColor;
+        chrome.borderDark = motion.borderColor;
+    }
+    if (motion.hasCornerRadius)
+    {
+        chrome.cornerRadii = UILogicalCornerRadii::uniform(motion.cornerRadius);
+    }
     const NodeRecord* record = recordByIndex(nodeIndex);
     if (record == nullptr || !isCandidateNodeEnabled(node))
     {

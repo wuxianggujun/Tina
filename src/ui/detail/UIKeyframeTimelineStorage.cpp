@@ -1043,6 +1043,10 @@ UIKeyframeTimelineStorage::NodePresentation
 UIKeyframeTimelineStorage::presentationFor(UINodeId node) const noexcept
 {
     NodePresentation result{};
+    if (activeTimelineIndices_.empty())
+    {
+        return result;
+    }
     for (usize propertyIndex = 0; propertyIndex < PropertyCount; ++propertyIndex)
     {
         const auto property = static_cast<UIAnimatableProperty>(propertyIndex);
