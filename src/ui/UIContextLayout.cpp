@@ -392,11 +392,19 @@ void UIContext::Impl::prepareLayoutState(UILogicalSize viewportSize, const std::
             style.size.width.isAuto() ? UILayoutAxisConstraint{.minimum = viewportSize.width} : UILayoutAxisConstraint{},
             style.size.height.isAuto() ? UILayoutAxisConstraint{.minimum = viewportSize.height} : UILayoutAxisConstraint{}} : UILayoutConstraints{};
         scratch.contentConstraints = prepareContentConstraints(style, scratch);
-        scratch.hasResolvedTextMetrics = false;
-        scratch.hasResolvedTextIntrinsicWidths = false;
         const WidgetTextState& textState = textStatesByIndex[index];
-        if (textState.hasContent &&
-            textState.wrapMode == UITextWrapMode::Words)
+        const bool wrapped = textState.hasContent && textState.wrapMode == UITextWrapMode::Words;
+        // A sibling edit must not discard the previous line layout of every
+        // static label. Changes to text, style, wrapping or clamp dirty the
+        // node directly. The final available width is checked after arrange.
+        const UIDirty dirty = dirtyQueueStorage.flags(index);
+        const bool reuseText = allowReuse && wrapped &&
+            (record->kind == BuiltinElementKind::Label || record->kind == BuiltinElementKind::Tooltip) &&
+            !hasDirty(dirty, UIDirty::Style) && !hasDirty(dirty, UIDirty::Measure) &&
+            scratch.hasResolvedTextMetrics && scratch.hasResolvedTextIntrinsicWidths;
+        scratch.hasResolvedTextMetrics = reuseText;
+        scratch.hasResolvedTextIntrinsicWidths = reuseText;
+        if (wrapped && !reuseText)
         {
             const Detail::UITextIntrinsicWidths intrinsicWidths =
                 Detail::measureTextIntrinsicWidths(
@@ -498,18 +506,22 @@ UIContext::Impl::refreshResolvedLayoutAfterArrange(
             continue;
         }
         LayoutScratchState& scratch = layoutScratchByIndex[index];
-        const float parentWidth = record->parentIndex == InvalidNodeIndex
-                                      ? scratch.parentContentConstraints.width.maximum
-                                      : layoutScratchByIndex[record->parentIndex].contentConstraints.width.maximum;
-        UILayoutStyle responsive = resolveResponsiveLayoutStyle(
-            presentationLayoutStyle(index), parentWidth);
-        applyRootSafeInsets(index, responsive);
-        if (scratch.resolvedStyle != responsive)
+        // Only responsive rules can change a prepared style during arrange.
+        // Avoid rebuilding and comparing two large rule lists for every node.
+        if (!layoutStylesByIndex[index].responsiveRules.empty())
         {
-            scratch.resolvedStyle = responsive;
-            delta.record(
-                Detail::ResolvedLayoutDeltaCategory::ResponsiveStyle, index);
+            const float parentWidth = record->parentIndex == InvalidNodeIndex
+                                          ? scratch.parentContentConstraints.width.maximum
+                                          : layoutScratchByIndex[record->parentIndex].contentConstraints.width.maximum;
+            auto updated = resolveResponsiveLayoutStyle(presentationLayoutStyle(index), parentWidth);
+            applyRootSafeInsets(index, updated);
+            if (scratch.resolvedStyle != updated)
+            {
+                scratch.resolvedStyle = updated;
+                delta.record(Detail::ResolvedLayoutDeltaCategory::ResponsiveStyle, index);
+            }
         }
+        const auto& responsive = scratch.resolvedStyle;
 
         if (!Detail::hasCompositeManagedLayoutVisibility(record->kind))
         {
@@ -597,6 +609,11 @@ UIContext::Impl::refreshResolvedLayoutAfterArrange(
             bool textChanged = false;
             const float contentWidth =
                 contentPlacementFor(index).contentBox.width;
+            if (scratch.hasResolvedTextMetrics && scratch.hasResolvedTextIntrinsicWidths &&
+                scratch.resolvedTextContentWidth == contentWidth)
+            {
+                continue;
+            }
             Detail::UITextIntrinsicWidths intrinsicWidths{};
             auto metrics = measureWrappedWidgetText(
                 index, contentWidth, &intrinsicWidths);
@@ -604,6 +621,7 @@ UIContext::Impl::refreshResolvedLayoutAfterArrange(
             {
                 return Core::failure(metrics.error());
             }
+            scratch.resolvedTextContentWidth = contentWidth;
             if (!scratch.hasResolvedTextIntrinsicWidths ||
                 scratch.resolvedTextMinContentWidth !=
                     intrinsicWidths.minContent ||
@@ -655,7 +673,7 @@ void UIContext::Impl::measureLayout(const std::pmr::vector<u32>& order,
         {
             continue;
         }
-        const UILayoutStyle style = resolvedLayoutStyle(index);
+        const UILayoutStyle& style = resolvedLayoutStyle(index);
         LayoutScratchState& scratch = layoutScratchByIndex[index];
         const UILogicalSize previousMeasuredSize = scratch.measuredSize;
         scratch.hasMeasuredFlexWrapConstraint = false;
@@ -708,7 +726,7 @@ void UIContext::Impl::measureLayout(const std::pmr::vector<u32>& order,
             {
                 break;
             }
-            const UILayoutStyle childStyle = resolvedLayoutStyle(childIndex);
+            const UILayoutStyle& childStyle = resolvedLayoutStyle(childIndex);
             const LayoutScratchState& childScratch = layoutScratchByIndex[childIndex];
             if (childScratch.effectiveVisibility != UIVisibility::Collapsed &&
                 childStyle.placement == UILayoutPlacement::Flow)
@@ -1007,7 +1025,7 @@ void UIContext::Impl::assignLayoutRect(u32 index, UILogicalRect worldRect, UILog
                       UILogicalRect descendantClip) noexcept
 {
     LayoutScratchState& scratch = layoutScratchByIndex[index];
-    const UILayoutStyle style = resolvedLayoutStyle(index);
+    const UILayoutStyle& style = resolvedLayoutStyle(index);
     const UILogicalRect previousWorldRect = scratch.worldRect;
     const UILogicalRect previousLocalRect = scratch.localRect;
     const UILogicalRect previousEffectiveClip = scratch.effectiveClip;
@@ -1044,7 +1062,7 @@ void UIContext::Impl::assignLayoutRect(u32 index, UILogicalRect worldRect, UILog
 void UIContext::Impl::refreshMeasuredSizeForParentContent(u32 childIndex, UILogicalRect parentContentRect,
                                          LayoutPassStatistics& statistics) noexcept
 {
-    const UILayoutStyle childStyle = resolvedLayoutStyle(childIndex);
+    const UILayoutStyle& childStyle = resolvedLayoutStyle(childIndex);
     LayoutScratchState& childScratch = layoutScratchByIndex[childIndex];
     const UILogicalSize previousMeasuredSize = childScratch.measuredSize;
     childScratch.parentContentConstraints = UILayoutConstraints::Tight({parentContentRect.width, parentContentRect.height});
@@ -1069,7 +1087,7 @@ void UIContext::Impl::arrangeOverlayChild(u32 childIndex, UILogicalRect parentCo
 void UIContext::Impl::arrangePopupChild(u32 popupIndex, UILogicalRect anchorRect, UILogicalRect viewportRect,
                        LayoutPassStatistics& statistics) noexcept
 {
-    const UILayoutStyle popupLayoutStyle = resolvedLayoutStyle(popupIndex);
+    const UILayoutStyle& popupLayoutStyle = resolvedLayoutStyle(popupIndex);
     LayoutScratchState& popupScratch = layoutScratchByIndex[popupIndex];
     PopupState& popup = popupStatesByNodeIndex[popupIndex];
     refreshMeasuredSizeForParentContent(popupIndex, viewportRect, statistics);
@@ -2217,7 +2235,7 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
     {
         return Core::success();
     }
-    const UILayoutStyle parentStyle = resolvedLayoutStyle(parentIndex);
+    const UILayoutStyle& parentStyle = resolvedLayoutStyle(parentIndex);
     LayoutScratchState& parentScratch = layoutScratchByIndex[parentIndex];
     const UILogicalRect parentWorldRect = parentScratch.worldRect;
     const UILogicalRect unscrolledContentRect{
@@ -2505,7 +2523,7 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
         {
             break;
         }
-        const UILayoutStyle childStyle = resolvedLayoutStyle(childIndex);
+        const UILayoutStyle& childStyle = resolvedLayoutStyle(childIndex);
         LayoutScratchState& childScratch = layoutScratchByIndex[childIndex];
         if (childScratch.effectiveVisibility != UIVisibility::Collapsed &&
             childStyle.placement == UILayoutPlacement::Flow)
@@ -2723,7 +2741,7 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
         }
         const u32 currentChild = childIndex;
         childIndex = childRecord->nextSiblingIndex;
-        const UILayoutStyle childStyle = resolvedLayoutStyle(currentChild);
+        const UILayoutStyle& childStyle = resolvedLayoutStyle(currentChild);
         LayoutScratchState& childScratch = layoutScratchByIndex[currentChild];
 
         if (childScratch.effectiveVisibility == UIVisibility::Collapsed)
@@ -2889,7 +2907,7 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
 [[nodiscard]] UICommittedContentPlacement UIContext::Impl::contentPlacementFor(u32 index) const noexcept
 {
     const LayoutScratchState& scratch = layoutScratchByIndex[index];
-    const UILayoutStyle layout = resolvedLayoutStyle(index);
+    const UILayoutStyle& layout = resolvedLayoutStyle(index);
     const NodeRecord* record = recordByIndex(index);
     float leadingReservedWidth = 0.0F;
     float trailingReservedWidth = 0.0F;

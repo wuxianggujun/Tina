@@ -205,6 +205,59 @@ TEST(UITextTests, LabelWrapsAgainstFinalContentWidthAndRemeasuresHeight)
     ASSERT_NE(secondLine, paint.entries().end());
 }
 
+TEST(UITextTests, WrappedLabelReusesCleanMetricsUntilTextOrAllocatedWidthChanges)
+{
+    auto windows = WindowPool::Create(1);
+    ASSERT_TRUE(windows);
+    auto window = windows->tryEmplace(1);
+    ASSERT_TRUE(window);
+    auto context = createContext(*window, {.nodeCapacity = 4, .rootCapacity = 1,
+                                           .paintSnapshotCapacity = 32, .textByteCapacity = 64});
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto tree = createUpdater(*context, root);
+    UI::UILayoutStyle row{};
+    row.size.width = UI::UILayoutLength::Px(100.0F);
+    row.flexContainer.direction = UI::UIFlexDirection::Row;
+    row.flexContainer.alignItems = UI::UIAxisAlignment::Start;
+    assertOk(tree.setLayoutStyle(root.rootNodeId(), row));
+    UI::UILayoutStyle side{};
+    side.size.width = UI::UILayoutLength::Px(50.0F);
+    side.flexItem.shrink = 0.0F;
+    auto panel = tree.createElement(root.rootNodeId(), UI::makePanelElement(side));
+    ASSERT_TRUE(panel);
+    UI::UILayoutStyle fill{};
+    fill.flexItem.grow = 1.0F;
+    fill.flexItem.basis = UI::UILayoutLength::Px(0.0F);
+    fill.minMax.minWidth = UI::UILayoutLength::Px(0.0F);
+    auto label = tree.createElement(root.rootNodeId(), UI::makeLabelElement("AA AA AA", fill));
+    ASSERT_TRUE(label);
+    const auto check = [&](float width, float height) {
+        assertOk(context->publication().commitLayout({100.0F, 100.0F}));
+        auto layout = context->publication().committedLayout();
+        auto it = std::ranges::find(layout, *label, &UI::UICommittedLayoutEntry::node);
+        ASSERT_NE(it, layout.end());
+        EXPECT_FLOAT_EQ(it->worldRect.width, width);
+        EXPECT_FLOAT_EQ(it->contentPlacement.intrinsicSize.height, height);
+    };
+    check(50.0F, 38.4F);
+    side.size.height = UI::UILayoutLength::Px(30.0F);
+    assertOk(tree.setLayoutStyle(*panel, side));
+    check(50.0F, 38.4F);
+    EXPECT_EQ(context->statistics().lastLayoutPassCount, 1U);
+    side.visibility = UI::UIVisibility::Collapsed;
+    assertOk(tree.setLayoutStyle(*panel, side));
+    check(100.0F, 19.2F);
+    side.visibility = UI::UIVisibility::Visible;
+    assertOk(tree.setLayoutStyle(*panel, side));
+    check(50.0F, 38.4F);
+    assertOk(tree.setText(*label, "AA"));
+    check(50.0F, 19.2F);
+    assertOk(tree.setText(*label, "AA AA AA"));
+    assertOk(tree.setTextLineClamp(*label, {.maximumLines = 1U}));
+    check(50.0F, 19.2F);
+}
+
 TEST(UITextTests, WrappedLineCursorHandlesWhitespaceCjkAndLongWords)
 {
     const UI::UITextStyle style{};

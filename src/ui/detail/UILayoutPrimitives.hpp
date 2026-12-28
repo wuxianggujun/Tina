@@ -112,6 +112,7 @@ struct LayoutScratchState final {
     bool hasArrangedFlexWrapConstraint = false;
     bool hasResolvedTextMetrics = false;
     bool hasResolvedTextIntrinsicWidths = false;
+    float resolvedTextContentWidth = 0.0F;
     float resolvedTextMinContentWidth = 0.0F;
     float resolvedTextMaxContentWidth = 0.0F;
 };
