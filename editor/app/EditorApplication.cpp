@@ -1015,6 +1015,19 @@ static void writeRenderDiagnostics(Tina::Core::JsonWriter& writer,
 struct EditorPathLocations final {
     std::filesystem::path entry;
     std::filesystem::path target;
+
+    [[nodiscard]] bool overlaps(const EditorPathLocations& other) const noexcept
+    {
+        using Core::Detail::pathsOverlap;
+        // The directory entry and the resolved target normally coincide. Check
+        // both sides of an alias, without walking identical components four times.
+        const bool distinct = entry.native() != target.native();
+        const bool otherDistinct = other.entry.native() != other.target.native();
+        return pathsOverlap(entry, other.entry) ||
+               (otherDistinct && pathsOverlap(entry, other.target)) ||
+               (distinct && pathsOverlap(target, other.entry)) ||
+               (distinct && otherDistinct && pathsOverlap(target, other.target));
+    }
 };
 
 [[nodiscard]] static Tina::Core::Result<EditorPathLocations> resolveEditorPathLocations(
@@ -1060,11 +1073,7 @@ struct EditorPathLocations final {
     if (!protectedPath) {
         return Tina::Core::failure(protectedPath.error());
     }
-    using Tina::Core::Detail::pathsOverlap;
-    if (pathsOverlap(output.entry, protectedPath->entry) ||
-        pathsOverlap(output.entry, protectedPath->target) ||
-        pathsOverlap(output.target, protectedPath->entry) ||
-        pathsOverlap(output.target, protectedPath->target)) {
+    if (output.overlaps(*protectedPath)) {
         return Tina::Core::failure(Tina::Core::CoreErrorCode::InvalidArgument,
                                    std::string{optionName} + " overlaps " + std::string{label});
     }
@@ -1152,6 +1161,88 @@ Tina::Core::Status validateEditorProjectProtectedPaths(
     }
 }
 
+Core::Status validateEditorSourceImportPaths(
+    const EditorLaunchOptions& options, std::span<const Detail::EditorSourceImportUnit> intendedUnits,
+    std::span<const std::string> selectedPathsUtf8, LifecycleCounters& counters)
+{
+    if (intendedUnits.empty() && selectedPathsUtf8.empty()) return Core::success();
+
+    // A rejected selection can still be overwritten by a later settings save or
+    // report. Keep the first error for the user, but protect both kinds of output.
+    const auto protectUnverifiedOutputs = [&]() noexcept {
+        if (!options.rgbaOutputUtf8.empty() || !options.reportOutputUtf8.empty()) {
+            counters.diagnosticOutputInputConflict = true;
+        }
+        counters.editorSettingsPathConflict = true;
+    };
+    try {
+        struct Output final {
+            std::filesystem::path path;
+            std::string_view label;
+            bool& conflict;
+            std::optional<EditorPathLocations> locations{};
+        };
+        using Core::Detail::pathFromUtf8Bytes;
+        std::array outputs{
+            Output{pathFromUtf8Bytes(options.rgbaOutputUtf8), "--rgba-output", counters.diagnosticOutputInputConflict},
+            Output{pathFromUtf8Bytes(options.reportOutputUtf8), "--report-output", counters.diagnosticOutputInputConflict},
+            Output{editorSettingsPath(), "the Editor settings file", counters.editorSettingsPathConflict},
+        };
+        // The snapshot is local to this check. Retry and temporary-project
+        // activation must resolve destinations again, including changed symlinks.
+        Core::Status result = Core::success();
+        std::size_t remaining = 0;
+        for (auto& output : outputs) {
+            if (output.path.empty()) continue;
+            auto locations = resolveEditorPathLocations(output.path, output.label);
+            if (!locations) {
+                output.conflict = true;
+                if (result) result = Core::failure(std::move(locations.error()));
+                continue;
+            }
+            output.locations.emplace(std::move(*locations));
+            ++remaining;
+        }
+
+        const auto check = [&](std::string_view path, std::string_view label) {
+            if (path.empty() || (!result && remaining == 0)) return;
+            if (!Core::isStrictUtf8WithoutNul(path)) {
+                protectUnverifiedOutputs();
+                remaining = 0;
+                if (result) result = Core::failure(Core::CoreErrorCode::InvalidArgument,
+                                                   "Editor input path must be strict UTF-8 without NUL");
+                return;
+            }
+            auto input = resolveEditorPathLocations(pathFromUtf8Bytes(path), label);
+            if (!input) {
+                protectUnverifiedOutputs();
+                remaining = 0;
+                if (result) result = Core::failure(std::move(input.error()));
+                return;
+            }
+            for (auto& output : outputs) {
+                if (!output.locations || !output.locations->overlaps(*input)) continue;
+                output.conflict = true;
+                if (result) result = Core::failure(Core::CoreErrorCode::InvalidArgument,
+                    std::string{output.label} + " overlaps " + std::string{label});
+                output.locations.reset();
+                --remaining;
+            }
+        };
+        for (const auto& unit : intendedUnits) check(unit.sourcePathUtf8, "a source import input");
+        for (const auto& path : selectedPathsUtf8) check(path, "a selected source import input");
+        return result;
+    } catch (const std::bad_alloc&) {
+        protectUnverifiedOutputs();
+        return Core::failure(Core::CoreErrorCode::OutOfMemory, "Editor source path validation ran out of memory");
+    } catch (const std::system_error& exception) {
+        protectUnverifiedOutputs();
+        Core::Error failure{Core::CoreErrorCode::Io, "Editor source path validation failed"};
+        failure.setNativeCode(exception.code().value());
+        return Core::failure(std::move(failure));
+    }
+}
+
 Tina::Core::Status validateEditorDiagnosticInputPath(
     const EditorLaunchOptions& options, std::string_view inputPathUtf8,
     std::string_view inputLabel)
@@ -1218,11 +1309,7 @@ Tina::Core::Status validateEditorSettingsPathSeparation(
         if (!settings) {
             return Tina::Core::failure(settings.error());
         }
-        using Tina::Core::Detail::pathsOverlap;
-        if (pathsOverlap(input->entry, settings->entry) ||
-            pathsOverlap(input->entry, settings->target) ||
-            pathsOverlap(input->target, settings->entry) ||
-            pathsOverlap(input->target, settings->target)) {
+        if (input->overlaps(*settings)) {
             return Tina::Core::failure(
                 Tina::Core::CoreErrorCode::InvalidArgument,
                 std::string{pathLabel} + " overlaps the Editor settings file");

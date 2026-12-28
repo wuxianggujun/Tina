@@ -1654,19 +1654,8 @@ auto EditorWorkspaceState::scheduleNewProjectAt(
 auto EditorWorkspaceState::createTemporaryProjectForImport(
     SourceImportFiles files) -> Tina::Core::Status
 {
-    for (const auto& path : files.pathsUtf8) {
-        if (auto status = validateEditorDiagnosticInputPath(
-                options_, path, "a selected source import input"); !status) {
-            counters_.diagnosticOutputInputConflict = true;
-            return reportAuthoringFailure(
-                "Temporary project import rejected: ", status.error());
-        }
-        if (auto status = validateEditorSettingsPathSeparation(
-                path, "a selected source import input"); !status) {
-            counters_.editorSettingsPathConflict = true;
-            return reportAuthoringFailure(
-                "Temporary project import rejected: ", status.error());
-        }
+    if (auto status = validateEditorSourceImportPaths(options_, {}, files.pathsUtf8, counters_); !status) {
+        return reportAuthoringFailure("Temporary project import rejected: ", status.error());
     }
     auto projectRoot = createUniqueEditorTempDirectory("tina_editor_project_");
     if (!projectRoot) {

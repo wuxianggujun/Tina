@@ -536,8 +536,12 @@ row selection；`Remove` 只读取 selected logical row。非空集合只常驻�
 标题栏的小 `+`；`Remove` 在 owner thread 生成删除后的候选集合并启动同一 fresh-stage 事务，不会先打开或重新校验
 被删除的文件，因此已经从磁盘消失的 stale unit 仍可移除。移除最后一个 unit 会从有效 baseline 增量发布零 entry
 Catalog 和零 unit import state；没有有效 baseline 的首次 full cook 仍拒绝空集合。Import/Remove、项目切换和 Catalog
-refresh 互斥，隔离 PlaySession active 时列表与 authoring command 同步锁定。Editor 以 4096 unit 为产品上限；原生 dialog 关闭后
-UI thread 只把 owned path batch 提交给 `EditorSourceImportService`，后台 worker 在临时候选中完成整批
+refresh 互斥，隔离 PlaySession active 时列表与 authoring command 同步锁定。Editor 以 4096 unit 为产品上限。
+创建临时项目前和每次启动导入前，工作区线程检查原文件与编辑器设置、截图和报告输出的路径冲突。
+每次检查中，各输出只解析一次，已有和新选的每条输入记录只解析一次，比较目录项与链接目标，检查两侧的包含关系。
+同一批中设置和诊断输出分别记录冲突，保留首个错误，阻止后续写入覆盖被选文件。
+输入路径编码无效或无法解析时，本次会话停止写入设置和已配置的诊断输出。检查期间不锁定路径，重试和临时项目激活后重新解析。
+通过检查后将路径交给 `EditorSourceImportService`，后台 worker 在临时候选中完成整批
 扩展名识别、物理路径规范化、containment 与去重校验，任一文件非法、越界或分配失败时都不修改既有 intended set；
 外部媒体也在任何复制前完成整批预检。后台按 64 KiB 分块写入候选阶段的 `ingress.part`，校对内容和文件身份后才无覆盖地移入项目。
 合并或 cook 失败、发布前取消或正常退出时，只尝试删除本批创建且身份、大小、修改时间未变的副本和本批创建的空目录。复用或被替换的文件保留。

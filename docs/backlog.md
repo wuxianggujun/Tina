@@ -230,6 +230,7 @@ UI/FreeType tree 增量构建六个目标，五个 GoogleTest executable 为 672
 
 | ID | 完成项 | 证据入口 |
 | --- | --- | --- |
+| EDITOR-SOURCE-PATHS-001 | 批量导入时复用本次检查的输出路径，分别保护与输入冲突的设置和诊断输出 | 见[批量导入路径检查](testing.md#editor-批量导入路径检查) |
 | EDITOR-SOURCE-INGRESS-001 | 导入时复核本批选中的项目原文件，拒绝已过期的候选，回滚保留用户文件 | 见[选中原文件的提交复核](testing.md#editor-选中原文件的提交复核) |
 | EDITOR-SOURCE-WATCH-001 | 切换导入清单时保留待处理的源文件和手动补扫请求，工作区接收后再确认快照 | 见[扫描期间切换导入清单](testing.md#editor-扫描期间切换导入清单) |
 | EDITOR-FRAME-PROFILE-001 | 导入与工作区报告使用真实帧间隔，按帧号关联最长帧的主线程和渲染调用耗时 | 见[长帧报告验证](testing.md#editor-长帧报告验证) |

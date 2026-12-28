@@ -857,6 +857,9 @@ struct EditorLaunchOptions final {
 struct LifecycleCounters;
 [[nodiscard]] Tina::Core::Status validateEditorProjectProtectedPaths(
     const EditorLaunchOptions& options, std::string_view projectRootUtf8, LifecycleCounters& counters);
+[[nodiscard]] Core::Status validateEditorSourceImportPaths(
+    const EditorLaunchOptions& options, std::span<const Detail::EditorSourceImportUnit> intendedUnits,
+    std::span<const std::string> selectedPathsUtf8, LifecycleCounters& counters);
 [[nodiscard]] Tina::Core::Status validateEditorDiagnosticInputPath(
     const EditorLaunchOptions& options, std::string_view inputPathUtf8,
     std::string_view inputLabel);

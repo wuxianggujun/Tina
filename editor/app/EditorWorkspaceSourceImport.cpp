@@ -247,29 +247,9 @@ auto EditorWorkspaceState::startSourceImport(
                                                   assetResources_.authoringCatalogRootUtf8); !status) {
         return recoverStartFailure("Source import rejected: ", std::move(status.error()));
     }
-    for (const auto& unit : intendedUnits) {
-        if (auto status = validateEditorDiagnosticInputPath(
-                options_, unit.sourcePathUtf8, "a source import input"); !status) {
-            counters_.diagnosticOutputInputConflict = true;
-            return recoverStartFailure("Source import rejected: ", std::move(status.error()));
-        }
-        if (auto status = validateEditorSettingsPathSeparation(
-                unit.sourcePathUtf8, "a source import input"); !status) {
-            counters_.editorSettingsPathConflict = true;
-            return recoverStartFailure("Source import rejected: ", std::move(status.error()));
-        }
-    }
-    for (const auto& path : files.pathsUtf8) {
-        if (auto status = validateEditorDiagnosticInputPath(
-                options_, path, "a selected source import input"); !status) {
-            counters_.diagnosticOutputInputConflict = true;
-            return recoverStartFailure("Source import rejected: ", std::move(status.error()));
-        }
-        if (auto status = validateEditorSettingsPathSeparation(
-                path, "a selected source import input"); !status) {
-            counters_.editorSettingsPathConflict = true;
-            return recoverStartFailure("Source import rejected: ", std::move(status.error()));
-        }
+    if (auto status = validateEditorSourceImportPaths(options_, intendedUnits, files.pathsUtf8, counters_);
+        !status) {
+        return recoverStartFailure("Source import rejected: ", std::move(status.error()));
     }
     auto stagePaths = createSourceImportStagePaths(*activeProjectWorkspace_);
     if (!stagePaths) {
