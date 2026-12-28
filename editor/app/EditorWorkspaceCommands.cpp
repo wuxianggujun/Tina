@@ -809,7 +809,7 @@ auto EditorWorkspaceState::showProjectAssetRemoveConfirmation(
 {
     if (pendingProjectAssetRemoveConfirmation_.has_value() ||
         !activeProjectWorkspace_.has_value() ||
-        sourceImportService_.state() !=
+        sourceImportState() !=
             Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle) {
         return Tina::Core::success();
     }
@@ -984,7 +984,7 @@ auto EditorWorkspaceState::confirmProjectAssetRename(
             }
             return status;
         }
-        if (sourceImportService_.state() ==
+        if (sourceImportState() ==
             Tina::EditorApp::Detail::EditorSourceImportServiceState::Running) {
             authoringFeedback_ =
                 "Renaming source file and rebuilding its Project Asset";
@@ -2972,7 +2972,7 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
             break;
         }
         status = startSourceImport(*intendedUnits, {});
-        if (status && sourceImportService_.state() ==
+        if (status && sourceImportState() ==
                           Tina::EditorApp::Detail::EditorSourceImportServiceState::Running) {
             authoringFeedback_ = "Removing the selected source-import unit";
         }

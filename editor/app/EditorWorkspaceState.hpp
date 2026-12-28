@@ -857,9 +857,15 @@ struct EditorLaunchOptions final {
 struct LifecycleCounters;
 [[nodiscard]] Tina::Core::Status validateEditorProjectProtectedPaths(
     const EditorLaunchOptions& options, std::string_view projectRootUtf8, LifecycleCounters& counters);
+struct EditorSourceImportPathConflicts final {
+    bool diagnosticOutput = false;
+    bool settings = false;
+};
 [[nodiscard]] Core::Status validateEditorSourceImportPaths(
-    const EditorLaunchOptions& options, std::span<const Detail::EditorSourceImportUnit> intendedUnits,
-    std::span<const std::string> selectedPathsUtf8, LifecycleCounters& counters);
+    std::string_view rgbaOutputUtf8, std::string_view reportOutputUtf8,
+    std::span<const Detail::EditorSourceImportUnit> intendedUnits,
+    std::span<const std::string> selectedPathsUtf8, EditorSourceImportPathConflicts& conflicts,
+    std::stop_token stop);
 [[nodiscard]] Tina::Core::Status validateEditorDiagnosticInputPath(
     const EditorLaunchOptions& options, std::string_view inputPathUtf8,
     std::string_view inputLabel);
@@ -3202,7 +3208,7 @@ enum class FileDropFeedbackState : u8 {
 };
 
 // Per-AssetId import history kept by the active Editor project. The source
-// import service owns phase transitions; this is only the owner-thread
+// preflight and import service own phase transitions; this is only the owner-thread
 // projection used by Project Assets and the source-import grid.
 enum class EditorAssetImportStatus : u8 {
     Ready = 0,
@@ -4834,6 +4840,22 @@ class EditorWorkspaceState final : public Tina::IGameState {
         Tina::Core::AssetId renameAssetId{};
         std::string renameName;
     };
+    struct SourceImportPreflight final {
+        SourceImportRetry request;
+        bool temporaryProject = false;
+        EditorSourceImportPathConflicts conflicts{};
+        Core::Status status = Core::success();
+    };
+    [[nodiscard]] Detail::EditorSourceImportServiceState sourceImportState() const noexcept;
+    [[nodiscard]] Detail::EditorSourceImportPhase sourceImportPhase() const noexcept;
+    [[nodiscard]] bool sourceImportWorkerActive() const noexcept;
+    [[nodiscard]] bool sourceImportPathCheckPending() const noexcept;
+    [[nodiscard]] Core::Status startSourceImportPreflight(SourceImportRetry request, bool temporaryProject);
+    [[nodiscard]] Core::Status pollSourceImportPreflight();
+    [[nodiscard]] SourceImportPreflight collectSourceImportPreflight();
+    void protectUnverifiedImportOutputs() noexcept;
+    [[nodiscard]] Core::Status beginSourceImport(SourceImportRetry retry, Core::Status pathStatus);
+    [[nodiscard]] Core::Status finishSourceImportCancellation(Core::Status rollback);
     [[nodiscard]] Tina::Core::Status scheduleNewProjectAt(
         std::string_view projectRootUtf8, SourceImportFiles files);
     [[nodiscard]] Tina::Core::Status createTemporaryProjectForImport(SourceImportFiles files);
@@ -5431,6 +5453,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     // using it before destruction releases the project lock.
     std::optional<Tina::EditorApp::Detail::EditorSourceImportTransaction> sourceImportTransaction_{};
     Tina::EditorApp::Detail::EditorSourceImportService sourceImportService_;
+    std::stop_source sourceImportPreflightStop_{std::nostopstate};
+    std::future<SourceImportPreflight> sourceImportPreflight_;
     std::optional<Tina::PlatformEventSubscription> platformEventSubscription_{};
     std::vector<PendingFileDrop> pendingFileDrops_{};
     std::optional<ViewportImagePlacement> importingPlacement_{};

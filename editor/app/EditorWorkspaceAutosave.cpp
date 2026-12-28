@@ -75,7 +75,7 @@ auto EditorWorkspaceState::autosaveIdleFrameAvailable() const noexcept -> bool
         spriteAssetPickerVisible_ || autosaveRestoreDialogVisible_) {
         return false;
     }
-    return sourceImportService_.state() ==
+    return sourceImportState() ==
            Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle;
 }
 

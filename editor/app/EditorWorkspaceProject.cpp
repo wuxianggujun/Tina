@@ -353,7 +353,7 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
     std::string selectedAssetSummary;
     using ImportState =
         Tina::EditorApp::Detail::EditorSourceImportServiceState;
-    const ImportState importState = sourceImportService_.state();
+    const ImportState importState = sourceImportState();
     const bool fileDropPending = !pendingFileDrops_.empty();
     const bool importPending =
         pendingProjectSwitch_.has_value() ||
@@ -363,7 +363,7 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         !pendingSourceImportFiles_.pathsUtf8.empty() ||
         sourceImportStartPending_ || retrySourceImportPending_ ||
         fileDropPending ||
-        sourceImportService_.workerActive() ||
+        sourceImportWorkerActive() ||
         importState == ImportState::Ready;
     std::string_view importProgressSummary = "Preparing project import...";
     std::string_view importStatusLabel = "Preparing";
@@ -384,10 +384,10 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
             : "Import ready. Committing Catalog...";
         importStatusLabel = sourceImportDirtyGateReported_ ? "Waiting" : "Committing";
         importProgressValue = ImportReadyToCommitProgress;
-    } else if (sourceImportService_.workerActive()) {
+    } else if (sourceImportWorkerActive()) {
         using ImportPhase =
             Tina::EditorApp::Detail::EditorSourceImportPhase;
-        switch (sourceImportService_.phase()) {
+        switch (sourceImportPhase()) {
         case ImportPhase::Preparing:
             importProgressSummary = "Preparing resource batch...";
             importStatusLabel = "Preparing";
@@ -790,7 +790,9 @@ void EditorWorkspaceState::rememberRecentProject(std::string_view projectRootUtf
         if (existing == editorSettings_.recentProjectCount && existing < RecentProjectCapacity) {
             ++editorSettings_.recentProjectCount;
         }
-        if (!counters_.editorSettingsPathConflict) (void)saveEditorSettings(editorSettings_);
+        if (!sourceImportPathCheckPending() && !counters_.editorSettingsPathConflict) {
+            (void)saveEditorSettings(editorSettings_);
+        }
     } catch (...) {
     }
 }
@@ -800,7 +802,7 @@ auto EditorWorkspaceState::projectCatalogOperationPending() const noexcept -> bo
     return catalogExport_.valid() || pendingProjectSwitch_ || sourceImportTransaction_ || sourceImportPublishPending_ ||
            catalogRefreshPending_ || sourceImportStartPending_ ||
            retrySourceImportPending_ || !pendingSourceImportFiles_.pathsUtf8.empty() ||
-           sourceImportService_.state() != Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle;
+           sourceImportState() != Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle;
 }
 
 auto EditorWorkspaceState::processPendingRecentProject() -> Tina::Core::Status
@@ -824,7 +826,9 @@ auto EditorWorkspaceState::processPendingRecentProject() -> Tina::Core::Status
             editorSettings_.recentProjects[cursor] = std::move(editorSettings_.recentProjects[cursor + 1U]);
         }
         if (editorSettings_.recentProjectCount > 0U) --editorSettings_.recentProjectCount;
-        if (!counters_.editorSettingsPathConflict) (void)saveEditorSettings(editorSettings_);
+        if (!sourceImportPathCheckPending() && !counters_.editorSettingsPathConflict) {
+            (void)saveEditorSettings(editorSettings_);
+        }
         return reportAuthoringFailure("Recent project is unavailable: ", workspace.error());
     }
     if (auto status = validateEditorProjectProtectedPaths(options_, workspace->projectRootUtf8(), counters_);
@@ -1654,9 +1658,6 @@ auto EditorWorkspaceState::scheduleNewProjectAt(
 auto EditorWorkspaceState::createTemporaryProjectForImport(
     SourceImportFiles files) -> Tina::Core::Status
 {
-    if (auto status = validateEditorSourceImportPaths(options_, {}, files.pathsUtf8, counters_); !status) {
-        return reportAuthoringFailure("Temporary project import rejected: ", status.error());
-    }
     auto projectRoot = createUniqueEditorTempDirectory("tina_editor_project_");
     if (!projectRoot) {
         return reportAuthoringFailure(

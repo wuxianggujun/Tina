@@ -385,7 +385,7 @@ Core::Status EditorWorkspaceState::processAssetTool(PrimaryWindowUITreeUpdater& 
 
 Core::Status EditorWorkspaceState::reimportProjectAsset(Core::AssetId asset, bool changeStorage) try
 {
-    if (!activeProjectWorkspace_ || sourceImportService_.state() != Detail::EditorSourceImportServiceState::Idle) {
+    if (!activeProjectWorkspace_ || sourceImportState() != Detail::EditorSourceImportServiceState::Idle) {
         authoringFeedback_ = "Reimport unavailable while source import is busy";
         return Core::success();
     }
@@ -402,7 +402,7 @@ Core::Status EditorWorkspaceState::reimportProjectAsset(Core::AssetId asset, boo
     }
     // Use the staged merge. The live unit retains its old settings on failure.
     auto status = startSourceImport(sourceImportUnits_, {.pathsUtf8 = {unit->sourcePathUtf8}, .audioStorage = {storage}});
-    if (status && sourceImportService_.state() == Detail::EditorSourceImportServiceState::Running) {
+    if (status && sourceImportState() == Detail::EditorSourceImportServiceState::Running) {
         authoringFeedback_ = "Reimporting the selected Project Asset";
     }
     return status;

@@ -617,12 +617,12 @@ auto EditorWorkspaceState::refreshStatusBar(
 {
     using ImportState = Tina::EditorApp::Detail::EditorSourceImportServiceState;
     using ImportPhase = Tina::EditorApp::Detail::EditorSourceImportPhase;
-    const auto importState = sourceImportService_.state();
+    const auto importState = sourceImportState();
     std::string_view taskText = "Tasks: idle";
     if (temporaryProjectCopy_.valid()) {
         taskText = "Project: saving";
-    } else if (sourceImportService_.workerActive()) {
-        switch (sourceImportService_.phase()) {
+    } else if (sourceImportWorkerActive()) {
+        switch (sourceImportPhase()) {
         case ImportPhase::Preparing:
             taskText = "Import: preparing";
             break;
@@ -1688,7 +1688,7 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     const bool temporaryProjectCanSave =
         temporaryProjectActive() && !pendingProjectSwitch_.has_value() &&
         pendingSourceImportFiles_.pathsUtf8.empty() &&
-        sourceImportService_.state() ==
+        sourceImportState() ==
             Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle;
     if (auto status = tree.setEnabled(
             saveAsButton_, documentCanSave || temporaryProjectCanSave);

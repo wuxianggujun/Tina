@@ -1162,18 +1162,18 @@ Tina::Core::Status validateEditorProjectProtectedPaths(
 }
 
 Core::Status validateEditorSourceImportPaths(
-    const EditorLaunchOptions& options, std::span<const Detail::EditorSourceImportUnit> intendedUnits,
-    std::span<const std::string> selectedPathsUtf8, LifecycleCounters& counters)
+    std::string_view rgbaOutputUtf8, std::string_view reportOutputUtf8,
+    std::span<const Detail::EditorSourceImportUnit> intendedUnits,
+    std::span<const std::string> selectedPathsUtf8, EditorSourceImportPathConflicts& conflicts,
+    std::stop_token stop)
 {
     if (intendedUnits.empty() && selectedPathsUtf8.empty()) return Core::success();
 
     // A rejected selection can still be overwritten by a later settings save or
     // report. Keep the first error for the user, but protect both kinds of output.
     const auto protectUnverifiedOutputs = [&]() noexcept {
-        if (!options.rgbaOutputUtf8.empty() || !options.reportOutputUtf8.empty()) {
-            counters.diagnosticOutputInputConflict = true;
-        }
-        counters.editorSettingsPathConflict = true;
+        conflicts.diagnosticOutput = !rgbaOutputUtf8.empty() || !reportOutputUtf8.empty();
+        conflicts.settings = true;
     };
     try {
         struct Output final {
@@ -1184,16 +1184,24 @@ Core::Status validateEditorSourceImportPaths(
         };
         using Core::Detail::pathFromUtf8Bytes;
         std::array outputs{
-            Output{pathFromUtf8Bytes(options.rgbaOutputUtf8), "--rgba-output", counters.diagnosticOutputInputConflict},
-            Output{pathFromUtf8Bytes(options.reportOutputUtf8), "--report-output", counters.diagnosticOutputInputConflict},
-            Output{editorSettingsPath(), "the Editor settings file", counters.editorSettingsPathConflict},
+            Output{pathFromUtf8Bytes(rgbaOutputUtf8), "--rgba-output", conflicts.diagnosticOutput},
+            Output{pathFromUtf8Bytes(reportOutputUtf8), "--report-output", conflicts.diagnosticOutput},
+            Output{editorSettingsPath(), "the Editor settings file", conflicts.settings},
         };
         // The snapshot is local to this check. Retry and temporary-project
         // activation must resolve destinations again, including changed symlinks.
         Core::Status result = Core::success();
+        const auto interrupted = [&]() {
+            if (!stop.stop_requested()) return false;
+            protectUnverifiedOutputs();
+            if (result) result = Core::failure(Asset::AssetErrorCode::SourceImportCancelled,
+                                               "Editor source path check interrupted on shutdown");
+            return true;
+        };
         std::size_t remaining = 0;
         for (auto& output : outputs) {
             if (output.path.empty()) continue;
+            if (interrupted()) return result;
             auto locations = resolveEditorPathLocations(output.path, output.label);
             if (!locations) {
                 output.conflict = true;
@@ -1205,7 +1213,7 @@ Core::Status validateEditorSourceImportPaths(
         }
 
         const auto check = [&](std::string_view path, std::string_view label) {
-            if (path.empty() || (!result && remaining == 0)) return;
+            if (path.empty()) return;
             if (!Core::isStrictUtf8WithoutNul(path)) {
                 protectUnverifiedOutputs();
                 remaining = 0;
@@ -1229,8 +1237,14 @@ Core::Status validateEditorSourceImportPaths(
                 --remaining;
             }
         };
-        for (const auto& unit : intendedUnits) check(unit.sourcePathUtf8, "a source import input");
-        for (const auto& path : selectedPathsUtf8) check(path, "a selected source import input");
+        for (const auto& unit : intendedUnits) {
+            if ((!result && remaining == 0) || interrupted()) return result;
+            check(unit.sourcePathUtf8, "a source import input");
+        }
+        for (const auto& path : selectedPathsUtf8) {
+            if ((!result && remaining == 0) || interrupted()) return result;
+            check(path, "a selected source import input");
+        }
         return result;
     } catch (const std::bad_alloc&) {
         protectUnverifiedOutputs();
