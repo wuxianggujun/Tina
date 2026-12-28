@@ -545,7 +545,7 @@ refresh 互斥，隔离 PlaySession active 时列表与 authoring command 同步
 检查期间不锁定路径，重试和临时项目激活后重新解析。检查结果返回前暂缓写设置和截图，临时项目两次检查之间也不写。
 预检期间 Cancel 即刻阻止本批进入下一阶段，后台继续查完输出冲突，随后解除忙碌状态。退出时在路径间响应停止请求，收回任务后再决定是否写设置和报告。
 输入编码无效、无法解析或退出时检查未完成，本次会话停止写入设置和已配置的诊断输出。单次文件系统调用仍可能延迟退出。
-已有项目在事务准备期间仍显示 `Preparing`。后台核对来源和编辑指针、预留阶段、复制批次并生成导入状态索引，
+已有项目在事务准备期间仍显示 `Preparing`。后台核对来源和编辑指针、预留阶段、复制批次和编辑资源元数据并生成导入状态索引，
 取得项目锁后再次核对指针，写入归属记录和日志，再处理改名、派生缓存和请求校验。项目描述、已提交的来源映射与重试请求在此期间保持只读。
 工作区按帧取回结果，只有正式启动导入线程才更新索引并增加 `sourceImportStarts`。准备失败时保留完整重试请求。
 准备中取消会跳过后续复制和烘焙。若已经开始事务，工作区接管锁和改名记录，按正常取消流程在后台回滚。退出也会先收回准备任务，再释放项目。
@@ -565,14 +565,17 @@ Editor 在项目日志和候选归属记录写入后改名，以原 AssetId 重�
 分隔符或 `..` 形成的同文件别名按同一物理路径处理。后台 `EditorSourceImportService` 在单个有界 batch 中执行 ingress、merge 和共享 Asset pipeline，
 按 `Preparing` / `Copying` / `Cooking` 发布批级状态，probe 完整 unit 集并生成 fully validated fresh stage；文件比较每 64 KiB
 检查协作取消，不为几十张图片派生无界 per-file 线程，也不接触 UI、Render 或 `AssetSystem`；pipeline 把精确的 fully
-validated owning `CatalogSnapshot` 交给合并阶段，最终的 live 候选快照由 Ready stage 持有。owner thread 在下一安全帧携带当前 Sprite/Mesh/Shader participant 调用
+validated owning `CatalogSnapshot` 交给合并阶段。烘焙临时内存释放后，同一导入线程根据最终快照构建 Project Assets 索引，
+包括来源文件名、相对文件夹、切片标签、编辑资源元数据和依赖关系。它在处理来源和条目之间检查取消请求。已开始的单次文件操作和最终模型排序仍需返回。
+Ready 同时持有快照和自有数据的索引。`CleanReuse` 继续使用现有列表，不构建候选索引。owner thread 在下一安全帧携带当前 Sprite/Mesh/Shader participant 调用
 `reloadPreparedCatalog()`。主线程核对新来源包、可选编辑包和状态文件的身份、大小和修改时间，避免重复解码包内容。
 对本批直接选中的 Source 原文件（含自动扫描新增项），编辑器在预检时记录文件身份、大小和修改时间。后台处理结束和 Ready 提交前，
 原文件与本批新建或复用的外部媒体项目副本一起复核。发现文件被删除、替换或修改时放弃本批候选，保留已有 Catalog 和用户文件。
 同一规范路径只占一项，Ready 每帧合计最多复核 64 项，`CleanReuse` 也需完成复核。等待期间上次完整复核超过一秒会再检查。
 范围限于本批选择的文件，未重新选中的既有单元及其间接依赖仍由导入管线和 Source 监看处理。分帧复核不锁定文件。
-有未保存的 Catalog 文档时，保留待切换的候选并提示用户取消导入后保存，或放弃修改继续。`CatalogReloadBusy` 时复用候选快照和 Browser，
-仅在搜索、类型筛选或选择变化后重建 Browser。其他提交前错误走失败恢复或向上传递。新来源阶段在 Ready 前已包含同级
+有未保存的 Catalog 文档时，保留待切换的候选并提示用户取消导入后保存，或放弃修改继续。每次尝试切换时，工作区在候选索引上应用最新的搜索、类型筛选和 AssetId 选择。
+`CatalogReloadBusy` 重试复用同一索引，即使用户改变筛选或选择，也无需重新解析来源路径或构造条目。筛选隐藏选中项时保留逻辑选择，所选资源已被移除时优先选择首个可见项。
+其他提交前错误走失败恢复或向上传递。新来源阶段在 Ready 前已包含同级
 `import-state.tmeta`，其 revision 和输出只绑定来源包。导入启动、切换 live Catalog 前和发布前均核对既有来源与编辑指针。
 需要保留编辑差异时，在私有新来源阶段写入 `authoring-catalog.path`。live Catalog 切换成功后原子替换
 `.tina/cache/source-import/active-catalog.path`，一次选择新来源及其可选编辑快照，再确认重命名、ingress 和完整 intended set。

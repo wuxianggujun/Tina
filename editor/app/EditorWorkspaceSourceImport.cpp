@@ -351,6 +351,24 @@ Core::Status EditorWorkspaceState::recoverSourceImportStartFailure(std::string_v
     return Core::success();
 }
 
+Detail::EditorSourceImportWorker EditorWorkspaceState::makeWorkspaceSourceImportWorker()
+{
+    // Build against the final merged snapshot, after the cooker's transient
+    // pool has been released. No live project, UI or AssetSystem crosses here.
+    return [cook = Detail::makeEditorSourceImportPipelineWorker()](
+        const Detail::EditorSourceImportRequest& request, std::stop_token stop)
+        -> Core::Result<Detail::EditorSourceImportWorkResult> {
+        auto result = cook(request, stop);
+        if (!result || !result->stageCreated) return result;
+        auto browser = createProjectAssetBrowser(result->catalog, result->unitOutputs,
+                                                  request.assetMetadata, request.sourceRootUtf8, stop);
+        if (!browser) return Core::failure(std::move(browser.error()).withContext(
+            "SourceImport", "prepare Project Assets"));
+        result->browser.emplace(std::move(*browser));
+        return result;
+    };
+}
+
 Core::Status EditorWorkspaceState::startSourceImportTransaction()
 {
     if (!activeProjectWorkspace_ || pendingProjectSwitch_ || catalogRefreshPending_) {
@@ -370,10 +388,12 @@ Core::Status EditorWorkspaceState::startSourceImportTransaction()
             [&workspace = std::as_const(*activeProjectWorkspace_), &retry = std::as_const(sourceImportRetry_),
              units = std::span{std::as_const(sourceImportUnits_)},
              outputs = std::span{std::as_const(sourceImportUnitOutputs_)},
+             metadata = std::span{std::as_const(assetMetadata_)},
              &service = std::as_const(sourceImportService_), input = std::move(input),
              stop = sourceImportStartupStop_.get_token()]() mutable {
                 auto startup = std::make_unique<SourceImportStartup>();
-                startup->status = startup->prepare(workspace, retry, units, outputs, service, std::move(input), stop);
+                startup->status = startup->prepare(workspace, retry, units, outputs, metadata,
+                                                   service, std::move(input), stop);
                 return startup;
             });
     } catch (const std::bad_alloc&) {
@@ -392,6 +412,7 @@ Core::Status EditorWorkspaceState::SourceImportStartup::prepare(
     const Editor::EditorProjectWorkspace& workspace, const SourceImportRetry& retry,
     std::span<const Detail::EditorSourceImportUnit> units,
     std::span<const Asset::SourceImportPipelineUnitOutput> outputs,
+    std::span<const EditorAssetMetadataRecord> metadata,
     const Detail::EditorSourceImportService& service, Detail::EditorSourceImportRequest input,
     std::stop_token stop)
 try {
@@ -435,6 +456,7 @@ try {
     input.units = retry.units;
     input.selectedPathsUtf8 = retry.files.pathsUtf8;
     input.selectedAudioStorage = retry.files.audioStorage;
+    input.assetMetadata.assign(metadata.begin(), metadata.end());
     buildAssetImportHistory(history, outputs, EditorAssetImportStatus::Preparing, retry.units, retry.renameAssetId);
 
     if (stop.stop_requested()) return Core::failure(Asset::AssetErrorCode::SourceImportCancelled);
@@ -639,8 +661,6 @@ void EditorWorkspaceState::clearSourceImportCandidate() noexcept
     sourceImportPendingAuthoringRootUtf8_.clear();
     sourceImportOverlayPrepared_ = false;
     sourceImportDirtyGateReported_ = false;
-    sourceImportBrowser_.reset();
-    sourceImportBrowserSelection_.reset();
     sourceImportFileCursor_ = 0;
     sourceImportFilesCheckedAt_ = {};
 }
@@ -947,25 +967,15 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
             "Editor could not stage imported Catalog ownership");
     }
 
-    if (!ready.catalog) {
+    auto& browser = ready.browser;
+    if (!ready.catalog || !browser) {
         return Tina::Core::failure(
             Tina::Core::CoreErrorCode::Internal,
-            "Source import worker did not retain its validated Catalog snapshot");
+            "Source import worker did not retain the validated Catalog and Browser");
     }
-    // Busy retries keep the same immutable candidate. Compare the requested
-    // selection, since a removed asset may have fallen back to another row.
-    auto& browser = sourceImportBrowser_;
-    if (!browser || browser->typeFilter() != previousFilter || browser->searchQuery() != previousSearchQuery ||
-        sourceImportBrowserSelection_ != previousSelection) {
-        browser.reset();
-        auto candidate = prepareProjectBrowserForSnapshot(
-            ready.catalog, previousFilter, previousSelection, previousSearchQuery,
-            ready.unitOutputs, assetMetadata_, activeProjectWorkspace_->sourceRootUtf8());
-        if (!candidate) {
-            return recoverReadyFailure("Source import Browser rebuild failed. ", std::move(candidate.error()));
-        }
-        browser.emplace(std::move(*candidate));
-        sourceImportBrowserSelection_ = previousSelection;
+    if (auto status = restoreProjectBrowserView(*browser, previousFilter, previousSelection, previousSearchQuery);
+        !status) {
+        return recoverReadyFailure("Source import Browser view failed. ", std::move(status.error()));
     }
 
     if (auto status = checkProjectCatalogPointers(previousSourceImportCatalogRoot,

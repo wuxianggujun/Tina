@@ -874,11 +874,24 @@ public:
         pendingBaselineStatePathUtf8.clear();
     }
 
-    // A late cancellation can find a complete stage, including the copies
-    // still owned by its ingress. Drop those before releasing the project lock.
+    // A late cancellation can find a complete batch either side of poll().
+    // Retire the owning Browser index with the copies, off the cancel frame.
+    void takeCancelledBatch(std::optional<EditorSourceImportIngress>& ingress,
+                            std::optional<Editor::ProjectAssetBrowserModel>& browser) noexcept
+    {
+        if (ingress) cancelledIngress.emplace(std::move(*ingress));
+        if (browser) cancelledBrowser.emplace(std::move(*browser));
+    }
+
+    void releaseCancelledBatch() noexcept
+    {
+        cancelledBrowser.reset();
+        cancelledIngress.reset();
+    }
+
     Core::Status rollbackCancelled() noexcept
     {
-        cancelledIngress.reset();
+        releaseCancelledBatch();
         return rollbackTransaction->rollback();
     }
 
@@ -896,6 +909,7 @@ public:
     std::optional<Core::Error> lastFailure{};
     EditorSourceImportTransaction* rollbackTransaction = nullptr;
     std::optional<EditorSourceImportIngress> cancelledIngress{};
+    std::optional<Editor::ProjectAssetBrowserModel> cancelledBrowser{};
     std::future<Core::Status> rollbackTask{};
 };
 
@@ -1028,12 +1042,12 @@ Core::Status EditorSourceImportService::poll()
             if (impl_->rollbackTask.wait_for(std::chrono::seconds{0}) != std::future_status::ready)
                 return Core::success();
         } else if (impl_->rollbackTransaction) {
-            // Never overlap the cooker with a filesystem rollback. Only the
-            // ingress and transaction cross threads, not the Catalog or UI.
+            // Never overlap the cooker with a filesystem rollback. The index
+            // owns its descriptors and has no references to the Catalog or UI.
             if (impl_->workerThread.joinable()) impl_->workerThread.join();
             if (impl_->completion && impl_->completion->result && *impl_->completion->result) {
                 auto& result = **impl_->completion->result;
-                if (result.ingress) impl_->cancelledIngress.emplace(std::move(*result.ingress));
+                impl_->takeCancelledBatch(result.ingress, result.browser);
             }
             impl_->completion.reset();
             try {
@@ -1083,6 +1097,7 @@ Core::Status EditorSourceImportService::poll()
         .reusedFileCount = result->reusedFileCount,
         .unitOutputs = std::move(result->unitOutputs),
         .files = result->files,
+        .browser = std::move(result->browser),
     });
     impl_->clearPendingPaths();
     impl_->currentState = EditorSourceImportServiceState::Ready;
@@ -1100,7 +1115,7 @@ Core::Status EditorSourceImportService::requestCancel(EditorSourceImportTransact
         return Core::success();
     }
     if (impl_->currentState == EditorSourceImportServiceState::Ready) {
-        if (impl_->ready->ingress) impl_->cancelledIngress.emplace(std::move(*impl_->ready->ingress));
+        impl_->takeCancelledBatch(impl_->ready->ingress, impl_->ready->browser);
         impl_->ready.reset();
     } else if (impl_->currentState != EditorSourceImportServiceState::Running &&
                !(impl_->currentState == EditorSourceImportServiceState::Idle && transaction))
@@ -1131,7 +1146,7 @@ Core::Status EditorSourceImportService::joinCancelled()
     Core::Status rollback = Core::success();
     if (impl_->rollbackTask.valid()) rollback = impl_->rollbackTask.get();
     else if (impl_->rollbackTransaction) rollback = impl_->rollbackCancelled();
-    else impl_->cancelledIngress.reset();
+    else impl_->releaseCancelledBatch();
     impl_->rollbackTransaction = nullptr;
     impl_->clearPendingPaths();
     impl_->currentState = EditorSourceImportServiceState::Idle;

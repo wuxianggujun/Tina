@@ -230,6 +230,7 @@ UI/FreeType tree 增量构建六个目标，五个 GoogleTest executable 为 672
 
 | ID | 完成项 | 证据入口 |
 | --- | --- | --- |
+| EDITOR-SOURCE-BROWSER-001 | 导入线程根据合并后的 Catalog 构建资源列表，工作区在切换时恢复当前筛选、搜索和选择 | 见[后台构建导入资源列表](testing.md#editor-后台构建导入资源列表) |
 | EDITOR-SOURCE-STAGING-001 | 后台准备导入事务和状态索引，保留预检、加锁后复核、取消、改名回滚与重试 | 见[后台导入事务准备](testing.md#editor-后台导入事务准备) |
 | EDITOR-SOURCE-PREFLIGHT-001 | 将导入路径预检移到后台，取回结果前延迟项目写入，取消和退出时保留输出保护 | 见[后台导入路径检查](testing.md#editor-后台导入路径检查) |
 | EDITOR-SOURCE-PATHS-001 | 批量导入时复用本次检查的输出路径，分别保护与输入冲突的设置和诊断输出 | 见[批量导入路径检查](testing.md#editor-批量导入路径检查) |

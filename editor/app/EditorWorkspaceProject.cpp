@@ -858,22 +858,27 @@ auto EditorWorkspaceState::prepareProjectBrowserForSnapshot(
     if (!browser) {
         return Tina::Core::failure(std::move(browser.error()));
     }
-    if (auto status = browser->setTypeFilter(filter); !status) {
+    if (auto status = restoreProjectBrowserView(*browser, filter, selectedAsset, searchQuery); !status) {
         return Tina::Core::failure(std::move(status.error()));
-    }
-    if (auto status = browser->setSearchQuery(searchQuery); !status) {
-        return Tina::Core::failure(std::move(status.error()));
-    }
-    bool restoredSelection = false;
-    if (selectedAsset.has_value()) {
-        restoredSelection = static_cast<bool>(browser->restoreAssetSelection(*selectedAsset));
-    }
-    if (!restoredSelection && browser->visibleItemCount() != 0U) {
-        if (auto status = browser->selectVisibleIndex(0U); !status) {
-            return Tina::Core::failure(std::move(status.error()));
-        }
     }
     return std::move(*browser);
+}
+
+Core::Status EditorWorkspaceState::restoreProjectBrowserView(
+    Editor::ProjectAssetBrowserModel& browser, Editor::ProjectAssetTypeFilter filter,
+    std::optional<Core::AssetId> selectedAsset, std::string_view searchQuery)
+{
+    if (auto status = browser.setTypeFilter(filter); !status) return status;
+    if (auto status = browser.setSearchQuery(searchQuery); !status) return status;
+    // Filtering preserves a hidden logical selection. A busy retry can reuse
+    // this index even if the user changed the selection or query in the meantime.
+    if (selectedAsset && (browser.selectedAssetId() == selectedAsset ||
+                          browser.restoreAssetSelection(*selectedAsset))) return Core::success();
+    if (browser.visibleItemCount()) return browser.selectVisibleIndex(0U);
+    // Match a freshly created model when the selected asset was removed and
+    // the current query hides every row, regardless of earlier retry selections.
+    if (browser.itemCount()) return browser.restoreAssetSelection(browser.items().front().assetId);
+    return Core::success();
 }
 
 auto EditorWorkspaceState::hasDirtyCatalogDocument() -> Tina::Core::Result<bool>

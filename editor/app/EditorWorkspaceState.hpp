@@ -410,11 +410,7 @@ using Tina::Core::Detail::pathIsSameOrDescendant;
 using Tina::Core::Detail::pathsReferToSameLocation;
 using Tina::Core::Detail::pathToUtf8;
 
-struct EditorAssetMetadataRecord final {
-    Tina::Core::AssetId assetId{};
-    std::string displayName{};
-    std::string folderPathUtf8{};
-};
+using Detail::EditorAssetMetadataRecord;
 
 inline constexpr Tina::Core::u32 EditorAssetMetadataCapacity = 4096U;
 
@@ -4054,9 +4050,10 @@ createProjectAssetBrowser(
     const Tina::Asset::CatalogSnapshot& catalog,
     std::span<const Tina::Asset::SourceImportPipelineUnitOutput> sourceMappings = {},
     std::span<const EditorAssetMetadataRecord> metadata = {},
-    std::string_view sourceRootUtf8 = {})
+    std::string_view sourceRootUtf8 = {}, std::stop_token stop = {})
 {
     try {
+        if (stop.stop_requested()) return Core::failure(Asset::AssetErrorCode::SourceImportCancelled);
         std::optional<std::filesystem::path> physicalSourceRoot;
         if (!sourceRootUtf8.empty()) {
             const auto sourceRoot = std::filesystem::u8path(
@@ -4083,6 +4080,7 @@ createProjectAssetBrowser(
         std::vector<u32> sourceByEntry(sourceMappings.empty() ? 0U : catalog.entryCount(), noSource);
         std::vector<SourcePresentation> sources;
         for (const auto& mapping : sourceMappings) {
+            if (stop.stop_requested()) return Core::failure(Asset::AssetErrorCode::SourceImportCancelled);
             u32 sourceIndex = noSource;
             for (const auto& output : mapping.outputs) {
                 const auto index = catalog.find(output.assetId);
@@ -4126,6 +4124,7 @@ createProjectAssetBrowser(
         std::vector<Tina::Editor::ProjectAssetDescriptor> assets;
         assets.reserve(catalog.entryCount());
         for (u32 index = 0; index < catalog.entryCount(); ++index) {
+            if (stop.stop_requested()) return Core::failure(Asset::AssetErrorCode::SourceImportCancelled);
             const auto entry = catalog.entry(index);
             if (!entry) {
                 return Tina::Core::failure(Tina::Core::CoreErrorCode::Internal,
@@ -4179,6 +4178,7 @@ createProjectAssetBrowser(
                 .dependencies = std::move(dependencies),
             });
         }
+        if (stop.stop_requested()) return Core::failure(Asset::AssetErrorCode::SourceImportCancelled);
         auto browser = Tina::Editor::ProjectAssetBrowserModel::Create(
             assets, Tina::Editor::ProjectAssetBrowserConfig{
                         .itemCapacity = (std::max)(Tina::Core::usize{4096},
@@ -4272,8 +4272,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
           documentSessions_(std::move(world2DSession), std::move(world3DSession)),
           projectAssets_(std::move(projectAssets)),
           documentTabs_(std::move(documentTabs)), assetResources_(assetResources),
-          sourceImportService_(
-              Tina::EditorApp::Detail::makeEditorSourceImportPipelineWorker())
+          sourceImportService_(makeWorkspaceSourceImportWorker())
     {
         activeProjectWorkspace_ = std::move(assetResources_.initialProjectWorkspace);
         assetMetadata_ = std::move(assetResources_.initialAssetMetadata);
@@ -4795,6 +4794,9 @@ class EditorWorkspaceState final : public Tina::IGameState {
     void rememberRecentProject(std::string_view projectRootUtf8) noexcept;
     [[nodiscard]] Tina::Core::Status reportAuthoringFailure(
         std::string_view prefix, const Tina::Core::Error& error);
+    [[nodiscard]] static Core::Status restoreProjectBrowserView(
+        Editor::ProjectAssetBrowserModel& browser, Editor::ProjectAssetTypeFilter filter,
+        std::optional<Core::AssetId> selectedAsset, std::string_view searchQuery);
     [[nodiscard]] Tina::Core::Result<Tina::Editor::ProjectAssetBrowserModel>
     prepareProjectBrowserForSnapshot(
         const Tina::Asset::CatalogSnapshot& catalog,
@@ -4846,6 +4848,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
         EditorSourceImportPathConflicts conflicts{};
         Core::Status status = Core::success();
     };
+    [[nodiscard]] static Detail::EditorSourceImportWorker makeWorkspaceSourceImportWorker();
     struct SourceImportStartup final {
         std::optional<Detail::EditorSourceImportTransaction> transaction;
         std::optional<Detail::EditorSourceImportService::PreparedRequest> request;
@@ -4858,6 +4861,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
             const Editor::EditorProjectWorkspace& workspace, const SourceImportRetry& retry,
             std::span<const Detail::EditorSourceImportUnit> units,
             std::span<const Asset::SourceImportPipelineUnitOutput> outputs,
+            std::span<const EditorAssetMetadataRecord> metadata,
             const Detail::EditorSourceImportService& service, Detail::EditorSourceImportRequest input,
             std::stop_token stop);
     };
@@ -5502,8 +5506,6 @@ class EditorWorkspaceState final : public Tina::IGameState {
     bool autoImport_ = true;
     std::chrono::steady_clock::time_point nextSourceWatchPoll_{};
     std::string sourceWatchWarning_;
-    std::optional<Tina::Editor::ProjectAssetBrowserModel> sourceImportBrowser_{};
-    std::optional<Tina::Core::AssetId> sourceImportBrowserSelection_{};
     std::string sourceImportPendingAuthoringRootUtf8_{};
     bool sourceImportOverlayPrepared_ = false;
     bool sourceImportDirtyGateReported_ = false;

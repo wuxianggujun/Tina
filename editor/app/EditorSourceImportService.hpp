@@ -7,6 +7,7 @@
 #include <tina/asset_format/AssetFormat.hpp>
 #include <tina/core/base/Types.hpp>
 #include <tina/core/error/Result.hpp>
+#include <tina/editor/ProjectAssetBrowser.hpp>
 
 #include <functional>
 #include <memory>
@@ -20,6 +21,12 @@
 namespace Tina::EditorApp::Detail {
 
 class EditorSourceImportTransaction;
+
+struct EditorAssetMetadataRecord final {
+    Core::AssetId assetId{};
+    std::string displayName{};
+    std::string folderPathUtf8{};
+};
 
 enum class EditorSourceImportUnitKind : Core::u8 {
     CatalogRecipe = 0,
@@ -62,6 +69,8 @@ struct EditorSourceImportRequest final {
     std::string previousAuthoringRootUtf8{};
     std::string freshAuthoringRootUtf8{};
     std::string derivedCacheRootUtf8{};
+    // Owned names and folders for authored entries in the merged snapshot.
+    std::vector<EditorAssetMetadataRecord> assetMetadata{};
 };
 
 enum class EditorSourceImportMode : Core::u8 {
@@ -104,6 +113,8 @@ struct EditorSourceImportWorkResult final {
     Core::u32 reusedFileCount = 0;
     std::vector<Asset::SourceImportPipelineUnitOutput> unitOutputs{};
     EditorImportStageFiles files{};
+    // The workspace worker builds an owning index only for a replacement Catalog.
+    std::optional<Editor::ProjectAssetBrowserModel> browser{};
 };
 
 struct EditorSourceImportReadyStage final {
@@ -121,6 +132,7 @@ struct EditorSourceImportReadyStage final {
     Core::u32 reusedFileCount = 0;
     std::vector<Asset::SourceImportPipelineUnitOutput> unitOutputs{};
     EditorImportStageFiles files{};
+    std::optional<Editor::ProjectAssetBrowserModel> browser{};
 };
 
 struct EditorSourceImportServiceConfig final {
