@@ -597,6 +597,11 @@ definition/track/keyframe/active-index 容量和 owner conflict，再原子发�
 retarget；active cancel/destroy 与 reduced-motion play 落 final target，inactive cancel 为 no-op，inactive
 destroy 只释放 definition。不同 Context、stale generation、direct/Style transition owner 冲突均 fail closed。
 
+销毁子树时，每个节点通过已有的 9 个属性槽查找活动时间轴，并校验窗口和节点代际。没有活动时间轴时跳过查询。
+一条时间轴即使绑定该节点的多个属性或子树中的多个节点，也只取消一次。取消时清除整条时间轴的属性占用，
+存活节点落到各自的最终值，无关时间轴继续播放。查找无需遍历其他时间轴，也不增加索引内存。时间轴定义保留，
+含失效节点的定义必须先替换绑定才能重播。
+
 Direct API 即使走 `duration=0` 或 `reduced-motion` snap，也会先完整校验 property、duration、delay 与
 easing；非法调用不写 retained target、不取消既有 direct owner，也不产生 Paint dirty。`CornerRadius`
 direct/playback 只接受 Rectangle box paint；timeline definition 可在 Ellipse/Line 状态下 create/replace，

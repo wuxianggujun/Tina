@@ -90,10 +90,9 @@ UIKeyframeTimelineStorage::UIKeyframeTimelineStorage(
     usize nodeCapacity, usize timelineCapacity, usize trackCapacity,
     usize keyframeCapacity, usize activeTimelineCapacity,
     std::pmr::memory_resource& resource)
-    : ownerToken_(nextTimelineOwnerToken()), nodeCapacity_(nodeCapacity),
-      activeCapacity_(activeTimelineCapacity),
+    : ownerToken_(nextTimelineOwnerToken()), activeCapacity_(activeTimelineCapacity),
       timelines_(&resource), tracks_(&resource), keyframes_(&resource),
-      activeTimelineIndices_(&resource), ownerTrackByNodeProperty_(&resource),
+      activeTimelineIndices_(&resource), ownerTracksByNode_(&resource),
       lastTargets_(&resource), candidateTrackIndices_(&resource),
       candidateCompletedTimelineIndices_(&resource), candidateLayoutNodes_(&resource)
 {
@@ -101,7 +100,9 @@ UIKeyframeTimelineStorage::UIKeyframeTimelineStorage(
     tracks_.resize(trackCapacity);
     keyframes_.resize(keyframeCapacity);
     activeTimelineIndices_.reserve(activeTimelineCapacity);
-    ownerTrackByNodeProperty_.resize(nodeCapacity * PropertyCount, InvalidSlot);
+    OwnerSlots emptyOwners;
+    emptyOwners.fill(InvalidSlot);
+    ownerTracksByNode_.resize(nodeCapacity, emptyOwners);
     lastTargets_.reserve(trackCapacity);
     candidateTrackIndices_.reserve(trackCapacity);
     candidateCompletedTimelineIndices_.reserve(activeTimelineCapacity);
@@ -469,12 +470,13 @@ Core::Status UIKeyframeTimelineStorage::preflightPlay(u32 timelineIndex) const
          trackIndex = tracks_[trackIndex].nextInTimeline)
     {
         const TrackSlot& track = tracks_[trackIndex];
-        const usize lookup = ownerLookupIndex(track.node, track.property);
-        if (lookup == (std::numeric_limits<usize>::max)())
+        const usize propertyIndex = static_cast<usize>(track.property);
+        if (!track.node.hasValue() || track.node.index() >= ownerTracksByNode_.size() ||
+            propertyIndex >= PropertyCount)
         {
             return invalidTimeline("UI timeline track references a node outside this context capacity");
         }
-        const u32 ownerTrack = ownerTrackByNodeProperty_[lookup];
+        const u32 ownerTrack = ownerTracksByNode_[track.node.index()][propertyIndex];
         if (ownerTrack != InvalidSlot && tracks_[ownerTrack].occupied &&
             tracks_[ownerTrack].timelineIndex != timelineIndex)
         {
@@ -950,47 +952,41 @@ void UIKeyframeTimelineStorage::snapAllActive() noexcept
 
 void UIKeyframeTimelineStorage::releaseNode(UINodeId node) noexcept
 {
-    discardCandidateSample();
+    if (candidateSamplePending_)
+    {
+        discardCandidateSample();
+    }
     lastTargets_.clear();
-    if (!node.hasValue())
+    const OwnerSlots* owners = activeOwnerSlots(node);
+    if (owners == nullptr)
     {
         return;
     }
-    usize activeIndex = 0;
-    while (activeIndex < activeTimelineIndices_.size())
+
+    // Read each owner live: deactivating a timeline clears all its properties,
+    // including later entries for this node. Retained definitions stay intact.
+    for (const u32 trackIndex : *owners)
     {
-        const u32 timelineIndex = activeTimelineIndices_[activeIndex];
-        TimelineSlot& timeline = timelines_[timelineIndex];
-        bool bindsNode = false;
-        for (u32 trackIndex = timeline.firstTrack; trackIndex != InvalidSlot;
-             trackIndex = tracks_[trackIndex].nextInTimeline)
+        const TrackSlot* owner = resolvePresentationOwner(node, trackIndex);
+        if (owner == nullptr)
         {
-            if (tracks_[trackIndex].node == node)
-            {
-                bindsNode = true;
-                break;
-            }
-        }
-        if (!bindsNode)
-        {
-            ++activeIndex;
             continue;
         }
-        appendFinalTargets(timeline, node);
+        const u32 timelineIndex = owner->timelineIndex;
+        appendFinalTargets(timelines_[timelineIndex], node);
         deactivate(timelineIndex);
         ++cancelCount_;
     }
 }
 
-usize UIKeyframeTimelineStorage::ownerLookupIndex(
-    UINodeId node, UIAnimatableProperty property) const noexcept
+const UIKeyframeTimelineStorage::OwnerSlots*
+UIKeyframeTimelineStorage::activeOwnerSlots(const UINodeId& node) const noexcept
 {
-    const usize propertyIndex = static_cast<usize>(property);
-    if (!node.hasValue() || node.index() >= nodeCapacity_ || propertyIndex >= PropertyCount)
+    if (activeTimelineIndices_.empty() || !node.hasValue() || node.index() >= ownerTracksByNode_.size())
     {
-        return (std::numeric_limits<usize>::max)();
+        return nullptr;
     }
-    return static_cast<usize>(node.index()) * PropertyCount + propertyIndex;
+    return &ownerTracksByNode_[node.index()];
 }
 
 void UIKeyframeTimelineStorage::publishOwners(const TimelineSlot& timeline) noexcept
@@ -999,7 +995,7 @@ void UIKeyframeTimelineStorage::publishOwners(const TimelineSlot& timeline) noex
          trackIndex = tracks_[trackIndex].nextInTimeline)
     {
         const TrackSlot& track = tracks_[trackIndex];
-        ownerTrackByNodeProperty_[ownerLookupIndex(track.node, track.property)] = trackIndex;
+        ownerTracksByNode_[track.node.index()][static_cast<usize>(track.property)] = trackIndex;
     }
 }
 
@@ -1009,67 +1005,65 @@ void UIKeyframeTimelineStorage::clearOwners(const TimelineSlot& timeline) noexce
          trackIndex = tracks_[trackIndex].nextInTimeline)
     {
         const TrackSlot& track = tracks_[trackIndex];
-        const usize lookup = ownerLookupIndex(track.node, track.property);
-        if (lookup != (std::numeric_limits<usize>::max)() &&
-            ownerTrackByNodeProperty_[lookup] == trackIndex)
+        u32& owner = ownerTracksByNode_[track.node.index()][static_cast<usize>(track.property)];
+        if (owner == trackIndex)
         {
-            ownerTrackByNodeProperty_[lookup] = InvalidSlot;
+            owner = InvalidSlot;
         }
     }
+}
+
+const UIKeyframeTimelineStorage::TrackSlot* UIKeyframeTimelineStorage::resolvePresentationOwner(
+    const UINodeId& node, u32 trackIndex) const noexcept
+{
+    if (trackIndex == InvalidSlot)
+    {
+        return nullptr;
+    }
+    const TrackSlot& track = tracks_[trackIndex];
+    // The lookup table is keyed by slot only. Check window and generation too.
+    if (!track.occupied || track.node != node || !timelines_[track.timelineIndex].active)
+    {
+        return nullptr;
+    }
+    return &track;
 }
 
 bool UIKeyframeTimelineStorage::hasPresentationOwner(
     UINodeId node, UIAnimatableProperty property, UITimelineId exceptTimeline) const noexcept
 {
-    const usize lookup = ownerLookupIndex(node, property);
-    if (lookup == (std::numeric_limits<usize>::max)())
+    const OwnerSlots* owners = activeOwnerSlots(node);
+    const usize propertyIndex = static_cast<usize>(property);
+    if (owners == nullptr || propertyIndex >= PropertyCount)
     {
         return false;
     }
-    const u32 trackIndex = ownerTrackByNodeProperty_[lookup];
-    if (trackIndex == InvalidSlot || !tracks_[trackIndex].occupied)
-    {
-        return false;
-    }
-    const TrackSlot& track = tracks_[trackIndex];
-    if (!timelines_[track.timelineIndex].active)
-    {
-        return false;
-    }
-    return !exceptTimeline.hasValue() || idFor(track.timelineIndex) != exceptTimeline;
+    const TrackSlot* owner = resolvePresentationOwner(node, (*owners)[propertyIndex]);
+    return owner != nullptr &&
+           (!exceptTimeline.hasValue() || idFor(owner->timelineIndex) != exceptTimeline);
 }
 
 UIKeyframeTimelineStorage::NodePresentation
 UIKeyframeTimelineStorage::presentationFor(UINodeId node) const noexcept
 {
     NodePresentation result{};
-    if (activeTimelineIndices_.empty())
+    const OwnerSlots* owners = activeOwnerSlots(node);
+    if (owners == nullptr)
     {
         return result;
     }
-    for (usize propertyIndex = 0; propertyIndex < PropertyCount; ++propertyIndex)
+    for (const u32 trackIndex : *owners)
     {
-        const auto property = static_cast<UIAnimatableProperty>(propertyIndex);
-        const usize lookup = ownerLookupIndex(node, property);
-        if (lookup == (std::numeric_limits<usize>::max)())
-        {
-            continue;
-        }
-        const u32 trackIndex = ownerTrackByNodeProperty_[lookup];
-        if (trackIndex == InvalidSlot || !tracks_[trackIndex].occupied)
-        {
-            continue;
-        }
-        const TrackSlot& track = tracks_[trackIndex];
-        if (!timelines_[track.timelineIndex].active || track.node != node)
+        const TrackSlot* owner = resolvePresentationOwner(node, trackIndex);
+        if (owner == nullptr)
         {
             continue;
         }
         const UIKeyframeValue& presentation =
-            candidateSamplePending_ && track.hasCandidatePresentation
-                ? track.candidatePresentation
-                : track.presentation;
-        switch (property)
+            candidateSamplePending_ && owner->hasCandidatePresentation
+                ? owner->candidatePresentation
+                : owner->presentation;
+        switch (owner->property)
         {
         case UIAnimatableProperty::BackgroundColor:
             result.hasBackgroundColor = true;

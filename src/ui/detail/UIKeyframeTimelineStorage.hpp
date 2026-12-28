@@ -5,6 +5,7 @@
 #include <tina/core/time/MonotonicClock.hpp>
 #include <tina/ui/UIMotion.hpp>
 
+#include <array>
 #include <limits>
 #include <memory_resource>
 #include <span>
@@ -195,19 +196,20 @@ class UIKeyframeTimelineStorage final {
 
     [[nodiscard]] UIKeyframeValue firstValue(const TrackSlot& track) const noexcept;
     [[nodiscard]] UIKeyframeValue finalValue(const TrackSlot& track) const noexcept;
-    [[nodiscard]] usize ownerLookupIndex(
-        UINodeId node, UIAnimatableProperty property) const noexcept;
+    using OwnerSlots = std::array<u32, PropertyCount>;
+    [[nodiscard]] const OwnerSlots* activeOwnerSlots(const UINodeId& node) const noexcept;
+    [[nodiscard]] const TrackSlot* resolvePresentationOwner(
+        const UINodeId& node, u32 trackIndex) const noexcept;
     void publishOwners(const TimelineSlot& timeline) noexcept;
     void clearOwners(const TimelineSlot& timeline) noexcept;
 
     u64 ownerToken_ = 0;
-    usize nodeCapacity_ = 0;
     usize activeCapacity_ = 0;
     std::pmr::vector<TimelineSlot> timelines_;
     std::pmr::vector<TrackSlot> tracks_;
     std::pmr::vector<KeyframeSlot> keyframes_;
     std::pmr::vector<u32> activeTimelineIndices_;
-    std::pmr::vector<u32> ownerTrackByNodeProperty_;
+    std::pmr::vector<OwnerSlots> ownerTracksByNode_;
     std::pmr::vector<Target> lastTargets_;
     std::pmr::vector<u32> candidateTrackIndices_;
     std::pmr::vector<u32> candidateCompletedTimelineIndices_;
