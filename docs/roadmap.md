@@ -147,6 +147,7 @@ Later 项进入 Now 前必须先补清楚产品场景、容量边界、失败语
 
 | 阶段/任务 | 完成结果 |
 | --- | --- |
+| EDITOR-SOURCE-CLEANUP-001 | 资源发布与文件清理分开执行，等待收尾时保留项目锁和场景预览。见[验证方法](testing.md#editor-导入发布后的后台清理) |
 | EDITOR-SOURCE-READY-001 | 工作区接收导入结果时无需逐项遍历全部单元和输出。见[验证方法](testing.md#editor-导入结果后台校验) |
 | EDITOR-SOURCE-RETIRE-001 | 大项目替换资源或干净复用后，工作区可将已替换的列表和请求交给后台释放。见[验证方法](testing.md#editor-导入提交后释放旧数据) |
 | EDITOR-SOURCE-HISTORY-001 | 导入发布、干净复用和取消时工作区无需重新排序全部来源记录。见[验证方法](testing.md#editor-导入来源索引与批次状态) |

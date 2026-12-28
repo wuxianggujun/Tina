@@ -621,6 +621,8 @@ auto EditorWorkspaceState::refreshStatusBar(
     std::string_view taskText = "Tasks: idle";
     if (temporaryProjectCopy_.valid()) {
         taskText = "Project: saving";
+    } else if (sourceImportCleanup_.valid()) {
+        taskText = "Import: finishing";
     } else if (sourceImportWorkerActive()) {
         switch (sourceImportPhase()) {
         case ImportPhase::Preparing:

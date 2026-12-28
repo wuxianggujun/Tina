@@ -66,7 +66,10 @@ public:
 
     [[nodiscard]] bool hasRename() const noexcept;
     [[nodiscard]] Core::Status validate() const;
+    [[nodiscard]] Core::Status checkBaselinePointers() const;
     [[nodiscard]] Core::Status rollback() noexcept;
+    // Only after publication and ingress commit. The caller keeps the lock
+    // alive until the journal and any superseded stages have been handled.
     [[nodiscard]] Core::Status commit(bool stagePublished, bool editsPublished) noexcept;
 
 private:

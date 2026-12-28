@@ -372,6 +372,10 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         importProgressSummary = "Saving project files and Catalog snapshots...";
         importStatusLabel = "Saving";
         importProgressValue = ImportCopyingProgress;
+    } else if (sourceImportCleanup_.valid()) {
+        importProgressSummary = "Catalog saved. Finishing import...";
+        importStatusLabel = "Finishing";
+        importProgressValue = ImportReadyToCommitProgress;
     } else if (sourceImportPublishPending_) {
         importProgressSummary = "Catalog live in memory. Retrying save...";
         importStatusLabel = "Unsaved";
@@ -568,7 +572,7 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
             cancelSourceImportButton_,
             (temporaryProjectCopy_.valid() || importState == ImportState::Running ||
              (importState == ImportState::Ready && !sourceImportPublishPending_)) &&
-                !cancelSourceImportPending_);
+                !sourceImportCleanup_.valid() && !cancelSourceImportPending_);
         !status) {
         return status;
     }
@@ -1540,8 +1544,6 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     observedSourceImportSelectionIndex_.reset();
     sourceImportUiRefreshPending_ = true;
     clearSourceImportCandidate();
-    sourceImportSupersededCatalogRootUtf8_.clear();
-    sourceImportSupersededAuthoringCatalogRootUtf8_.clear();
     sourceImportPublishPending_ = false;
     previewAssetBindingsFailureFeedbackPending_ = false;
     projectSwitchBlockedByDirty_ = false;

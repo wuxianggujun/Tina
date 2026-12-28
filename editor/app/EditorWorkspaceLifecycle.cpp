@@ -249,6 +249,9 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
     sourceWatch_.reset();
     if (catalogExport_.valid()) catalogExport_.wait();
     if (sourceImportRetirement_.valid()) sourceImportRetirement_.wait();
+    // Published files must survive shutdown. Collect cleanup before any
+    // rollback, project migration teardown or temporary project removal.
+    if (sourceImportCleanup_.valid()) (void)finishSourceImportCleanup(sourceImportCleanup_.get(), true);
     // Preserve the final frame diagnostics before teardown can drain GPU work.
     counters_.renderStatisticsAtExit = context.renderDevice().statistics();
 #if defined(TINA_EDITOR_AUDIO_MINIAUDIO)
@@ -310,7 +313,7 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
                 if (!saved) {
                     ++counters_.sourceImportPublishFailures;
                     writeEditorError(EditorErrorSeverity::Recoverable, saved.error(), nullptr, "import-exit");
-                } else if (auto status = finalizeSourceImport(*ready, retired); !status) {
+                } else if (auto status = finalizeSourceImport(*ready, retired, true); !status) {
                     writeEditorError(EditorErrorSeverity::Fatal, status.error(), nullptr, "import-exit");
                 }
             }
@@ -389,8 +392,6 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
     // A live-only import never replaced the project marker. Its old stages
     // are still the only reopenable version and must survive shutdown.
     counters_.sourceImportPublishAborted = sourceImportPublishPending_;
-    sourceImportSupersededCatalogRootUtf8_.clear();
-    sourceImportSupersededAuthoringCatalogRootUtf8_.clear();
     imageResolverRegistration_.reset();
     if (uiRoot_) {
         uiRoot_.reset();

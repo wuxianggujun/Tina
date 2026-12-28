@@ -184,11 +184,12 @@ void EditorWorkspaceState::pruneAssetImportHistoryToCatalog() noexcept
         assetImportHistory_.end());
 }
 
-// Path checking, staging and cooking never overlap. Present one operation
+// Path checking, staging, cooking and cleanup never overlap. Present one operation
 // to project switching, the Source watcher, queued drops and authoring commands.
 Detail::EditorSourceImportServiceState EditorWorkspaceState::sourceImportState() const noexcept
 {
     using State = Detail::EditorSourceImportServiceState;
+    if (sourceImportCleanup_.valid()) return State::Running;
     if (!sourceImportPreflight_.valid() && !sourceImportStartup_.valid()) return sourceImportService_.state();
     return cancelSourceImportPending_ ? State::Cancelling : State::Running;
 }
@@ -196,13 +197,15 @@ Detail::EditorSourceImportServiceState EditorWorkspaceState::sourceImportState()
 Detail::EditorSourceImportPhase EditorWorkspaceState::sourceImportPhase() const noexcept
 {
     using Phase = Detail::EditorSourceImportPhase;
+    if (sourceImportCleanup_.valid()) return Phase::ReadyToCommit;
     if (!sourceImportPreflight_.valid() && !sourceImportStartup_.valid()) return sourceImportService_.phase();
     return cancelSourceImportPending_ ? Phase::Cancelling : Phase::Preparing;
 }
 
 bool EditorWorkspaceState::sourceImportWorkerActive() const noexcept
 {
-    return sourceImportPreflight_.valid() || sourceImportStartup_.valid() || sourceImportService_.workerActive();
+    return sourceImportPreflight_.valid() || sourceImportStartup_.valid() ||
+           sourceImportService_.workerActive() || sourceImportCleanup_.valid();
 }
 
 bool EditorWorkspaceState::sourceImportPathCheckPending() const noexcept
@@ -606,48 +609,6 @@ auto EditorWorkspaceState::removeSelectedSourceImport() -> Tina::Core::Status{
     return Tina::Core::success();
 }
 
-auto EditorWorkspaceState::cleanupOwnedSourceImportStage(std::string_view catalogRootUtf8) noexcept -> void{
-    if (catalogRootUtf8.empty() || !activeProjectWorkspace_.has_value()) {
-        return;
-    }
-    try {
-        const auto cache = sourceImportCachePaths(*activeProjectWorkspace_);
-        const auto catalogRoot = std::filesystem::u8path(
-            catalogRootUtf8.begin(), catalogRootUtf8.end());
-        const auto stageRoot = catalogRoot.parent_path().lexically_normal();
-        if (stageRoot.empty()) {
-            return;
-        }
-        if (!validatePhysicalProjectDirectory(cache.stages, "sourceImportStages") ||
-            !validatePhysicalProjectDirectory(stageRoot, "sourceImportStage")) {
-            return;
-        }
-        std::error_code canonicalError;
-        const auto projectRoot = std::filesystem::u8path(
-            activeProjectWorkspace_->projectRootUtf8().begin(),
-            activeProjectWorkspace_->projectRootUtf8().end());
-        const auto physicalProject =
-            std::filesystem::weakly_canonical(projectRoot, canonicalError);
-        if (canonicalError) {
-            return;
-        }
-        const auto physicalStages =
-            std::filesystem::weakly_canonical(cache.stages, canonicalError);
-        if (canonicalError) {
-            return;
-        }
-        const auto physicalStage =
-            std::filesystem::weakly_canonical(stageRoot, canonicalError);
-        if (canonicalError ||
-            !pathIsSameOrDescendant(physicalStages, physicalProject) ||
-            !pathsReferToSameLocation(physicalStage.parent_path(), physicalStages)) {
-            return;
-        }
-        Tina::EditorApp::Detail::removeRetiredCatalogStage(stageRoot, true);
-    } catch (...) {
-    }
-}
-
 auto EditorWorkspaceState::cleanupOwnedAuthoringStage(std::string_view catalogRootUtf8) noexcept -> void{
     if (catalogRootUtf8.empty() || !activeProjectWorkspace_.has_value()) {
         return;
@@ -793,9 +754,9 @@ auto EditorWorkspaceState::publishCommittedSourceImportState(
 {
     if (!ready.stageCreated) return Tina::Core::success();
     try {
-        if (auto status = checkProjectCatalogPointers(sourceImportSupersededCatalogRootUtf8_,
-                                                      sourceImportSupersededAuthoringCatalogRootUtf8_);
-            !status) return status;
+        if (!sourceImportTransaction_) return Core::failure(
+            Core::CoreErrorCode::Internal, "Missing import transaction before publication");
+        if (auto status = sourceImportTransaction_->checkBaselinePointers(); !status) return status;
         if (auto status = validatePendingSourceImportStage(ready); !status) return status;
         const auto pointer = sourceImportCachePaths(*activeProjectWorkspace_).activeCatalogPointer;
         return Tina::Core::writeFile(pathToUtf8(pointer), std::as_bytes(std::span{ready.stageRootUtf8}),
@@ -826,33 +787,6 @@ auto EditorWorkspaceState::recheckSourceImportFiles(
     sourceImportFileCursor_ = 0;
     sourceImportFilesCheckedAt_ = std::chrono::steady_clock::now();
     return true;
-}
-
-void EditorWorkspaceState::retireSupersededImportStages() noexcept
-{
-    // Called only after the source marker and ingress have both committed.
-    // A failed cleanup is safe: the new source stage cannot select this overlay.
-    bool canRetireSource = sourceImportSupersededAuthoringCatalogRootUtf8_.empty();
-    if (!canRetireSource && activeProjectWorkspace_) {
-        try {
-            const auto pointer = authoringCatalogPointer(
-                *activeProjectWorkspace_, sourceImportSupersededCatalogRootUtf8_);
-            std::error_code error;
-            if (checkCatalogPointer(pointer, sourceImportSupersededAuthoringCatalogRootUtf8_) &&
-                std::filesystem::remove(pointer, error) && !error) {
-                cleanupOwnedAuthoringStage(sourceImportSupersededAuthoringCatalogRootUtf8_);
-                canRetireSource = true;
-            }
-        } catch (...) {
-            // Keep the old stage if its marker cannot be inspected safely.
-        }
-    }
-    if (canRetireSource && sourceImportSupersededCatalogRootUtf8_ !=
-        assetResources_.sourceImportCatalogRootUtf8) {
-        cleanupOwnedSourceImportStage(sourceImportSupersededCatalogRootUtf8_);
-    }
-    sourceImportSupersededCatalogRootUtf8_.clear();
-    sourceImportSupersededAuthoringCatalogRootUtf8_.clear();
 }
 
 auto EditorWorkspaceState::commitSourceImportCatalog(
@@ -975,15 +909,11 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
     std::string nextAuthoringRoot;
     std::string nextSourceImportCatalogRoot;
     std::string nextStatePath;
-    std::string previousSourceImportCatalogRoot;
-    std::string previousAuthoringCatalogRoot;
     try {
         nextAuthoringRoot = sourceImportPendingAuthoringRootUtf8_;
         nextCatalogRoot = nextAuthoringRoot.empty() ? ready.stageRootUtf8 : nextAuthoringRoot;
         nextSourceImportCatalogRoot = ready.stageRootUtf8;
         nextStatePath = ready.statePathUtf8;
-        previousSourceImportCatalogRoot = assetResources_.sourceImportCatalogRootUtf8;
-        previousAuthoringCatalogRoot = assetResources_.authoringCatalogRootUtf8;
     } catch (const std::bad_alloc&) {
         return Tina::Core::failure(
             Tina::Core::CoreErrorCode::OutOfMemory,
@@ -1001,8 +931,8 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
         return recoverReadyFailure("Source import Browser view failed. ", std::move(status.error()));
     }
 
-    if (auto status = checkProjectCatalogPointers(previousSourceImportCatalogRoot,
-                                                  previousAuthoringCatalogRoot); !status) {
+    if (auto status = checkProjectCatalogPointers(assetResources_.sourceImportCatalogRootUtf8,
+                                                  assetResources_.authoringCatalogRootUtf8); !status) {
         return recoverReadyFailure("Source import rejected: ", std::move(status.error()));
     }
     const auto commitStart = std::chrono::steady_clock::now();
@@ -1052,10 +982,6 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
     assetResources_.sourceImportStatePathUtf8.swap(nextStatePath);
     assetResources_.authoringCatalogRootUtf8.swap(nextAuthoringRoot);
     navigationDocument_.markCatalogDirty();
-    sourceImportSupersededCatalogRootUtf8_ =
-        std::move(previousSourceImportCatalogRoot);
-    sourceImportSupersededAuthoringCatalogRootUtf8_ =
-        std::move(previousAuthoringCatalogRoot);
     assetResources_.catalogEntryCount = static_cast<u32>(browser->itemCount());
     counters_.catalogEntryCount = assetResources_.catalogEntryCount;
     if (documentRefreshPending) {
@@ -1109,11 +1035,20 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
 // The marker has been published. Finish ownership transfers before touching UI.
 // commitReady invalidates ready, including its ingress rollback transaction.
 auto EditorWorkspaceState::finalizeSourceImport(
-    Tina::EditorApp::Detail::EditorSourceImportReadyStage& ready, RetiredSourceImport& retired)
+    Detail::EditorSourceImportReadyStage& ready, RetiredSourceImport& retired, bool exiting)
     -> Tina::Core::Status
 {
+    if (!sourceImportTransaction_) return Core::failure(
+        Core::CoreErrorCode::Internal, "Missing transaction while finishing source import");
     const bool stageCreated = ready.stageCreated;
     const auto statistics = ready.statistics;
+    const auto cleanup = [transaction = &*sourceImportTransaction_, stageCreated,
+                          edits = stageCreated && !sourceImportPendingAuthoringRootUtf8_.empty(),
+                          added = ready.addedUnitCount, copied = ready.copiedFileCount,
+                          reused = ready.reusedFileCount,
+                          retry = sourceImportPublishPending_ && sourceImportLastFailed_]() noexcept {
+        return SourceImportCleanup{transaction->commit(stageCreated, edits), added, copied, reused, retry};
+    };
     // A live reload already transferred these mappings to the Browser. Clean
     // reuse is the only case in which Ready still owns them.
     if (!stageCreated) adoptSourceImportOutputs(ready, retired);
@@ -1138,27 +1073,19 @@ auto EditorWorkspaceState::finalizeSourceImport(
         }
     }
     sourceImportPublishPending_ = false;
-    if (sourceImportTransaction_) {
-        if (auto cleanup = sourceImportTransaction_->commit(
-                stageCreated, stageCreated && !sourceImportPendingAuthoringRootUtf8_.empty()); !cleanup) {
-            ++counters_.sourceImportCleanupFailures;
-            writeEditorError(EditorErrorSeverity::Recoverable, cleanup.error(), nullptr, "import-cleanup");
-            if (temporaryProjectActive()) preserveTemporaryProject_ = true;
-        }
-    }
     clearSourceImportCandidate();
     auto committedUnits = sourceImportService_.commitReady();
     if (!committedUnits) {
         if (auto* retained = sourceImportService_.readyStage(); retained && retained->ingress) {
             retained->ingress->commit();
         }
+        // Even a service invariant failure cannot roll back a published rename.
+        releaseSourceImportTransaction(cleanup().status);
         return Tina::Core::failure(std::move(committedUnits.error()));
     }
     retired.units.swap(sourceImportUnits_);
     sourceImportUnits_.swap(*committedUnits);
     committedPlacement_ = placement;
-    if (stageCreated) retireSupersededImportStages();
-    sourceImportTransaction_.reset();
     retired.retry = std::exchange(sourceImportRetry_, {});
     counters_.sourceImportStateCommitted = true;
     counters_.sourceImportUnitsTotal = statistics.unitsTotal;
@@ -1170,10 +1097,24 @@ auto EditorWorkspaceState::finalizeSourceImport(
     counters_.sourceImportCookedPayloadBytes = statistics.cookedPayloadBytes;
     counters_.sourceImportReady = false;
     counters_.sourceImportIntendedUnits = sourceImportUnits_.size();
-    ++counters_.sourceImportCompletions;
     activeImportStatus_ = EditorAssetImportStatus::Committed;
-    finishSourceImportProfile();
-    return Tina::Core::success();
+    sourceImportLastFailed_ = false;
+    sourceImportFailureMessageUtf8_.clear();
+    sourceImportUiRefreshPending_ = true;
+
+    // Only the locked transaction crosses threads. Ingress and Ready have
+    // committed, so cancellation and publication retry are no longer legal.
+    if (!exiting) {
+        try {
+            sourceImportCleanup_ = std::async(std::launch::async, cleanup);
+            counters_.sourceImportRunning = true;
+            return Core::success();
+        } catch (const std::system_error&) {
+            // Keep the transaction in place for synchronous completion.
+        } catch (const std::bad_alloc&) {
+        }
+    }
+    return finishSourceImportCleanup(cleanup(), exiting);
 }
 
 Core::Status EditorWorkspaceState::updateSourceWatch() try
@@ -1291,6 +1232,11 @@ Core::Status EditorWorkspaceState::finishSourceImportCancellation(Core::Status r
 }
 
 auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
+    if (sourceImportCleanup_.valid()) {
+        if (sourceImportCleanup_.wait_for(std::chrono::seconds{0}) != std::future_status::ready)
+            return Core::success();
+        return finishSourceImportCleanup(sourceImportCleanup_.get(), false);
+    }
     if (sourceImportPreflight_.valid()) return pollSourceImportPreflight();
     if (sourceImportStartup_.valid()) return pollSourceImportTransaction();
     if (pendingProjectSwitch_.has_value()) {
@@ -1521,20 +1467,37 @@ auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
     } else if (!*status) {
         return Tina::Core::success();
     }
-    const auto added = ready->addedUnitCount;
-    const auto copied = ready->copiedFileCount;
-    const auto reused = ready->reusedFileCount;
-    const auto previousCleanupFailures = counters_.sourceImportCleanupFailures;
-    if (auto status = finalizeSourceImport(*ready, retired); !status) return status;
+    return finalizeSourceImport(*ready, retired, false);
+}
+
+void EditorWorkspaceState::releaseSourceImportTransaction(const Core::Status& status) noexcept
+{
+    if (!status) {
+        ++counters_.sourceImportCleanupFailures;
+        writeEditorError(EditorErrorSeverity::Recoverable, status.error(), nullptr, "import-cleanup");
+        if (temporaryProjectActive()) preserveTemporaryProject_ = true;
+    }
+    sourceImportTransaction_.reset();
+}
+
+Core::Status EditorWorkspaceState::finishSourceImportCleanup(SourceImportCleanup result, bool exiting)
+{
+    releaseSourceImportTransaction(result.status);
+    cancelSourceImportPending_ = false;
+    retrySourceImportPending_ = false;
+    counters_.sourceImportRunning = false;
+    ++counters_.sourceImportCompletions;
+    finishSourceImportProfile();
+    if (exiting) return Core::success();
 
     std::string completionFeedback;
     try {
         completionFeedback = "Source import complete: ";
-        completionFeedback += std::to_string(added);
+        completionFeedback += std::to_string(result.added);
         completionFeedback += " added, ";
-        completionFeedback += std::to_string(copied);
+        completionFeedback += std::to_string(result.copied);
         completionFeedback += " copied, ";
-        completionFeedback += std::to_string(reused);
+        completionFeedback += std::to_string(result.reused);
         completionFeedback += " reused, ";
         completionFeedback += std::to_string(counters_.sourceImportUnitsRecooked);
         completionFeedback += " recooked unit(s)";
@@ -1543,7 +1506,7 @@ auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
             completionFeedback += std::to_string(counters_.sourceImportAuthoredObjectsPreserved);
             completionFeedback += " local edit(s) preserved";
         }
-        if (previousCleanupFailures != counters_.sourceImportCleanupFailures) {
+        if (!result.status) {
             completionFeedback += ". Reopen the project to finish import cleanup";
         }
     } catch (const std::bad_alloc&) {
@@ -1552,11 +1515,9 @@ auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
             "Editor source import completion state allocation failed");
     }
 
-    sourceImportLastFailed_ = false;
-    sourceImportFailureMessageUtf8_.clear();
     sourceImportUiRefreshPending_ = true;
     if (fileDropFeedbackState_ == FileDropFeedbackState::Processing ||
-        (retryPublish &&
+        (result.retryPublish &&
          fileDropFeedbackState_ == FileDropFeedbackState::Failed)) {
         if (previewAssetBindingsRefreshPending_) {
             setFileDropFeedback(
@@ -1677,6 +1638,8 @@ auto EditorWorkspaceState::resolveSourceImportCell(
             !self->pendingSourceImportFiles_.pathsUtf8.empty() ||
             self->sourceImportStartPending_) {
             statusText = "Queued";
+        } else if (self->sourceImportCleanup_.valid()) {
+            statusText = "Finishing";
         } else if (self->sourceImportWorkerActive()) {
             using Phase = Tina::EditorApp::Detail::EditorSourceImportPhase;
             switch (self->sourceImportPhase()) {

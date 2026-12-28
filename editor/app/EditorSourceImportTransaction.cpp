@@ -410,6 +410,43 @@ struct EditorSourceImportTransaction::Impl final {
         releaseReceipt(sourceStage, record);
         return Core::success();
     }
+
+    // The transaction still holds the project lock. Recheck the selected
+    // pair after the handoff, before touching either of the old snapshots.
+    void retirePreviousStages(bool editsPublished) const noexcept
+    try {
+        if (previousSource.empty() && previousEdits.empty()) return;
+        const auto cache = journal.parent_path();
+        if (!checkCatalogPointer(cache / "active-catalog.path", pathToUtf8(sourceStage / "catalog")) ||
+            !checkCatalogPointer(sourceStage / "authoring-catalog.path",
+                                 editsPublished ? pathToUtf8(editingStage / "catalog") : std::string{})) return;
+
+        const auto project = fs::canonical(cache.parent_path().parent_path().parent_path());
+        const auto owned = [&](const fs::path& stage, const fs::path& stages, const fs::path& replacement) {
+            if (!physicalStage(stage) || !physicalDirectory(stages) ||
+                fs::exists(fs::symlink_status(stage / StageReceipt))) return false;
+            const auto physicalStages = fs::canonical(stages);
+            const auto physical = fs::canonical(stage);
+            return Core::Detail::pathIsSameOrDescendant(physicalStages, project) &&
+                pathsReferToSameLocation(physical.parent_path(), physicalStages) &&
+                (replacement.empty() || !pathsReferToSameLocation(physical, fs::canonical(replacement)));
+        };
+        // An empty previousSource denotes the project's fixed Cooked root.
+        // Its editing pointer is global, but the root itself is never retired.
+        const auto source = pathFromUtf8Bytes(previousSource).parent_path().lexically_normal();
+        if (!previousSource.empty() && !owned(source, cache / "stages", sourceStage)) return;
+        if (!checkCatalogPointer(previousEditingPointer, previousEdits)) return;
+        if (!previousEdits.empty()) {
+            const auto editing = pathFromUtf8Bytes(previousEdits).parent_path().lexically_normal();
+            if (!owned(editing, cache.parent_path() / "authoring" / "stages",
+                       editsPublished ? editingStage : fs::path{})) return;
+            if (!fs::remove(previousEditingPointer)) return;
+            removeRetiredCatalogStage(editing, false);
+        }
+        if (!previousSource.empty()) removeRetiredCatalogStage(source, true);
+    } catch (...) {
+        // Uncertain ownership leaves old files in place, never undo publication.
+    }
 };
 
 EditorSourceImportTransaction::EditorSourceImportTransaction(std::unique_ptr<Impl> state) noexcept
@@ -512,13 +549,18 @@ try {
     return Core::failure(Core::Error{Core::CoreErrorCode::Io, "Cannot validate project import"}.setNativeCode(e.code().value()));
 }
 
+Core::Status EditorSourceImportTransaction::checkBaselinePointers() const
+{
+    if (auto status = checkCatalogPointer(state_->journal.parent_path() / "active-catalog.path",
+                                          state_->previousSource); !status) return status;
+    return checkCatalogPointer(state_->previousEditingPointer, state_->previousEdits);
+}
+
 Core::Status EditorSourceImportTransaction::rollback() noexcept
 try {
     if (!state_->active) return Core::success();
     if (auto status = state_->verifyOwnership(); !status) return status;
-    if (auto status = checkCatalogPointer(state_->journal.parent_path() / "active-catalog.path",
-                                          state_->previousSource); !status) return status;
-    if (auto status = checkCatalogPointer(state_->previousEditingPointer, state_->previousEdits); !status) return status;
+    if (auto status = checkBaselinePointers(); !status) return status;
     if (state_->rename) {
         if (auto status = state_->rename->restore(); !status) return status;
     }
@@ -534,7 +576,9 @@ try {
     // The marker is final. Even failed housekeeping must never undo the media rename.
     state_->active = false;
     if (auto status = state_->verifyOwnership(); !status) return status;
-    return state_->finish(stagePublished, editsPublished);
+    if (auto status = state_->finish(stagePublished, editsPublished); !status) return status;
+    if (stagePublished) state_->retirePreviousStages(editsPublished);
+    return Core::success();
 } catch (const std::bad_alloc&) {
     return Core::failure(Core::CoreErrorCode::OutOfMemory, "Import cleanup allocation failed");
 } catch (const std::system_error& e) {
