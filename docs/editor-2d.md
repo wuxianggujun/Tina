@@ -592,6 +592,8 @@ sRGB 线性过滤单图采用 BC3，其他图保持 RGBA8。可以显式选择 R
 
 File → Publish Saved Catalog 校验已保存的资源和编辑快照，在后台原子写入项目 Publish/WindowsX64/catalog.pck 或 Publish/LinuxX64/catalog.pck。
 发布使用当前项目的目标平台，内容仅含运行时清单和资源对象。独立场景文件、可执行程序、Source 与编辑器状态均不在这个包内。
+发布与导入、资源保存共用项目锁。发布取得锁后核对已保存的版本，直到写入完成才释放锁。项目忙时请在当前操作完成后重试。
+如果其他编辑器已切换快照，重新打开项目确认版本后再发布。版本不一致、校验失败或写入失败时，已有发布包保持原样。
 
 GLFW 文件释放时按已提交布局确定落点。拖入 Project Assets、3D 视口或一次拖入多个文件时只导入资源。
 在可编辑的 World2D 视口放下一张图片，会记下放下时的世界坐标。后台导入提交后，若该源只产生一个 Texture2D，
@@ -927,8 +929,9 @@ Core 另保留 `WriteFileTests.FailedAtomicReplacePreservesExistingTargetDirecto
 成功 JSON 的 `reportOutput` 和 `rgbaOutput` 字段记录实际使用的绝对路径，未配置的字段为空字符串。
 启动时分别检查 `--report-output` 和 `--rgba-output`。两者都必须指向文件，且不能彼此重叠，也不能与崩溃日志、
 Editor 设置、命令行指定的场景文件、导入输入或 `--catalog-root` 重叠。使用 `--project-root` 时还保护该项目的
-`Source`、`Catalog` 和 `.tina` 目录。通过界面打开项目、打开最近项目、新建项目或将临时项目另存为时，
-也会检查本次会话的输出路径。文档保存、另存为和 Scene Subtree Template 导出也会检查诊断输出、Editor Settings、项目 `Catalog` 与 `.tina` 路径，
+`Source`、`Catalog` 和 `.tina` 目录，以及两个平台的发布包路径。首次发布前也会检查这些路径，发布包旁仍可放置报告等其他文件。
+通过界面打开项目、打开最近项目、新建项目或将临时项目另存为时，也会检查本次会话的输出路径。
+文档保存、另存为和 Scene Subtree Template 导出也会检查诊断输出、Editor Settings、项目 `Catalog`、`.tina` 与发布包路径，
 冲突时不会写入内容。发生项目路径冲突时，操作会停止并在界面显示原因，当前工作区保持原样。
 运行时项目检查会分别记录设置和诊断输出的冲突。设置文件冲突只停用本次会话的设置写盘，最近项目仍可在内存中打开、去重和排序。
 诊断目标冲突会阻止本次会话发布诊断输出，避免正常退出时覆盖已拒绝项目中的文件。

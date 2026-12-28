@@ -1,11 +1,14 @@
 #include "EditorWorkspaceState.hpp"
 
+#include "EditorPublishedCatalog.hpp"
+
 namespace Tina::EditorApp::WorkspaceInternal {
 namespace {
-// The package reader pins the revision the user selected. Do not retain any
-// UI handles, borrowed snapshot objects or pointers into the project workspace.
+// Own the lock through the atomic replacement. The reader pins the revision
+// selected by the user without retaining references to the live workspace.
 Core::Result<std::string> exportCatalog(Core::PackageReader selected, std::string catalogRoot,
-    std::string projectRoot, AssetFormat::TargetPlatform platform) try
+    std::string projectRoot, PublishedCatalogTarget target,
+    std::unique_ptr<Detail::EditorProjectCatalogLock> /*publicationLock*/) try
 {
     using Core::Detail::pathFromUtf8Bytes;
     namespace fs = std::filesystem;
@@ -14,7 +17,7 @@ Core::Result<std::string> exportCatalog(Core::PackageReader selected, std::strin
     auto source = Asset::openCatalogPackage(catalogRoot, validation);
     if (!source) return Core::failure(std::move(source.error()));
     const auto& package = source->packageReader();
-    if (source->targetPlatform() != platform || package.fileCount() != selected.fileCount() ||
+    if (source->targetPlatform() != target.platform || package.fileCount() != selected.fileCount() ||
         package.fileCount() != static_cast<Core::usize>(source->entryCount()) + 1U) {
         return Core::failure(Core::CoreErrorCode::InvalidArgument, "Catalog platform or object set changed before publication");
     }
@@ -31,12 +34,12 @@ Core::Result<std::string> exportCatalog(Core::PackageReader selected, std::strin
         entries.push_back({actual->path, view->bytes()});
     }
     const auto root = fs::canonical(pathFromUtf8Bytes(projectRoot));
-    const auto publish = root / "Publish";
-    const auto target = publish / (platform == AssetFormat::TargetPlatform::WindowsX64 ? "WindowsX64" : "LinuxX64");
-    for (const auto& directory : {publish, target}) {
+    const auto destination = target.packagePath(root);
+    const auto platformDirectory = destination.parent_path();
+    for (const auto& directory : {platformDirectory.parent_path(), platformDirectory}) {
         if (auto s = ensurePhysicalDirectory(directory, root, "Publish"); !s) return Core::failure(std::move(s.error()));
     }
-    auto path = pathToUtf8(target / Asset::DefaultCatalogPackageRelativePath);
+    auto path = pathToUtf8(destination);
     if (auto s = Core::writePackageFile(path, entries, {.createParents = false}); !s) return Core::failure(std::move(s.error()));
     return path;
 } catch (const std::exception&) {
@@ -58,16 +61,23 @@ Core::Status EditorWorkspaceState::publishProjectCatalog() try
         authoringFeedback_ = "Save resource edits and resolve failed imports before publishing";
         return Core::success();
     }
-    if (auto s = checkProjectCatalogPointers(assetResources_.sourceImportCatalogRootUtf8,
-                                             assetResources_.authoringCatalogRootUtf8); !s)
-        return reportAuthoringFailure("Cannot publish. ", s.error());
-    const auto platform = activeProjectWorkspace_->targetPlatform();
-    if (platform != AssetFormat::TargetPlatform::WindowsX64 && platform != AssetFormat::TargetPlatform::LinuxX64) {
+    const auto target = std::ranges::find(PublishedCatalogTargets, activeProjectWorkspace_->targetPlatform(),
+                                          &PublishedCatalogTarget::platform);
+    if (target == PublishedCatalogTargets.end()) {
         authoringFeedback_ = "Publish requires a desktop project platform";
         return Core::success();
     }
+    auto cache = ensureSourceImportCache(*activeProjectWorkspace_);
+    if (!cache) return reportAuthoringFailure("Cannot publish. ", cache.error());
+    auto publicationLock = std::make_unique<Detail::EditorProjectCatalogLock>();
+    if (auto s = publicationLock->acquire(cache->root); !s)
+        return reportAuthoringFailure("Cannot publish. ", s.error());
+    if (auto s = checkProjectCatalogPointers(assetResources_.sourceImportCatalogRootUtf8,
+                                             assetResources_.authoringCatalogRootUtf8); !s)
+        return reportAuthoringFailure("Cannot publish. ", s.error());
     catalogExport_ = std::async(std::launch::async, exportCatalog, catalog->packageReader(),
-                                assetResources_.catalogRootUtf8, std::string{activeProjectWorkspace_->projectRootUtf8()}, platform);
+                                assetResources_.catalogRootUtf8, std::string{activeProjectWorkspace_->projectRootUtf8()},
+                                *target, std::move(publicationLock));
     authoringFeedback_ = "Checking saved assets and publishing the project Catalog";
     sourceImportUiRefreshPending_ = true;
     return Core::success();

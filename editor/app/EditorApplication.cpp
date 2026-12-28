@@ -1,6 +1,7 @@
 ﻿#include "EditorWorkspaceState.hpp"
 
 #include "EditorDiagnosticReport.hpp"
+#include "EditorPublishedCatalog.hpp"
 
 #include <tina/core/diagnostics/CrashHandler.hpp>
 #include <tina/core/io/WriteFile.hpp>
@@ -1004,6 +1005,18 @@ struct EditorPathLocations final {
     return Tina::Core::success();
 }
 
+[[nodiscard]] static Core::Status requireSeparatePublishedCatalogs(
+    const EditorPathLocations& output, std::string_view label, const std::filesystem::path& projectRoot)
+{
+    for (const auto& target : PublishedCatalogTargets) {
+        if (auto status = requireSeparateEditorPaths(
+                output, label, target.packagePath(projectRoot), "the published project Catalog"); !status) {
+            return status;
+        }
+    }
+    return Core::success();
+}
+
 [[nodiscard]] static Tina::Core::Status requireSeparateEditorProjectPaths(
     const EditorPathLocations& output, std::string_view optionName,
     std::string_view projectRootUtf8)
@@ -1019,7 +1032,7 @@ struct EditorPathLocations final {
             return status;
         }
     }
-    return Tina::Core::success();
+    return requireSeparatePublishedCatalogs(output, optionName, projectRoot);
 }
 
 Tina::Core::Status validateEditorProjectProtectedPaths(
@@ -1192,7 +1205,7 @@ Tina::Core::Status validateEditorProjectWritePath(
                 return status;
             }
         }
-        return Tina::Core::success();
+        return requireSeparatePublishedCatalogs(*target, pathLabel, projectRoot);
     } catch (const std::bad_alloc&) {
         return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
                                    "Editor project write path validation ran out of memory");
