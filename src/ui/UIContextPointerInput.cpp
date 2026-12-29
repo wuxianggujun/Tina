@@ -161,7 +161,7 @@ void UIContext::Impl::dispatchPointerCancelToCapture(std::span<const UICommitted
     }
 
     const UINodeId targetNode = capturedPointerNode;
-    const u32 targetEntryIndex = findHitEntryIndex(targetNode, entries);
+    const u32 targetEntryIndex = findHitEntryIndex(targetNode, entries, hitEntryIndexByNodeIndex);
     if (!contains(targetNode) || targetEntryIndex >= entries.size() ||
         entries[targetEntryIndex].rootEntryIndex >= entries.size())
     {
@@ -353,9 +353,8 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     // Preserve the raw query for callers. Capture redirects listener dispatch,
     // but cannot make a covered control eligible for hover or release actions.
     const UIPointerHitTarget unobstructedHit = menuHit.occludesTarget ? UIPointerHitTarget{} : result.pointQuery.target;
-    const u32 capturedEntryIndex = findHitEntryIndex(capturedPointerNode, entries);
-    if (capturedEntryIndex < entries.size() &&
-        isPointerCaptureCandidate(capturedPointerNode, entries, committedActiveModalEntryIndex))
+    const u32 capturedEntryIndex = pointerCaptureEntryIndex(capturedPointerNode, entries, committedActiveModalEntryIndex);
+    if (capturedEntryIndex != InvalidUIHitEntryIndex)
     {
         result.routedTarget = pointerHitTargetForEntry(entries, capturedEntryIndex);
         result.routedThroughPointerCapture = result.routedTarget.hasValue();
@@ -471,7 +470,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
             ? activePopupNode
             : UINodeId{};
     const UINodeId popupDropdownAtRouteStart = dropdownForPopup(popupAtRouteStart);
-    const u32 popupEntryIndexAtRouteStart = findHitEntryIndex(popupAtRouteStart, entries);
+    const u32 popupEntryIndexAtRouteStart = findHitEntryIndex(popupAtRouteStart, entries, hitEntryIndexByNodeIndex);
     const bool pointInsideActivePopup =
         popupEntryIndexAtRouteStart < entries.size() &&
         containsPointHalfOpen(entries[popupEntryIndexAtRouteStart].worldRect, input.position) &&
@@ -1456,7 +1455,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     {
         capturedPointerNode = {};
     } else if (requestedCapture.hasValue() &&
-               isPointerCaptureCandidate(requestedCapture, entries, committedActiveModalEntryIndex))
+               pointerCaptureEntryIndex(requestedCapture, entries, committedActiveModalEntryIndex) != InvalidUIHitEntryIndex)
     {
         if (!explicitCaptureButton || requestedCapture != capturedPointerNode || input.kind == UIRoutedPointerEventKind::ButtonDown)
         {

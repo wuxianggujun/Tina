@@ -738,16 +738,17 @@ void UIContext::Impl::clearImeFocus() noexcept
         entryIndex, entries, activeModalEntryIndex);
 }
 
-[[nodiscard]] bool UIContext::Impl::isPointerCaptureCandidate(UINodeId node, std::span<const UICommittedHitEntry> entries,
-                                             u32 activeModalEntryIndex) const noexcept
+[[nodiscard]] u32 UIContext::Impl::pointerCaptureEntryIndex(
+    UINodeId node, std::span<const UICommittedHitEntry> entries, u32 activeModalEntryIndex) const noexcept
 {
-    if (!node.hasValue() || !contains(node) || !isNodeEnabled(node))
+    if (!node.hasValue() || !isNodeEnabled(node))
     {
-        return false;
+        return InvalidUIHitEntryIndex;
     }
-    const u32 entryIndex = findHitEntryIndex(node, entries);
-    return Detail::hitEntryAllowsPointerCapture(
-        entryIndex, entries, activeModalEntryIndex);
+    const u32 entryIndex = findHitEntryIndex(node, entries, hitEntryIndexByNodeIndex);
+    return Detail::hitEntryAllowsPointerCapture(entryIndex, entries, activeModalEntryIndex)
+               ? entryIndex
+               : InvalidUIHitEntryIndex;
 }
 
 [[nodiscard]] bool UIContext::Impl::isKeyboardFocusCandidate(UINodeId node, std::span<const UICommittedHitEntry> entries,

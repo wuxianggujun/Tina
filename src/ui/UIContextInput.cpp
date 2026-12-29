@@ -1084,7 +1084,7 @@ UIContext::Impl::routeDefaultActionRelease(Platform::PlatformFrameId platformFra
     const UINodeId capture = pointer == activePointerState
                                  ? capturedPointerNode
                                  : pointerInteractionStates[pointer].capturedPointerNode;
-    return isPointerCaptureCandidate(capture, entries, committedActiveModalEntryIndex)
+    return pointerCaptureEntryIndex(capture, entries, committedActiveModalEntryIndex) != InvalidUIHitEntryIndex
                ? capture
                : UINodeId{};
 }

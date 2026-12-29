@@ -885,8 +885,8 @@ struct UIContext::Impl final {
                                                      u32 activeModalEntryIndex) const noexcept;
 
 
-    [[nodiscard]] bool isPointerCaptureCandidate(UINodeId node, std::span<const UICommittedHitEntry> entries,
-                                                 u32 activeModalEntryIndex) const noexcept;
+    [[nodiscard]] u32 pointerCaptureEntryIndex(UINodeId node, std::span<const UICommittedHitEntry> entries,
+                                               u32 activeModalEntryIndex) const noexcept;
 
 
     [[nodiscard]] bool isKeyboardFocusCandidate(UINodeId node, std::span<const UICommittedHitEntry> entries,

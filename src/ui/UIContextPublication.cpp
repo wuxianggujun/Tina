@@ -701,8 +701,8 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
                                             candidateActiveModalEntryIndex);
         const bool clearCapture =
             pointerState.capturedPointerNode.hasValue() &&
-            !isPointerCaptureCandidate(pointerState.capturedPointerNode, candidateHitEntries,
-                                        candidateActiveModalEntryIndex);
+            pointerCaptureEntryIndex(pointerState.capturedPointerNode, candidateHitEntries,
+                                     candidateActiveModalEntryIndex) == InvalidUIHitEntryIndex;
         if (clearTextEdit)
         {
             pointerState.armedTextEdit = {};
@@ -757,7 +757,8 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
         !isPointerInteractionCandidate(hoveredPrimaryControl, candidateHitEntries, candidateActiveModalEntryIndex);
     const bool clearPointerCapture =
         capturedPointerNode.hasValue() &&
-        !isPointerCaptureCandidate(capturedPointerNode, candidateHitEntries, candidateActiveModalEntryIndex);
+        pointerCaptureEntryIndex(capturedPointerNode, candidateHitEntries, candidateActiveModalEntryIndex) ==
+            InvalidUIHitEntryIndex;
     if (anyPointerInteractionCleared)
     {
         paintNeedsCommit = true;

@@ -254,6 +254,62 @@ TEST_F(UIPointerCaptureTest, ListenerCaptureSeparatesPhysicalAndRoutedTargetsThe
     EXPECT_FALSE(uncapturedMove->routedThroughPointerCapture);
 }
 
+TEST_F(UIPointerCaptureTest, RejectedLayoutCannotRedirectCaptureToTheNodeAtTheCandidateIndex)
+{
+    auto context = createContext(window, UI::UIContextCapacityConfig{
+                                             .nodeCapacity = 8,
+                                             .rootCapacity = 1,
+                                             .dirtyQueueCapacity = 8,
+                                             .paintSnapshotCapacity = 1,
+                                             .routePathCapacity = 8,
+                                             .buttonActionCapacity = 4,
+                                         });
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto spacer = createPanel(updater, root.rootNodeId());
+    const auto other = createButton(updater, root.rootNodeId());
+    const auto target = createButton(updater, root.rootNodeId());
+    auto spacerStyle = overlay(100.0F, 0.0F, 20.0F, 20.0F);
+    expectOk(updater.setLayoutStyle(spacer, spacerStyle));
+    expectOk(updater.setLayoutStyle(other, overlay(50.0F, 0.0F, 40.0F, 40.0F)));
+    expectOk(updater.setLayoutStyle(target, overlay(0.0F, 0.0F, 40.0F, 40.0F)));
+    expectOk(context->publication().commitLayout({.width = 200.0F, .height = 100.0F}));
+    const auto down = context->input().routePointerInput(
+        pointerInput(window, UI::UIRoutedPointerEventKind::ButtonDown, 10.0F, 10.0F, 1));
+    ASSERT_TRUE(down.has_value());
+    ASSERT_EQ(down->routedTarget.node, target);
+    ASSERT_EQ(context->input().pointerCapture(Platform::PrimaryPointerId), target);
+
+    // Removing the spacer shifts target onto other's index before paint publication fails.
+    spacerStyle.visibility = UI::UIVisibility::Hidden;
+    expectOk(updater.setLayoutStyle(spacer, spacerStyle));
+    const UI::UIBoxPaint fill{.solidFill = UI::UISolidFill{.color = UI::rgba8(31, 47, 63, 255)}};
+    expectOk(updater.setBoxPaint(other, fill));
+    expectOk(updater.setBoxPaint(target, fill));
+    const auto failed = context->publication().commitLayout({.width = 200.0F, .height = 100.0F});
+    ASSERT_FALSE(failed.has_value());
+    ASSERT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
+    const auto move = context->input().routePointerInput(
+        pointerInput(window, UI::UIRoutedPointerEventKind::Move, 60.0F, 10.0F, 2));
+    ASSERT_TRUE(move.has_value());
+    EXPECT_EQ(move->pointQuery.hitRevision, down->pointQuery.hitRevision);
+    EXPECT_EQ(move->pointQuery.target.node, other);
+    EXPECT_TRUE(move->routedThroughPointerCapture);
+    EXPECT_EQ(move->routedTarget.node, target);
+    EXPECT_EQ(move->routedTarget.hitEntryIndex, down->routedTarget.hitEntryIndex);
+
+    expectOk(updater.setBoxPaint(other, UI::UIBoxPaint{}));
+    expectOk(context->publication().commitLayout({.width = 200.0F, .height = 100.0F}));
+    const auto up = context->input().routePointerInput(
+        pointerInput(window, UI::UIRoutedPointerEventKind::ButtonUp, 60.0F, 10.0F, 3));
+    ASSERT_TRUE(up.has_value());
+    EXPECT_TRUE(up->routedThroughPointerCapture);
+    EXPECT_EQ(up->routedTarget.node, target);
+    EXPECT_EQ(up->routedTarget.hitEntryIndex, move->pointQuery.target.hitEntryIndex);
+    EXPECT_FALSE(context->input().pointerCapture(Platform::PrimaryPointerId).hasValue());
+}
+
 TEST_F(UIPointerCaptureTest, MultiplePointersKeepCaptureAndArmsIndependent)
 {
     auto context = createContext(window);
