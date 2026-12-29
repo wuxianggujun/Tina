@@ -3124,6 +3124,9 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
             editorSettings_ = std::move(updated);
             if (snapChanged) {
                 viewportTransformGizmo_ = updatedGizmo;
+                if (auto status = refreshViewportSnapTooltip(tree); !status) {
+                    return status;
+                }
             }
         }
         [[fallthrough]];

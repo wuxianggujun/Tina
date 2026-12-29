@@ -4750,6 +4750,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     processViewportGizmo(Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status
     refreshViewportToolUi(Tina::PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Tina::Core::Status
+    refreshViewportSnapTooltip(Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] const Tina::Scene::World2DEntityBinding*
     findPreviewBinding(UI::UITreeViewItemKey hierarchyKey) const noexcept;
     [[nodiscard]] Tina::Core::Status
@@ -6169,6 +6171,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::array<UI::UINodeId, 1> scaleToolButtons_{};
     UI::UINodeId orientationButton_{};
     UI::UINodeId snapButton_{};
+    UI::UINodeId snapTooltip_{};
     std::array<UI::UINodeId, 3> marqueeModeButtons_{};
     UI::UINodeId addEntityButton_{};
     UI::UINodeId duplicateEntityButton_{};

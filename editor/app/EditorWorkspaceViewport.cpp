@@ -944,6 +944,16 @@ auto EditorWorkspaceState::viewportSelectionContains(u64 stableId) const noexcep
                static_cast<Tina::Core::isize>(viewportSelectedEntityCount_);
 }
 
+auto EditorWorkspaceState::refreshViewportSnapTooltip(
+    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+{
+    const auto& snap = viewportTransformGizmo_.snap();
+    return tree.setText(snapTooltip_, std::format(
+        "Transform snapping: {}\nMove: {} world units\nRotate: {}°\nScale: {}x increment",
+        snap.enabled ? "On" : "Off", snap.translationStep,
+        snap.rotationStepDegrees, snap.scaleStep));
+}
+
 auto EditorWorkspaceState::refreshViewportToolUi(Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status{
     const bool authoring = authoringEnabled();
     const bool tileToolsAvailable = authoring && tileMapEditingContext();

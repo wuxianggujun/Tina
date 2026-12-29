@@ -327,8 +327,8 @@ DropOverlay、Hierarchy/Inspector/Viewport/Timeline/Output 对象语言等，多
 2. **Play 模式的全局视觉状态**：PlaySession active 时大量控件被锁定，但除按钮态外缺少一眼可见的
    “正在 Play” 信号；建议 viewport 边框 tint（teal 1-2px）+ Status Bar Playing badge，复用现有
    Theme token，不新增状态机。
-3. **Snap 状态可读性**：Snap 目前只有 icon toggle；步长可配置（E2）后，Tooltip 应显示当前步长
-   （如 `Snap: 0.5 m / 15° / 0.1x`），避免用户猜测吸附粒度。
+3. **Snap 状态可读性**：移动、旋转和缩放工具下，Snap 按钮的 Tooltip 显示开关状态及三项步长。
+   交互验收时检查重启、切换开关和 Apply 成功后显示正确，保存失败时仍显示原值。
 4. **TileMap 模式的画布光标反馈**（归属 E1）：Paint/Erase 激活时 hover cell 高亮 + brush tile 预览，
    与 palette 选中态共用 selection 色。
 5. **多选摘要的动作入口**：多选时 Status Bar 已显示 `N selected | Group pivot`，但对齐/分布类批量

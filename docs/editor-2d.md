@@ -197,7 +197,8 @@ TileMap Inspector 已提供固定容量 Tile Palette：数据来自当前 reside
 document revision，且无 Tileset 时 Paint 控件禁用。Editor 私有 settings carrier 已接入启动读取和退出原子写入，保存
 SplitView 布局比例、面板可见性、Layout Debugger 和视口吸附设置。
 `Edit > Preferences...` 可设置 2D 和 3D 视口共用的移动、旋转、缩放吸附步长。Apply 成功后立即生效，重启后保留。
-使用视口的 Snap 按钮启用或关闭吸附。Preferences 也可开启或关闭自动保存，并设置 1–60 分钟间隔。
+使用视口的 Snap 按钮启用或关闭吸附。在移动、旋转或缩放工具下，悬停该按钮可查看开关状态和三项步长。
+Preferences 也可开启或关闭自动保存，并设置 1–60 分钟间隔。
 关闭自动保存只停止新备份，已有备份仍可恢复。主题切换尚未接入。Recent Projects
 在统一 Catalog switch 提交点记录最近 10 个 project root，并在 Start Center 以固定按钮行呈现；无效路径从列表移除。
 跨重启设置恢复、TileMap 多次选择与绘制、最近项目失效移除及重复打开文件对话框的人工验收见

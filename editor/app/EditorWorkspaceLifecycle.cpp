@@ -1930,6 +1930,9 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
                 "editor could not change transform gizmo snapping");
         }
         editorSettings_.snap.enabled = snap.enabled;
+        if (auto status = refreshViewportSnapTooltip(*tree); !status) {
+            return status;
+        }
         if (auto status = refreshViewportToolUi(*tree); !status) {
             return status;
         }

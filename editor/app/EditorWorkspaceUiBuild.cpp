@@ -1605,11 +1605,15 @@ auto EditorWorkspaceState::buildViewportUi(
         !status) {
         return status;
     }
-    if (auto status = storeNode(ui.createIconToggleButton(
-                                    viewportToolbar, EditorIcon::Snap,
-                                    "Transform snapping"),
-                                snapButton_);
-        !status) {
+    auto snap = EditorIconToggleButton::Build(
+        ui.tree, viewportToolbar, ui.productTheme, EditorIcon::Snap,
+        "Transform snapping");
+    if (!snap) {
+        return Tina::Core::failure(std::move(snap.error()));
+    }
+    snapButton_ = snap->button;
+    snapTooltip_ = snap->tooltip;
+    if (auto status = refreshViewportSnapTooltip(ui.tree); !status) {
         return status;
     }
     if (auto status = appendVerticalDivider(
