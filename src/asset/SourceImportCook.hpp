@@ -9,8 +9,10 @@
 #include <tina/asset/SourceImportProbe.hpp>
 #include <tina/asset_format/AudioClipPayload.hpp>
 #include <tina/core/base/CancellationSignal.hpp>
+#include <tina/core/base/MoveOnlyFunction.hpp>
 
 #include <span>
+#include <string_view>
 #include <utility>
 
 namespace Tina::Asset::GltfDetail {
@@ -53,10 +55,12 @@ namespace Tina::Asset::Detail {
     std::string_view sourceUtf8Path, std::span<const std::byte> bytes,
     Core::Detail::HashCheckpoint& checkpoint);
 
-// Synchronous mesh conversion. Standalone cookers pass an empty checkpoint.
+// Also polled inside the synchronous image decoder. Never allocate or throw
+// from this predicate. Standalone cookers pass an empty predicate.
+using GltfCookStop = Core::MoveOnlyFunction<bool(std::string_view phase)>;
 [[nodiscard]] Core::Result<CatalogCookSourceResult> cookGltfSource(
     std::string_view gltfUtf8Path, AssetFormat::TargetPlatform targetPlatform,
-    const SourceImportCaptureConfig* captureConfig, GltfCookIds ids, Core::Detail::HashCheckpoint checkpoint) noexcept;
+    const SourceImportCaptureConfig* captureConfig, GltfCookIds ids, GltfCookStop stop) noexcept;
 
 [[nodiscard]] Core::Result<CatalogCookSourceResult> cookTextureSource(
     std::string_view imageUtf8Path, AssetFormat::TargetPlatform targetPlatform,

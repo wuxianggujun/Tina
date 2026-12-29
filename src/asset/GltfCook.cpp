@@ -9,6 +9,8 @@
 #include "DerivedAssetId.hpp"
 #include "GltfFileSnapshot.hpp"
 #include "SourceImportCook.hpp"
+#include "TextureDecode.hpp"
+#include "TextureImport.hpp"
 #include "../asset_format/MeshVerification.hpp"
 #include "core/io/PathUtil.hpp"
 
@@ -16,7 +18,6 @@
 
 #include <tina/asset/AssetErrors.hpp>
 #include <tina/asset/SourceImportProbe.hpp>
-#include <tina/asset/TextureMipChain.hpp>
 #include <tina/asset_format/MaterialPayload.hpp>
 #include <tina/asset_format/PrefabPayload.hpp>
 #include <tina/asset_format/StaticMeshPayload.hpp>
@@ -1177,13 +1178,19 @@ struct GltfImageDecodeBudget final {
     Tina::Core::u64 decodedBytes = 0;
 };
 
-[[nodiscard]] Core::Result<std::pair<int, int>> decodeImageRgba8(
+struct DecodedImage final {
+    Core::u16 width;
+    Core::u16 height;
+    Core::usize byteCount;
+    Detail::TexturePixels pixels;
+};
+
+[[nodiscard]] Core::Result<DecodedImage> decodeImageRgba8(
     const cgltf_image* image,
     const std::filesystem::path& gltfFilePath,
-    std::vector<std::byte>& outRgba,
     GltfImageDecodeBudget& budget,
     GltfSourceCaptureContext* capture,
-    HashCheckpoint& checkpoint)
+    HashCheckpoint& checkpoint, Detail::GltfCookStop& stop)
 {
     if (image == nullptr)
     {
@@ -1250,8 +1257,6 @@ struct GltfImageDecodeBudget final {
                                          .withContext("decodeImageRgba8", "source capture"));
             }
         }
-        if (auto status = checkGltfCook(checkpoint, "imageHeader"); !status)
-            return Core::failure(std::move(status.error()));
         fileBytes = std::move(snapshot->bytes);
         encoded = reinterpret_cast<const stbi_uc*>(fileBytes.data());
         encodedSize = static_cast<int>(fileBytes.size());
@@ -1261,6 +1266,8 @@ struct GltfImageDecodeBudget final {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "glTF image has neither bufferView nor uri");
     }
 
+    if (auto status = checkGltfCook(checkpoint, "imageHeader"); !status)
+        return Core::failure(std::move(status.error()));
     int headerWidth = 0;
     int headerHeight = 0;
     int headerComponents = 0;
@@ -1284,20 +1291,16 @@ struct GltfImageDecodeBudget final {
                              "glTF decoded image byte budget exceeded");
     }
 
-    int width = 0;
-    int height = 0;
-    int components = 0;
-    stbi_uc* pixels = stbi_load_from_memory(encoded, encodedSize, &width, &height, &components, 4);
-    if (pixels == nullptr || width != headerWidth || height != headerHeight)
+    auto pixels = Detail::decodeTextureRgba8(
+        std::as_bytes(std::span{encoded, static_cast<Core::usize>(encodedSize)}), headerWidth, headerHeight,
+        [&stop](std::string_view phase) noexcept { return stop && stop(phase); });
+    if (!pixels)
     {
-        stbi_image_free(pixels);
-        return Core::failure(AssetErrorCode::InvalidCatalogConfig,
-                             "stb_image failed to decode validated glTF image");
+        return Core::failure(std::move(pixels.error()).withContext("gltfSource", "imageDecode"));
     }
-    outRgba.resize(static_cast<Tina::Core::usize>(byteCount));
-    std::memcpy(outRgba.data(), pixels, static_cast<Tina::Core::usize>(byteCount));
-    stbi_image_free(pixels);
-    return std::pair<int, int>{width, height};
+    // Move the decoder allocation into the cache before releasing any external snapshot.
+    return DecodedImage{static_cast<Core::u16>(headerWidth), static_cast<Core::u16>(headerHeight),
+                        static_cast<Core::usize>(byteCount), std::move(*pixels)};
 }
 
 [[nodiscard]] const cgltf_image* textureImage(const cgltf_texture* texture) noexcept
@@ -1392,8 +1395,18 @@ namespace {
     std::string_view gltfUtf8Path,
     AssetFormat::TargetPlatform targetPlatform,
     const SourceImportCaptureConfig* captureConfig,
-    GltfCookIds ids, HashCheckpoint& checkpoint)
+    GltfCookIds ids, Detail::GltfCookStop& stop)
 {
+    // Keep structured error creation outside the decoder's noexcept callbacks.
+    HashCheckpoint checkpoint;
+    if (stop)
+    {
+        checkpoint = [&stop](std::string_view phase) -> Core::Status {
+            if (!stop(phase)) return Core::success();
+            auto error = Core::failure(AssetErrorCode::SourceImportCancelled, "source import pipeline was cancelled");
+            return Core::failure(std::move(error.error()).withContext("gltfSource", phase));
+        };
+    }
     if (gltfUtf8Path.empty() || !Core::isStrictUtf8WithoutNul(gltfUtf8Path))
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig,
@@ -1616,11 +1629,6 @@ namespace {
         }
     };
     std::unordered_map<ImageChannelKey, Core::AssetId, ImageChannelKeyHash> imageChannelToTextureId;
-    struct DecodedImage final {
-        int width = 0;
-        int height = 0;
-        std::vector<std::byte> rgba{};
-    };
     std::unordered_map<const cgltf_image*, DecodedImage> decodedImages;
     GltfImageDecodeBudget imageBudget{};
     Tina::Core::u64 emittedTexturePixelBytes = 0;
@@ -1640,57 +1648,31 @@ namespace {
         auto decoded = decodedImages.find(image);
         if (decoded == decodedImages.end())
         {
-            DecodedImage candidate{};
-            auto dims = decodeImageRgba8(image, gltfFilePath, candidate.rgba, imageBudget,
-                                         activeCapture, checkpoint);
-            if (!dims)
+            auto candidate = decodeImageRgba8(image, gltfFilePath, imageBudget, activeCapture, checkpoint, stop);
+            if (!candidate)
             {
-                return Core::failure(std::move(dims.error()));
+                return Core::failure(std::move(candidate.error()));
             }
-            candidate.width = dims->first;
-            candidate.height = dims->second;
-            decoded = decodedImages.emplace(image, std::move(candidate)).first;
+            decoded = decodedImages.emplace(image, std::move(*candidate)).first;
         }
+        const auto& source = decoded->second;
         const Core::u32 sequence = nextTextureSequences[static_cast<Core::usize>(channel)]++;
         if (textures.size() >= kMaxGltfTextures ||
-            !checkedAdd(emittedTexturePixelBytes, decoded->second.rgba.size(),
-                        emittedTexturePixelBytes) ||
+            !checkedAdd(emittedTexturePixelBytes, source.byteCount, emittedTexturePixelBytes) ||
             emittedTexturePixelBytes > kMaxGltfTotalDecodedImageBytes)
         {
             return Core::failure(AssetErrorCode::InvalidCatalogConfig,
                                  "glTF cooked texture output budget exceeded");
         }
         const Core::AssetId textureId = deriveTextureChannelId(identityLocator, channel, sequence);
-        std::span<const std::byte> channelPixels = decoded->second.rgba;
-        std::vector<std::byte> opaquePixels;
-        if (channel != GltfTextureChannel::BaseColor)
-        {
-            // MR, normal and emissive do not use image alpha. The shared mip
-            // filter weights RGB by coverage, so normalize only these role-local
-            // pixels before filtering; never mutate the base-colour decode cache.
-            constexpr Core::usize RgbaChannels = 4U;
-            for (Core::usize offset = 3U; offset < channelPixels.size(); offset += RgbaChannels)
-            {
-                if (channelPixels[offset] != std::byte{0xFF})
-                {
-                    opaquePixels.assign(channelPixels.begin(), channelPixels.end());
-                    for (Core::usize alpha = 3U; alpha < opaquePixels.size(); alpha += RgbaChannels)
-                    {
-                        opaquePixels[alpha] = std::byte{0xFF};
-                    }
-                    channelPixels = opaquePixels;
-                    break;
-                }
-            }
-        }
-        auto texPayload = writeMippedTexture2DPayloadBytesRgba8(
-            static_cast<Core::u16>(decoded->second.width),
-            static_cast<Core::u16>(decoded->second.height), channelPixels,
-            // Base colour and emissive RGB are sRGB; MR/normal carry linear data.
-            // Mip generation uses the same transfer function as GPU sampling.
-            channel == GltfTextureChannel::BaseColor || channel == GltfTextureChannel::Emissive
-                ? AssetFormat::Texture2DColorSpace::Srgb
-                : AssetFormat::Texture2DColorSpace::Linear);
+        // Only base colour uses coverage. Other roles normalize alpha in their
+        // own payload before filtering, leaving the shared decode immutable.
+        const bool baseColor = channel == GltfTextureChannel::BaseColor;
+        const auto colorSpace = baseColor || channel == GltfTextureChannel::Emissive
+            ? AssetFormat::Texture2DColorSpace::Srgb : AssetFormat::Texture2DColorSpace::Linear;
+        auto texPayload = Detail::writeRgba8TexturePayload(
+            {source.width, source.height, {source.pixels.get(), source.byteCount}}, colorSpace, {},
+            &checkpoint, baseColor ? Detail::Rgba8Alpha::Preserve : Detail::Rgba8Alpha::Opaque);
         if (!texPayload)
         {
             return Core::failure(std::move(texPayload.error()));
@@ -2169,12 +2151,12 @@ Core::Result<CatalogCookSourceResult> Detail::cookGltfSource(
     std::string_view gltfUtf8Path,
     AssetFormat::TargetPlatform targetPlatform,
     const SourceImportCaptureConfig* captureConfig,
-    GltfCookIds ids, Core::Detail::HashCheckpoint checkpoint) noexcept
+    GltfCookIds ids, GltfCookStop stop) noexcept
 {
     try
     {
         return cookGltfFileToCatalogSourceResultImpl(gltfUtf8Path, targetPlatform,
-                                                     captureConfig, ids, checkpoint);
+                                                     captureConfig, ids, stop);
     }
     catch (const std::bad_alloc&)
     {

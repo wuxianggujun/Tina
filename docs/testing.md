@@ -2406,6 +2406,34 @@ cooked EnvironmentMap split-sum IBL、World directional/point/spot lights 的逐
 只修改 BIN 末尾附近未被网格引用的一个字节也会触发重烘焙，包字节保持不变，来源状态更新。
 同一进程连续取消 48 次再正常导入，预热后、取消后及重试后的 Debug CRT 普通块均为 6 个共 784 字节，句柄数均为 52。
 
+#### glTF 贴图解码与 mip 生成期间取消
+
+`GltfCookTests.CancelsEmbeddedPngAndRetriesWithoutAnExternalSource` 在 GLB 内嵌图片的头探测、PNG 解压、行滤波、
+解码返回和写入 1×1 基础层时取消，重试只记录主文件。`CancelsProgressiveJpegDecodeAndLastMipRowBeforeRetry`
+覆盖外部渐进式 JPEG 的扫描、逆变换、最后一个重采样行以及 mip 的中间行和最后一行，重试核对最小层的实际像素。
+`CooksMaskWithFourTextureRolesAndSrgbEmissiveMipChain` 核对四个通道共享一次解码，处理中途取消后可重试，
+底色保留透明度且其他三个通道使用全覆盖。`TextureMipChainTests.CancelsAcrossOpaqueBaseChunksWithoutChangingSharedPixels`
+在 513×513 纹理的第二块复制和修改 alpha 前取消，检查输入不变，重试的全部层与预先设为不透明的参考纹理一致。
+
+2026-12-29 在 Windows x64、MSVC Debug 上，将同一测量程序的目标文件分别链接 `0b62b469` 与修改后的 `Tina.lib`。
+三角形分别引用 2048×2048 外部 RGBA8 PNG、GLB 内嵌渐进式 JPEG，以及四个材质通道共享的同一张 PNG。
+每组先预热一对，再交替先后顺序运行 6 对独立进程。下表记录另一线程发出取消请求到 `executeSourceImportPipeline()`
+返回的等待时间和进程峰值工作集，均为中位数。两版发出请求时均已读完文件。测量期间本机另有并行编译负载。
+
+| 输入与新版取消位置 | 实际请求时刻（ms，旧 → 新） | 取消等待（ms，旧 → 新） | 峰值工作集（MiB，旧 → 新） |
+| --- | ---: | ---: | ---: |
+| 外部 PNG，`pngInflate` | 75.03 → 76.02 | 418.69 → 6.01 | 51.03 → 47.15 |
+| 内嵌 JPEG，`jpegScan` | 74.52 → 77.42 | 579.06 → 3.45 | 46.96 → 27.58 |
+| 四通道共享 PNG，`textureMipRow` | 562.60 → 562.59 | 805.41 → 7.17 | 124.38 → 65.75 |
+
+旧版均在 `gltfSource/mesh` 响应。18 对取消等待均缩短，无候选包或状态文件。对三种输入各另测 6 对正常导入，
+包和来源状态均逐字节一致。正常导入耗时中位数依次为 643.61 → 617.12、712.99 → 704.29、1746.87 → 1682.01 ms，
+分别有 4、4、2 对缩短，无法确认稳定提速。四通道正常导入的峰值工作集中位数从 124.37 降至 108.56 MiB，单通道基本不变。
+
+外部 PNG 和内嵌 JPEG 首次导入取消后在原目录重试，重开均复用 4 个对象。增量添加模型和替换其贴图时，分别在 PNG 解压和 mip
+输出行取消，已有包、来源和状态保持不变。重试均复用 4 个、烘焙 7 个对象，结果与旧版逐字节一致。同一进程连续取消 60 次再重试，
+预热后、取消后及重试后的 Debug CRT 普通存活块均为 8 个共 912 字节，句柄数均为 46。
+
 #### glTF 外部图片读取与取消
 
 `GltfCookTests.CancelsExternalImageChunksAndRetriesWithPngDataInLastChunk` 用带转义空格的 URI 引用 PNG，

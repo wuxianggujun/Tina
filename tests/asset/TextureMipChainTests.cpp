@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -137,6 +138,40 @@ TEST(TextureMipChainTests, SynchronousCookBorrowsOnlyTheBaseAndMatchesTheOwnedCh
         check(width, height, Texture2DColorSpace::Linear);
         check(width, height, Texture2DColorSpace::Srgb);
     }
+}
+
+TEST(TextureMipChainTests, CancelsAcrossOpaqueBaseChunksWithoutChangingSharedPixels)
+{
+    constexpr Core::u16 side = 513;
+    auto pixels = solidRgba8(side, side, 10, 20, 30, 0);
+    pixels.back() = std::byte{128};
+    const auto original = pixels;
+    auto write = [&](Asset::Detail::TextureCheckpoint* checkpoint) {
+        return Asset::Detail::writeRgba8TexturePayload({side, side, pixels}, Texture2DColorSpace::Linear,
+            {}, checkpoint, Asset::Detail::Rgba8Alpha::Opaque);
+    };
+    for (std::string_view target : {"textureBase", "textureAlpha"})
+    {
+        SCOPED_TRACE(target);
+        int visits = 0;
+        Asset::Detail::TextureCheckpoint checkpoint = [&](std::string_view phase) -> Core::Status {
+            if (phase == target && ++visits == 2)
+                return Core::failure(Asset::AssetErrorCode::SourceImportCancelled, "cancel second chunk");
+            return Core::success();
+        };
+        auto cancelled = write(&checkpoint);
+        ASSERT_FALSE(cancelled);
+        EXPECT_EQ(cancelled.error().code, Asset::AssetErrorCode::SourceImportCancelled);
+        EXPECT_EQ(visits, 2);
+        EXPECT_EQ(pixels, original);
+    }
+    auto retry = write(nullptr);
+    ASSERT_TRUE(retry) << retry.error().message;
+    EXPECT_EQ(pixels, original);
+    const auto opaque = solidRgba8(side, side, 10, 20, 30, 255);
+    auto reference = Asset::writeMippedTexture2DPayloadBytesRgba8(side, side, opaque, Texture2DColorSpace::Linear);
+    ASSERT_TRUE(reference) << reference.error().message;
+    EXPECT_EQ(*retry, *reference);
 }
 
 TEST(TextureMipChainTests, Rgba8ImportMatchesSuppliedLevelsAcrossTheBaseCopyBoundary)

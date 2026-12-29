@@ -150,8 +150,9 @@ Core::Result<std::vector<std::byte>> encodeImportedTexture(
     const auto mip = !settings.mipmaps ? Texture2DMipFilterMode::None :
         settings.filter == Texture2DFilterMode::Point ? Texture2DMipFilterMode::Point : Texture2DMipFilterMode::Linear;
     Texture2DSamplerDesc sampler{settings.wrap, settings.wrap, settings.filter, settings.filter, mip};
+    TextureCheckpoint checkpoint = [cancellation](std::string_view) { return checkStopped(cancellation); };
     if (settings.compression != TextureImportCompression::Bc3)
-        return writeRgba8TexturePayload({width, height, pixels}, settings.colorSpace, sampler, cancellation);
+        return writeRgba8TexturePayload({width, height, pixels}, settings.colorSpace, sampler, &checkpoint);
 
     TextureLevels descs{};
     std::vector<std::byte> mipBytes;
@@ -159,7 +160,7 @@ Core::Result<std::vector<std::byte>> encodeImportedTexture(
     Core::usize count = 1U;
     if (settings.mipmaps) {
         auto levelCount = buildRgba8MipLevels(descs[0], settings.colorSpace, MipBaseStorage::Borrow,
-                                              mipBytes, descs, cancellation);
+                                              mipBytes, descs, &checkpoint);
         if (!levelCount)
             return Core::failure(std::move(levelCount.error()).withContext("encodeImportedTexture", "buildMipChain"));
         count = *levelCount;

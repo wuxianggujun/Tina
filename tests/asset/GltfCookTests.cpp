@@ -15,6 +15,7 @@
 #include <tina/core/id/AssetId.hpp>
 
 #include "../../src/asset/SourceImportCook.hpp"
+#include "support/ImageFixtures.hpp"
 
 #include <gtest/gtest.h>
 
@@ -565,16 +566,21 @@ void expectGltfCookCancellation(const std::filesystem::path& path, std::string_v
     const SourceImportCaptureConfig capture{.sourceRootUtf8 = root};
     Core::CancellationSignal signal;
     int calls = 0;
+    bool continued = false;
     auto result = Detail::cookGltfSource(
         path.string(), AssetFormat::TargetPlatform::WindowsX64, &capture, {},
-        [&](std::string_view current) {
-            EXPECT_FALSE(signal.cancellationRequested()) << "continued to " << current;
+        [&](std::string_view current) noexcept {
+            if (signal.cancellationRequested()) continued = true;
             if (current == phase && ++calls == occurrence) signal.requestCancellation();
-            return Detail::checkStopped(Core::CancellationToken{signal});
+            return signal.cancellationRequested();
         });
+    EXPECT_FALSE(continued);
     EXPECT_EQ(calls, occurrence);
     ASSERT_FALSE(result);
     EXPECT_EQ(result.error().code, AssetErrorCode::SourceImportCancelled) << result.error().message;
+    EXPECT_TRUE(std::ranges::any_of(result.error().context, [phase](const auto& entry) {
+        return entry.detail == phase;
+    }));
 }
 
 TEST(GltfCookTests, CancelsExternalBufferChunksAndRetriesWithOnlyTheDeclaredPrefix)
@@ -613,10 +619,10 @@ TEST(GltfCookTests, CancelsExternalBufferChunksAndRetriesWithOnlyTheDeclaredPref
     writeBinaryFile(buffer, bytes);
     int reads = 0;
     int hashes = 0;
-    auto retry = Detail::cookGltfSource(path.string(), platform, &capture, {}, [&](std::string_view phase) {
+    auto retry = Detail::cookGltfSource(path.string(), platform, &capture, {}, [&](std::string_view phase) noexcept {
         if (phase == "bufferRead") ++reads;
         if (phase == "bufferHash") ++hashes;
-        return Core::success();
+        return false;
     });
     auto direct = cookGltfFileToCatalogRequest(path.string(), platform);
     std::filesystem::remove(buffer);
@@ -706,7 +712,7 @@ TEST(GltfCookTests, CancelsWithinSkinnedMeshPassesAndRetryStillChecksLastWeight)
         expectGltfCookCancellation(path, phase, 1);
 
     auto retry = Detail::cookGltfSource(path.string(), platform, &capture, {},
-                                        [](std::string_view) { return Core::success(); });
+                                        [](std::string_view) noexcept { return false; });
     auto reference = cookGltfFileToCatalogSourceResult(path.string(), platform, capture);
     std::filesystem::remove(dir / "geometry.bin");
     std::filesystem::remove(path);
@@ -2318,14 +2324,13 @@ TEST(GltfCookTests, CancelsExternalImageChunksAndRetriesWithPngDataInLastChunk)
 
     int reads = 0;
     int hashes = 0;
-    auto retry = Detail::cookGltfSource(path.string(), platform, &capture, {}, [&](std::string_view phase) {
+    auto retry = Detail::cookGltfSource(path.string(), platform, &capture, {}, [&](std::string_view phase) noexcept {
         if (phase == "imageRead") ++reads;
         if (phase == "imageHash") ++hashes;
-        return Core::success();
+        return false;
     });
-    auto direct = Detail::cookGltfSource(path.string(), platform, nullptr, {}, [](std::string_view phase) {
-        EXPECT_NE(phase, "imageHash");
-        return Core::success();
+    auto direct = Detail::cookGltfSource(path.string(), platform, nullptr, {}, [](std::string_view phase) noexcept {
+        return phase == "imageHash";
     });
     std::filesystem::remove(image);
     std::filesystem::remove(path);
@@ -2347,6 +2352,63 @@ TEST(GltfCookTests, CancelsExternalImageChunksAndRetriesWithPngDataInLastChunk)
     EXPECT_EQ(source.contentHash, *digest);
 }
 
+TEST(GltfCookTests, CancelsEmbeddedPngAndRetriesWithoutAnExternalSource)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_cancel_embedded_png";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "scene.glb";
+    const auto root = dir.string();
+    const SourceImportCaptureConfig capture{.sourceRootUtf8 = root};
+    writeBinaryFile(path, embeddedImageTriangleGlb());
+    for (const auto* phase : {"imageHeader", "begin", "pngInflate", "pngFilter", "finish",
+                              "textureReserve", "textureBase", "textureBaseComplete"})
+        expectGltfCookCancellation(path, phase, 1);
+
+    // The embedded 1x1 image has no tail and must not consume an external snapshot.
+    auto retry = Detail::cookGltfSource(path.string(), AssetFormat::TargetPlatform::WindowsX64, &capture, {},
+        [](std::string_view phase) noexcept { return phase == "textureMipRow" || phase == "imageOpen"; });
+    std::filesystem::remove(path);
+    std::filesystem::remove(dir);
+    ASSERT_TRUE(retry) << retry.error().message;
+    EXPECT_EQ(retry->request.assets.size(), 4U);
+    ASSERT_EQ(retry->sourceImports.sources.size(), 1U);
+    EXPECT_EQ(retry->sourceImports.sources.front().path, "scene.glb");
+}
+
+TEST(GltfCookTests, CancelsProgressiveJpegDecodeAndLastMipRowBeforeRetry)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_cancel_jpeg";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "scene.gltf";
+    const auto image = dir / "tex.jpg";
+    const auto root = dir.string();
+    const SourceImportCaptureConfig capture{.sourceRootUtf8 = root};
+    writeTextFile(path, externalImageTriangleGltfJson("tex.jpg"));
+    writeBinaryFile(image, std::span{Tests::ImageFixtures::ProgressiveJpeg});
+    expectGltfCookCancellation(path, "jpegScan", 2);
+    expectGltfCookCancellation(path, "jpegIdct", 2);
+    expectGltfCookCancellation(path, "jpegResample", 16);
+    // 8x16 -> 4x8 -> 2x4 -> 1x2 -> 1x1, with one checkpoint per output row.
+    expectGltfCookCancellation(path, "textureMipRow", 2);
+    expectGltfCookCancellation(path, "textureMipRow", 15);
+    expectGltfCookCancellation(path, "textureComplete", 1);
+    auto retry = cookGltfFileToCatalogSourceResult(path.string(), AssetFormat::TargetPlatform::WindowsX64, capture);
+    std::filesystem::remove(image);
+    std::filesystem::remove(path);
+    std::filesystem::remove(dir);
+    ASSERT_TRUE(retry) << retry.error().message;
+    ASSERT_EQ(retry->sourceImports.sources.size(), 2U);
+    const auto texture = std::ranges::find_if(retry->request.assets, [](const auto& asset) {
+        return asset.assetKind == AssetFormat::AssetKind::Texture2D;
+    });
+    ASSERT_NE(texture, retry->request.assets.end());
+    auto view = AssetFormat::parseTexture2DPayload(texture->payload);
+    ASSERT_TRUE(view) << view.error().message;
+    ASSERT_EQ(view->levelCount, 5U);
+    const std::array tail{std::byte{128}, std::byte{128}, std::byte{128}, std::byte{255}};
+    EXPECT_TRUE(std::ranges::equal(view->levels().back().bytes, tail));
+}
+
 TEST(GltfCookTests, ChecksExternalImageSizeBeforeReserveAndCancellationBeforeHeader)
 {
     const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_image_limits";
@@ -2360,9 +2422,8 @@ TEST(GltfCookTests, ChecksExternalImageSizeBeforeReserveAndCancellationBeforeHea
     constexpr std::string_view invalidHeader = "invalid PNG";
     writeTextFile(image, invalidHeader);
     std::filesystem::resize_file(image, 64U * 1024U * 1024U + 1U);
-    auto oversized = Detail::cookGltfSource(path.string(), platform, &capture, {}, [](std::string_view phase) {
-        EXPECT_NE(phase, "imageReserve");
-        return Core::success();
+    auto oversized = Detail::cookGltfSource(path.string(), platform, &capture, {}, [](std::string_view phase) noexcept {
+        return phase == "imageReserve";
     });
     std::filesystem::resize_file(image, invalidHeader.size());
     expectGltfCookCancellation(path, "imageHeader", 1);
@@ -2397,14 +2458,13 @@ TEST(GltfCookTests, CancelsPrimaryGlbChunksAndRetriesWithEmbeddedImageInLastChun
 
     int reads = 0;
     int hashes = 0;
-    auto retry = Detail::cookGltfSource(path.string(), platform, &capture, {}, [&](std::string_view phase) {
+    auto retry = Detail::cookGltfSource(path.string(), platform, &capture, {}, [&](std::string_view phase) noexcept {
         if (phase == "primaryRead") ++reads;
         if (phase == "primaryHash") ++hashes;
-        return Core::success();
+        return false;
     });
-    auto direct = Detail::cookGltfSource(path.string(), platform, nullptr, {}, [](std::string_view phase) {
-        EXPECT_NE(phase, "primaryHash");
-        return Core::success();
+    auto direct = Detail::cookGltfSource(path.string(), platform, nullptr, {}, [](std::string_view phase) noexcept {
+        return phase == "primaryHash";
     });
     std::filesystem::remove(path);
     std::filesystem::remove(dir);
@@ -2755,8 +2815,28 @@ TEST(GltfCookTests, CooksMaskWithFourTextureRolesAndSrgbEmissiveMipChain)
     const auto gltfPath = dir / "four_roles.gltf";
     writeTextFile(gltfPath, json);
 
+    expectGltfCookCancellation(gltfPath, "pngFilter", 2);
+    expectGltfCookCancellation(gltfPath, "textureAlpha", 3);
+    expectGltfCookCancellation(gltfPath, "textureMipRow", 4);
+    int decodes = 0;
+    int alphaChunks = 0;
+    auto retry = Detail::cookGltfSource(gltfPath.string(), AssetFormat::TargetPlatform::WindowsX64, nullptr, {},
+        [&](std::string_view phase) noexcept {
+            if (phase == "begin") ++decodes;
+            if (phase == "textureAlpha") ++alphaChunks;
+            return false;
+        });
+    ASSERT_TRUE(retry) << retry.error().message;
+    EXPECT_EQ(decodes, 1);
+    EXPECT_EQ(alphaChunks, 3);
     const auto request = cookGltfFileToCatalogRequest(gltfPath.string(), AssetFormat::TargetPlatform::WindowsX64);
     ASSERT_TRUE(request) << request.error().message;
+    ASSERT_EQ(retry->request.assets.size(), request->assets.size());
+    for (Core::usize i = 0; i < request->assets.size(); ++i)
+    {
+        EXPECT_EQ(retry->request.assets[i].assetId, request->assets[i].assetId);
+        EXPECT_EQ(retry->request.assets[i].payload, request->assets[i].payload);
+    }
     const auto material = std::find_if(request->assets.begin(), request->assets.end(),
         [](const auto& asset) { return asset.assetKind == AssetFormat::AssetKind::Material; });
     ASSERT_NE(material, request->assets.end());

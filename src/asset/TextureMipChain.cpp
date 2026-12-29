@@ -1,5 +1,4 @@
 #include <tina/asset/TextureMipChain.hpp>
-#include "SourceImportCook.hpp"
 #include "TextureImport.hpp"
 #include "asset_format/Texture2DPayloadWriter.hpp"
 #include <tina/core/base/Types.hpp>
@@ -17,6 +16,11 @@ namespace Tina::Asset {
 namespace {
 
 inline constexpr Core::u32 ChannelsPerPixel = 4;
+
+[[nodiscard]] Core::Status checkTexture(Detail::TextureCheckpoint* checkpoint, std::string_view phase)
+{
+    return checkpoint && *checkpoint ? (*checkpoint)(phase) : Core::success();
+}
 
 // Every possible RGBA8 colour byte has one exact sRGB decode. Evaluate the GPU
 // sampler's curve once per byte value, keeping the filtered output in float.
@@ -80,12 +84,12 @@ struct AxisWindow final {
 [[nodiscard]] Core::Status downsampleRgba8(
     std::span<const std::byte> source, Core::u16 sourceWidth, Core::u16 sourceHeight,
     std::span<std::byte> destination, Core::u16 destinationWidth, Core::u16 destinationHeight,
-    bool isSrgb, Core::CancellationToken cancellation)
+    bool isSrgb, Detail::TextureCheckpoint* checkpoint)
 {
     const float* const srgb = isSrgb ? srgbDecodeTable().data() : nullptr;
     for (Core::u32 y = 0; y < destinationHeight; ++y)
     {
-        if (auto status = Detail::checkStopped(cancellation); !status) return status;
+        if (auto status = checkTexture(checkpoint, "textureMipRow"); !status) return status;
         const AxisWindow rows = axisWindow(y, sourceHeight, destinationHeight);
         for (Core::u32 x = 0; x < destinationWidth; ++x)
         {
@@ -186,7 +190,7 @@ buildTexture2DMipChainRgba8(Core::u16 width, Core::u16 height,
     Texture2DMipChainRgba8 chain{};
     Detail::TextureLevels levels{};
     auto count = Detail::buildRgba8MipLevels({width, height, rgba8BasePixels}, colorSpace,
-                                            Detail::MipBaseStorage::Copy, chain.bytes, levels, {});
+                                            Detail::MipBaseStorage::Copy, chain.bytes, levels, nullptr);
     if (!count) return Core::failure(std::move(count.error()));
 
     // The public chain owns even the base. Keep offsets so it can be moved or copied.
@@ -259,7 +263,7 @@ struct MipLayout final {
 [[nodiscard]] Core::Status generateMipTail(std::span<AssetFormat::Texture2DLevelDesc> levels,
                                            std::span<std::byte> remaining,
                                            AssetFormat::Texture2DColorSpace colorSpace,
-                                           Core::CancellationToken cancellation)
+                                           Detail::TextureCheckpoint* checkpoint)
 {
     const bool isSrgb = colorSpace == AssetFormat::Texture2DColorSpace::Srgb;
     for (Core::usize index = 1; index < levels.size(); ++index)
@@ -268,7 +272,7 @@ struct MipLayout final {
         auto& level = levels[index];
         const auto destination = remaining.first(byteSize(level));
         if (auto status = downsampleRgba8(previous.bytes, previous.width, previous.height, destination,
-                                          level.width, level.height, isSrgb, cancellation); !status)
+                                          level.width, level.height, isSrgb, checkpoint); !status)
         {
             return status;
         }
@@ -283,12 +287,13 @@ struct MipLayout final {
 Core::Result<Core::u8> Detail::buildRgba8MipLevels(
     AssetFormat::Texture2DLevelDesc base, AssetFormat::Texture2DColorSpace colorSpace,
     MipBaseStorage baseStorage, std::vector<std::byte>& storage, TextureLevels& levels,
-    Core::CancellationToken cancellation)
+    TextureCheckpoint* checkpoint)
 {
     auto layout = describeMipChain(base, colorSpace, levels);
     if (!layout) return Core::failure(std::move(layout.error()));
     const auto baseBytes = baseStorage == MipBaseStorage::Copy ? base.bytes.size() : 0U;
-    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
+    if (auto status = checkTexture(checkpoint, "textureAllocate"); !status)
+        return Core::failure(std::move(status.error()));
     try
     {
         storage.resize(baseBytes + layout->tailBytes);
@@ -298,14 +303,15 @@ Core::Result<Core::u8> Detail::buildRgba8MipLevels(
                              "texture mip chain allocation failed");
     }
 
-    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
+    if (auto status = checkTexture(checkpoint, "textureBase"); !status)
+        return Core::failure(std::move(status.error()));
     if (baseStorage == MipBaseStorage::Copy)
     {
         std::copy(base.bytes.begin(), base.bytes.end(), storage.begin());
         levels[0].bytes = std::span{storage}.first(baseBytes);
     }
     if (auto status = generateMipTail(std::span{levels}.first(layout->count), std::span{storage}.subspan(baseBytes),
-                                      colorSpace, cancellation); !status)
+                                      colorSpace, checkpoint); !status)
     {
         return Core::failure(std::move(status.error()));
     }
@@ -314,7 +320,7 @@ Core::Result<Core::u8> Detail::buildRgba8MipLevels(
 
 Core::Result<std::vector<std::byte>> Detail::writeRgba8TexturePayload(
     AssetFormat::Texture2DLevelDesc base, AssetFormat::Texture2DColorSpace colorSpace,
-    AssetFormat::Texture2DSamplerDesc sampler, Core::CancellationToken cancellation)
+    AssetFormat::Texture2DSamplerDesc sampler, TextureCheckpoint* checkpoint, Rgba8Alpha alpha)
 {
     TextureLevels levels{base};
     MipLayout layout{1, 0};
@@ -326,7 +332,8 @@ Core::Result<std::vector<std::byte>> Detail::writeRgba8TexturePayload(
         if (layout.count == 1) sampler.mipFilter = AssetFormat::Texture2DMipFilterMode::None;
     }
 
-    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
+    if (auto status = checkTexture(checkpoint, "textureReserve"); !status)
+        return Core::failure(std::move(status.error()));
     const auto chain = std::span{levels}.first(layout.count);
     auto payload = AssetFormat::Detail::beginTexture2DPayload({
         .pixelFormat = AssetFormat::Texture2DPixelFormat::Rgba8Unorm,
@@ -339,25 +346,40 @@ Core::Result<std::vector<std::byte>> Detail::writeRgba8TexturePayload(
     // Append directly into the reserved vector. No span borrows it until its
     // size is final, and a cancelled import drops the unpublished payload.
     constexpr Core::usize chunkBytes = 1024U * 1024U;
+    static_assert(chunkBytes % ChannelsPerPixel == 0);
+    const auto baseOffset = payload->size();
     auto remaining = base.bytes;
-    for (;;)
+    while (!remaining.empty())
     {
-        if (auto status = checkStopped(cancellation); !status)
+        if (auto status = checkTexture(checkpoint, "textureBase"); !status)
             return Core::failure(std::move(status.error()).withContext("writeRgba8TexturePayload", "copyBaseLevel"));
-        if (remaining.empty()) break;
         const auto chunk = remaining.first((std::min)(remaining.size(), chunkBytes));
         payload->insert(payload->end(), chunk.begin(), chunk.end());
+        if (alpha == Rgba8Alpha::Opaque)
+        {
+            if (auto status = checkTexture(checkpoint, "textureAlpha"); !status)
+                return Core::failure(std::move(status.error()));
+            const auto bytes = chunk.size();
+            auto* const appended = payload->data() + (payload->size() - bytes);
+            for (Core::usize i = 3; i < bytes; i += ChannelsPerPixel)
+                appended[i] = std::byte{0xFF};
+        }
         remaining = remaining.subspan(chunk.size());
     }
+    if (auto status = checkTexture(checkpoint, "textureBaseComplete"); !status)
+        return Core::failure(std::move(status.error()).withContext("writeRgba8TexturePayload", "copyBaseLevel"));
     if (layout.tailBytes == 0) return payload;
 
     payload->resize(payload->size() + layout.tailBytes);
-    if (auto status = generateMipTail(chain, std::span{*payload}.last(layout.tailBytes), colorSpace, cancellation);
+    // The first filter pass must see the same coverage as the emitted base level.
+    chain.front().bytes = std::span{*payload}.subspan(baseOffset, base.bytes.size());
+    if (auto status = generateMipTail(chain, std::span{*payload}.last(layout.tailBytes), colorSpace, checkpoint);
         !status)
     {
         return Core::failure(std::move(status.error()).withContext("writeRgba8TexturePayload", "buildMipChain"));
     }
-    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
+    if (auto status = checkTexture(checkpoint, "textureComplete"); !status)
+        return Core::failure(std::move(status.error()));
     return payload;
 }
 
@@ -366,7 +388,7 @@ writeMippedTexture2DPayloadBytesRgba8(Core::u16 width, Core::u16 height,
                                       std::span<const std::byte> rgba8BasePixels,
                                       AssetFormat::Texture2DColorSpace colorSpace)
 {
-    return Detail::writeRgba8TexturePayload({width, height, rgba8BasePixels}, colorSpace, {}, {});
+    return Detail::writeRgba8TexturePayload({width, height, rgba8BasePixels}, colorSpace, {}, nullptr);
 }
 
 } // namespace Tina::Asset

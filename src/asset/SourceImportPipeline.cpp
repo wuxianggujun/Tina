@@ -289,11 +289,7 @@ cookUnit(const SourceImportPipelineUnit& unit, const SourceImportPipelineRequest
     case SourceImportPipelineUnitKind::Gltf:
         return Detail::cookGltfSource(
             unit.sourceUtf8Path, request.targetPlatform, &capture, unit.gltfIds,
-            [cancellation](std::string_view phase) -> Core::Status {
-                if (auto stopped = checkStopped(cancellation); !stopped)
-                    return Core::failure(std::move(stopped.error()).withContext("gltfSource", phase));
-                return Core::success();
-            });
+            [cancellation](std::string_view) noexcept { return cancellation.cancellationRequested(); });
     case SourceImportPipelineUnitKind::Texture:
         return Detail::cookTextureSource(unit.sourceUtf8Path, request.targetPlatform, capture,
                                          unit.mediaAssetId, unit.texture, cancellation);
