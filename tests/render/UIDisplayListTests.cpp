@@ -9,6 +9,7 @@
 #include <limits>
 #include <memory_resource>
 #include <new>
+#include <optional>
 
 namespace Tina::Tests {
 namespace {
@@ -108,6 +109,50 @@ TEST(UIDisplayListTest, BitmapAndOutlineGlyphsSplitBatchesBySamplingNotPerGlyphC
     EXPECT_EQ(display->batches()[1].commandCount, 2U);
     EXPECT_EQ(display->batches()[2].sampling, Render::UITextureSampling::Nearest);
     EXPECT_EQ(display->commands()[1].glyphImageKind, Render::UIGlyphImageKind::BitmapColor);
+}
+
+TEST(UIDisplayListTest, ChecksumsBlendModeIndependentlyForEveryDrawKindWithAndWithoutClipping)
+{
+    Render::RenderFramePacket packet;
+    ASSERT_TRUE(packet.beginFrame(1));
+    const auto texture = internTexture(packet, 71);
+    auto builder = createBuilder({.commandCount = 4, .clipCount = 1, .batchCount = 4});
+    constexpr Render::UIPixelRect bounds{0, 0, 12, 12};
+    constexpr auto color = opaque(10, 20, 30);
+    std::array<u64, 10> checksums{};
+    usize count = 0;
+    for (bool clipped : {false, true})
+    {
+        std::optional<Render::UIPixelRect> clip;
+        if (clipped)
+        {
+            clip = Render::UIPixelRect{0, 0, 8, 8};
+        }
+        // First draw all four with the default mode, then switch just one at a time.
+        for (u32 additiveOrdinal = 0; additiveOrdinal <= 4; ++additiveOrdinal)
+        {
+            const auto mode = [additiveOrdinal](u32 ordinal) {
+                return ordinal == additiveOrdinal ? Core::BlendMode::Additive : Core::BlendMode::PremultipliedAlpha;
+            };
+            ASSERT_TRUE(builder.beginFrame());
+            ASSERT_TRUE(builder.addSolidQuad({.paintOrdinal = 1, .bounds = bounds, .color = color,
+                                              .effectiveClip = clip, .blendMode = mode(1)}));
+            ASSERT_TRUE(builder.addSolidEllipse({.paintOrdinal = 2, .bounds = bounds, .color = color,
+                                                 .effectiveClip = clip, .blendMode = mode(2)}));
+            ASSERT_TRUE(builder.addGlyphQuad({.paintOrdinal = 3, .bounds = bounds, .color = color,
+                                              .atlasUv = bounds, .effectiveClip = clip, .blendMode = mode(3)}));
+            ASSERT_TRUE(builder.addImageQuad({.paintOrdinal = 4, .bounds = bounds, .color = color,
+                                              .texture = texture, .effectiveClip = clip, .blendMode = mode(4)}));
+            const auto view = builder.commit();
+            ASSERT_TRUE(view);
+            ASSERT_EQ(view->batches().size(), 4U);
+            for (usize previous = 0; previous < count; ++previous)
+            {
+                EXPECT_NE(view->paintOrderChecksum(), checksums[previous]) << count << " vs " << previous;
+            }
+            checksums[count++] = view->paintOrderChecksum();
+        }
+    }
 }
 
 TEST(UIDisplayListTest, PrunesEmptyTransparentAndFullyClippedQuads)

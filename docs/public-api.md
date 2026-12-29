@@ -654,8 +654,9 @@ static instance batch。backend 在同步 submit 中分别按 `Texture2D`、`Mes
 边界按 logical 法向构造四角并分别应用 X/Y framebuffer scale，随后以 exact SolidQuad 发布，不公开
 `rotationRadians`/rotated-quad 兼容 API。
 ImageQuad 携带 normalized UV、premultiplied tint、packet-local Texture2D ref 与 Linear/Nearest sampling，
-相邻兼容 command 才合并 batch。四角 radius、exact vertices 与 ellipse stroke 均计入 paint-order checksum，
-backend 验证其有限性、凸性、bounds 覆盖与最大半径/描边宽度。
+相邻兼容 command 才合并 batch。四类命令的混合模式均计入 paint-order checksum，仅切换
+PremultipliedAlpha 与 Additive 也会改变校验值。四角 radius、exact vertices 与 ellipse stroke
+同样计入校验，backend 验证其有限性、凸性、bounds 覆盖与最大半径/描边宽度。
 
 ## UI
 

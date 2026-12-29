@@ -836,7 +836,10 @@ u64 UIDisplayListBuilder::calculatePaintOrderChecksum(std::span<const UIDrawComm
             }
         }
         hashU32(checksum, std::bit_cast<u32>(command.strokeWidth));
-        hashByte(checksum, static_cast<u8>(command.clip.hasClip()));
+        // Keep clip presence in bit 0 so default premultiplied draws retain their checksum.
+        const auto flags = static_cast<u8>((static_cast<u8>(command.blendMode) << 1U) |
+                                           static_cast<u8>(command.clip.hasClip()));
+        hashByte(checksum, flags);
         hashU32(checksum, command.clip.m_value);
         if (command.clip.hasClip())
         {
