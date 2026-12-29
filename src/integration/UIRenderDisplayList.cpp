@@ -1256,6 +1256,8 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
     u64 nextDebugPaintOrdinal = 0;
     const TransientTransformRange transformRange =
         transientTransformRange(layoutDebugOverlay);
+    std::optional<UI::UILogicalRect> previousClip;
+    Render::UIPixelRect projectedClip{};
     for (const UI::UICommittedPaintEntry& entry : paintView.entries())
     {
         const bool transientTransform =
@@ -1356,19 +1358,26 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
             }
             boundsValue = *bounds;
         }
-        auto clip = projectRect(transformedEntry.effectiveClip, *projection);
-        if (!clip)
+        // Glyph runs and NineSlice patches often share a clip. Only the
+        // projection is shared; coverage still depends on this command's bounds.
+        if (previousClip != transformedEntry.effectiveClip)
         {
-            return Core::failure(std::move(clip.error()));
+            auto clip = projectRect(transformedEntry.effectiveClip, *projection);
+            if (!clip)
+            {
+                return Core::failure(std::move(clip.error()));
+            }
+            previousClip = transformedEntry.effectiveClip;
+            projectedClip = *clip;
         }
 
         std::optional<Render::UIPixelRect> submittedClip;
-        if (!boundsValue.empty() && covers(*clip, boundsValue))
+        if (!boundsValue.empty() && covers(projectedClip, boundsValue))
         {
             ++statistics.redundantClipElisionCount;
         } else if (!boundsValue.empty())
         {
-            submittedClip = *clip;
+            submittedClip = projectedClip;
         }
 
         const Render::UIPremultipliedRgba8 color{

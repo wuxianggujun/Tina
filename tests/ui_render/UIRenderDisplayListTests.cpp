@@ -688,6 +688,39 @@ TEST_F(UIRenderDisplayListTest, InternsAndResolvesAPartialProjectedClip)
     EXPECT_EQ(*clip, (Render::UIPixelRect{40, 20, 20, 10}));
 }
 
+TEST_F(UIRenderDisplayListTest, SharedClipRechecksCoverageAndTracksClipAndViewportChanges)
+{
+    constexpr UI::UILogicalRect clip{2.5F, 3.5F, 8.0F, 8.0F};
+    constexpr UI::UILogicalRect bounds{0.0F, 0.0F, 16.0F, 16.0F};
+    const std::array entries{
+        solidEntry(1, {4.0F, 4.0F, 2.0F, 2.0F}, clip),
+        glyphEntry(2, bounds, clip, {0, 0, 16, 16}, 0),
+        solidEntry(3, bounds, clip),
+        solidEntry(4, bounds, {2.5F, 3.5F, 8.0F, 4.0F}),
+        solidEntry(5, bounds, clip),
+    };
+    auto builder = createBuilder({.commandCount = 5, .clipCount = 2, .batchCount = 5});
+    const auto view = paintView(entries, {16.0F, 16.0F});
+    const auto check = [&](Render::UIPixelRect viewport, Render::UIPixelRect full,
+                           Render::UIPixelRect shorter) {
+        auto result = Integration::buildUIDisplayList(builder, view, {.framebufferViewport = viewport});
+        ASSERT_TRUE(result.has_value()) << result.error().message;
+        const auto commands = result->displayList.commands();
+        ASSERT_EQ(commands.size(), 5U);
+        EXPECT_EQ(result->statistics.redundantClipElisionCount, 1U);
+        EXPECT_FALSE(commands[0].clip.hasClip());
+        ASSERT_EQ(result->displayList.clips().size(), 2U);
+        for (usize i = 1; i < commands.size(); ++i)
+        {
+            const auto* resolved = result->displayList.resolveClip(commands[i].clip);
+            ASSERT_NE(resolved, nullptr);
+            EXPECT_EQ(*resolved, i == 3 ? shorter : full);
+        }
+    };
+    check({0, 0, 16, 16}, {2, 3, 9, 9}, {2, 3, 9, 5});
+    check({7, 9, 32, 24}, {12, 14, 16, 13}, {12, 14, 16, 7});
+}
+
 TEST_F(UIRenderDisplayListTest, RejectsDuplicateOrDescendingSourcePaintOrdinals)
 {
     auto builder = createBuilder({.commandCount = 4, .clipCount = 4, .batchCount = 4});
