@@ -504,40 +504,36 @@ Core::Status ProjectAssetBrowserModel::selectVisibleIndex(
     return Core::success();
 }
 
+std::optional<Core::usize> ProjectAssetBrowserModel::findVisibleIndex(
+    Core::AssetId assetId) const noexcept
+{
+    const auto visible = std::lower_bound(
+        m_visibleIndices.begin(), m_visibleIndices.end(), assetId,
+        [this](Core::usize index, Core::AssetId requestedAssetId) {
+            return m_assets[index].assetId < requestedAssetId;
+        });
+    if (visible == m_visibleIndices.end() || m_assets[*visible].assetId != assetId) {
+        return std::nullopt;
+    }
+    return static_cast<Core::usize>(visible - m_visibleIndices.begin());
+}
+
 Core::Status ProjectAssetBrowserModel::selectAsset(Core::AssetId assetId) noexcept
 {
-    for (Core::usize index = 0; index < m_visibleIndices.size(); ++index)
-    {
-        if (m_assets[m_visibleIndices[index]].assetId == assetId)
-        {
-            m_selectedVisibleIndex = index;
-            m_selectedAssetId = assetId;
-            return Core::success();
-        }
-    }
+    if (const auto visible = findVisibleIndex(assetId)) return selectVisibleIndex(*visible);
     return Core::failure(EditorErrorCode::ProjectAssetNotFound,
                          "Project asset is not visible in the current filter");
 }
 
 Core::Status ProjectAssetBrowserModel::restoreAssetSelection(Core::AssetId assetId) noexcept
 {
-    const auto asset = std::lower_bound(
-        m_assets.begin(), m_assets.end(), assetId,
-        [](const auto& candidate, Core::AssetId requestedAssetId) {
-            return candidate.assetId < requestedAssetId;
-        });
-    if (asset == m_assets.end() || asset->assetId != assetId) {
+    if (const auto visible = findVisibleIndex(assetId)) return selectVisibleIndex(*visible);
+    if (!inspectorSnapshot(assetId)) {
         return Core::failure(EditorErrorCode::ProjectAssetNotFound,
                              "Project asset browser selection is not in the Catalog snapshot");
     }
     m_selectedAssetId = assetId;
     m_selectedVisibleIndex.reset();
-    for (Core::usize index = 0; index < m_visibleIndices.size(); ++index) {
-        if (m_assets[m_visibleIndices[index]].assetId == assetId) {
-            m_selectedVisibleIndex = index;
-            break;
-        }
-    }
     return Core::success();
 }
 

@@ -137,10 +137,12 @@ private:
                              std::vector<ProjectAssetDescriptor> assets,
                              std::vector<Core::usize> visibleIndices) noexcept;
 
+    [[nodiscard]] std::optional<Core::usize> findVisibleIndex(Core::AssetId assetId) const noexcept;
     void rebuildVisibleIndices() noexcept;
 
     ProjectAssetBrowserConfig m_config{};
     std::vector<ProjectAssetDescriptor> m_assets{};
+    // Subsequence of m_assets in AssetId order, also used for selection lookup.
     std::vector<Core::usize> m_visibleIndices{};
     ProjectAssetTypeFilter m_typeFilter = ProjectAssetTypeFilter::All;
     std::string m_searchQueryUtf8{};
