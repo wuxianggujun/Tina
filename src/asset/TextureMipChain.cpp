@@ -81,15 +81,21 @@ struct AxisWindow final {
     return AxisWindow{.start = start, .count = (isLast && sourceIsOdd) ? 3U : 2U};
 }
 
-[[nodiscard]] Core::Status downsampleRgba8(
+// Both callers reserve the complete chain before borrowing any pixels from
+// output. Growing at the end keeps the source and all prior levels valid.
+[[nodiscard]] Core::Status appendDownsampledRgba8(
     std::span<const std::byte> source, Core::u16 sourceWidth, Core::u16 sourceHeight,
-    std::span<std::byte> destination, Core::u16 destinationWidth, Core::u16 destinationHeight,
+    std::vector<std::byte>& output, Core::u16 destinationWidth, Core::u16 destinationHeight,
     bool isSrgb, Detail::TextureCheckpoint* checkpoint)
 {
     const float* const srgb = isSrgb ? srgbDecodeTable().data() : nullptr;
+    const auto rowBytes = static_cast<Core::usize>(destinationWidth) * ChannelsPerPixel;
     for (Core::u32 y = 0; y < destinationHeight; ++y)
     {
         if (auto status = checkTexture(checkpoint, "textureMipRow"); !status) return status;
+        // Initialize only the row we are about to write, after the cancellation check.
+        output.resize(output.size() + rowBytes);
+        const auto destination = std::span{output}.last(rowBytes);
         const AxisWindow rows = axisWindow(y, sourceHeight, destinationHeight);
         for (Core::u32 x = 0; x < destinationWidth; ++x)
         {
@@ -131,8 +137,7 @@ struct AxisWindow final {
                 }
             }
 
-            const Tina::Core::usize destinationOffset =
-                (static_cast<Tina::Core::usize>(y) * destinationWidth + x) * ChannelsPerPixel;
+            const Core::usize destinationOffset = x * ChannelsPerPixel;
             const float averageAlpha =
                 sampleCount == 0 ? 0.0F : alphaSum / static_cast<float>(sampleCount);
 
@@ -261,7 +266,7 @@ struct MipLayout final {
 }
 
 [[nodiscard]] Core::Status generateMipTail(std::span<AssetFormat::Texture2DLevelDesc> levels,
-                                           std::span<std::byte> remaining,
+                                           std::vector<std::byte>& output,
                                            AssetFormat::Texture2DColorSpace colorSpace,
                                            Detail::TextureCheckpoint* checkpoint)
 {
@@ -270,14 +275,12 @@ struct MipLayout final {
     {
         const auto& previous = levels[index - 1U];
         auto& level = levels[index];
-        const auto destination = remaining.first(byteSize(level));
-        if (auto status = downsampleRgba8(previous.bytes, previous.width, previous.height, destination,
-                                          level.width, level.height, isSrgb, checkpoint); !status)
+        if (auto status = appendDownsampledRgba8(previous.bytes, previous.width, previous.height,
+                                                 output, level.width, level.height, isSrgb, checkpoint); !status)
         {
             return status;
         }
-        level.bytes = destination;
-        remaining = remaining.subspan(destination.size());
+        level.bytes = std::span{output}.last(byteSize(level));
     }
     return Core::success();
 }
@@ -296,7 +299,8 @@ Core::Result<Core::u8> Detail::buildRgba8MipLevels(
         return Core::failure(std::move(status.error()));
     try
     {
-        storage.resize(baseBytes + layout->tailBytes);
+        storage.clear();
+        storage.reserve(baseBytes + layout->tailBytes);
     } catch (const std::bad_alloc&)
     {
         return Core::failure(AssetErrorCode::AllocationFailed,
@@ -307,10 +311,10 @@ Core::Result<Core::u8> Detail::buildRgba8MipLevels(
         return Core::failure(std::move(status.error()));
     if (baseStorage == MipBaseStorage::Copy)
     {
-        std::copy(base.bytes.begin(), base.bytes.end(), storage.begin());
-        levels[0].bytes = std::span{storage}.first(baseBytes);
+        storage.insert(storage.end(), base.bytes.begin(), base.bytes.end());
+        levels[0].bytes = storage;
     }
-    if (auto status = generateMipTail(std::span{levels}.first(layout->count), std::span{storage}.subspan(baseBytes),
+    if (auto status = generateMipTail(std::span{levels}.first(layout->count), storage,
                                       colorSpace, checkpoint); !status)
     {
         return Core::failure(std::move(status.error()));
@@ -343,8 +347,8 @@ Core::Result<std::vector<std::byte>> Detail::writeRgba8TexturePayload(
     }, AssetFormat::Detail::TextureLevelSource::GenerateMipTail);
     if (!payload) return payload;
 
-    // Append directly into the reserved vector. No span borrows it until its
-    // size is final, and a cancelled import drops the unpublished payload.
+    // The writer reserved the final capacity including all generated rows.
+    // A cancelled import drops the unpublished payload.
     constexpr Core::usize chunkBytes = 1024U * 1024U;
     static_assert(chunkBytes % ChannelsPerPixel == 0);
     const auto baseOffset = payload->size();
@@ -370,11 +374,9 @@ Core::Result<std::vector<std::byte>> Detail::writeRgba8TexturePayload(
         return Core::failure(std::move(status.error()).withContext("writeRgba8TexturePayload", "copyBaseLevel"));
     if (layout.tailBytes == 0) return payload;
 
-    payload->resize(payload->size() + layout.tailBytes);
     // The first filter pass must see the same coverage as the emitted base level.
     chain.front().bytes = std::span{*payload}.subspan(baseOffset, base.bytes.size());
-    if (auto status = generateMipTail(chain, std::span{*payload}.last(layout.tailBytes), colorSpace, checkpoint);
-        !status)
+    if (auto status = generateMipTail(chain, *payload, colorSpace, checkpoint); !status)
     {
         return Core::failure(std::move(status.error()).withContext("writeRgba8TexturePayload", "buildMipChain"));
     }

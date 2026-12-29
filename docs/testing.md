@@ -1544,6 +1544,31 @@ Debug 测量程序的目标文件分别链接两版 `Tina.lib`。单级编码从
 使用旧版包和对应导入状态时均命中 `CleanReuse`。自动压缩带 mip、显式 BC3 关闭 mip 两种设置均在 `compressBc3` 阶段成功取消，未写入缓存、包或状态。
 原路径重试与旧版输出逐字节一致，重新打开均复用一个对象。全部源文件的长度、修改时间和内容摘要保持不变。
 
+#### 生成 mip 时按行扩展输出
+
+`TextureMipChainTests.InitializesOnlyAcceptedMipRowsAndReusesStorageAfterCancellation` 用 17×9 图片分别验证借用和复制基础层的路径。
+在第 1、2、5、8 个目标行开始前取消，检查输出已预留完整容量，且已初始化的缩小层分别为 0、32、128、168 字节。
+复用同一缓冲区重试，核对完整层数和像素。直接写入 RGBA8 载荷时的末行取消由
+`GltfCookTests.CancelsProgressiveJpegDecodeAndLastMipRowBeforeRetry` 覆盖。
+
+2026-12-29，Windows x64、MSVC Debug，同一测量目标文件分别链接 `307fbb97` 和改动后的 `Tina.lib`。
+用引擎解码 4096×4096 PNG，生成 sRGB mip。RGBA8 从基础层写完开始计时，BC3 从为缩小层分配存储前开始计时，
+包括分配器耗时。测量线程和取消线程分别固定到逻辑处理器 0 和 1。每项交替顺序启动 6 对进程，每进程先预热一次。
+首行检查前的等待取 24 对中位数。另测 30 对，从起点约 0.1 ms 后请求取消，分别记录检测到取消和函数返回的等待中位数。
+
+| 路径 | 到首行检查，原版 → 新版 | 取消到检测，原版 → 新版 | 取消到返回，原版 → 新版 |
+| --- | ---: | ---: | ---: |
+| RGBA8 直接写载荷 | 0.838 → 0.004 ms | 0.686 → 0.232 ms | 6.698 → 6.921 ms |
+| BC3 压缩前生成缩小层 | 6.578 → 3.031 ms | 4.625 → 3.286 ms | 4.643 → 3.307 ms |
+
+两条路径分别有 28/30 和 22/30 对更早检测到取消。RGBA8 返回前还要释放未发布的载荷，BC3 的临时存储由调用方释放，
+表中返回时间只覆盖各自生成函数。正常完成时，RGBA8 首次生成的 8 对各快 4 次，另测 8 对预热后的生成，新版快 5 次。
+含解码的进程峰值工作集两版均约为 157.45 MiB 和 135.89 MiB。未观察到稳定的整体提速或峰值下降。
+
+通过 `executeSourceImportPipeline()` 在 4096×4096 PNG 的 RGBA8 和自动 BC3 导入中分别于 `buildMipChain` 取消，
+均未写入缓存文件、包或状态。原路径重试，加上 1537×1025 PNG 的 RGBA8 和显式 BC3 导入，共四组 AssetId 相同，
+缓存、资源包和状态逐字节一致。使用旧缓存生成的包和状态相同，重开新旧包均为 `CleanReuse`，原图内容和修改时间不变。
+
 #### RGBA8 直接生成 mip 时的内存峰值
 
 `TextureMipChainTests.Rgba8ImportMatchesSuppliedLevelsAcrossTheBaseCopyBoundary` 使用 513×513 图片，基础层跨过 1 MiB 分块边界。

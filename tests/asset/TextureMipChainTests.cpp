@@ -140,6 +140,53 @@ TEST(TextureMipChainTests, SynchronousCookBorrowsOnlyTheBaseAndMatchesTheOwnedCh
     }
 }
 
+TEST(TextureMipChainTests, InitializesOnlyAcceptedMipRowsAndReusesStorageAfterCancellation)
+{
+    // 17x9 -> 8x4 -> 4x2 -> 2x1 -> 1x1. Check the first row, a partial
+    // level, a level boundary and the very last row without using a timer.
+    constexpr Core::u16 width = 17, height = 9;
+    const auto pixels = solidRgba8(width, height, 10, 20, 30, 128);
+    const auto space = Texture2DColorSpace::Linear;
+    auto reference = buildTexture2DMipChainRgba8(width, height, pixels, space);
+    ASSERT_TRUE(reference) << reference.error().message;
+
+    for (auto mode : {Asset::Detail::MipBaseStorage::Borrow, Asset::Detail::MipBaseStorage::Copy})
+    {
+        const bool copy = mode == Asset::Detail::MipBaseStorage::Copy;
+        SCOPED_TRACE(copy);
+        const auto expected = std::span{reference->bytes}.subspan(copy ? 0 : pixels.size());
+        Asset::Detail::TextureLevels levels{};
+        std::vector<std::byte> storage;
+        auto build = [&](Asset::Detail::TextureCheckpoint* checkpoint) {
+            return Asset::Detail::buildRgba8MipLevels({width, height, pixels}, space, mode,
+                                                      storage, levels, checkpoint);
+        };
+        constexpr std::array<std::pair<int, Core::usize>, 4> stops{{{1, 0}, {2, 32}, {5, 128}, {8, 168}}};
+        for (const auto& [stop, completedBytes] : stops)
+        {
+            SCOPED_TRACE(stop);
+            int rows = 0;
+            Asset::Detail::TextureCheckpoint checkpoint = [&](std::string_view phase) -> Core::Status {
+                if (phase == "textureMipRow" && ++rows == stop)
+                {
+                    EXPECT_GE(storage.capacity(), expected.size());
+                    EXPECT_EQ(storage.size(), (copy ? pixels.size() : 0U) + completedBytes);
+                    return Core::failure(Asset::AssetErrorCode::SourceImportCancelled, "cancel mip row");
+                }
+                return Core::success();
+            };
+            auto cancelled = build(&checkpoint);
+            ASSERT_FALSE(cancelled);
+            EXPECT_EQ(cancelled.error().code, Asset::AssetErrorCode::SourceImportCancelled);
+            EXPECT_EQ(rows, stop);
+        }
+        auto retry = build(nullptr);
+        ASSERT_TRUE(retry) << retry.error().message;
+        EXPECT_EQ(*retry, reference->levelCount);
+        EXPECT_TRUE(std::ranges::equal(storage, expected));
+    }
+}
+
 TEST(TextureMipChainTests, CancelsAcrossOpaqueBaseChunksWithoutChangingSharedPixels)
 {
     constexpr Core::u16 side = 513;
