@@ -345,36 +345,14 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     const UICommittedHitView hit = committedHit();
     const std::span<const UICommittedHitEntry> entries = hit.entries();
     const UINodeId physicalTarget = result.pointQuery.target.node;
-    const UINodeId menuAtRouteStart = menuStorage.rootMenu();
+    const auto menuHit = Detail::inspectActiveMenuPointer(
+        menuStorage, entries, hitEntryIndexByNodeIndex, input.position, physicalTarget);
+    const UINodeId menuAtRouteStart = menuHit.root;
     const UINodeId menuAnchorAtRouteStart = menuPlacementAnchor(menuAtRouteStart);
-    bool pointTargetsActiveMenu = false;
-    UINodeId activeMenuSurfaceAtPointer{};
-    UINodeId activeChainMenuAtRouteStart = menuAtRouteStart;
-    usize activeChainVisitCount = 0;
-    while (activeChainMenuAtRouteStart.hasValue() &&
-           activeChainVisitCount++ < menuStorage.capacity())
-    {
-        const u32 entryIndex =
-            findHitEntryIndex(activeChainMenuAtRouteStart, entries);
-        if (entryIndex < entries.size() &&
-            containsPointHalfOpen(entries[entryIndex].worldRect,
-                                  input.position) &&
-            containsPointHalfOpen(entries[entryIndex].effectiveClip,
-                                  input.position))
-        {
-            activeMenuSurfaceAtPointer = activeChainMenuAtRouteStart;
-        }
-        pointTargetsActiveMenu = pointTargetsActiveMenu ||
-            isNodeWithinSubtree(activeChainMenuAtRouteStart,
-                                physicalTarget);
-        activeChainMenuAtRouteStart =
-            menuStorage.activeChildMenu(activeChainMenuAtRouteStart);
-    }
-    const bool pointInsideActiveMenu =
-        activeMenuSurfaceAtPointer.hasValue();
-    const bool activeMenuChromeOccludesPhysicalTarget =
-        pointInsideActiveMenu &&
-        !isNodeWithinSubtree(activeMenuSurfaceAtPointer, physicalTarget);
+    const bool pointInsideActiveMenu = menuHit.surfaceEntryIndex < entries.size();
+    // Preserve the raw query for callers. Capture redirects listener dispatch,
+    // but cannot make a covered control eligible for hover or release actions.
+    const UIPointerHitTarget unobstructedHit = menuHit.occludesTarget ? UIPointerHitTarget{} : result.pointQuery.target;
     const u32 capturedEntryIndex = findHitEntryIndex(capturedPointerNode, entries);
     if (capturedEntryIndex < entries.size() &&
         isPointerCaptureCandidate(capturedPointerNode, entries, committedActiveModalEntryIndex))
@@ -387,16 +365,9 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
         {
             dispatchPointerCancelToCapture(entries);
         }
-        if (activeMenuChromeOccludesPhysicalTarget)
-        {
-            result.routedTarget = pointerHitTargetForEntry(
-                entries,
-                findHitEntryIndex(activeMenuSurfaceAtPointer, entries));
-        }
-        else
-        {
-            result.routedTarget = result.pointQuery.target;
-        }
+        result.routedTarget = menuHit.occludesTarget
+                                  ? pointerHitTargetForEntry(entries, menuHit.surfaceEntryIndex)
+                                  : result.pointQuery.target;
     }
     result.blockedByModal = result.pointQuery.modalBarrierActive && !result.pointQuery.hasTarget();
     routePathScratch.clear();
@@ -438,7 +409,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     }
 
     const auto routeInspection = inspectPointerRouteTargets(
-        result.pointQuery.target, routePathScratch, entries,
+        unobstructedHit, routePathScratch, entries,
         armedPrimaryButton,
         [this](UINodeId node) noexcept { return isNodeEnabled(node); });
     if (routeInspection.error ==
@@ -506,7 +477,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
         containsPointHalfOpen(entries[popupEntryIndexAtRouteStart].worldRect, input.position) &&
         containsPointHalfOpen(entries[popupEntryIndexAtRouteStart].effectiveClip, input.position);
     const auto [contextMenuAtRouteStart, contextMenuAnchorAtRouteStart] =
-        secondaryButtonDown ? contextMenuForTarget(physicalTarget)
+        secondaryButtonDown ? contextMenuForTarget(unobstructedHit.node)
                             : std::pair<UINodeId, UINodeId>{};
     const bool pointTargetsActivePopup = isNodeWithinSubtree(popupAtRouteStart, physicalTarget);
     const bool pointTargetsPopupDropdown =
@@ -516,11 +487,10 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     const bool blockPopupChromeClickThrough = primaryButtonDown && popupAtRouteStart.hasValue() &&
                                               pointInsideActivePopup && !pointTargetsActivePopup;
     const bool pointTargetsMenuAnchor =
-        isNodeWithinSubtree(menuAnchorAtRouteStart, physicalTarget) && !pointTargetsActiveMenu;
+        isNodeWithinSubtree(menuAnchorAtRouteStart, physicalTarget) && !menuHit.targetsActiveMenu;
     const bool dismissActiveMenuOnPrimaryDown = primaryButtonDown && menuAtRouteStart.hasValue() &&
                                                 !pointInsideActiveMenu && !pointTargetsMenuAnchor;
-    const bool blockMenuChromeClickThrough = primaryButtonDown && menuAtRouteStart.hasValue() &&
-                                             pointInsideActiveMenu && !pointTargetsActiveMenu;
+    const bool blockMenuChromeClickThrough = primaryButtonDown && menuHit.occludesTarget;
     const bool dismissActiveMenuOnWheel = input.kind == UIRoutedPointerEventKind::Wheel &&
                                           menuAtRouteStart.hasValue();
     const MenuItemState* hoveredMenuItemAtRouteStart =
@@ -594,11 +564,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
         addActiveMenuBranchDirtyReservationCandidates(
             hoverSubmenuToClose);
     }
-    const UINodeId hoverCandidate = activeMenuChromeOccludesPhysicalTarget
-                                        ? UINodeId{}
-                                        : physicalNearestButton.hasValue()
-                                              ? physicalNearestButton
-                                              : physicalTarget;
+    const UINodeId hoverCandidate = physicalNearestButton.hasValue() ? physicalNearestButton : unobstructedHit.node;
     const UINodeId nextHoveredControl = resolvedHoveredPrimaryControl(hoverCandidate);
     if (nextHoveredControl != hoveredPrimaryControl)
     {
@@ -778,7 +744,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     const u64 registrationSerialBoundary = routedPointerListenerRegistry.registrationSerial();
     UIRoutedPointerEvent routedEvent = Detail::UIRoutedPointerEventAccess::Create(input);
     // Ignore-policy transient chrome still blocks drops onto lower controls.
-    const bool blocked = activeMenuChromeOccludesPhysicalTarget ||
+    const bool blocked = menuHit.occludesTarget ||
                          (pointInsideActivePopup && !pointTargetsActivePopup) ||
                          dismissActivePopupOnPrimaryDown || dismissActiveMenuOnPrimaryDown ||
                          transientOverlayBarrierAtRouteStart;
@@ -1518,15 +1484,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     result.pointerCaptureChanged = capturedPointerNode != captureAtRouteStart;
     if (input.kind == UIRoutedPointerEventKind::Move)
     {
-        // Hover intent always follows the physical committed hit rather
-        // than Pointer Capture routing. Active Menu chrome is the exception:
-        // its Ignore surface still occludes lower tooltip anchors.
-        tooltipStorage.setHoveredAnchor(
-            tooltipAnchorFromCommittedHit(
-                activeMenuChromeOccludesPhysicalTarget
-                    ? result.routedTarget
-                    : result.pointQuery.target,
-                entries));
+        tooltipStorage.setHoveredAnchor(tooltipAnchorFromCommittedHit(unobstructedHit, entries));
     } else if (input.kind == UIRoutedPointerEventKind::ButtonDown ||
                input.kind == UIRoutedPointerEventKind::Wheel)
     {

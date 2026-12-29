@@ -3,6 +3,8 @@
 #include <tina/core/id/GenerationPool.hpp>
 #include <tina/ui/UI.hpp>
 
+#include "detail/UIInputPrimitives.hpp"
+
 #include <algorithm>
 #include <array>
 #include <memory>
@@ -593,6 +595,185 @@ TEST_F(UIMenuTest, PointerBarrierBlocksChromeAndOutsideClickThroughButItemsActiv
     EXPECT_TRUE(up->consumed);
     EXPECT_TRUE(updater.isMenuItemChecked(*item).value());
     EXPECT_FALSE(updater.isMenuOpen(pair.menu).value());
+}
+
+TEST_F(UIMenuTest, SubmenuChromeShieldsParentItemWithoutMaskingExposedItems)
+{
+    constexpr UI::UILogicalSize viewport{300, 220};
+    auto context = createContext();
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const MenuPair pair = createPair(updater, root.rootNodeId(),
+        {.placement = UI::UIMenuPlacement::Below}, overlay(20, 10, 60, 24), fixedSize(140, 80));
+    const auto trigger = updater.createElement(pair.menu, UI::makeMenuItemElement(
+        "More", {.kind = UI::UIMenuItemKind::Submenu}, fixedSize(132, 24)));
+    const auto parentItem = updater.createElement(pair.menu, UI::makeMenuItemElement(
+        "Parent", {.kind = UI::UIMenuItemKind::Check}, fixedSize(132, 24)));
+    // Deliberately cover only the left part of the second row, including
+    // part of it under the non-targetable padding of the child menu.
+    const auto child = updater.createElement(root.rootNodeId(), UI::makeMenuElement(
+        {.placement = UI::UIMenuPlacement::Below, .anchorGap = 0, .closeOnActivate = false}, fixedSize(84, 60)));
+    ASSERT_TRUE(trigger && parentItem && child);
+    const auto childItem = updater.createElement(*child, UI::makeMenuItemElement(
+        "Child", {.kind = UI::UIMenuItemKind::Check}, fixedSize(76, 24)));
+    ASSERT_TRUE(childItem);
+    ASSERT_TRUE(updater.setMenuItemSubmenu(*trigger, *child));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    ASSERT_TRUE(updater.setMenuOpen(pair.menu, true));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+
+    u64 sequence = 0;
+    const auto route = [&](UI::UIRoutedPointerEventKind kind, UI::UILogicalPoint point) {
+        return context->input().routePointerInput(pointerInput(window, kind, ++sequence, point));
+    };
+    using Kind = UI::UIRoutedPointerEventKind;
+    const auto* triggerLayout = findLayout(context->publication().committedLayout(), *trigger);
+    ASSERT_NE(triggerLayout, nullptr);
+    ASSERT_TRUE(route(Kind::Move, centerOf(*triggerLayout)));
+    ASSERT_EQ(context->input().activeMenu(), *child);
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const auto* row = findLayout(context->publication().committedLayout(), *parentItem);
+    const auto* childRow = findLayout(context->publication().committedLayout(), *childItem);
+    ASSERT_NE(row, nullptr);
+    ASSERT_NE(childRow, nullptr);
+    const auto childRect = updater.menuMetrics(*child).value().menuRect;
+    const UI::UILogicalPoint covered{childRect.x + 1, centerOf(*row).y};
+    const UI::UILogicalPoint exposed{row->worldRect.right() - 1, covered.y};
+    ASSERT_EQ(context->input().queryPointerHit(covered).target.node, *parentItem);
+    ASSERT_EQ(context->input().queryPointerHit(exposed).target.node, *parentItem);
+    for (const auto kind : {Kind::Move, Kind::ButtonDown, Kind::ButtonUp})
+    {
+        const auto event = route(kind, covered);
+        ASSERT_TRUE(event.has_value()) << event.error().message;
+        EXPECT_EQ(event->pointQuery.target.node, *parentItem);
+        EXPECT_EQ(event->routedTarget.node, *child);
+        EXPECT_EQ(context->input().activeMenu(), *child);
+        if (kind != Kind::Move)
+        {
+            EXPECT_TRUE(event->consumed);
+            EXPECT_TRUE(event->claimedPointerButtons.test(static_cast<usize>(Platform::PointerButton::Primary)));
+        }
+    }
+    EXPECT_FALSE(updater.isMenuItemChecked(*parentItem).value());
+    EXPECT_FALSE(context->input().pointerCapture(Platform::PrimaryPointerId).hasValue());
+    ASSERT_TRUE(route(Kind::ButtonDown, centerOf(*childRow)));
+    ASSERT_TRUE(route(Kind::ButtonUp, centerOf(*childRow)));
+    EXPECT_TRUE(updater.isMenuItemChecked(*childItem).value());
+    EXPECT_EQ(context->input().activeMenu(), *child);
+    ASSERT_TRUE(route(Kind::Move, exposed));
+    EXPECT_EQ(context->input().activeMenu(), pair.menu);
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    ASSERT_TRUE(route(Kind::ButtonDown, covered));
+    ASSERT_TRUE(route(Kind::ButtonUp, covered));
+    EXPECT_TRUE(updater.isMenuItemChecked(*parentItem).value());
+}
+
+TEST_F(UIMenuTest, MenuChromePreventsCapturedReleaseAndSecondaryInvocationOnCoveredButton)
+{
+    constexpr UI::UILogicalSize viewport{280, 180};
+    constexpr UI::UILogicalPoint covered{30, 50};
+    constexpr UI::UILogicalPoint exposed{140, 50};
+    auto context = createContext();
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const MenuPair front = createPair(updater, root.rootNodeId(),
+        {.placement = UI::UIMenuPlacement::Below}, overlay(10, 10, 40, 20), fixedSize(100, 60));
+    const MenuPair back = createPair(updater, root.rootNodeId(), {}, overlay(10, 34, 150, 60));
+    usize actions = 0;
+    ASSERT_TRUE(updater.setButtonAction(back.anchor, UI::UIButtonActionCallback(
+        [&](const UI::UIButtonActionEvent&) noexcept { ++actions; })));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    using Kind = UI::UIRoutedPointerEventKind;
+    auto down = context->input().routePointerInput(pointerInput(window, Kind::ButtonDown, 1, covered));
+    ASSERT_TRUE(down);
+    ASSERT_EQ(context->input().pointerCapture(Platform::PrimaryPointerId), back.anchor);
+    ASSERT_TRUE(updater.setMenuOpen(front.menu, true));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    auto move = context->input().routePointerInput(pointerInput(window, Kind::Move, 2, covered));
+    ASSERT_TRUE(move);
+    EXPECT_TRUE(move->routedThroughPointerCapture);
+    EXPECT_EQ(move->routedTarget.node, back.anchor);
+    EXPECT_FALSE(updater.isButtonPressed(back.anchor).value());
+    auto up = context->input().routePointerInput(pointerInput(window, Kind::ButtonUp, 3, covered));
+    ASSERT_TRUE(up);
+    EXPECT_TRUE(up->consumed);
+    EXPECT_FALSE(context->input().pointerCapture(Platform::PrimaryPointerId).hasValue());
+    EXPECT_EQ(actions, 0U);
+
+    u64 sequence = 3;
+    const auto secondary = [&](Kind kind, UI::UILogicalPoint point) {
+        auto event = pointerInput(window, kind, ++sequence, point);
+        event.button = Platform::PointerButton::Secondary;
+        return context->input().routePointerInput(event);
+    };
+    auto blocked = secondary(Kind::ButtonDown, covered);
+    ASSERT_TRUE(blocked);
+    EXPECT_EQ(blocked->pointQuery.target.node, back.anchor);
+    EXPECT_EQ(blocked->routedTarget.node, front.menu);
+    EXPECT_EQ(context->input().activeMenu(), front.menu);
+    ASSERT_TRUE(secondary(Kind::ButtonUp, covered));
+    auto visible = secondary(Kind::ButtonDown, exposed);
+    ASSERT_TRUE(visible);
+    EXPECT_TRUE(visible->consumed);
+    EXPECT_EQ(context->input().activeMenu(), back.menu);
+    auto release = secondary(Kind::ButtonUp, exposed);
+    ASSERT_TRUE(release);
+    EXPECT_TRUE(release->consumed);
+}
+
+TEST_F(UIMenuTest, ActiveMenuPointerReadsEachParentOnceAndValidatesCommittedHitIndices)
+{
+    constexpr usize depth = 32;
+    auto context = createContext({.nodeCapacity = depth + 1, .rootCapacity = 1});
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    struct Chain {
+        UI::UINodeId leaf{};
+        std::array<UI::UINodeId, depth + 1> parents{};
+        mutable std::array<usize, depth + 1> reads{};
+        UI::UINodeId activeMenu() const { return leaf; }
+        usize capacity() const { return parents.size() - 1; }
+        UI::UINodeId menuForItem(UI::UINodeId) const { return {}; }
+        UI::UINodeId parentMenu(UI::UINodeId menu) const
+        {
+            ++reads[menu.index()];
+            return parents[menu.index()];
+        }
+    } chain;
+    std::array<UI::UICommittedHitEntry, depth> entries{};
+    std::array<u32, depth + 1> hints{};
+    constexpr UI::UILogicalRect bounds{0, 0, 100, 100};
+    for (u32 i = 0; i < depth; ++i)
+    {
+        const auto menu = updater.createElement(root.rootNodeId(), UI::makeMenuElement());
+        ASSERT_TRUE(menu);
+        entries[i] = {.node = *menu, .worldRect = bounds, .effectiveClip = bounds};
+        hints[menu->index()] = i;
+        chain.parents[menu->index()] = chain.leaf;
+        chain.leaf = *menu;
+    }
+    // Simulate a failed publication that reordered one candidate and hid
+    // another. The leaf's right clip edge is exclusive in the old snapshot.
+    entries.back().effectiveClip.width = 30;
+    hints[chain.leaf.index()] = 0;
+    hints[entries[depth - 2].node.index()] = UI::InvalidUIHitEntryIndex;
+    const auto check = [&](float x, u32 expected) {
+        chain.reads.fill(0);
+        const auto hit = UI::Detail::inspectActiveMenuPointer(chain, entries, hints, {x, 20}, {});
+        EXPECT_EQ(hit.root, entries.front().node);
+        EXPECT_EQ(hit.surfaceEntryIndex, expected);
+        EXPECT_EQ(hit.occludesTarget, expected != UI::InvalidUIHitEntryIndex);
+        for (const auto& entry : entries)
+        {
+            EXPECT_EQ(chain.reads[entry.node.index()], 1U);
+        }
+    };
+    check(29, depth - 1);
+    check(30, depth - 2);
+    check(100, UI::InvalidUIHitEntryIndex);
 }
 
 TEST_F(UIMenuTest, MenuAndPopupShareOneTransientOverlaySlot)

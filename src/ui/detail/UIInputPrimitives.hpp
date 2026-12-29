@@ -87,6 +87,53 @@ struct UIPointerHitPath final {
     return InvalidUIHitEntryIndex;
 }
 
+struct UIActiveMenuPointerHit final {
+    UINodeId root{};
+    u32 surfaceEntryIndex = InvalidUIHitEntryIndex;
+    bool targetsActiveMenu = false;
+    bool occludesTarget = false;
+};
+
+// Active menus paint parent first. Walk the other way so the first surface
+// containing the pointer wins, even over a targetable item in a lower menu.
+template <typename MenuStorage>
+[[nodiscard]] UIActiveMenuPointerHit inspectActiveMenuPointer(
+    const MenuStorage& menus, std::span<const UICommittedHitEntry> entries,
+    std::span<const u32> hitIndexByNode, UILogicalPoint point, UINodeId target) noexcept
+{
+    UIActiveMenuPointerHit hit{};
+    UINodeId menu = menus.activeMenu();
+    if (!menu.hasValue())
+    {
+        return hit;
+    }
+    // MenuItem is a direct leaf, so a single generation-checked owner lookup
+    // covers every possible descendant of a Menu.
+    const UINodeId owner = menus.menuForItem(target);
+    for (usize visited = 0; menu.hasValue() && visited < menus.capacity(); ++visited)
+    {
+        hit.root = menu;
+        const bool targetsMenu = menu == target || menu == owner;
+        hit.targetsActiveMenu |= targetsMenu;
+        if (hit.surfaceEntryIndex == InvalidUIHitEntryIndex)
+        {
+            // A rejected publication can leave candidate indices in scratch.
+            // Validate the full ID against the published buffer before use.
+            const u32 hint = hitIndexByNode[menu.index()];
+            const u32 index = hint < entries.size() && entries[hint].node == menu
+                                  ? hint : findHitEntryIndex(menu, entries);
+            if (index < entries.size() && containsPointHalfOpen(entries[index].worldRect, point) &&
+                containsPointHalfOpen(entries[index].effectiveClip, point))
+            {
+                hit.surfaceEntryIndex = index;
+                hit.occludesTarget = !targetsMenu;
+            }
+        }
+        menu = menus.parentMenu(menu);
+    }
+    return hit;
+}
+
 [[nodiscard]] constexpr bool hitEntryIsWithinScope(
     u32 entryIndex, u32 scopeEntryIndex,
     std::span<const UICommittedHitEntry> entries) noexcept

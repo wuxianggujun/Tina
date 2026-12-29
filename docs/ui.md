@@ -299,10 +299,12 @@ Menu 强制 Overlay、Ignore hit、Contain focus scope，只接受直接子节�
 互斥的选项、非交互分隔线和子菜单入口。用 `setMenuItemSubmenu(item, submenu)` 关联同一根下独立创建的菜单。
 子菜单只允许一个父菜单项，不能同时绑定普通 Anchor，关联时会拒绝环。
 Check/Radio checked state 只存在于 `UIMenuStateStorage`，不占用通用 Toggle slot。
-Menu surface 的空白区域和 outside Pointer Down 由 transient barrier 消费，防止同一按键 click-through；active
-Menu chain 的几何还会遮挡下层 Pointer Move/hover/tooltip，disabled Item 与 Separator 不可激活但仍不会让下层控件
-获得 hover。Item 仍是 Targetable，Menu 不捕获 Pointer。wheel、文本输入、Anchor/Menu disable、Hidden/Collapsed、destroy
-与 Modal scope 改变都会关闭 Menu并恢复进入 overlay 前的合法焦点。
+指针路由从活动叶菜单向根菜单走一遍，按已提交的矩形和裁剪范围确定指针下最上层的菜单。
+`queryPointerHit()` 和 `pointQuery` 保留原始命中。子菜单空白区覆盖父菜单项时，移动指针不会触发下层的
+悬停、子菜单切换或 Tooltip，右键也不会调用被遮挡控件的上下文菜单。菜单空白区和菜单外的主键按下由
+transient barrier 消费，同时拦截配对的松开。已有 Pointer Capture 仍可接收事件，在遮挡处松开不会激活下层按钮。
+Item 仍是 Targetable，disabled Item 与 Separator 不可激活，Menu 不捕获 Pointer。wheel、文本输入、
+Anchor/Menu disable、Hidden/Collapsed、destroy 与 Modal scope 改变都会关闭 Menu 并恢复进入 overlay 前的合法焦点。
 
 `UIMenuConfig` 提供 `Auto/Above/Below/Left/Right` placement、`anchorGap`、`viewportMargin`、
 `matchAnchorWidth`、keyboard wrap 与 `closeOnActivate`。布局读取最后成功提交的 Anchor geometry，按可用空间
