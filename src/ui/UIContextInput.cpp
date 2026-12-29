@@ -2524,49 +2524,38 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
 
     const auto& entries = committedHitBuffers[publishedHitBufferIndex];
     u32 scopeEntryIndex = committedActiveModalEntryIndex;
-    const u32 currentFocusEntryIndex = findHitEntryIndex(defaultActionFocusButton, entries);
+    const u32 currentFocusEntryIndex = findHitEntryIndex(defaultActionFocusButton, entries, hitEntryIndexByNodeIndex);
     if (currentFocusEntryIndex < entries.size() &&
         entries[currentFocusEntryIndex].focusScopeEntryIndex < entries.size())
     {
         scopeEntryIndex = entries[currentFocusEntryIndex].focusScopeEntryIndex;
     }
 
-    u32 firstCandidateEntryIndex = InvalidUIHitEntryIndex;
-    u32 lastCandidateEntryIndex = InvalidUIHitEntryIndex;
-    u32 previousCandidateEntryIndex = InvalidUIHitEntryIndex;
-    u32 nextCandidateEntryIndex = InvalidUIHitEntryIndex;
-    bool currentFocusFound = false;
-    usize candidateCount = 0;
-    for (u32 entryIndex = 0; entryIndex < entries.size(); ++entryIndex)
+    const auto isCandidate = [&](u32 index) noexcept {
+        return Detail::hitEntryAllowsKeyboardFocus(index, entries, committedActiveModalEntryIndex) &&
+               hitEntryIsWithinScope(index, scopeEntryIndex, entries) && isNodeEnabled(entries[index].node);
+    };
+    // Start at the corresponding edge when there is no eligible current focus.
+    // Otherwise visit the current node last so a single candidate still consumes Tab.
+    const u32 count = static_cast<u32>(entries.size());
+    u32 cursor = isCandidate(currentFocusEntryIndex) ? currentFocusEntryIndex : InvalidUIHitEntryIndex;
+    UINodeId nextFocus{};
+    for (u32 visited = 0; visited < count; ++visited)
     {
-        const UICommittedHitEntry& entry = entries[entryIndex];
-        if (!contains(entry.node) || !isNodeEnabled(entry.node) || entry.policy != UIPointerHitPolicy::Targetable ||
-            !hasBehavior(entry.behaviors, UIElementBehavior::Focusable) ||
-            !hitEntryAllowedByModal(entry, committedActiveModalEntryIndex) ||
-            !hitEntryIsWithinScope(entryIndex, scopeEntryIndex, entries))
+        if (reverse)
         {
-            continue;
+            cursor = cursor == 0 || cursor >= count ? count - 1 : cursor - 1;
+        } else
+        {
+            cursor = cursor >= count - 1 ? 0 : cursor + 1;
         }
-
-        ++candidateCount;
-        if (firstCandidateEntryIndex == InvalidUIHitEntryIndex)
+        if (isCandidate(cursor))
         {
-            firstCandidateEntryIndex = entryIndex;
-        }
-        lastCandidateEntryIndex = entryIndex;
-        if (currentFocusFound && nextCandidateEntryIndex == InvalidUIHitEntryIndex)
-        {
-            nextCandidateEntryIndex = entryIndex;
-        }
-        if (entry.node == defaultActionFocusButton)
-        {
-            currentFocusFound = true;
-        } else if (!currentFocusFound)
-        {
-            previousCandidateEntryIndex = entryIndex;
+            nextFocus = entries[cursor].node;
+            break;
         }
     }
-    if (candidateCount == 0)
+    if (!nextFocus.hasValue())
     {
         if (Core::Status cleared = applyExplicitFocus({}); !cleared)
         {
@@ -2575,14 +2564,6 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
         return UIDefaultFocusStepResult{};
     }
 
-    const u32 nextEntryIndex =
-        currentFocusFound
-            ? (reverse ? (previousCandidateEntryIndex != InvalidUIHitEntryIndex ? previousCandidateEntryIndex
-                                                                                : lastCandidateEntryIndex)
-                       : (nextCandidateEntryIndex != InvalidUIHitEntryIndex ? nextCandidateEntryIndex
-                                                                            : firstCandidateEntryIndex))
-            : (reverse ? lastCandidateEntryIndex : firstCandidateEntryIndex);
-    const UINodeId nextFocus = entries[nextEntryIndex].node;
     const bool moved = !defaultActionFocusButton.hasValue() || defaultActionFocusButton != nextFocus;
     if (Core::Status focused = applyNavigationFocus(nextFocus); !focused)
     {

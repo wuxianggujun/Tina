@@ -739,8 +739,9 @@ RangeInput 调值在 Dropdown/ListView/TreeView/TextEdit 等复合方向控件�
 Down/Up 之间变化不会泄漏半个 transition。read-only 或边界值目标不修改、不 latch、不误触发空间焦点，
 未消费 transition 继续对 Gameplay 可见。
 
-`UI-004` 已完成：`UIFocusScopeMode::Contain` 将 Tab/Shift+Tab 限制在 committed scope；显式
-`requestFocus()` 拒绝未提交、隐藏、disabled、非 Targetable、非键盘控件及 active Modal 外节点。
+`UIFocusScopeMode::Contain` 将 Tab/Shift+Tab 限制在已提交的焦点范围内。按键沿已发布的命中顺序
+向前或向后查找，到边界后循环，找到可用控件即停止。范围内仅有当前控件时仍消费按键，焦点不移动。
+显式调用 `requestFocus()` 时，未提交、隐藏、禁用、不可命中、不可聚焦或处于活动模态框外的节点会被拒绝。
 最后绘制的 committed visible Modal 是 active Modal，屏蔽下层 hit/Tab 并消费 backdrop 输入；嵌套 Modal
 逐层保存/恢复 focus，跨 root Modal 释放后也恢复原 root 的有效焦点。commit 的 Modal/focus/capture
 变化与 paint/semantics 一起事务发布，失败提交不发送 `PointerCancel`、不释放旧 capture。空间方向导航

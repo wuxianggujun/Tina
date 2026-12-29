@@ -87,6 +87,20 @@ struct UIPointerHitPath final {
     return InvalidUIHitEntryIndex;
 }
 
+[[nodiscard]] constexpr u32 findHitEntryIndex(
+    UINodeId node, std::span<const UICommittedHitEntry> entries,
+    std::span<const u32> hitIndexByNode) noexcept
+{
+    if (!node.hasValue())
+    {
+        return InvalidUIHitEntryIndex;
+    }
+    // A rejected publication can leave candidate indices in scratch. Validate
+    // the full ID against the published buffer before trusting the hint.
+    const u32 hint = node.index() < hitIndexByNode.size() ? hitIndexByNode[node.index()] : InvalidUIHitEntryIndex;
+    return hint < entries.size() && entries[hint].node == node ? hint : findHitEntryIndex(node, entries);
+}
+
 struct UIActiveMenuPointerHit final {
     UINodeId root{};
     u32 surfaceEntryIndex = InvalidUIHitEntryIndex;
@@ -117,11 +131,7 @@ template <typename MenuStorage>
         hit.targetsActiveMenu |= targetsMenu;
         if (hit.surfaceEntryIndex == InvalidUIHitEntryIndex)
         {
-            // A rejected publication can leave candidate indices in scratch.
-            // Validate the full ID against the published buffer before use.
-            const u32 hint = hitIndexByNode[menu.index()];
-            const u32 index = hint < entries.size() && entries[hint].node == menu
-                                  ? hint : findHitEntryIndex(menu, entries);
+            const u32 index = findHitEntryIndex(menu, entries, hitIndexByNode);
             if (index < entries.size() && containsPointHalfOpen(entries[index].worldRect, point) &&
                 containsPointHalfOpen(entries[index].effectiveClip, point))
             {
