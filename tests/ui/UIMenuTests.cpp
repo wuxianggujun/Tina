@@ -761,7 +761,7 @@ TEST_F(UIMenuTest, MutationBranchStopsAtRequestedRootAndDiscardsUnrelatedPaths)
         chain.parents[menu.index()] = chain.leaf;
         chain.leaf = menu;
     }
-    // Publication needs the whole path, including the previously unknown root.
+    // Publication and node invalidation both need the whole path, including the root.
     EXPECT_TRUE(std::ranges::equal(UI::Detail::activeMenuPath(chain, scratch), menus));
     for (const auto menu : menus)
     {
@@ -937,6 +937,97 @@ TEST_F(UIMenuTest, InputVisibilityDisableDestroyAndModalChangesDismiss)
     assertOk(updater.destroy(pair.anchor));
     EXPECT_FALSE(updater.isMenuOpen(pair.menu).value());
     EXPECT_FALSE(updater.menuAnchor(pair.menu).value().hasValue());
+}
+
+TEST_F(UIMenuTest, NodeInvalidationClosesHighestAffectedSubmenuOnlyAfterDirtyReservation)
+{
+    // Closing the middle branch dirties three menus, two submenu items,
+    // their common panel and the tree root. The ordinary anchor stays clean.
+    constexpr usize budget = 7;
+    auto context = createContext({.nodeCapacity = 16, .rootCapacity = 1, .dirtyQueueCapacity = budget,
+                                  .componentStates = {.menuCapacity = 3}});
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto commit = [&] { return context->publication().commitLayout({640, 240}); };
+    const auto pair = createPair(updater, root.rootNodeId());
+    const auto panelStyle = overlay(0, 0, 640, 240);
+    const auto panel = updater.createElement(root.rootNodeId(), UI::makePanelElement(panelStyle));
+    const auto other = updater.createElement(
+        root.rootNodeId(), UI::makeButtonElement("Other", overlay(560, 0, 60, 24)));
+    ASSERT_TRUE(panel && other);
+    ASSERT_TRUE(commit());
+
+    // The two submenus are siblings in the UI tree, but parent and child in the active path.
+    const auto submenu = UI::makeMenuElement({.placement = UI::UIMenuPlacement::Right}, fixedSize(100, 60));
+    const auto entry = UI::makeMenuItemElement(
+        "More", {.kind = UI::UIMenuItemKind::Submenu}, fixedSize(90, 24));
+    const auto first = updater.createElement(pair.menu, entry);
+    const auto middle = updater.createElement(*panel, submenu);
+    const auto last = updater.createElement(*panel, submenu);
+    ASSERT_TRUE(first && middle && last);
+    const auto second = updater.createElement(*middle, entry);
+    const auto leaf = updater.createElement(*last, UI::makeMenuItemElement("Leaf", {}, fixedSize(90, 24)));
+    ASSERT_TRUE(second && leaf);
+    ASSERT_TRUE(updater.setMenuItemSubmenu(*first, *middle));
+    ASSERT_TRUE(updater.setMenuItemSubmenu(*second, *last));
+    ASSERT_TRUE(commit());
+    const auto allocations = context->statistics().pmrAllocationCount;
+    const auto openBranch = [&] {
+        for (const auto menu : {*middle, *last})
+        {
+            ASSERT_TRUE(updater.setMenuOpen(menu, true));
+            ASSERT_TRUE(commit());
+        }
+        ASSERT_TRUE(context->input().requestFocus(*leaf));
+        ASSERT_TRUE(commit());
+    };
+    ASSERT_TRUE(updater.setMenuOpen(pair.menu, true));
+    ASSERT_TRUE(commit());
+    ASSERT_NO_FATAL_FAILURE(openBranch());
+
+    // An unrelated disable leaves the whole path open but occupies one slot.
+    ASSERT_TRUE(updater.setEnabled(*other, false));
+    ASSERT_EQ(context->input().activeMenu(), *last);
+    auto collapsed = panelStyle;
+    collapsed.visibility = UI::UIVisibility::Collapsed;
+    const auto hide = updater.setLayoutStyle(*panel, collapsed);
+    ASSERT_FALSE(hide);
+    EXPECT_EQ(hide.error().code, UI::UIErrorCode::CapacityExceeded);
+    const auto disable = updater.setEnabled(*first, false);
+    ASSERT_FALSE(disable);
+    EXPECT_EQ(disable.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_TRUE(updater.isEnabled(*first).value());
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, 1U);
+    EXPECT_FALSE(context->statistics().layoutDirty);
+    EXPECT_EQ(context->input().activeMenu(), *last);
+    EXPECT_EQ(context->input().defaultActionFocus(), *leaf);
+    ASSERT_TRUE(commit());
+    ASSERT_EQ(context->input().activeMenu(), *last);
+
+    ASSERT_TRUE(updater.setLayoutStyle(*panel, collapsed));
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, budget);
+    EXPECT_EQ(context->input().activeMenu(), pair.menu);
+    EXPECT_EQ(context->input().defaultActionFocus(), *first);
+    EXPECT_TRUE(updater.menuMetrics(*last).value().open);
+    ASSERT_TRUE(commit());
+    EXPECT_TRUE(updater.menuMetrics(pair.menu).value().open);
+    EXPECT_FALSE(updater.menuMetrics(*middle).value().open);
+    EXPECT_FALSE(updater.menuMetrics(*last).value().open);
+
+    ASSERT_TRUE(updater.setLayoutStyle(*panel, panelStyle));
+    ASSERT_TRUE(commit());
+    ASSERT_NO_FATAL_FAILURE(openBranch());
+    ASSERT_TRUE(updater.setEnabled(*first, false));
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, budget);
+    EXPECT_EQ(context->input().activeMenu(), pair.menu);
+    EXPECT_FALSE(context->input().defaultActionFocus().hasValue());
+    ASSERT_TRUE(commit());
+    EXPECT_FALSE(updater.isEnabled(*first).value());
+    EXPECT_TRUE(updater.menuMetrics(pair.menu).value().open);
+    EXPECT_FALSE(updater.menuMetrics(*middle).value().open);
+    EXPECT_FALSE(updater.menuMetrics(*last).value().open);
+    EXPECT_EQ(context->statistics().pmrAllocationCount, allocations);
 }
 
 TEST_F(UIMenuTest, FailedCommitPreservesCommittedMetricsAndSnapshots)

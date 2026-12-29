@@ -895,28 +895,23 @@ void UIContext::Impl::addActiveMenuBranchDirtyReservationCandidates(UINodeId men
 }
 
 [[nodiscard]] UINodeId UIContext::Impl::firstActiveMenuBranchAffectedBy(
-    UINodeId node, bool includeDescendants) const noexcept
+    UINodeId node, bool includeDescendants) noexcept
 {
     if (!contains(node))
     {
         return {};
     }
-    UINodeId current = menuStorage.rootMenu();
-    usize visited = 0;
-    while (current.hasValue() && visited++ < menuStorage.capacity())
+    const auto affects = [&](UINodeId endpoint) noexcept {
+        return includeDescendants ? isNodeWithinSubtree(node, endpoint) : node == endpoint;
+    };
+    // A subtree can contain several menu levels. Return the highest match
+    // by value before dirty reservation reuses the same path buffer.
+    for (const UINodeId current : Detail::activeMenuPath(menuStorage, menuBranchScratch))
     {
-        const UINodeId anchor = menuPlacementAnchor(current);
-        const bool affectsMenu = includeDescendants
-                                     ? isNodeWithinSubtree(node, current)
-                                     : node == current;
-        const bool affectsAnchor = includeDescendants
-                                       ? isNodeWithinSubtree(node, anchor)
-                                       : node == anchor;
-        if (affectsMenu || affectsAnchor)
+        if (affects(current) || affects(menuPlacementAnchor(current)))
         {
             return current;
         }
-        current = menuStorage.activeChildMenu(current);
     }
     return {};
 }

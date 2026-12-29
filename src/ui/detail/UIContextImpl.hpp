@@ -2225,7 +2225,7 @@ struct UIContext::Impl final {
 
 
     [[nodiscard]] UINodeId firstActiveMenuBranchAffectedBy(
-        UINodeId node, bool includeDescendants) const noexcept;
+        UINodeId node, bool includeDescendants) noexcept;
 
 
     [[nodiscard]] bool hasValidMenuRelationship(UINodeId menu,
