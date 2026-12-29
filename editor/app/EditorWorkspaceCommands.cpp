@@ -1198,6 +1198,8 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
         command == EditorCommand::ViewportResetView;
     const bool informationalCommand =
         command == EditorCommand::ShowAbout || command == EditorCommand::HideAbout ||
+        command == EditorCommand::ShowPreferences || command == EditorCommand::HidePreferences ||
+        command == EditorCommand::ApplyPreferences ||
         command == EditorCommand::ShowCommandPalette ||
         command == EditorCommand::HideCommandPalette ||
         command == EditorCommand::CommandPaletteExecute;
@@ -3050,6 +3052,58 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
         audioPreviewUiDirty_ = true;
         authoringFeedback_ = "Audio preview stop requested";
         break;
+    case EditorCommand::ShowPreferences:
+        if (auto changed = tree.setChecked(preferencesAutosaveSwitch_, editorSettings_.autosaveEnabled);
+            !changed) {
+            return changed;
+        }
+        if (auto changed = tree.setText(preferencesAutosaveMinutes_,
+                                        std::to_string(editorSettings_.autosaveMinutes)); !changed) {
+            return changed;
+        }
+        if (auto changed = tree.setText(preferencesMessage_, {}); !changed) {
+            return changed;
+        }
+        if (auto opened = tree.openDialog(preferencesDialog_.modal); !opened) {
+            return opened;
+        }
+        preferencesOpen_ = true;
+        pendingPreferencesFocus_ = true;
+        return Tina::Core::success();
+    case EditorCommand::ApplyPreferences: {
+        auto enabled = tree.isChecked(preferencesAutosaveSwitch_);
+        if (!enabled) return Tina::Core::failure(std::move(enabled.error()));
+        auto input = tree.text(preferencesAutosaveMinutes_);
+        if (!input) return Tina::Core::failure(std::move(input.error()));
+        u32 minutes = 0;
+        if (!parseEditorAutosaveMinutes(*input, minutes)) {
+            pendingPreferencesFocus_ = true;
+            return tree.setText(preferencesMessage_, "Enter a whole number from 1 to 60 minutes.");
+        }
+        if (*enabled != editorSettings_.autosaveEnabled || minutes != editorSettings_.autosaveMinutes) {
+            if (sourceImportPathCheckPending()) {
+                return tree.setText(preferencesMessage_, "Wait for the import path check, then apply again.");
+            }
+            if (counters_.editorSettingsPathConflict) {
+                return tree.setText(preferencesMessage_, "The settings file is protected because an import uses its path.");
+            }
+            EditorSettings updated = editorSettings_;
+            updated.autosaveEnabled = *enabled;
+            updated.autosaveMinutes = minutes;
+            if (auto saved = saveEditorSettings(updated); !saved) {
+                return tree.setText(preferencesMessage_, "Could not save Preferences. Check the settings directory and try again.");
+            }
+            editorSettings_ = std::move(updated);
+        }
+        [[fallthrough]];
+    }
+    case EditorCommand::HidePreferences:
+        if (auto dismissed = tree.dismissDialog(preferencesDialog_.modal); !dismissed) {
+            return dismissed;
+        }
+        preferencesOpen_ = false;
+        pendingPreferencesFocus_ = false;
+        return Tina::Core::success();
     case EditorCommand::ShowAbout:
         status = tree.openDialog(aboutDialog_.modal);
         if (status) {

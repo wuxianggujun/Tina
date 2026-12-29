@@ -519,6 +519,8 @@ loadEditorAssetMetadata(const Tina::Editor::EditorProjectWorkspace& workspace) n
 
 struct EditorSettings final {
     static constexpr u32 SchemaVersion = 2;
+    static constexpr u32 MinAutosaveMinutes = 1;
+    static constexpr u32 MaxAutosaveMinutes = 60;
     float leftDockFraction = LeftDockInitialFraction;
     float inspectorFraction = MainCenterInitialFraction;
     float bottomPanelFraction = ViewportInitialFraction;
@@ -532,6 +534,12 @@ struct EditorSettings final {
     std::array<std::string, RecentProjectCapacity> recentProjects{};
     u32 recentProjectCount = 0;
 };
+
+[[nodiscard]] inline bool parseEditorAutosaveMinutes(std::string_view text, u32& minutes) noexcept
+{
+    return Tina::Core::parseUnsigned(text, minutes) &&
+        minutes >= EditorSettings::MinAutosaveMinutes && minutes <= EditorSettings::MaxAutosaveMinutes;
+}
 
 [[nodiscard]] inline std::filesystem::path editorSettingsPath()
 {
@@ -594,8 +602,7 @@ struct EditorSettings final {
         settings.layoutDebuggerVisible = value("layoutDebugger") == "1";
         settings.autosaveEnabled = value("autosave") != "0";
         u32 autosaveMinutes = settings.autosaveMinutes;
-        if (Tina::Core::parseUnsigned(value("autosaveMinutes"), autosaveMinutes) &&
-            autosaveMinutes >= 1U && autosaveMinutes <= 60U) {
+        if (parseEditorAutosaveMinutes(value("autosaveMinutes"), autosaveMinutes)) {
             settings.autosaveMinutes = autosaveMinutes;
         }
         for (u32 index = 0; index < RecentProjectCapacity; ++index) {
@@ -615,7 +622,10 @@ struct EditorSettings final {
 {
     try {
         const auto path = editorSettingsPath();
-        if (path.empty()) return Tina::Core::success();
+        if (path.empty()) {
+            return Tina::Core::failure(Tina::Core::CoreErrorCode::Io,
+                                       "Editor settings directory is unavailable");
+        }
         std::string text = "version=" + std::to_string(EditorSettings::SchemaVersion) +
             "\nleftDock=" + std::to_string(settings.leftDockFraction) +
             "\ninspector=" + std::to_string(settings.inspectorFraction) +
@@ -2628,6 +2638,9 @@ enum class EditorCommand : u32 {
     DirtyCloseCancel,
     AutosaveRestore,
     AutosaveDiscard,
+    ShowPreferences,
+    ApplyPreferences,
+    HidePreferences,
     ShowAbout,
     HideAbout,
     ToggleCameraPreview,
@@ -3128,6 +3141,8 @@ inline constexpr u32 AutosaveDiscardActionIndex = 1U;
 inline constexpr u32 SceneDeleteCancelActionIndex = 0U;
 inline constexpr u32 SceneDeleteConfirmActionIndex = 1U;
 inline constexpr u32 AboutCloseActionIndex = 0U;
+inline constexpr u32 PreferencesCancelActionIndex = 0U;
+inline constexpr u32 PreferencesApplyActionIndex = 1U;
 inline constexpr u32 ProjectAssetDialogCancelActionIndex = 0U;
 inline constexpr u32 ProjectAssetDialogConfirmActionIndex = 1U;
 inline constexpr u32 HelpMainMenuIndex = 3U;
@@ -4463,6 +4478,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Status buildCommandPaletteUi(
         UiBuildContext& ui, UI::UINodeId parent);
     [[nodiscard]] Tina::Core::Status buildAboutDialogUi(
+        UiBuildContext& ui, UI::UINodeId parent);
+    [[nodiscard]] Tina::Core::Status buildPreferencesDialogUi(
         UiBuildContext& ui, UI::UINodeId parent);
     [[nodiscard]] Tina::Core::Status buildFileDropFeedbackUi(
         UiBuildContext& ui, UI::UINodeId parent);
@@ -5952,6 +5969,10 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UIDialogParts projectAssetFolderDialog_{};
     UI::UINodeId projectAssetFolderInput_{};
     UI::UIDialogParts aboutDialog_{};
+    UI::UIDialogParts preferencesDialog_{};
+    UI::UINodeId preferencesAutosaveSwitch_{};
+    UI::UINodeId preferencesAutosaveMinutes_{};
+    UI::UINodeId preferencesMessage_{};
     UI::UIDialogParts commandPaletteDialog_{};
     UI::UINodeId commandPaletteSearchInput_{};
     EditorSearchResults commandPaletteResults_{};
@@ -6096,6 +6117,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId editPasteSubtreeTemplateMenuItem_{};
     UI::UINodeId editDuplicateMenuItem_{};
     UI::UINodeId editDeleteMenuItem_{};
+    UI::UINodeId editPreferencesMenuItem_{};
     UI::UINodeId viewWorkspaceSubmenu_{};
     std::array<UI::UINodeId, 2> viewWorkspaceMenuItems_{};
     std::array<UI::UINodeId, 2> viewPanelMenuItems_{};
@@ -6524,6 +6546,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     // Registry index, independent of filtering or the grid's column count.
     u32 sceneAddTemplateIndex_ = 0;
     bool pendingAboutDialogFocus_ = false;
+    bool preferencesOpen_ = false;
+    bool pendingPreferencesFocus_ = false;
     std::optional<ViewportToolMode> pendingViewportToolMode_{};
     std::optional<Tina::Editor::EditorMarqueeSelectionMode>
         pendingMarqueeSelectionMode_{};

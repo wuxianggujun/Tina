@@ -4552,6 +4552,14 @@ auto EditorWorkspaceState::buildMenuOverlaysUi(
         !status) {
         return status;
     }
+    if (auto status = appendSeparator(mainMenus_[EditMenu]); !status) {
+        return status;
+    }
+    if (auto status = createMenuItem(
+            mainMenus_[EditMenu], "Preferences...", UI::UIMenuItemKind::Command,
+            editPreferencesMenuItem_); !status) {
+        return status;
+    }
 
     UI::UINodeId workspaceSubmenuItem{};
     if (auto status = createMenuItem(
@@ -5326,6 +5334,61 @@ auto EditorWorkspaceState::buildCommandPaletteUi(
                                          commandPaletteDataSource());
 }
 
+auto EditorWorkspaceState::buildPreferencesDialogUi(
+    UiBuildContext& ui, UI::UINodeId parent) -> Tina::Core::Status
+{
+    constexpr std::array actions{
+        UI::UIDialogActionConfig{.text = "Cancel", .variant = UI::UIButtonVariant::Text},
+        UI::UIDialogActionConfig{.text = "Apply", .variant = UI::UIButtonVariant::Primary},
+    };
+    auto dialog = ui.tree.buildDialog(
+        parent,
+        UI::UIDialogConfig{
+            .title = "Preferences",
+            .actions = actions,
+            .style = {.contentOverflow = UI::UIDialogContentOverflow::Scroll},
+            .layout = editorDialogOverlayLayout(),
+            .surfaceLayout = editorDialogSurfaceLayout(ui.productTheme),
+        });
+    if (!dialog) {
+        return Tina::Core::failure(std::move(dialog.error()));
+    }
+    preferencesDialog_ = *dialog;
+    auto rowLayout = fillWidth(ui.productTheme.controls.textEditHeight);
+    rowLayout.flexContainer.direction = UI::UIFlexDirection::Row;
+    rowLayout.flexContainer.alignItems = UI::UIAxisAlignment::Center;
+    rowLayout.flexContainer.gap = UI::UILayoutGap::All(ui.productTheme.spacing.space3);
+    auto row = ui.tree.createElement(dialog->content, UI::makePanelElement(rowLayout));
+    if (!row) {
+        return Tina::Core::failure(std::move(row.error()));
+    }
+    constexpr std::string_view autosaveLabel = "Enable document autosave";
+    if (auto label = ui.createLabel(*row, autosaveLabel, growingRegion(), ui.bodyText);
+        !label) {
+        return Tina::Core::failure(std::move(label.error()));
+    }
+    if (auto status = storeNode(
+            ui.tree.createElement(*row, UI::makeSwitchElement(
+                {.accessibleName = autosaveLabel}, UI::makeSwitchLayout(ui.productTheme))),
+            preferencesAutosaveSwitch_); !status) {
+        return status;
+    }
+    auto interval = ui.tree.buildFormField(
+        dialog->content,
+        UI::UIFormFieldConfig{
+            .label = "Interval in minutes (1–60)",
+            .layout = fillWidth(48.0F),
+            .textEditLayout = fillWidth(ui.productTheme.controls.textEditHeight),
+        });
+    if (!interval) {
+        return Tina::Core::failure(std::move(interval.error()));
+    }
+    preferencesAutosaveMinutes_ = interval->textEdit;
+    return storeNode(
+        ui.createLabel(dialog->content, {}, fillWidth(42.0F), ui.bodyText),
+        preferencesMessage_);
+}
+
 auto EditorWorkspaceState::buildAboutDialogUi(
     UiBuildContext& ui, UI::UINodeId parent) -> Tina::Core::Status
 {
@@ -5913,6 +5976,7 @@ auto EditorWorkspaceState::registerUiCallbacks(
                   EditorCommand::ScenePasteSubtreeTemplate},
         std::pair{editDuplicateMenuItem_, EditorCommand::SceneDuplicate},
         std::pair{editDeleteMenuItem_, EditorCommand::SceneDelete},
+        std::pair{editPreferencesMenuItem_, EditorCommand::ShowPreferences},
         std::pair{viewFrameAllMenuItem_, EditorCommand::ViewportResetView},
         std::pair{viewFocusSelectionMenuItem_, EditorCommand::SceneFocus},
         std::pair{helpCommandPaletteMenuItem_, EditorCommand::ShowCommandPalette},
@@ -6623,6 +6687,19 @@ auto EditorWorkspaceState::registerUiCallbacks(
             return status;
         }
     }
+    const std::array preferencesBindings{
+        std::pair{preferencesDialog_.actions[PreferencesCancelActionIndex], EditorCommand::HidePreferences},
+        std::pair{preferencesDialog_.actions[PreferencesApplyActionIndex], EditorCommand::ApplyPreferences},
+    };
+    for (const auto& [button, command] : preferencesBindings) {
+        if (auto status = ui.tree.setButtonAction(
+                button, UI::UIButtonActionCallback{
+                    [this, command](const UI::UIButtonActionEvent&) noexcept {
+                        queueEditorCommand(command);
+                    }}); !status) {
+            return status;
+        }
+    }
     if (auto status = ui.tree.setButtonAction(
             pointLightColorField_.swatchButton,
             UI::UIButtonActionCallback{
@@ -7043,6 +7120,9 @@ auto EditorWorkspaceState::onEnter(Tina::GameStateEnterContext& context) -> Tina
         return status;
     }
     if (auto status = buildAboutDialogUi(ui, rootNode); !status) {
+        return status;
+    }
+    if (auto status = buildPreferencesDialogUi(ui, rootNode); !status) {
         return status;
     }
     // Built last on purpose. Paint order is layer first, then tree preorder

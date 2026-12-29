@@ -195,7 +195,7 @@ smoke。统一 gate 的失败集中修复后只重跑失败或直接受影响项
 
 TileMap Inspector 已提供固定容量 Tile Palette：数据来自当前 resident Tileset 的 cooked payload，选择 tile 不产生
 document revision，且无 Tileset 时 Paint 控件禁用。Editor 私有 settings carrier 已接入启动读取和退出原子写入，保存
-SplitView fraction/可见性、Bottom Panel、Layout Debugger 可见性与 snap enabled；主题和 snap 步长 Preferences UI 尚未承诺完成。Recent Projects
+SplitView fraction/可见性、Bottom Panel、Layout Debugger 可见性与 snap enabled。`Edit > Preferences...` 可开启或关闭自动保存，并设置 1–60 分钟间隔。Apply 成功后立即生效，重启后保留。关闭自动保存只停止新备份，已有备份仍可恢复。主题和 snap 步长尚未接入 Preferences。Recent Projects
 在统一 Catalog switch 提交点记录最近 10 个 project root，并在 Start Center 以固定按钮行呈现；无效路径从列表移除。
 跨重启设置恢复、TileMap 多次选择与绘制、最近项目失效移除及重复打开文件对话框的人工验收见
 [Editor 产品验收](testing.md#editor-项目持久化与异常恢复验收)和 [Backlog](backlog.md)。

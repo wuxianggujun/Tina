@@ -16,7 +16,7 @@
   Tileset 缺失或没有 tile 时 Paint 保持禁用。未引入新的 Tileset schema，也未把 palette 选择写成 document revision。
 - **E2 设置载体**：Editor 私有 UTF-8 文本 settings，Windows 写 `%APPDATA%/TinaEditor/settings`，Linux 依次使用
   `XDG_CONFIG_HOME`、`$HOME/.config`；schema version=2、固定 10 条 Recent capacity、原子 sibling replace，读取失败回默认值。
-  当前持久化布局 fraction/可见性、底部面板、悬浮 Layout Debugger 可见性与 snap enabled；snap 的 translation/rotation/scale 步长仍使用 gizmo 默认值，尚未进入 settings schema；主题仍沿用现有 Dark/Compact 默认，Preferences UI 留待后续切片。
+  当前持久化布局 fraction/可见性、底部面板、悬浮 Layout Debugger 可见性与 snap enabled。Preferences 已提供自动保存设置。snap 的 translation/rotation/scale 步长仍使用 gizmo 默认值，主题仍沿用现有 Dark/Compact 默认。
 - **E3 Recent Projects**：成功 project Catalog switch（覆盖 New/Open/Temporary Save As 的统一提交点）记录 canonical project root，
   最近优先、同路径去重、最多 10 条；Start Center 使用固定行按钮，File 菜单提供 `Open Recent` 子菜单，失效路径会从列表移除并报告错误。
 
@@ -40,7 +40,7 @@ Project New/Open/live Catalog switch、Timeline 动画与 event marker、Output/
 | 场景节点无 Copy/Paste，只有 Duplicate；跨文档/跨会话复制不可用 | `EditorWorkspaceCommands.cpp` |
 | Locate Source 因“无平台 shell reveal adapter”显式禁用（clipboard 已落地，两条 Copy 命令已接通） | `EditorWorkspaceCommands.cpp` |
 | Recent Projects 已接入 versioned settings、统一 Catalog switch 提交点和 Start Center/File 菜单；仍待跨重启人工验收 | `EditorWorkspaceState.hpp` / `EditorWorkspaceUiBuild.cpp` |
-| Editor settings 已持久化布局/可见性、Bottom Panel、Layout Debugger、snap enabled 与 Recent Projects；snap 三类步长和 Preferences UI 仍未落地 | `EditorWorkspaceState.hpp` / `EditorWorkspaceUiBuild.cpp` |
+| Editor settings 已持久化布局、面板可见性、snap 开关和 Recent Projects，Preferences 可配置自动保存。主题和 snap 三类步长仍待接入 | `EditorWorkspaceState.hpp` / `EditorWorkspaceUiBuild.cpp` |
 | Node registry 已覆盖渲染/相机/灯光/遮挡、Physics、Audio、FX 类节点；Text authoring 入口仍缺失 | `world2DNodeTemplateRegistry()`；`EditorNodePropertyOperations` 已接入 Physics body/shape Inspector |
 | `Fx2DAuthoringDocument` 公共 API 已存在；EditorApp FX 面板源码已接线，待编译与人工交互验收 | [editor-2d.md](editor-2d.md) |
 | 2D 无 Prefab 工作流：不能从选择创建 Prefab，也不能在 World2D 内实例化 Prefab | Node registry / scene operations |
@@ -104,9 +104,9 @@ Tileset 缺失时 palette 显示 EmptyState 且 Paint 禁用。
   固定容量、版本化 schema、原子 sibling replace 写入，损坏或旧版本时静默回到默认值并重写）。
 - 首批设置项：color scheme（Dark/Light，复用 `makeModernDesktopTheme()` 两档）、snap 三类步长
   （translation/rotation/scale）、Left Dock/Inspector/Bottom Panel 的 fraction 与可见性、
-  Recent Projects 列表（E3）、autosave 开关（E9 预留）。
-- `Edit > Preferences...` 打开 `UIDialog` 设置面板；应用主题复用 TMD-07 已验证的
-  destroy-then-rebuild root 交接路径。
+  Recent Projects 列表（E3）、自动保存开关与间隔（E9）。
+- `Edit > Preferences...` 已打开 `UIDialog` 设置面板，当前覆盖自动保存。后续接入主题时复用 TMD-07 的
+  UI root 重建路径。
 - Viewport Snap toggle 的步长从 settings 读取；Inspector 不重复保存副本。
 
 **边界**：settings 属于 Editor 私有，不进公共 `Tina::Editor` 头；不保存任何 document 内容；
@@ -229,7 +229,9 @@ settings 写入失败只出 Snackbar warning，不影响 authoring。
 - 打开项目时检查两个基础场景和固定动画标签的备份。首次打开 Catalog Fx2D 或 SpriteAnimation 标签时按 AssetId 检查该会话的备份。目标文档有保存路径时，仅提示比目标文件新的备份。等待确认时暂停自动写入。Restore 按文档键恢复目标标签，有差异的内容保持未保存状态。动画先验证备份中的 clip ID 和文件内容，再替换快照。Discard 删除备份。切换已打开的标签不会再次检查磁盘或提示本次会话生成的备份。
 - 固定 TileMap 和 Catalog TileMap 各按 AssetId 写入一份 `tilemap-<AssetId>` 缓存包，包含地图根、Tileset 引用和所有非空区块。正常保存仍按目录输出。打开项目或首次打开 Catalog 地图时检查备份。有保存路径时，以目录中的地图根文件判断备份是否更新。恢复会校验包、地图身份和完整的区块集合，失败时保留原文档。画刷笔划提交后才纳入备份，未变更的修订不会反复打包。手动保存、明确放弃或撤销回保存基线会清理对应备份。
 
-**剩余范围**：在 Preferences 配置自动保存开关和间隔。
+- `Edit > Preferences...` 可配置开关和 1–60 分钟间隔。Apply 原子写入现有设置文件，成功后当前会话立即使用新值。Cancel 或 Escape 放弃草稿。非法输入和写入失败会保留对话框与原设置。关闭自动保存停止新备份，已有备份仍可恢复。
+
+Preferences 验收时，确认默认开启且间隔为 5 分钟。输入空值、0、61 或小数后点 Apply，面板应提示错误，原设置保持不变。输入 1 分钟并应用，确认设置立即生效且重启后仍生效。修改后取消并重开，检查草稿已丢弃。在设置目录不可写的环境重复 Apply，确认提示失败且编辑器仍可使用。关闭自动保存后，确认不再产生新备份，并能在重开项目后恢复已有备份。
 
 **人工验收**：修改基础 World2D 或 World3D，切到同类 Catalog 场景并等到自动保存。保存 Catalog 场景后，基础场景的备份仍应存在。重新打开项目并恢复该备份后，检查基础场景含有自己的修改，恢复的标签保持未保存状态，Catalog 场景内容不变。
 

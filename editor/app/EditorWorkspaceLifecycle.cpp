@@ -1585,6 +1585,11 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
             return status;
         }
         pendingProjectAssetFolderDialogFocus_ = false;
+    } else if (pendingPreferencesFocus_) {
+        if (auto status = tree->requestFocus(preferencesAutosaveMinutes_); !status) {
+            return status;
+        }
+        pendingPreferencesFocus_ = false;
     } else if (pendingAboutDialogFocus_) {
         if (auto status = tree->requestFocus(
                 aboutDialog_.actions[AboutCloseActionIndex]);
@@ -2402,6 +2407,12 @@ auto EditorWorkspaceState::processEditorShortcuts(
 
     // Enter belongs to the focused result, linked search edit or dialog button.
     // A global confirm would also run on IME submission or a focused Cancel.
+    if (preferencesOpen_) {
+        if (editorShortcutStarted(actions, EditorShortcutActions::Escape)) {
+            queue(EditorCommand::HidePreferences);
+        }
+        return Tina::Core::success();
+    }
     if (commandPaletteOpen_) {
         if (editorShortcutStarted(actions, EditorShortcutActions::Escape)) {
             queue(EditorCommand::HideCommandPalette);
@@ -2975,7 +2986,7 @@ auto EditorWorkspaceState::processPendingFileDrops(
     for (const auto dialog : {sceneAddDialog_.modal, spriteAssetPickerDialog_.modal, dirtyCloseDialog_.modal,
              sceneDeleteDialog_.modal, projectAssetRemoveDialog_.modal, projectAssetRenameDialog_.modal,
              projectAssetFolderDialog_.modal, aboutDialog_.modal, commandPaletteDialog_.modal,
-             autosaveRestoreDialog_.modal}) {
+             autosaveRestoreDialog_.modal, preferencesDialog_.modal}) {
         if (!dialog.hasValue()) continue;
         auto open = tree.isDialogOpen(dialog);
         if (!open) return Tina::Core::failure(std::move(open.error()));

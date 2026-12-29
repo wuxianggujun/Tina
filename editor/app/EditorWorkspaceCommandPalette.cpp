@@ -339,7 +339,7 @@ auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) con
 auto EditorWorkspaceState::showCommandPalette(Tina::PrimaryWindowUITreeUpdater& tree)
     -> Tina::Core::Status
 {
-    if (commandPaletteOpen_ || pendingSceneAddRequest_.has_value() ||
+    if (commandPaletteOpen_ || preferencesOpen_ || pendingSceneAddRequest_.has_value() ||
         spriteAssetPickerVisible_ || pendingSceneDeleteConfirmation_.has_value() ||
         pendingProjectAssetRemoveConfirmation_.has_value() ||
         pendingDirtyCloseKey_.has_value() ||

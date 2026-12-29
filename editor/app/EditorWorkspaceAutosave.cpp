@@ -184,7 +184,8 @@ auto EditorWorkspaceState::autosaveIdleFrameAvailable() const noexcept -> bool
         pendingSceneAddRequest_.has_value() ||
         pendingSceneDeleteConfirmation_.has_value() ||
         pendingProjectAssetRemoveConfirmation_.has_value() ||
-        spriteAssetPickerVisible_ || pendingAutosaveRestoreKey_ || autosaveRestoreDialogVisible_) {
+        spriteAssetPickerVisible_ || preferencesOpen_ ||
+        pendingAutosaveRestoreKey_ || autosaveRestoreDialogVisible_) {
         return false;
     }
     return sourceImportState() ==
@@ -375,8 +376,8 @@ auto EditorWorkspaceState::clearDocumentAutosave(
 
 auto EditorWorkspaceState::queueAutosaveRestoreScan() noexcept -> void
 {
-    if (pendingAutosaveRestoreKey_ || !activeProjectWorkspace_.has_value() ||
-        options_.autoDemo || !editorSettings_.autosaveEnabled) {
+    // The preference controls new writes. Existing crash backups can still be recovered.
+    if (pendingAutosaveRestoreKey_ || !activeProjectWorkspace_.has_value() || options_.autoDemo) {
         return;
     }
     const auto directory = editorAutosaveDirectory(*activeProjectWorkspace_);
@@ -441,7 +442,7 @@ auto EditorWorkspaceState::processPendingAutosaveRestore(
     if (pendingDirtyCloseKey_.has_value() || pendingSceneAddRequest_.has_value() ||
         pendingSceneDeleteConfirmation_.has_value() ||
         pendingProjectAssetRemoveConfirmation_.has_value() ||
-        spriteAssetPickerVisible_) {
+        spriteAssetPickerVisible_ || preferencesOpen_) {
         return Tina::Core::success();
     }
     return showAutosaveRestoreModal(tree);
