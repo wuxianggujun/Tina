@@ -353,6 +353,55 @@ TEST_F(UIMenuTest, SwappingAnchorsKeepsQueriesAndSecondaryInvocationInSync)
     invoke({240, 20}, left.menu);
 }
 
+TEST_F(UIMenuTest, ReturningFromPointerToAnchorClosesOnlyDescendantsAndPreservesRestoreFocus)
+{
+    auto context = createContext();
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto commit = [&] { return context->publication().commitLayout({480, 240}); };
+    const auto pair = createPair(updater, root.rootNodeId());
+    const auto outside = updater.createElement(
+        root.rootNodeId(), UI::makeButtonElement("Outside", overlay(350, 10, 80, 24)));
+    const auto entry = updater.createElement(pair.menu, UI::makeMenuItemElement(
+        "More", {.kind = UI::UIMenuItemKind::Submenu}, fixedSize(90, 24)));
+    const auto child = updater.createElement(root.rootNodeId(), UI::makeMenuElement(
+        {.placement = UI::UIMenuPlacement::Right}, fixedSize(100, 60)));
+    ASSERT_TRUE(outside && entry && child);
+    const auto leaf = updater.createElement(*child, UI::makeMenuItemElement("Leaf", {}, fixedSize(90, 24)));
+    ASSERT_TRUE(leaf && updater.setMenuItemSubmenu(*entry, *child));
+    ASSERT_TRUE(commit());
+    ASSERT_TRUE(context->input().requestFocus(*outside));
+    using Kind = UI::UIRoutedPointerEventKind;
+    u64 sequence = 0;
+    for (Kind kind : {Kind::ButtonDown, Kind::ButtonUp})
+    {
+        auto event = pointerInput(window, kind, ++sequence, {35, 30});
+        event.button = Platform::PointerButton::Secondary;
+        ASSERT_TRUE(context->input().routePointerInput(event));
+    }
+    ASSERT_TRUE(commit());
+    const UI::UILogicalRect invocation{35, 30, 0, 0};
+    ASSERT_EQ(updater.menuMetrics(pair.menu).value().anchorRect, invocation);
+    ASSERT_TRUE(updater.setMenuOpen(*child, true));
+    ASSERT_TRUE(commit());
+    ASSERT_TRUE(context->input().requestFocus(*leaf));
+
+    ASSERT_TRUE(updater.setMenuOpen(pair.menu, true));
+    EXPECT_EQ(context->input().activeMenu(), pair.menu);
+    EXPECT_TRUE(updater.isMenuOpen(pair.menu).value());
+    EXPECT_FALSE(updater.isMenuOpen(*child).value());
+    EXPECT_EQ(context->input().defaultActionFocus(), pair.anchor);
+    EXPECT_TRUE(updater.menuMetrics(*child).value().open);
+    ASSERT_TRUE(commit());
+    const UI::UILogicalRect anchor{20, 20, 60, 24};
+    EXPECT_EQ(updater.menuMetrics(pair.menu).value().anchorRect, anchor);
+    EXPECT_FALSE(updater.menuMetrics(*child).value().open);
+    ASSERT_TRUE(context->input().requestFocus(*entry));
+    ASSERT_TRUE(updater.setMenuOpen(pair.menu, false));
+    EXPECT_EQ(context->input().defaultActionFocus(), *outside);
+}
+
 TEST_F(UIMenuTest, PlacementSupportsFourDirectionsAutoFlipClampAndAnchorWidth)
 {
     auto context = createContext();
@@ -824,6 +873,17 @@ TEST_F(UIMenuTest, MutationBranchStopsAtRequestedRootAndDiscardsUnrelatedPaths)
     check(0);
     check(depth / 2);
     check(depth - 1);
+    for (const usize retained : {usize{0}, depth / 2, depth - 1})
+    {
+        chain.reads.fill(0);
+        const auto closing = UI::Detail::activeMenuDescendants(chain, menus[retained], scratch);
+        EXPECT_TRUE(std::ranges::equal(closing, std::span{menus}.subspan(retained + 1)));
+        for (usize i = 0; i < depth; ++i)
+        {
+            EXPECT_EQ(chain.reads[menus[i].index()], i > retained ? 1U : 0U);
+        }
+    }
+    EXPECT_TRUE(std::ranges::equal(UI::Detail::activeMenuDescendants(chain, {}, scratch), menus));
     chain.leaf = menus[depth / 2];
     EXPECT_TRUE(std::ranges::equal(UI::Detail::activeMenuPath(chain, scratch),
                                    std::span{menus}.first(depth / 2 + 1)));

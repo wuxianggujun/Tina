@@ -552,7 +552,7 @@ namespace Tina::UI {
         activePopupNode = popup;
         if (!closingMenus.empty())
         {
-            static_cast<void>(menuStorage.close(closingMenus.front()));
+            menuStorage.closeBranchValidated(closingMenus, {});
             menuCommandPressLatch.clear();
         }
     } else

@@ -30,6 +30,16 @@ template <typename Menus>
     return root.hasValue() ? std::span<const UINodeId>{} : scratch.subspan(first);
 }
 
+// Opening a sibling or repositioning a root keeps that parent/root open.
+// A new root replaces the entire active path.
+template <typename Menus>
+[[nodiscard]] std::span<const UINodeId> activeMenuDescendants(
+    const Menus& menus, UINodeId retained, std::span<UINodeId> scratch) noexcept
+{
+    const auto path = activeMenuPath(menus, scratch, retained);
+    return retained.hasValue() && !path.empty() ? path.subspan(1) : path;
+}
+
 // Relinking an inactive menu still needs to dirty the menu and its old anchor.
 template <typename Menus>
 [[nodiscard]] std::span<const UINodeId> menuMutationBranch(
@@ -63,6 +73,13 @@ struct MenuState final {
     // Exactly the menus on the path from activeMenu_ to its root are open.
     // Close a branch before detaching its parent link, even during node reset.
     bool open = false;
+
+    void close() noexcept
+    {
+        open = false;
+        invocationAnchorRect = {};
+        hasInvocationAnchorRect = false;
+    }
 };
 
 struct MenuItemState final {
@@ -118,15 +135,13 @@ class UIMenuStateStorage final {
     [[nodiscard]] UINodeId menuForItem(UINodeId item) const noexcept;
     [[nodiscard]] bool hasInvocationAnchorRect(UINodeId menu) const noexcept;
     [[nodiscard]] UILogicalRect invocationAnchorRect(UINodeId menu) const noexcept;
-    void setInvocationAnchorRectValidated(UINodeId menu,
-                                          UILogicalRect rect) noexcept;
-    void clearInvocationAnchorRect(UINodeId menu) noexcept;
     [[nodiscard]] bool isOpen(UINodeId menu) const noexcept;
     [[nodiscard]] UINodeId rootMenu() const noexcept;
     [[nodiscard]] UINodeId activeMenu() const noexcept;
     [[nodiscard]] UINodeId activeChildMenu(UINodeId menu) const noexcept;
-    [[nodiscard]] UINodeId openRootValidated(UINodeId menu) noexcept;
-    [[nodiscard]] UINodeId openSubmenuValidated(UINodeId menu) noexcept;
+    // Consume the parent-first suffix staged by UIContext before any relinking.
+    void closeBranchValidated(std::span<const UINodeId> branch, UINodeId retained) noexcept;
+    void openValidated(UINodeId menu, const UILogicalRect* invocation) noexcept;
     [[nodiscard]] bool close(UINodeId menu) noexcept;
 
     [[nodiscard]] bool itemChecked(UINodeId item) const noexcept;
@@ -137,6 +152,7 @@ class UIMenuStateStorage final {
     [[nodiscard]] UIMenuMetrics committedMetrics(UINodeId menu) const noexcept;
 
   private:
+    void clearInvocationAnchorRect(UINodeId menu) noexcept;
     UIBoundedNodeStateTable<MenuState> menus_;
     UIBoundedNodeStateTable<MenuItemState> items_;
     UINodeId activeMenu_{};

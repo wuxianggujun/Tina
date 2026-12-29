@@ -60,7 +60,7 @@ void UIContext::Impl::closeActiveMenuForDialogNoFail(std::span<const UINodeId> b
     const UINodeId anchor = menuPlacementAnchor(menu);
     const bool focusWasInMenu = isFocusWithinMenuBranch(branch);
     UINodeId nextFocus = focusRestoreByNodeIndex[menu.index()];
-    static_cast<void>(menuStorage.close(menu));
+    menuStorage.closeBranchValidated(branch, {});
     menuCommandPressLatch.clear();
     transientOverlayDismissPointerBarrierActive = false;
     if (!focusWasInMenu)
@@ -1225,29 +1225,14 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
         return Core::success();
     }
 
-    UINodeId branchToClose{};
-    if (open)
-    {
-        if (submenu)
-        {
-            branchToClose = menuStorage.activeChildMenu(parentMenu);
-        } else
-        {
-            const UINodeId previousRoot = menuStorage.rootMenu();
-            branchToClose =
-                previousRoot != menu
-                    ? previousRoot
-                    : !invocationAnchorMatches
-                          ? menuStorage.activeChildMenu(menu)
-                          : UINodeId{};
-        }
-    } else if (menuWasOpen)
-    {
-        branchToClose = menu;
-    }
     const UINodeId previousPopup = open ? activePopup() : UINodeId{};
     const UINodeId previousDropdown = dropdownForPopup(previousPopup);
-    const auto closingBranch = menuMutationBranch(branchToClose);
+    // Repositioning an open root retains it. Otherwise keep the parent, if any.
+    // No replacement branch or callback may reuse the scratch before close.
+    const UINodeId retained = open && menuWasOpen ? menu : parentMenu;
+    const auto closingBranch = open
+        ? Detail::activeMenuDescendants(menuStorage, retained, menuBranchScratch)
+        : Detail::activeMenuPath(menuStorage, menuBranchScratch, menu);
     if (Core::Status dirty = markMenuMutationLayoutDirty(
             {menu, anchor, previousPopup, previousDropdown},
             closingBranch);
@@ -1260,6 +1245,7 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
         isFocusWithinMenuBranch(closingBranch) ||
         (previousPopup.hasValue() &&
          isNodeWithinSubtree(previousPopup, defaultActionFocusButton));
+    menuStorage.closeBranchValidated(closingBranch, retained);
     if (open)
     {
         if (!menuWasOpen)
@@ -1268,31 +1254,13 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
             focusRestoreByNodeIndex[menu.index()] =
                 focusWasInClosingOverlay ? anchor : defaultActionFocusButton;
         }
-        if (submenu)
-        {
-            menuStorage.clearInvocationAnchorRect(menu);
-            static_cast<void>(menuStorage.openSubmenuValidated(menu));
-        } else
-        {
-            if (useInvocationAnchor)
-            {
-                menuStorage.setInvocationAnchorRectValidated(
-                    menu, requestedInvocationAnchor);
-            } else
-            {
-                menuStorage.clearInvocationAnchorRect(menu);
-            }
-            static_cast<void>(menuStorage.openRootValidated(menu));
-        }
+        menuStorage.openValidated(menu, useInvocationAnchor ? &requestedInvocationAnchor : nullptr);
         if (previousPopup.hasValue())
         {
             popupStatesByNodeIndex[previousPopup.index()].open = false;
             activePopupNode = {};
             dropdownCommandPressLatch.clear();
         }
-    } else
-    {
-        static_cast<void>(menuStorage.close(menu));
     }
     transientOverlayDismissPointerBarrierActive = false;
     menuCommandPressLatch.clear();
