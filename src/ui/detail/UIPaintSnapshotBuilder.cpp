@@ -4,101 +4,130 @@
 
 #include <algorithm>
 #include <bit>
-#include <limits>
+#include <utility>
 
 namespace Tina::UI::Detail {
-namespace {
-constexpr usize BitsPerByte = std::numeric_limits<u8>::digits;
-} // namespace
 
-UIPaintSnapshotBuilder::UIPaintSnapshotBuilder(usize entryCapacity) noexcept : entryCapacity_(entryCapacity)
+UIPaintSnapshotBuilder::UIPaintSnapshotBuilder(usize entryCapacity, usize layoutCapacity,
+                                               std::pmr::memory_resource& resource)
+    : entryCapacity_(entryCapacity), blocks_(&resource)
 {
+    blocks_.resize((layoutCapacity + BlockSize - 1) / BlockSize);
 }
 
-std::span<u8> UIPaintSnapshotBuilder::resetMask(std::span<u8> scratch, usize layoutEntryCount) noexcept
+void UIPaintSnapshotBuilder::invalidateEntry(u32 paintOrdinal) noexcept
 {
-    const usize bytes = layoutEntryCount / BitsPerByte + (layoutEntryCount % BitsPerByte != 0);
-    if (bytes > scratch.size())
+    if (reusable_ && paintOrdinal < layoutCount_)
     {
-        return {};
+        blocks_[paintOrdinal / BlockSize].dirty = true;
     }
-    const auto mask = scratch.first(bytes);
-    std::ranges::fill(mask, u8{0});
-    return mask;
 }
 
 Core::Status UIPaintSnapshotBuilder::build(std::pmr::vector<UICommittedPaintEntry>& output,
                                            std::span<const UICommittedLayoutEntry> layoutEntries,
-                                           std::span<u8> maskScratch, void* sourceContext,
-                                           UIPaintSnapshotSourceAdapter sourceAdapter) const
+                                           std::span<const UICommittedPaintEntry> previous, void* sourceContext,
+                                           UIPaintSnapshotSourceAdapter sourceAdapter)
 {
+    const bool reuse = std::exchange(reusable_, false) && layoutCount_ == layoutEntries.size() &&
+                       emittedCount_ == previous.size();
     if (sourceContext == nullptr || sourceAdapter.countEntries == nullptr || sourceAdapter.appendEntries == nullptr)
     {
         return Core::failure(Core::CoreErrorCode::Internal, "UI paint snapshot source is not configured");
     }
-
-    const auto mask = resetMask(maskScratch, layoutEntries.size());
-    if (mask.empty() && !layoutEntries.empty())
+    const usize blockCount = (layoutEntries.size() + BlockSize - 1) / BlockSize;
+    if (blockCount > blocks_.size())
     {
-        return Core::failure(Core::CoreErrorCode::Internal, "UI paint snapshot mask scratch is too small");
+        return Core::failure(Core::CoreErrorCode::Internal, "UI paint snapshot block storage is too small");
     }
 
     usize remaining = entryCapacity_;
     bool exhausted = false;
-    for (usize index = 0; index < layoutEntries.size(); ++index)
+    for (usize i = 0; i < blockCount; ++i)
     {
-        const auto& layoutEntry = layoutEntries[index];
-        if (layoutEntry.effectiveVisibility != UIVisibility::Visible)
+        Block& block = blocks_[i];
+        block.dirty = !reuse || block.dirty || block.dynamic;
+        if (!block.dirty)
         {
+            if (block.bound > remaining) { exhausted = true; }
+            else { remaining -= block.bound; }
             continue;
         }
 
-        auto nodeEntryCount = sourceAdapter.countEntries(sourceContext, layoutEntry);
-        if (!nodeEntryCount)
+        // Retain the previous emitted length until assembly. A conservative
+        // count (e.g. clipped text) is not an offset into the previous buffer.
+        block.mask = 0;
+        block.bound = 0;
+        block.dynamic = false;
+        const usize first = i * BlockSize;
+        const usize end = (std::min)(first + BlockSize, layoutEntries.size());
+        for (usize index = first; index < end; ++index)
         {
-            return Core::failure(nodeEntryCount.error());
+            const auto& entry = layoutEntries[index];
+            if (entry.effectiveVisibility != UIVisibility::Visible) { continue; }
+            if (!block.dynamic && sourceAdapter.requiresRefresh != nullptr)
+            {
+                block.dynamic = sourceAdapter.requiresRefresh(sourceContext, entry);
+            }
+            auto count = sourceAdapter.countEntries(sourceContext, entry);
+            if (!count) { return Core::failure(count.error()); }
+            if (*count == 0) { continue; }
+            if (*count > remaining)
+            {
+                // Keep validating later sources so their errors retain precedence.
+                exhausted = true;
+                continue;
+            }
+            remaining -= *count;
+            block.bound += static_cast<u32>(*count);
+            block.mask |= u32{1} << (index - first);
         }
-        if (*nodeEntryCount == 0)
-        {
-            continue;
-        }
-        if (*nodeEntryCount > remaining)
-        {
-            // Keep validating later sources so their errors retain precedence.
-            exhausted = true;
-            continue;
-        }
-        remaining -= *nodeEntryCount;
-        mask[index / BitsPerByte] |= static_cast<u8>(1U << (index % BitsPerByte));
     }
-
     if (exhausted)
     {
         return Core::failure(UIErrorCode::CapacityExceeded, "UI committed paint snapshot capacity has been exhausted");
     }
 
     output.clear();
-    if (remaining == entryCapacity_)
-    {
-        return Core::success();
-    }
-
-    // Layout entries are already in layer and menu order. Visit set bits from
-    // low to high so neither node indices nor tree preorder affect painting.
+    usize previousOffset = 0;
     u32 nextPaintOrdinal = 1;
-    for (usize byte = 0; byte < mask.size(); ++byte)
+    for (usize i = 0; i < blockCount; ++i)
     {
-        for (unsigned bits = mask[byte]; bits != 0; bits &= bits - 1U)
+        Block& block = blocks_[i];
+        const usize start = output.size();
+        if (!block.dirty)
         {
-            const usize index = byte * BitsPerByte + static_cast<usize>(std::countr_zero(bits));
-            if (Core::Status status = sourceAdapter.appendEntries(
-                    sourceContext, output, layoutEntries[index], nextPaintOrdinal);
-                !status)
+            if (block.emitted != 0)
             {
-                return status;
+                const auto entries = previous.subspan(previousOffset, block.emitted);
+                output.insert(output.end(), entries.begin(), entries.end());
+                if (start != previousOffset)
+                {
+                    for (usize pos = start; pos < output.size(); ++pos)
+                    {
+                        output[pos].paintOrdinal = static_cast<u32>(pos + 1);
+                    }
+                }
+                nextPaintOrdinal += block.emitted;
             }
         }
+        else
+        {
+            for (u32 bits = block.mask; bits != 0; bits &= bits - 1U)
+            {
+                const usize index = i * BlockSize + static_cast<usize>(std::countr_zero(bits));
+                if (auto status = sourceAdapter.appendEntries(sourceContext, output, layoutEntries[index],
+                                                              nextPaintOrdinal); !status)
+                {
+                    return status;
+                }
+            }
+            block.dirty = false;
+        }
+        previousOffset += block.emitted;
+        block.emitted = static_cast<u32>(output.size() - start);
     }
+    layoutCount_ = layoutEntries.size();
+    emittedCount_ = output.size();
     return Core::success();
 }
 

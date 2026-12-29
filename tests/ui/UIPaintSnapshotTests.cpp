@@ -4,6 +4,7 @@
 #include <tina/ui/UI.hpp>
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <memory>
 #include <memory_resource>
@@ -579,6 +580,51 @@ TEST_F(UIPaintSnapshotTest, ViewportRelayoutRebuildsCompositeSnapshotWithoutLoca
     EXPECT_EQ(context->statistics().lastLayoutPassCount, 1U);
     EXPECT_EQ(context->statistics().lastPaintCacheRebuildCount, 0U);
     EXPECT_EQ(context->statistics().lastPaintSnapshotRebuildCount, 1U);
+}
+
+TEST_F(UIPaintSnapshotTest, SparsePaintChangesPreserveOtherBlocksThroughOverflowAndRetry)
+{
+    ObservingMemoryResource resource;
+    auto context = createContext(window, {.nodeCapacity = 66, .rootCapacity = 1, .paintSnapshotCapacity = 3}, resource);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    std::array<UI::UINodeId, 65> panels{};
+    for (auto& panel : panels)
+    {
+        panel = createPanel(*context, root.rootNodeId());
+        ASSERT_TRUE(updater.setLayoutStyle(panel, fixedSize(10, 1)));
+    }
+    const auto commit = [&] { return context->publication().commitLayout({100, 100}); };
+    const auto fill = solidFill(10, 20, 30);
+    ASSERT_TRUE(updater.setBoxPaint(panels[31], fill));
+    ASSERT_TRUE(updater.setBoxPaint(panels[64], fill));
+    ASSERT_TRUE(commit());
+    const auto allocations = resource.allocationCount();
+    const auto layoutRevision = context->statistics().layoutRevision;
+    ASSERT_TRUE(updater.setBoxPaint(panels[0], fill));
+    ASSERT_TRUE(commit());
+    const auto previous = context->publication().committedPaint();
+    ASSERT_EQ(previous.size(), 3U);
+    EXPECT_EQ(previous.entries()[1].node, panels[31]);
+    EXPECT_EQ(previous.entries()[2].node, panels[64]);
+    EXPECT_EQ(previous.entries()[2].paintOrdinal, 3U);
+    ASSERT_TRUE(updater.setBoxPaint(panels[30], fill));
+    const auto rejected = commit();
+    ASSERT_FALSE(rejected);
+    EXPECT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(context->publication().committedPaint().entries().data(), previous.entries().data());
+    ASSERT_TRUE(updater.setBoxPaint(panels[31], {}));
+    ASSERT_TRUE(commit());
+    ASSERT_TRUE(updater.setBoxPaint(panels[0], {}));
+    ASSERT_TRUE(commit());
+    const auto entries = context->publication().committedPaint().entries();
+    ASSERT_EQ(entries.size(), 2U);
+    EXPECT_EQ(entries.front().node, panels[30]);
+    EXPECT_EQ(entries.back().node, panels[64]);
+    EXPECT_EQ(entries.back().paintOrdinal, 2U);
+    EXPECT_EQ(context->statistics().layoutRevision, layoutRevision);
+    EXPECT_EQ(resource.allocationCount(), allocations);
 }
 
 TEST_F(UIPaintSnapshotTest, CapacityFailurePreservesAllFourPublishedSnapshotsAndPendingDirty)

@@ -234,8 +234,8 @@ TEST_F(UILayoutTest, IncrementalArrangeRetiresWorkAcrossFailedPaintOnlyCommitsAn
         const auto allocations = resource.allocationCount();
         const auto revision = context->publication().committedPaint().paintRevision();
 
-        // Adding the root sets bits in all nine bytes before the last panel
-        // overflows. The failed paint-only pass leaves layout reuse valid.
+        // The failed paint-only pass leaves layout reuse valid even when
+        // the capacity limit is reached in a later block.
         ASSERT_TRUE(updater.setBoxPaint(root.rootNodeId(), paint));
         ASSERT_FALSE(context->statistics().layoutDirty);
         const auto rejected = context->publication().commitLayout(viewport);

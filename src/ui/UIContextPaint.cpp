@@ -855,6 +855,7 @@ UIContext::Impl::rebuildDirtyPaintCaches(StyleInteractionNodeSet& interactionCan
 
         const u32 nodeIndex = node.index();
         const UIDirty dirty = dirtyQueueStorage.flags(nodeIndex);
+        paintSnapshotBuilder.invalidateEntry(committedLayoutIndexByNodeIndex[nodeIndex]);
         if (!hasDirty(dirty, UIDirty::Style | UIDirty::Paint) ||
             nodeIndex >= styleStatesByNodeIndex.size())
         {
@@ -911,6 +912,9 @@ UIContext::Impl::rebuildDirtyPaintCaches(StyleInteractionNodeSet& interactionCan
         {
             continue;
         }
+        // Both ends of a focus/hover change matter even when their style
+        // selectors agree (e.g. the pressed chrome changes independently).
+        paintSnapshotBuilder.invalidateEntry(committedLayoutIndexByNodeIndex[node.index()]);
         const UIStyleState states = deriveStyleState(node, node.index());
         if (styleStatesByNodeIndex[node.index()] != states)
         {
@@ -1109,6 +1113,15 @@ UIContext::Impl::PaintSnapshotSourceContext UIContext::Impl::paintSnapshotSource
             auto& source = *static_cast<PaintSnapshotSourceContext*>(context);
             return source.impl->appendPaintEntries(output, layoutEntry, nextPaintOrdinal, source);
         },
+        .requiresRefresh = [](const void* context, const UICommittedLayoutEntry& entry) noexcept {
+            const auto& source = *static_cast<const PaintSnapshotSourceContext*>(context);
+            const auto* record = source.impl->recordByIndex(entry.node.index());
+            // Composite controls can depend on owners/siblings. TextEdit also
+            // publishes caret geometry as a side effect of paint assembly.
+            return record == nullptr || (record->kind != BuiltinElementKind::Root &&
+                   record->kind != BuiltinElementKind::Panel && record->kind != BuiltinElementKind::Label &&
+                   record->kind != BuiltinElementKind::Button);
+        },
     };
 }
 
@@ -1117,9 +1130,15 @@ UIContext::Impl::PaintSnapshotSourceContext UIContext::Impl::paintSnapshotSource
                                                bool useCandidateTextEditVisualState)
 {
     candidateTextInputCaretRect.reset();
+    if (useCandidateTextEditVisualState || motionTrackStorage.lastSampledCount() != 0 ||
+        timelineStorage.lastSampledTimelineCount() != 0 || motionTrackStorage.activeCount() != 0 ||
+        timelineStorage.activeCount() != 0)
+    {
+        paintSnapshotBuilder.invalidate();
+    }
     auto source = paintSnapshotSource(layoutEntries, useCandidateTextEditVisualState);
     return paintSnapshotBuilder.build(
-        output, layoutEntries, layoutWorkByIndex, &source, paintSnapshotSourceAdapter());
+        output, layoutEntries, committedPaintBuffers[publishedPaintBufferIndex], &source, paintSnapshotSourceAdapter());
 }
 
 } // namespace Tina::UI

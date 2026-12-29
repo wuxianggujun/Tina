@@ -891,6 +891,11 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
     if (paintNeedsCommit)
     {
         publishedPaintBufferIndex = writePaintBufferIndex;
+        // Motion can finish or be cancelled without a per-node dirty entry.
+        if (motionTrackStorage.activeCount() == 0 && timelineStorage.activeCount() == 0)
+        {
+            paintSnapshotBuilder.publish();
+        }
         ++committedPaintRevision;
         committedPaintStructureRevision = candidateStructureRevision;
         committedPaintLayoutRevision = candidateLayoutRevision;

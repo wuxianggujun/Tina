@@ -138,9 +138,7 @@ void UIContext::Impl::initializeLayoutWork(const std::pmr::vector<u32>& order, b
         return;
     }
 
-    // Reuse guarantees the same live slots and layout entry count. The last
-    // successful arrange retired all work, so only paint's mask can remain.
-    Detail::UIPaintSnapshotBuilder::resetMask(layoutWorkByIndex, order.size());
+    // Reuse guarantees the same live slots and all prior work retired.
     const auto schedule = [this](u32 index, UIDirty dirty) noexcept {
         if (hasDirty(dirty, UIDirty::Style | UIDirty::Measure))
         {

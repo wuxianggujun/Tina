@@ -20,25 +20,40 @@ struct UIPaintSnapshotSourceAdapter final {
 
     CountEntries countEntries = nullptr;
     AppendEntries appendEntries = nullptr;
+    // Sources with dependencies outside the dirty queue must be visited every time.
+    bool (*requiresRefresh)(const void*, const UICommittedLayoutEntry&) noexcept = nullptr;
 };
 
 class UIPaintSnapshotBuilder final {
   public:
-    explicit UIPaintSnapshotBuilder(usize entryCapacity) noexcept;
+    UIPaintSnapshotBuilder(usize entryCapacity, usize layoutCapacity, std::pmr::memory_resource& resource);
 
-    // Paint and incremental layout share this prefix. Leave the rest of the
-    // node pool untouched. Insufficient scratch returns an empty span.
-    static std::span<u8> resetMask(std::span<u8> scratch, usize layoutEntryCount) noexcept;
+    void invalidate() noexcept { reusable_ = false; }
+    void invalidateEntry(u32 paintOrdinal) noexcept;
+    // Only the publication coordinator can authorize reuse after Semantics succeeds.
+    void publish() noexcept { reusable_ = true; }
 
-    // Preflight the complete candidate before touching output. Scratch holds
-    // one bit per layout position and is never retained between builds.
+    // Output and previous must be distinct snapshot buffers. A failed candidate
+    // leaves the published buffer intact and forces a full preflight on retry.
     [[nodiscard]] Core::Status build(std::pmr::vector<UICommittedPaintEntry>& output,
                                      std::span<const UICommittedLayoutEntry> layoutEntries,
-                                     std::span<u8> maskScratch, void* sourceContext,
-                                     UIPaintSnapshotSourceAdapter sourceAdapter) const;
+                                     std::span<const UICommittedPaintEntry> previous, void* sourceContext,
+                                     UIPaintSnapshotSourceAdapter sourceAdapter);
 
   private:
+    static constexpr usize BlockSize = 32;
+    struct Block final {
+        u32 mask = 0;
+        u32 bound = 0;
+        u32 emitted = 0;
+        bool dirty = false;
+        bool dynamic = false;
+    };
     usize entryCapacity_ = 0;
+    usize layoutCount_ = 0;
+    usize emittedCount_ = 0;
+    bool reusable_ = false;
+    std::pmr::vector<Block> blocks_;
 };
 
 } // namespace Tina::UI::Detail

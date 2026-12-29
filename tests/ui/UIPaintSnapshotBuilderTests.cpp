@@ -53,34 +53,115 @@ constexpr UI::Detail::UIPaintSnapshotSourceAdapter PaintSourceAdapter{
     .appendEntries = &appendEntries,
 };
 
-TEST(UIPaintSnapshotBuilderTests, ResetTouchesOnlyTheBorrowedBytesIncludingThePartialTail)
+TEST(UIPaintSnapshotBuilderTests, LocalChangesReuseCleanBlocksAndRenumberTheirEntries)
 {
-    std::array<u8, 4096> scratch{};
-    const auto check = [&](usize entries, usize expectedBytes) {
-        SCOPED_TRACE(entries);
-        scratch.fill(0xff);
-        const auto mask = UI::Detail::UIPaintSnapshotBuilder::resetMask(scratch, entries);
-        ASSERT_EQ(mask.size(), expectedBytes);
-        EXPECT_EQ(mask.data(), scratch.data());
-        EXPECT_TRUE(std::ranges::all_of(mask, [](u8 value) { return value == 0; }));
-        const auto tail = std::span{scratch}.subspan(expectedBytes);
-        EXPECT_TRUE(std::ranges::all_of(tail, [](u8 value) { return value == 0xff; }));
-    };
-    check(0, 0);
-    check(1, 1);
-    check(8, 1);
-    check(9, 2);
-    check(66, 9);
-    check(4096, 512);
+    constexpr usize size = 65'537;
+    std::vector<UI::UICommittedLayoutEntry> layout(size);
+    for (const usize i : {0U, 31U, 32U, 65'536U})
+    {
+        layout[i].worldRect = {.x = static_cast<float>(i), .width = 1.0F};
+    }
+    UI::Detail::UIPaintSnapshotBuilder builder(5, size, *std::pmr::get_default_resource());
+    PaintSnapshotSource source{};
+    std::pmr::vector<UI::UICommittedPaintEntry> previous, output;
+    previous.reserve(5);
+    output.reserve(5);
+    ASSERT_TRUE(builder.build(previous, layout, {}, &source, PaintSourceAdapter));
+    builder.publish();
+    ASSERT_EQ(source.countCallCount, size);
+    layout[31].worldRect.width = 2.0F;
+    builder.invalidateEntry(31);
+    builder.invalidateEntry(0);
+    source = {};
+    ASSERT_TRUE(builder.build(output, layout, previous, &source, PaintSourceAdapter));
+    EXPECT_EQ(source.countCallCount, 32U);
+    EXPECT_EQ(source.appendCallCount, 2U);
+    ASSERT_EQ(output.size(), 5U);
+    EXPECT_EQ(output[3].worldRect.x, 32.0F);
+    EXPECT_EQ(output[4].worldRect.x, 65'536.0F);
+    for (usize i = 0; i < output.size(); ++i) { EXPECT_EQ(output[i].paintOrdinal, i + 1); }
+    builder.publish();
+    previous.swap(output);
 
-    std::array<u8, 1> shortScratch{0xff};
-    EXPECT_TRUE(UI::Detail::UIPaintSnapshotBuilder::resetMask(shortScratch, 9).empty());
-    EXPECT_EQ(shortScratch.front(), 0xff);
+    // The last clean block pushes the dirty prefix over capacity.
+    layout[0].worldRect.width = 2.0F;
+    builder.invalidateEntry(0);
+    const auto failed = builder.build(output, layout, previous, &source, PaintSourceAdapter);
+    ASSERT_FALSE(failed);
+    EXPECT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(output.size(), 4U);
+    layout[0].worldRect.width = 0.0F;
+    source = {};
+    ASSERT_TRUE(builder.build(output, layout, previous, &source, PaintSourceAdapter));
+    EXPECT_EQ(source.countCallCount, size);
+    ASSERT_EQ(output.size(), 4U);
+    EXPECT_EQ(output.back().paintOrdinal, 4U);
+    // Simulate rejection by the later semantics stage. The unpublished
+    // offsets must not become the basis for a second candidate.
+    source = {};
+    ASSERT_TRUE(builder.build(output, layout, previous, &source, PaintSourceAdapter));
+    EXPECT_EQ(source.countCallCount, size);
+    builder.publish();
+    previous.swap(output);
+    builder.invalidateEntry(65'536);
+    layout.back().worldRect.width = 0.0F;
+    source = {};
+    ASSERT_TRUE(builder.build(output, layout, previous, &source, PaintSourceAdapter));
+    EXPECT_EQ(source.countCallCount, 1U);
+    ASSERT_EQ(output.size(), 3U);
+    EXPECT_EQ(output.back().worldRect.x, 32.0F);
+}
+
+TEST(UIPaintSnapshotBuilderTests, DynamicBlockUsesActualOffsetsAndCleanBlocksReserveTheirUpperBound)
+{
+    std::array<UI::UICommittedLayoutEntry, 65> layout{};
+    layout[0].worldRect = {.x = 1.0F, .width = 1.0F};
+    layout[32].worldRect = {.x = 2.0F, .width = 1.0F};
+    layout[64].worldRect = {.x = 3.0F, .width = 1.0F};
+    constexpr UI::Detail::UIPaintSnapshotSourceAdapter adapter{
+        .countEntries = [](const void* context, const UI::UICommittedLayoutEntry& entry) -> Core::Result<usize> {
+            // One glyph in the first block is clipped during assembly.
+            if (entry.worldRect.x == 1.0F) { return usize{2}; }
+            return countEntries(context, entry);
+        },
+        .appendEntries = &appendEntries,
+        .requiresRefresh = [](const void*, const UI::UICommittedLayoutEntry& entry) noexcept {
+            return entry.worldRect.x == 2.0F;
+        },
+    };
+    UI::Detail::UIPaintSnapshotBuilder builder(4, layout.size(), *std::pmr::get_default_resource());
+    PaintSnapshotSource source{};
+    std::pmr::vector<UI::UICommittedPaintEntry> previous, output;
+    previous.reserve(4);
+    output.reserve(4);
+    ASSERT_TRUE(builder.build(previous, layout, {}, &source, adapter));
+    ASSERT_EQ(previous.size(), 3U);
+    builder.publish();
+
+    // No explicit invalidation. The middle block must refresh even at zero output.
+    layout[32].worldRect.width = 0.0F;
+    source = {};
+    ASSERT_TRUE(builder.build(output, layout, previous, &source, adapter));
+    EXPECT_EQ(source.countCallCount, 32U);
+    EXPECT_EQ(source.appendCallCount, 0U);
+    ASSERT_EQ(output.size(), 2U);
+    EXPECT_EQ(output[0].worldRect.x, 1.0F);
+    EXPECT_EQ(output[1].worldRect.x, 3.0F);
+    EXPECT_EQ(output[1].paintOrdinal, 2U);
+    builder.publish();
+    previous.swap(output);
+
+    layout[32].worldRect.width = 2.0F;
+    const auto rejected = builder.build(output, layout, previous, &source, adapter);
+    ASSERT_FALSE(rejected);
+    EXPECT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(output.size(), 3U);
+    EXPECT_EQ(previous.size(), 2U);
 }
 
 TEST(UIPaintSnapshotBuilderTests, SkipsInvisibleEntriesAndBuildsStableOrdinals)
 {
-    UI::Detail::UIPaintSnapshotBuilder builder(4);
+    UI::Detail::UIPaintSnapshotBuilder builder(4, 3, *std::pmr::get_default_resource());
     PaintSnapshotSource source{};
     const std::array layoutEntries{
         UI::UICommittedLayoutEntry{.worldRect = {.width = 2.0F}},
@@ -91,11 +172,10 @@ TEST(UIPaintSnapshotBuilderTests, SkipsInvisibleEntriesAndBuildsStableOrdinals)
         UI::UICommittedLayoutEntry{.worldRect = {.width = 1.0F}},
     };
 
-    std::array<u8, 1> scratch{};
     std::pmr::vector<UI::UICommittedPaintEntry> output;
     output.reserve(4);
     output.push_back(UI::UICommittedPaintEntry{.paintOrdinal = 99});
-    const Core::Status buildStatus = builder.build(output, layoutEntries, scratch, &source, PaintSourceAdapter);
+    const Core::Status buildStatus = builder.build(output, layoutEntries, {}, &source, PaintSourceAdapter);
     ASSERT_TRUE(buildStatus.has_value()) << buildStatus.error().message;
 
     EXPECT_EQ(source.countCallCount, 2U);
@@ -110,9 +190,9 @@ TEST(UIPaintSnapshotBuilderTests, SparseLayoutOnlyAppendsContributorsInLayoutBuf
 {
     constexpr usize LayoutSize = 65'537;
     std::vector<UI::UICommittedLayoutEntry> layout(LayoutSize);
-    // Cross a byte boundary and the partial last byte. Deliberately use a
+    // Cross a block boundary and the partial last block. Deliberately use a
     // different preorder to model layout entries sorted by paint layer.
-    constexpr std::array<usize, 4> positions{0, 7, 8, LayoutSize - 1};
+    constexpr std::array<usize, 4> positions{0, 31, 32, LayoutSize - 1};
     for (usize i = 0; i < positions.size(); ++i)
     {
         auto& entry = layout[positions[i]];
@@ -120,12 +200,11 @@ TEST(UIPaintSnapshotBuilderTests, SparseLayoutOnlyAppendsContributorsInLayoutBuf
         entry.worldRect = {.x = static_cast<float>(entry.layoutOrdinal), .width = 1.0F};
     }
 
-    UI::Detail::UIPaintSnapshotBuilder builder(positions.size());
+    UI::Detail::UIPaintSnapshotBuilder builder(positions.size(), LayoutSize, *std::pmr::get_default_resource());
     PaintSnapshotSource source{};
-    std::vector<u8> scratch((LayoutSize + 7) / 8, 0xff);
     std::pmr::vector<UI::UICommittedPaintEntry> output;
     output.reserve(positions.size());
-    const auto status = builder.build(output, layout, scratch, &source, PaintSourceAdapter);
+    const auto status = builder.build(output, layout, {}, &source, PaintSourceAdapter);
     ASSERT_TRUE(status.has_value()) << status.error().message;
     EXPECT_EQ(source.countCallCount, LayoutSize);
     EXPECT_EQ(source.appendCallCount, positions.size());
@@ -137,23 +216,22 @@ TEST(UIPaintSnapshotBuilderTests, SparseLayoutOnlyAppendsContributorsInLayoutBuf
     }
 }
 
-TEST(UIPaintSnapshotBuilderTests, ReusedScratchDropsOldBitsAcrossDenseSparseAndEmptyBuilds)
+TEST(UIPaintSnapshotBuilderTests, ReusedBlocksDropOldBitsAcrossDenseSparseAndEmptyBuilds)
 {
     std::array<UI::UICommittedLayoutEntry, 9> layout{};
     for (auto& entry : layout) { entry.worldRect.width = 1.0F; }
-    UI::Detail::UIPaintSnapshotBuilder builder(layout.size());
+    UI::Detail::UIPaintSnapshotBuilder builder(layout.size(), layout.size(), *std::pmr::get_default_resource());
     PaintSnapshotSource source{};
-    std::array<u8, 2> scratch{};
     std::pmr::vector<UI::UICommittedPaintEntry> output;
     output.reserve(layout.size());
-    ASSERT_TRUE(builder.build(output, layout, scratch, &source, PaintSourceAdapter));
+    ASSERT_TRUE(builder.build(output, layout, {}, &source, PaintSourceAdapter));
     EXPECT_EQ(source.appendCallCount, layout.size());
     EXPECT_EQ(output.size(), layout.size());
 
     source = {};
     layout = {};
     layout[4].worldRect.width = 2.0F;
-    ASSERT_TRUE(builder.build(output, layout, scratch, &source, PaintSourceAdapter));
+    ASSERT_TRUE(builder.build(output, layout, {}, &source, PaintSourceAdapter));
     EXPECT_EQ(source.appendCallCount, 1U);
     ASSERT_EQ(output.size(), 2U);
     EXPECT_EQ(output[0].paintOrdinal, 1U);
@@ -161,7 +239,7 @@ TEST(UIPaintSnapshotBuilderTests, ReusedScratchDropsOldBitsAcrossDenseSparseAndE
 
     source = {};
     layout[4].effectiveVisibility = UI::UIVisibility::Collapsed;
-    ASSERT_TRUE(builder.build(output, layout, scratch, &source, PaintSourceAdapter));
+    ASSERT_TRUE(builder.build(output, layout, {}, &source, PaintSourceAdapter));
     EXPECT_EQ(source.countCallCount, layout.size() - 1);
     EXPECT_EQ(source.appendCallCount, 0U);
     EXPECT_TRUE(output.empty());
@@ -171,18 +249,17 @@ TEST(UIPaintSnapshotBuilderTests, ReusedScratchDropsOldBitsAcrossDenseSparseAndE
 
 TEST(UIPaintSnapshotBuilderTests, ReportsCapacityAndSourceFailures)
 {
-    UI::Detail::UIPaintSnapshotBuilder builder(2);
+    UI::Detail::UIPaintSnapshotBuilder builder(2, 2, *std::pmr::get_default_resource());
     PaintSnapshotSource source{};
     const std::array oversized{
         UI::UICommittedLayoutEntry{.worldRect = {.width = 2.0F}},
         UI::UICommittedLayoutEntry{.worldRect = {.width = 1.0F}},
     };
 
-    std::array<u8, 1> scratch{};
     std::pmr::vector<UI::UICommittedPaintEntry> output;
     output.reserve(2);
     output.push_back(UI::UICommittedPaintEntry{.paintOrdinal = 99});
-    const auto exhausted = builder.build(output, oversized, scratch, &source, PaintSourceAdapter);
+    const auto exhausted = builder.build(output, oversized, {}, &source, PaintSourceAdapter);
     ASSERT_FALSE(exhausted.has_value());
     EXPECT_EQ(exhausted.error().code, UI::UIErrorCode::CapacityExceeded);
 
@@ -191,16 +268,17 @@ TEST(UIPaintSnapshotBuilderTests, ReportsCapacityAndSourceFailures)
         UI::UICommittedLayoutEntry{.worldRect = {.width = 3.0F}},
         UI::UICommittedLayoutEntry{.worldRect = {.x = -1.0F, .width = 1.0F}},
     };
-    const auto rejected = builder.build(output, invalid, scratch, &source, PaintSourceAdapter);
+    const auto rejected = builder.build(output, invalid, {}, &source, PaintSourceAdapter);
     ASSERT_FALSE(rejected.has_value());
     EXPECT_EQ(rejected.error().code, UI::UIErrorCode::InvalidNode);
 
-    const auto missingSource = builder.build(output, invalid, scratch, nullptr, PaintSourceAdapter);
+    const auto missingSource = builder.build(output, invalid, {}, nullptr, PaintSourceAdapter);
     ASSERT_FALSE(missingSource.has_value());
     EXPECT_EQ(missingSource.error().code, Core::CoreErrorCode::Internal);
-    const auto missingScratch = builder.build(output, oversized, {}, &source, PaintSourceAdapter);
-    ASSERT_FALSE(missingScratch.has_value());
-    EXPECT_EQ(missingScratch.error().code, Core::CoreErrorCode::Internal);
+    UI::Detail::UIPaintSnapshotBuilder empty(2, 0, *std::pmr::get_default_resource());
+    const auto missingBlocks = empty.build(output, oversized, {}, &source, PaintSourceAdapter);
+    ASSERT_FALSE(missingBlocks.has_value());
+    EXPECT_EQ(missingBlocks.error().code, Core::CoreErrorCode::Internal);
     EXPECT_EQ(source.appendCallCount, 0U);
     ASSERT_EQ(output.size(), 1U);
     EXPECT_EQ(output.front().paintOrdinal, 99U);
@@ -209,7 +287,7 @@ TEST(UIPaintSnapshotBuilderTests, ReportsCapacityAndSourceFailures)
         UI::UICommittedLayoutEntry{},
         UI::UICommittedLayoutEntry{.worldRect = {.width = 1.0F}},
     };
-    ASSERT_TRUE(builder.build(output, retry, scratch, &source, PaintSourceAdapter));
+    ASSERT_TRUE(builder.build(output, retry, {}, &source, PaintSourceAdapter));
     EXPECT_EQ(source.appendCallCount, 1U);
     ASSERT_EQ(output.size(), 1U);
     EXPECT_EQ(output.front().paintOrdinal, 1U);
