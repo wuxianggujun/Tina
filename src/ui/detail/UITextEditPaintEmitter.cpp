@@ -156,10 +156,11 @@ void selectionRanges(std::string_view lineText, const UITextEditVisualLine& line
     float pendingLeft = 0.0F;
     float pendingRight = 0.0F;
     constexpr float JoinTolerance = 1.0F / 1024.0F;
-    while (nextGraphemeCluster(lineText, byte, scalar, cluster))
+    // Clusters advance in logical order even for BiDi text. Check the next
+    // start so a cluster crossing the selection end is still painted whole.
+    while (line.beginCodepoint + scalar < selectionEnd && nextGraphemeCluster(lineText, byte, scalar, cluster))
     {
-        if (line.beginCodepoint + cluster.endCodepoint <= selectionBegin ||
-            line.beginCodepoint + cluster.beginCodepoint >= selectionEnd) { continue; }
+        if (line.beginCodepoint + cluster.endCodepoint <= selectionBegin) { continue; }
         float left = (std::numeric_limits<float>::max)();
         float right = -(std::numeric_limits<float>::max)();
         for (u32 index = cluster.beginCodepoint; index < cluster.endCodepoint; ++index)

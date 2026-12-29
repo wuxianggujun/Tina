@@ -340,6 +340,36 @@ TEST_F(UITextEditPaintEmitterTests, EmitsSelectionBeforeSelectedTextAndPlacesRev
     EXPECT_EQ(nextPaintOrdinal, 5U);
 }
 
+TEST_F(UITextEditPaintEmitterTests, ReverseSelectionOnLaterRowIncludesEntireLastGraphemeOnly)
+{
+    const std::array lines{
+        UI::Detail::UITextEditVisualLine{.beginCodepoint = 0, .endCodepoint = 1, .hardBreakCodepoint = 1},
+        UI::Detail::UITextEditVisualLine{.beginCodepoint = 2, .endCodepoint = 7, .top = 15.0F},
+    };
+    UI::Detail::UITextEditPaintState state{
+        .focused = true, .committedText = "X\nAe\u0301BC", .style = testStyle(), .textColor = {},
+        .multilineEnabled = true, .visualLines = lines,
+        .visualLayout = {.lineCount = 2, .lineHeight = 15.0F, .contentHeight = 30.0F},
+    };
+    // End inside the e + accent cluster, then exactly on its trailing boundary.
+    // Both must include the accent and exclude B and C.
+    for (const u32 end : {4U, 5U})
+    {
+        state.selection = {end, 3};
+        const auto count = UI::Detail::UITextEditPaintEmitter::countEntries(scratch, state);
+        ASSERT_EQ(count, 2U);
+        std::pmr::vector<UI::UICommittedPaintEntry> output;
+        output.reserve(*count);
+        u32 ordinal = 0;
+        const auto caret = UI::Detail::UITextEditPaintEmitter::append(scratch, output, testLayout(), ordinal, state);
+        ASSERT_TRUE(caret && *caret);
+        ASSERT_EQ(output.size(), *count);
+        EXPECT_EQ(output.front().solidFill, state.selectionColor);
+        EXPECT_EQ(output.front().worldRect, (UI::UILogicalRect{15.0F, 27.0F, 10.0F, 15.0F}));
+        EXPECT_EQ((*caret)->worldRect, (UI::UILogicalRect{15.0F, 27.0F, 2.0F, 15.0F}));
+    }
+}
+
 TEST_F(UITextEditPaintEmitterTests, ReplacesSelectionWithPreeditAndPlacesCaretAtPreeditCursor)
 {
     const UI::Detail::UITextEditPaintState state{
