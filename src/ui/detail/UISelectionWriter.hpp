@@ -85,15 +85,12 @@ struct UISelectionWriter final {
             }
             return {};
         };
-        // Stage only the live prefix. An overflow cannot partially publish a range.
+        // Existing keys are already sorted. Stage only additions until every
+        // source callback and validation has succeeded.
         std::array<u64, UIMultiSelection::Capacity> keys;
         usize size = 0;
         const bool append = mode == UISelectionMode::AddRange;
-        if (append)
-        {
-            size = selected->m_size;
-            std::copy_n(selected->m_keys.begin(), size, keys.begin());
-        }
+        const usize available = keys.size() - (append ? selected->m_size : 0);
         u64 anchor = target.key;
         u64 first = target.logicalIndex;
         if ((mode == UISelectionMode::Range || mode == UISelectionMode::AddRange) && selected->m_anchor != 0)
@@ -110,17 +107,26 @@ struct UISelectionWriter final {
             if (!resolve(i, item))
                 return Core::failure(UIErrorCode::InvalidControlValue, "Cannot resolve selection range");
             if (!item.enabled || (append && selected->contains(item.key))) continue;
-            if (size == keys.size())
+            if (size == available)
                 return Core::failure(UIErrorCode::CapacityExceeded, "Selection capacity exceeded");
             keys[size++] = item.key;
         }
         std::sort(keys.begin(), keys.begin() + size);
         if (std::adjacent_find(keys.begin(), keys.begin() + size) != keys.begin() + size)
             return Core::failure(UIErrorCode::InvalidControlValue, "Duplicate key in selection range");
-        const bool changed = state.selection != target || selected->m_size != size ||
-                             !std::equal(keys.begin(), keys.begin() + size, selected->m_keys.begin());
-        std::copy_n(keys.begin(), size, selected->m_keys.begin());
-        selected->m_size = size;
+        bool changed = state.selection != target;
+        if (append)
+        {
+            changed = changed || size != 0;
+            if (size != 0) mergeAdditions(*selected, {keys.data(), size});
+        }
+        else
+        {
+            changed = changed || selected->m_size != size ||
+                      !std::equal(keys.begin(), keys.begin() + size, selected->m_keys.begin());
+            std::copy_n(keys.begin(), size, selected->m_keys.begin());
+            selected->m_size = size;
+        }
         selected->m_anchor = anchor;
         selected->m_anchorIndex = first;
         state.selection = target;
@@ -128,6 +134,24 @@ struct UISelectionWriter final {
     }
 
   private:
+    // Both runs are sorted and disjoint. Merge backwards to preserve unread
+    // keys and stop as soon as the remaining prefix is already in place.
+    static void mergeAdditions(UIMultiSelection& selected, std::span<const u64> additions) noexcept
+    {
+        usize existing = selected.m_size;
+        usize remaining = additions.size();
+        while (remaining != 0 && existing != 0)
+        {
+            const usize out = existing + remaining - 1;
+            if (selected.m_keys[existing - 1] > additions[remaining - 1])
+                selected.m_keys[out] = selected.m_keys[--existing];
+            else
+                selected.m_keys[out] = additions[--remaining];
+        }
+        std::copy_n(additions.begin(), remaining, selected.m_keys.begin());
+        selected.m_size += additions.size();
+    }
+
     // Called with at least two keys. Keep the highest visible enabled key other
     // than the removed one, with at most one pass for unindexed data.
     template<class Source, class Selection, class Item, class Resolve>

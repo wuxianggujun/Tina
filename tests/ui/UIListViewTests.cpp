@@ -285,6 +285,85 @@ TEST_F(UIListViewTest, MultiSelectionUsesStableKeysAtomicRangesAndSinglePrimaryF
     EXPECT_EQ(updater.listViewSelection(list)->logicalIndex, 99'999u);
 }
 
+TEST_F(UIListViewTest, AddRangeMergesInterleavedKeysAndRejectsDuplicateAdditionsAtomically)
+{
+    using Rows = std::array<u64, 9>;
+    constexpr Rows rows{60, 20, 40, 10, 50, 30, 70, 80, 80};
+    UI::UIMultiSelection keys;
+    UI::UIListViewDataSource source{
+        .state = &rows,
+        .itemCount = [](const void* state) noexcept -> u64 { return static_cast<const Rows*>(state)->size(); },
+        .resolveItem = [](const void* state, u64 index, UI::UIListViewItemDescriptor& item) noexcept {
+            const auto& values = *static_cast<const Rows*>(state);
+            if (index >= values.size()) return false;
+            item = {.key = values[index], .label = "Row"};
+            return true;
+        },
+        .multiSelection = &keys,
+    };
+    auto context = createContext(window, ContextNodeCapacity);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto list = updater.createElement(root.rootNodeId(),
+        UI::makeListViewElement({.materializedItemCapacity = 10}, fixedSize(240, 160))).value();
+    assertOk(updater.setListViewDataSource(list, source));
+    for (u64 index : {2u, 0u, 1u})
+        assertOk(updater.setListViewSelectedIndex(list, index, UI::UISelectionMode::Toggle));
+    assertOk(updater.setListViewSelectedIndex(list, 6, UI::UISelectionMode::AddRange));
+    constexpr std::array<u64, 7> expected{10, 20, 30, 40, 50, 60, 70};
+    EXPECT_TRUE(std::ranges::equal(keys.keys(), expected));
+    EXPECT_EQ(keys.anchorKey(), 20u);
+    EXPECT_EQ(updater.listViewSelection(list)->key, 70u);
+
+    // A fully overlapping range can still move the primary item.
+    assertOk(updater.setListViewSelectedIndex(list, 3, UI::UISelectionMode::AddRange));
+    EXPECT_EQ(updater.listViewSelection(list)->key, 10u);
+    const auto duplicate = updater.setListViewSelectedIndex(list, 8, UI::UISelectionMode::AddRange);
+    ASSERT_FALSE(duplicate);
+    EXPECT_EQ(duplicate.error().code, UI::UIErrorCode::InvalidControlValue);
+    EXPECT_TRUE(std::ranges::equal(keys.keys(), expected));
+    EXPECT_EQ(keys.anchorKey(), 20u);
+    EXPECT_EQ(updater.listViewSelection(list)->key, 10u);
+}
+
+TEST_F(UIListViewTest, AddRangeCountsOnlyNewKeysAgainstRemainingCapacity)
+{
+    ObservingMemoryResource resource;
+    constexpr usize capacity = UI::UIMultiSelection::Capacity;
+    ListDataSource data{.count = capacity + 1, .keyBase = 1ULL << 34};
+    UI::UIMultiSelection keys;
+    auto source = data.view();
+    source.multiSelection = &keys;
+    auto context = createContext(window, ContextNodeCapacity, resource);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto list = updater.createElement(root.rootNodeId(),
+        UI::makeListViewElement({.materializedItemCapacity = 10}, fixedSize(240, 160))).value();
+    assertOk(updater.setListViewDataSource(list, source));
+    assertOk(context->publication().commitLayout({240, 160}));
+    const auto allocations = resource.allocationCount();
+    assertOk(updater.setListViewSelectedIndex(list, capacity - 2));
+    assertOk(updater.setListViewSelectedIndex(list, 0, UI::UISelectionMode::Range));
+    const auto append = [&](u64 index) {
+        return updater.setListViewSelectedIndex(list, index, UI::UISelectionMode::AddRange);
+    };
+    const auto overflow = append(capacity);
+    ASSERT_FALSE(overflow);
+    EXPECT_EQ(overflow.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(keys.keys().size(), capacity - 1);
+    EXPECT_FALSE(keys.contains(data.keyBase + capacity));
+    EXPECT_EQ(updater.listViewSelection(list)->logicalIndex, 0u);
+    EXPECT_EQ(keys.anchorKey(), data.keyBase + capacity - 1);
+    assertOk(append(capacity - 1));
+    assertOk(append(0));
+    ASSERT_EQ(keys.keys().size(), capacity);
+    for (usize i = 0; i < capacity; ++i) EXPECT_EQ(keys.keys()[i], data.keyBase + i + 1);
+    EXPECT_EQ(updater.listViewSelection(list)->logicalIndex, 0u);
+    EXPECT_EQ(resource.allocationCount(), allocations);
+}
+
 TEST_F(UIListViewTest, ToggleMaintainsSortedKeysAndPreservesFullSelectionOnOverflow)
 {
     ObservingMemoryResource resource;
