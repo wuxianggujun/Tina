@@ -57,6 +57,7 @@ tina_add_runtime_module(tina_core
     io/PathUtil.cpp
     io/PathUtil.hpp
     io/ReadFile.cpp
+    io/ReadFileBytes.hpp
     io/UserPaths.cpp
     io/WriteFile.cpp
     id/GenerationId.cpp

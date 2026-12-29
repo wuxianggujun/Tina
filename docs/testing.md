@@ -1975,6 +1975,32 @@ Windows 大小写、无效 UTF-8 和内嵌 NUL。旧版在两种选择顺序和�
 复用原库和对象文件，仅对该目标重试 `/p:LinkIncremental=false /p:BuildProjectReferences=false` 后成功。
 未变更项目的默认链接设置，首错根因尚未确认。
 
+#### Recipe 文件读取和载荷移交
+
+2026-12-29，Windows x64、MSVC 14.50 Debug。对同一个 8,388,652 字节的 WAV 分段计时 7 次，交替两种容器的先后顺序。
+用 `new_delete_resource()` 的 PMR 字节数组和普通 `std::vector<std::byte>` 各自先预留完整容量，再初始化、读取并计算摘要。
+初始化耗时中位数分别是 230.47 和 0.23 ms，读取是 20.13 和 18.33 ms，摘要是 5.11 和 5.40 ms。两者的摘要与
+`Core::readFile` 所读字节的摘要一致。该实验单独测量了预留容量后的 `resize`，下面另测实际导入。
+
+把同一个测量程序的目标文件分别链接 `a00ed09c` 和新版 `Tina.lib`。每次使用新进程，主线程绑定同一逻辑处理器，
+交替两版的运行顺序。沿用下节的输入和工作集增量口径，表中均为中位数。测试时有其他编译任务，耗时有波动，未测 Release。
+
+| Recipe 操作 | 对数 | 原耗时 | 新耗时 | 原工作集增量 | 新工作集增量 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8 MiB + 44 字节的 WAV，完整导入 | 7 | 491.69 ms | 245.02 ms | 25.383 MiB | 25.398 MiB |
+| 同一 WAV，仅加载并烘焙 | 5 | 456.90 ms | 87.03 ms | 25.039 MiB | 25.043 MiB |
+| 16 MiB 的 Recipe，仅探测目标平台 | 5 | 696.91 ms | 64.83 ms | 16.473 MiB | 16.477 MiB |
+| 16 MiB 的 Recipe，完整导入 | 5 | 702.52 ms | 81.76 ms | 17.504 MiB | 17.504 MiB |
+| 直接引用 16 MiB + 24 字节的 AudioClip 载荷，完整导入 | 5 | 797.95 ms | 199.02 ms | 33.078 MiB | 17.656 MiB |
+
+直接引用载荷时，Debug CRT 记录的大块分配从 16,777,240 和 16,777,287 字节两次减至 16,777,287 字节一次。
+后者包括此版本标准库为大块数组对齐额外申请的 47 字节。另测略低于 8 MiB 的 WAV、单独加载通用载荷和小文件的两种音频存储方式。
+共 39 对，26 对包、26 对来源状态、8 对独立载荷逐字节一致。跨版本重开 52 次均命中 `CleanReuse`，内容及修改时间不变。
+
+空文件、内嵌 NUL、Recipe 超限一字节和 PCM 超限一帧的两版结果一致。新版解码中取消后原目录无候选文件，重试产物与基线一致。
+直接运行 `tina_tests --gtest_filter=ReadFileTests.*:WriteFileTests.*`、`tina_asset_tests` 和
+`tina_editor_app_tests --gtest_filter=EditorSourceImport*.*`，分别通过 13、491、32 项。
+
 #### Recipe 输入缓冲区的峰值内存
 
 2026-12-29，Windows x64、MSVC Debug。针对下节中 Recipe 导入 WAV 的额外内存，单独用 `Core::readFile`

@@ -135,7 +135,8 @@ ContentHash。详见 [ADR 0065](adr/0065-demand-grown-runtime-owners.md)。
 
 当前 IO 已实现：
 
-- `readFile(path, {maxBytes, memoryResource})`：只读 regular file，分配前检查大小，返回 owning PMR bytes；
+- `readFile(path, {maxBytes, memoryResource})` 只读普通文件，分配前检查大小，返回使用调用方内存资源的 PMR 字节数组。
+  内部的 `Detail::readFileBytes(path, maxBytes)` 与它共用路径、大小和完整读取检查，供 Recipe 直接接管 `std::vector<std::byte>`。
 - `createParentDirectories(path)`；
 - `writeFile(path, bytes, config)`：默认创建父目录，并使用同目录唯一临时文件 + OS 原子 replace；Windows
   `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)` 与其他平台 rename 均不通过“先删除目标”降级；

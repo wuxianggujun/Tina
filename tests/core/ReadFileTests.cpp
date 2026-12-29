@@ -1,6 +1,8 @@
 #include <tina/core/io/ReadFile.hpp>
 #include <tina/core/base/Types.hpp>
 
+#include "core/io/ReadFileBytes.hpp"
+
 #include <gtest/gtest.h>
 
 #include <filesystem>
@@ -122,6 +124,46 @@ TEST(ReadFileTests, ReadsEmptyFile)
     auto result = readFile(file.utf8Path(), ReadFileConfig{.maxBytes = 8, .memoryResource = &resource});
     ASSERT_TRUE(result.has_value()) << result.error().message;
     EXPECT_TRUE(result->empty());
+}
+
+TEST(ReadFileTests, BothOwnersReadExactBinaryContentsAndKeepAllocatorChoice)
+{
+    TrackingMemoryResource resource;
+    constexpr std::string_view Contents{"a\0b\xff", 4};
+    TempFile file(Contents);
+    auto bytes = Detail::readFileBytes(file.utf8Path(), Contents.size());
+    ASSERT_TRUE(bytes);
+    EXPECT_EQ(*bytes, (std::vector<std::byte>{std::byte{'a'}, std::byte{0}, std::byte{'b'}, std::byte{0xff}}));
+    {
+        auto pmr = readFile(file.utf8Path(), {.maxBytes = Contents.size(), .memoryResource = &resource});
+        ASSERT_TRUE(pmr);
+        EXPECT_EQ(pmr->get_allocator().resource(), &resource);
+        EXPECT_EQ(std::vector<std::byte>(pmr->begin(), pmr->end()), *bytes);
+    }
+    EXPECT_EQ(resource.outstandingAllocations(), 0U);
+    auto denied = readFile(file.utf8Path(), {.memoryResource = std::pmr::null_memory_resource()});
+    ASSERT_FALSE(denied);
+    EXPECT_EQ(denied.error().code, CoreErrorCode::OutOfMemory);
+}
+
+TEST(ReadFileTests, BothOwnersApplyTheSameLimitsAndPathChecks)
+{
+    TempFile file("abcd");
+    const auto check = [](std::string_view path, u64 limit, ErrorCode expected) {
+        auto bytes = Detail::readFileBytes(path, limit);
+        auto pmr = readFile(path, {.maxBytes = limit, .memoryResource = std::pmr::new_delete_resource()});
+        ASSERT_FALSE(bytes);
+        ASSERT_FALSE(pmr);
+        EXPECT_EQ(bytes.error().code, expected);
+        EXPECT_EQ(pmr.error().code, expected);
+    };
+    check(file.utf8Path(), 3, CoreErrorCode::CapacityExceeded);
+    check(file.utf8Path(), 0, CoreErrorCode::InvalidArgument);
+    check(file.utf8Path(), MaxReadFileBytes + 1, CoreErrorCode::InvalidArgument);
+    check(std::string(file.utf8Path()) + '\0', 4, CoreErrorCode::InvalidArgument);
+    check("\xff", 4, CoreErrorCode::InvalidArgument);
+    check(".", 4, CoreErrorCode::InvalidArgument);
+    check(std::string(file.utf8Path()) + ".missing", 4, CoreErrorCode::NotFound);
 }
 
 } // namespace

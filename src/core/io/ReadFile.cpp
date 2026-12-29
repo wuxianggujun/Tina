@@ -2,6 +2,7 @@
 #include <tina/core/base/Types.hpp>
 
 #include "PathUtil.hpp"
+#include "ReadFileBytes.hpp"
 
 #include <tina/core/text/Utf8.hpp>
 
@@ -9,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <new>
 #include <system_error>
 #include <utility>
@@ -32,11 +34,14 @@ namespace {
     return error;
 }
 
-} // namespace
+struct FileToRead final {
+    std::filesystem::path path;
+    usize byteCount;
+};
 
-Result<std::pmr::vector<std::byte>> readFile(std::string_view utf8Path, ReadFileConfig config)
+[[nodiscard]] Result<FileToRead> inspectFile(std::string_view utf8Path, u64 maxBytes)
 {
-    if (config.memoryResource == nullptr || config.maxBytes == 0 || config.maxBytes > MaxReadFileBytes)
+    if (maxBytes == 0 || maxBytes > MaxReadFileBytes)
     {
         return failure(CoreErrorCode::InvalidArgument, "invalid read file config");
     }
@@ -50,7 +55,7 @@ Result<std::pmr::vector<std::byte>> readFile(std::string_view utf8Path, ReadFile
     }
 
     std::error_code errorCode;
-    const std::filesystem::path path = Detail::pathFromUtf8Bytes(utf8Path);
+    auto path = Detail::pathFromUtf8Bytes(utf8Path);
     const auto status = std::filesystem::status(path, errorCode);
     if (errorCode)
     {
@@ -82,7 +87,7 @@ Result<std::pmr::vector<std::byte>> readFile(std::string_view utf8Path, ReadFile
     {
         return failure(makeIoError("failed to query file size", errorCode));
     }
-    if (fileSize > config.maxBytes)
+    if (fileSize > maxBytes)
     {
         return failure(CoreErrorCode::CapacityExceeded, "file exceeds maxBytes limit");
     }
@@ -91,34 +96,62 @@ Result<std::pmr::vector<std::byte>> readFile(std::string_view utf8Path, ReadFile
         return failure(CoreErrorCode::CapacityExceeded, "file size exceeds addressable size");
     }
 
-    const auto byteCount = static_cast<Tina::Core::usize>(fileSize);
-    std::pmr::vector<std::byte> bytes{config.memoryResource};
+    return FileToRead{std::move(path), static_cast<usize>(fileSize)};
+}
+
+template <class Allocator>
+[[nodiscard]] Result<std::vector<std::byte, Allocator>> readFileImpl(
+    std::string_view utf8Path, u64 maxBytes, const Allocator& allocator)
+{
+    auto file = inspectFile(utf8Path, maxBytes);
+    if (!file)
+    {
+        return failure(std::move(file.error()));
+    }
+
+    const auto byteCount = file->byteCount;
     try
     {
-        bytes.resize(byteCount);
+        std::vector<std::byte, Allocator> bytes(byteCount, allocator);
+        if (byteCount == 0U)
+        {
+            return bytes;
+        }
+
+        std::ifstream input(file->path, std::ios::binary);
+        if (!input)
+        {
+            Error error{CoreErrorCode::Io, "failed to open file for reading"};
+            error.setNativeCode(static_cast<i64>(errno));
+            return failure(std::move(error));
+        }
+        input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(byteCount));
+        if (!input || static_cast<usize>(input.gcount()) != byteCount)
+        {
+            return failure(CoreErrorCode::Io, "failed to read complete file contents");
+        }
+        return bytes;
     } catch (const std::bad_alloc&)
     {
         return failure(CoreErrorCode::OutOfMemory, "file buffer allocation failed");
     }
+}
 
-    if (byteCount == 0U)
-    {
-        return bytes;
-    }
+} // namespace
 
-    std::ifstream input(path, std::ios::binary);
-    if (!input)
+Result<std::pmr::vector<std::byte>> readFile(std::string_view utf8Path, ReadFileConfig config)
+{
+    if (config.memoryResource == nullptr)
     {
-        Error error{CoreErrorCode::Io, "failed to open file for reading"};
-        error.setNativeCode(static_cast<i64>(errno));
-        return failure(std::move(error));
+        return failure(CoreErrorCode::InvalidArgument, "invalid read file config");
     }
-    input.read(static_cast<char*>(static_cast<void*>(bytes.data())), static_cast<std::streamsize>(byteCount));
-    if (!input || static_cast<Tina::Core::usize>(input.gcount()) != byteCount)
-    {
-        return failure(CoreErrorCode::Io, "failed to read complete file contents");
-    }
-    return bytes;
+    return readFileImpl(utf8Path, config.maxBytes,
+                        std::pmr::polymorphic_allocator<std::byte>{config.memoryResource});
+}
+
+Result<std::vector<std::byte>> Detail::readFileBytes(std::string_view utf8Path, u64 maxBytes)
+{
+    return readFileImpl(utf8Path, maxBytes, std::allocator<std::byte>{});
 }
 
 } // namespace Tina::Core

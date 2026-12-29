@@ -1413,6 +1413,9 @@ TEST(CatalogCookSourceTests, CapturesRecipeSharedGenericPayloadAndWavWithoutDupl
         });
     ASSERT_TRUE(result.has_value()) << result.error().message;
     ASSERT_EQ(result->request.assets.size(), 3U);
+    EXPECT_EQ(result->request.assets[0].payload, payloadBytes);
+    EXPECT_EQ(result->request.assets[1].payload, payloadBytes);
+    EXPECT_NE(result->request.assets[0].payload.data(), result->request.assets[1].payload.data());
     EXPECT_EQ(result->sourceImports.targetPlatform, AssetFormat::TargetPlatform::WindowsX64);
     ASSERT_EQ(result->sourceImports.sources.size(), 3U);
     ASSERT_EQ(result->sourceImports.units.size(), 1U);
