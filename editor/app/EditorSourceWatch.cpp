@@ -266,9 +266,9 @@ Core::Result<std::optional<EditorSourceChanges>> EditorSourceWatch::poll(
     if (w.busy) {
         if (!w.done.load(std::memory_order_acquire)) return std::nullopt;
         w.busy = false;
-        if (w.requestedState != state) {
-            // Discard stale errors as well as deltas. Keep discoveries and any
-            // manual request until two scans agree under the new input set.
+        if (w.requestedState != state || (manual_ && !w.fullScan)) {
+            // A metadata change or a queued manual scan supersedes this result.
+            // Keep pending discoveries without delivering a separate auto batch.
             w.staged = false;
             next_ = {};
         } else if (w.error) {
@@ -280,6 +280,7 @@ Core::Result<std::optional<EditorSourceChanges>> EditorSourceWatch::poll(
         }
     }
     if (manual_) {
+        if (!w.fullScan) w.staged = false;
         w.fullScan = true;
         manual_ = false;
     } else if ((!enabled && !w.fullScan) || now < next_) return std::nullopt;
