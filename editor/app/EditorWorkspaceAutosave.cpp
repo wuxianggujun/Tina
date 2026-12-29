@@ -330,7 +330,7 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
         } else if (key.kind == EditorDocumentKind::TileMap2D) {
             consider(key, [&](WorkspaceSessionState& session) {
                 const auto* document = resolveDocument(tileMapDocument_, tileMapDocumentOwnerKey_, key);
-                if (!document || session.tileMapAutosaveRevision == document->revision() ||
+                if (!document || session.autosaveProcessedRevision == document->revision() ||
                     (document == &tileMapDocument_ &&
                      (tileStroke_.captured || tileStroke_.commitRequested))) {
                     return BackupOutcome::Skipped;
@@ -340,7 +340,7 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
                         !session.autosaveCleanupLastFailure && !tryCleanupDocumentAutosave(key)) {
                         authoringFeedback_ = "Autosave cleanup failed. Backup may remain";
                     }
-                    session.tileMapAutosaveRevision = document->revision();
+                    session.autosaveProcessedRevision = document->revision();
                     return BackupOutcome::Skipped;
                 }
                 if (!publishBackup(key, [&](std::string_view path) -> Tina::Core::Status {
@@ -353,14 +353,18 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
                     })) {
                     return BackupOutcome::Failed;
                 }
-                session.tileMapAutosaveRevision = document->revision();
+                session.autosaveProcessedRevision = document->revision();
                 return BackupOutcome::Written;
             });
         } else if (key.kind == EditorDocumentKind::SpriteAnimation2D) {
-            consider(key, [&](const WorkspaceSessionState& session) {
+            consider(key, [&](WorkspaceSessionState& session) {
                 const auto* document = resolveDocument(
                     spriteAnimationDocument_, spriteAnimationDocumentOwnerKey_, key);
-                if (!document || savedBaselineMatches(session.savedBaseline, *document)) {
+                if (!document || session.autosaveProcessedRevision == document->revision()) {
+                    return BackupOutcome::Skipped;
+                }
+                if (savedBaselineMatches(session.savedBaseline, *document)) {
+                    session.autosaveProcessedRevision = document->revision();
                     return BackupOutcome::Skipped;
                 }
                 // The payload's frame indices need the cooked Sprite dependency table.
@@ -375,7 +379,9 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
                     authoringFeedback_ = "Animation autosave failed: invalid clip ID or backup size";
                     return BackupOutcome::Failed;
                 }
-                return writeBackup(key, backup->cookedBytes) ? BackupOutcome::Written : BackupOutcome::Failed;
+                if (!writeBackup(key, backup->cookedBytes)) return BackupOutcome::Failed;
+                session.autosaveProcessedRevision = backup->documentRevision;
+                return BackupOutcome::Written;
             });
         }
     }
@@ -417,7 +423,7 @@ try {
         session->autosaveLastWrite = {};
         session->autosaveLastFailure = {};
         session->autosaveCleanupLastFailure.reset();
-        session->tileMapAutosaveRevision.reset();
+        session->autosaveProcessedRevision.reset();
     }
     return {};
 } catch (const std::bad_alloc&) {
@@ -616,7 +622,7 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         const auto previousTileset = target->tilesetId();
         loaded = loadTileMapAutosave(path, key.assetId, *target);
         if (!loaded) break;
-        session->tileMapAutosaveRevision = target->revision();
+        session->autosaveProcessedRevision = target->revision();
         dirty = !savedBaselineMatches(session->savedBaseline, *target);
         if (target == &tileMapDocument_) {
             if (target->tilesetId() != previousTileset) tileMapUsesPlaceholderTileset_ = false;
@@ -650,6 +656,7 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         }
         loaded = target->loadCookedAsset(bytes);
         if (!loaded) break;
+        session->autosaveProcessedRevision = target->revision();
         dirty = !savedBaselineMatches(session->savedBaseline, *target);
         refreshAnimation = target == &spriteAnimationDocument_;
         refreshPreview = refreshAnimation && workspaceMode_ == WorkspaceMode::World2D;

@@ -3486,7 +3486,8 @@ struct WorkspaceSessionState final {
     Tina::Core::MonotonicTimePoint autosaveLastWrite{};
     Tina::Core::MonotonicTimePoint autosaveLastFailure{};
     std::optional<Tina::Core::MonotonicTimePoint> autosaveCleanupLastFailure{};
-    std::optional<Tina::Core::u64> tileMapAutosaveRevision{};
+    // For cooked backups, the last revision verified clean, published, or restored.
+    std::optional<Tina::Core::u64> autosaveProcessedRevision{};
 
     [[nodiscard]] bool hasDocumentPath() const noexcept
     {
