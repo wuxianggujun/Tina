@@ -1492,6 +1492,8 @@ Core::Status EditorWorkspaceState::finishSourceImportPublication(Core::Status sa
     counters_.sourceImportRunning = false;
     sourceImportUiRefreshPending_ = true;
     if (!saved) {
+        // Keep retrying Catalog publication without replaying the scene edit.
+        importingPlacement_.reset();
         ++counters_.sourceImportPublishFailures;
         counters_.sourceImportReady = true;
         if (isFatalSourceImportError(saved.error())) return saved;
