@@ -1,13 +1,13 @@
 #include "TextureImport.hpp"
 #include "DerivedAssetId.hpp"
 #include "SourceImportCook.hpp"
+#include "asset_format/Texture2DPayloadWriter.hpp"
 #include <tina/asset/AssetErrors.hpp>
 #include <tina/asset_format/SpritePayload.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cstring>
-#include <memory>
 
 namespace Tina::Asset::Detail {
 namespace {
@@ -129,24 +129,46 @@ void encodeBlock(const Texture2DLevelDesc& level, Core::u32 left, Core::u32 top,
     }
 }
 
-[[nodiscard]] Core::Status compressBc3Level(Texture2DLevelDesc& level,
-                                            std::unique_ptr<std::byte[]>& blocks,
-                                            Core::CancellationToken cancellation)
+[[nodiscard]] Core::Result<std::vector<std::byte>> writeBc3TexturePayload(
+    std::span<const Texture2DLevelDesc> levels, Texture2DColorSpace colorSpace,
+    Texture2DSamplerDesc sampler, Core::CancellationToken cancellation)
 {
-    if (auto status = checkStopped(cancellation); !status) return status;
-    const auto size = texture2DLevelByteSize(Texture2DPixelFormat::Bc3Rgba, level.width, level.height);
-    if (size == 0) return Core::failure(AssetErrorCode::InvalidCatalogConfig, "invalid BC3 level extent");
-    // encodeBlock writes all 16 bytes, including for fully transparent blocks.
-    // Publish the span only after every row has been encoded.
-    auto encoded = std::make_unique_for_overwrite<std::byte[]>(size);
-    auto* out = encoded.get();
-    for (Core::u32 y = 0; y < level.height; y += 4) {
-        if (auto status = checkStopped(cancellation); !status) return status;
-        for (Core::u32 x = 0; x < level.width; x += 4, out += 16) encodeBlock(level, x, y, out);
+    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
+
+    TextureLevels layout{};
+    for (Core::usize i = 0; i < levels.size(); ++i) {
+        const auto& level = levels[i];
+        if (const auto size = texture2DLevelByteSize(Texture2DPixelFormat::Rgba8Unorm, level.width, level.height);
+            size == 0 || level.bytes.size() != size) {
+            return Core::failure(AssetErrorCode::InvalidCatalogConfig, "invalid BC3 source level");
+        }
+        layout[i] = {level.width, level.height, {}};
     }
-    blocks = std::move(encoded);
-    level.bytes = {blocks.get(), size};
-    return Core::success();
+    auto payload = AssetFormat::Detail::beginTexture2DPayload({
+        .pixelFormat = Texture2DPixelFormat::Bc3Rgba, .colorSpace = colorSpace, .sampler = sampler,
+        .levels = std::span{layout}.first(levels.size()),
+    }, AssetFormat::Detail::TextureLevelSource::GenerateAllLevels);
+    if (!payload) return payload;
+
+    // Keep temporary compressed data bounded. encodeBlock fills every byte of
+    // a block, and the reserved payload is unpublished until every block is done.
+    constexpr Core::u32 BlockBytes = 16U;
+    constexpr Core::u32 BlocksPerBatch = 1024U;
+    std::array<std::byte, BlockBytes * BlocksPerBatch> blocks;
+    for (const auto& level : levels) {
+        for (Core::u32 y = 0; y < level.height; y += 4) {
+            for (Core::u32 x = 0; x < level.width;) {
+                if (auto status = checkStopped(cancellation); !status)
+                    return Core::failure(std::move(status.error()));
+                const auto endX = (std::min)(static_cast<Core::u32>(level.width), x + 4U * BlocksPerBatch);
+                auto* out = blocks.data();
+                for (; x < endX; x += 4, out += BlockBytes) encodeBlock(level, x, y, out);
+                payload->insert(payload->end(), blocks.data(), out);
+            }
+        }
+    }
+    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
+    return payload;
 }
 } // namespace
 
@@ -172,18 +194,11 @@ Core::Result<std::vector<std::byte>> encodeImportedTexture(
             return Core::failure(std::move(levelCount.error()).withContext("encodeImportedTexture", "buildMipChain"));
         count = *levelCount;
     }
-    std::array<std::unique_ptr<std::byte[]>, Texture2DWire::MaxLevelCount> blocks;
-    for (Core::usize i = 0; i < count; ++i) {
-        if (auto status = compressBc3Level(descs[i], blocks[i], cancellation); !status)
-            return Core::failure(std::move(status.error()).withContext("encodeImportedTexture", "compressBc3"));
-    }
-    // Every descriptor now borrows compressed blocks. Drop the RGBA8 tail
-    // before the payload writer allocates the final contiguous buffer.
-    std::vector<std::byte>{}.swap(mipBytes);
-    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
     if (count == 1U) sampler.mipFilter = Texture2DMipFilterMode::None;
-    return writeTexture2DPayloadBytes({.pixelFormat = Texture2DPixelFormat::Bc3Rgba, .colorSpace = settings.colorSpace,
-        .sampler = sampler, .levels = std::span{descs}.first(count)});
+    auto payload = writeBc3TexturePayload(std::span{descs}.first(count), settings.colorSpace, sampler, cancellation);
+    if (!payload)
+        return Core::failure(std::move(payload.error()).withContext("encodeImportedTexture", "compressBc3"));
+    return payload;
 }
 
 Core::Status appendSheetCells(CatalogCookRequest& request, Core::AssetId texture, TextureImportSettings settings)

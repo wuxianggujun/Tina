@@ -546,29 +546,53 @@ TEST_F(MediaCookTests, Bc3KeepsExactSelectorsForConstantFieldsTiesAndClampedEdge
     }
 }
 
-TEST_F(MediaCookTests, Bc3WritesEveryBlockAcrossRowsAndClampedEdges)
+TEST_F(MediaCookTests, Bc3PreservesBlockOrderAcrossBatchesAndMipBoundaries)
 {
-    // A 5x5 image produces four blocks. Each samples a different region,
-    // including the transparent lower-left and the clamped lower-right pixel.
-    using Pixel = std::array<Core::u8, 4>;
-    constexpr Pixel colors[]{Pixel{255, 0, 0, 255}, Pixel{0, 255, 0, 255},
-                             Pixel{255, 255, 255, 0}, Pixel{0, 0, 255, 255}};
-    std::array<Pixel, 25> pixels;
-    for (Core::usize y = 0; y < 5; ++y)
-        for (Core::usize x = 0; x < 5; ++x)
-            pixels[y * 5 + x] = colors[(y == 4 ? 2U : 0U) + (x == 4 ? 1U : 0U)];
+    // The last column lands in a second batch and the last row in a second
+    // block row. Check the base block bytes and the standard writer's layout.
+    constexpr Core::u16 Width = 4097;
+    constexpr Core::u16 Height = 5;
+    const std::array<Core::u8, 4> colors[]{
+        {255, 0, 0, 255}, {0, 255, 0, 255}, {255, 255, 255, 0}, {0, 0, 255, 255}};
+    std::vector<std::array<Core::u8, 4>> pixels(Width * Height);
+    for (Core::usize y = 0; y < Height; ++y)
+        for (Core::usize x = 0; x < Width; ++x)
+            pixels[y * Width + x] = colors[(y == Height - 1 ? 2U : 0U) + (x == Width - 1 ? 1U : 0U)];
+
+    using namespace AssetFormat;
+    const TextureImportSettings settings{.filter = Texture2DFilterMode::Point,
+        .wrap = Texture2DWrapMode::Mirror, .compression = TextureImportCompression::Bc3};
+    auto payload = Detail::encodeImportedTexture(Width, Height, std::as_bytes(std::span{pixels}), settings, {});
+    ASSERT_TRUE(payload) << payload.error().message;
+    auto view = parseTexture2DPayload(*payload);
+    ASSERT_TRUE(view) << view.error().message;
+    ASSERT_EQ(view->levelCount, texture2DFullMipLevelCount(Width, Height));
 
     constexpr Core::u8 expected[4][16]{
         {0xff,0xff,0,0,0,0,0,0, 0x00,0xf8,0x00,0xf8,0,0,0,0},
         {0xff,0xff,0,0,0,0,0,0, 0xe0,0x07,0xe0,0x07,0,0,0,0},
         {},
         {0xff,0xff,0,0,0,0,0,0, 0x1f,0x00,0x1f,0x00,0,0,0,0}};
-    constexpr TextureImportSettings settings{.mipmaps = false, .compression = TextureImportCompression::Bc3};
-    auto payload = Detail::encodeImportedTexture(5, 5, std::as_bytes(std::span{pixels}), settings, {});
-    ASSERT_TRUE(payload) << payload.error().message;
-    auto view = AssetFormat::parseTexture2DPayload(*payload);
-    ASSERT_TRUE(view) << view.error().message;
-    EXPECT_TRUE(std::ranges::equal(view->basePixels(), std::as_bytes(std::span{expected})));
+    constexpr Core::usize BlocksPerRow = (Width + 3U) / 4U;
+    const auto bytes = view->basePixels();
+    ASSERT_EQ(bytes.size(), 2U * BlocksPerRow * 16U);
+    for (Core::usize row = 0; row < 2; ++row)
+        for (Core::usize col = 0; col < BlocksPerRow; ++col)
+            EXPECT_TRUE(std::ranges::equal(bytes.subspan((row * BlocksPerRow + col) * 16U, 16U),
+                std::as_bytes(std::span{expected[row * 2U + (col + 1U == BlocksPerRow ? 1U : 0U)]})))
+                << "row " << row << ", block " << col;
+
+    Detail::TextureLevels levels{};
+    for (Core::usize i = 0; i < view->levelCount; ++i) {
+        const auto& level = view->levels()[i];
+        levels[i] = {level.width, level.height, level.bytes};
+    }
+    auto reference = writeTexture2DPayloadBytes({.pixelFormat = Texture2DPixelFormat::Bc3Rgba,
+        .colorSpace = settings.colorSpace,
+        .sampler = {settings.wrap, settings.wrap, settings.filter, settings.filter, Texture2DMipFilterMode::Point},
+        .levels = std::span{levels}.first(view->levelCount)});
+    ASSERT_TRUE(reference) << reference.error().message;
+    EXPECT_EQ(*payload, *reference);
 }
 
 TEST_F(MediaCookTests, TextureEncoderStopsBeforeMipGenerationOrDirectBc3Compression)

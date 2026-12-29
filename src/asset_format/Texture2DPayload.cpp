@@ -295,7 +295,8 @@ Core::Result<std::vector<std::byte>> Detail::beginTexture2DPayload(
         {
             return Core::failure(AssetFormatErrorCode::ArithmeticOverflow, "texture level size overflow");
         }
-        const bool generated = source == TextureLevelSource::GenerateMipTail && index != 0;
+        const bool generated = source == TextureLevelSource::GenerateAllLevels ||
+                               (source == TextureLevelSource::GenerateMipTail && index != 0);
         if (level.bytes.size() != (generated ? 0U : expectedSize))
         {
             return Core::failure(AssetFormatErrorCode::InvalidLayout,

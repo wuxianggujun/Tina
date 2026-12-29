@@ -4,7 +4,7 @@
 
 namespace Tina::AssetFormat::Detail {
 
-enum class TextureLevelSource { Supplied, GenerateMipTail };
+enum class TextureLevelSource { Supplied, GenerateMipTail, GenerateAllLevels };
 
 // Validate the complete layout and reserve the entire payload, but write only
 // its header and level table. Generated levels have extents and empty spans.
