@@ -6875,10 +6875,7 @@ auto EditorWorkspaceState::onEnter(Tina::GameStateEnterContext& context) -> Tina
     clipboard_ = context.clipboard();
     shellReveal_ = context.shellReveal();
     editorSettings_ = loadEditorSettings();
-    if (activeProjectWorkspace_.has_value()) {
-        autosaveEpoch_ = {};
-        queueAutosaveRestoreScan();
-    }
+    autosaveEpoch_ = {};
     leftDockVisibleFraction_ = editorSettings_.leftDockFraction;
     inspectorVisibleFraction_ = editorSettings_.inspectorFraction;
     bottomPanelVisibleFraction_ = editorSettings_.bottomPanelFraction;
@@ -6925,6 +6922,7 @@ auto EditorWorkspaceState::onEnter(Tina::GameStateEnterContext& context) -> Tina
     if (auto status = initializePinnedDocumentSessions(); !status) {
         return status;
     }
+    queueAutosaveRestoreScan();
     if (auto status = rebuildHierarchyModel(); !status) {
         return status;
     }

@@ -3254,6 +3254,7 @@ struct SavedDocumentBaseline final {
     Tina::Core::AssetId assetId{};
     std::vector<std::byte> primaryBytes{};
     std::vector<SavedTileMapChunkBaseline> tileMapChunks{};
+    std::vector<Tina::Core::AssetId> animationFrameSprites{};
     bool captured = false;
 
     [[nodiscard]] Tina::Core::usize byteCount() const noexcept
@@ -3329,6 +3330,12 @@ captureSavedBaseline(const Tina::Editor::SpriteAnimationAuthoringDocument& docum
         baseline.assetId = document.clipId();
         const std::span<const std::byte> bytes = document.payloadBytes();
         baseline.primaryBytes.assign(bytes.begin(), bytes.end());
+        // The payload stores dependency indices, so replacing a Sprite can leave
+        // the payload unchanged when the new dependency has the same index.
+        baseline.animationFrameSprites.reserve(document.frameCount());
+        for (Tina::Core::usize index = 0; index < document.frameCount(); ++index) {
+            baseline.animationFrameSprites.push_back(document.frameAt(index)->spriteId);
+        }
         baseline.captured = true;
         return baseline;
     } catch (const std::bad_alloc&) {
@@ -3393,8 +3400,17 @@ captureSavedBaseline(const Tina::Editor::Fx2DAuthoringDocument& document)
     const SavedDocumentBaseline& baseline,
     const Tina::Editor::SpriteAnimationAuthoringDocument& document) noexcept
 {
-    return baseline.captured && baseline.assetId == document.clipId() &&
-           baselineBytesMatch(baseline.primaryBytes, document.payloadBytes());
+    if (!baseline.captured || baseline.assetId != document.clipId() ||
+        baseline.animationFrameSprites.size() != document.frameCount() ||
+        !baselineBytesMatch(baseline.primaryBytes, document.payloadBytes())) {
+        return false;
+    }
+    for (Tina::Core::usize index = 0; index < document.frameCount(); ++index) {
+        if (baseline.animationFrameSprites[index] != document.frameAt(index)->spriteId) {
+            return false;
+        }
+    }
+    return true;
 }
 [[nodiscard]] inline bool savedBaselineMatches(
     const SavedDocumentBaseline& baseline,

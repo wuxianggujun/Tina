@@ -558,7 +558,8 @@ auto EditorWorkspaceState::openSelectedProjectAsset(
     if (auto status = activateDocumentTab(tree, static_cast<u32>(*opened)); !status) {
         return status;
     }
-    if (documentKind == Tina::Editor::EditorDocumentKind::Fx2D) {
+    if (documentKind == Tina::Editor::EditorDocumentKind::Fx2D ||
+        documentKind == Tina::Editor::EditorDocumentKind::SpriteAnimation2D) {
         queueAutosaveRestoreScan();
     }
     return Tina::Core::success();

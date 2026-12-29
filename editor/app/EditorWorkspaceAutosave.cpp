@@ -1,9 +1,11 @@
 #include "EditorWorkspaceState.hpp"
 
+#include <tina/asset_format/AssetFormat.hpp>
 #include <tina/core/io/ReadFile.hpp>
 #include <tina/core/io/WriteFile.hpp>
 
 #include <type_traits>
+#include <utility>
 
 namespace Tina::EditorApp::WorkspaceInternal {
 namespace {
@@ -118,21 +120,10 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
         physicalDirectory = std::move(resolved);
         return true;
     };
-    const auto consider = [&](Tina::Editor::EditorDocumentKey key, auto documentBytes) {
-        auto* session = findDocumentSession(key);
-        if (session == nullptr) return;
-        const auto lastWrite = session->autosaveLastWrite;
-        const auto elapsed = Tina::Core::durationBetween(
-            lastWrite != Tina::Core::MonotonicTimePoint{} ? lastWrite : autosaveEpoch_, now);
-        if (elapsed.count() + 0.001 < intervalSeconds) {
-            return;
-        }
-        const std::span<const std::byte> bytes = documentBytes();
-        if (bytes.empty() ||
-            (session->savedBaseline.captured &&
-             baselineBytesMatch(session->savedBaseline.primaryBytes, bytes))) return;
+    const auto writeBackup = [&](Tina::Editor::EditorDocumentKey key,
+                                std::span<const std::byte> bytes) {
         const std::string stem = autosaveStem(key);
-        if (stem.empty() || !prepareDirectory()) return;
+        if (stem.empty() || !prepareDirectory()) return false;
         const auto path = directory / stem;
         std::error_code canonicalError;
         const auto physicalPath =
@@ -140,7 +131,7 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
         if (canonicalError ||
             !pathIsSameOrDescendant(physicalPath.parent_path(), physicalDirectory)) {
             authoringFeedback_ = "Autosave failed: document key escaped the cache";
-            return;
+            return false;
         }
         auto status = Tina::Core::writeFile(
             pathToUtf8(path), bytes,
@@ -148,32 +139,76 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
         if (!status) {
             authoringFeedback_ = "Autosave failed: ";
             authoringFeedback_ += status.error().message;
-            return;
+            return false;
         }
-        session->autosaveLastWrite = now;
+        return true;
+    };
+    const auto consider = [&](Tina::Editor::EditorDocumentKey key, auto writeIfDirty) {
+        auto* session = findDocumentSession(key);
+        if (session == nullptr) return;
+        const auto lastWrite = session->autosaveLastWrite;
+        const auto elapsed = Tina::Core::durationBetween(
+            lastWrite != Tina::Core::MonotonicTimePoint{} ? lastWrite : autosaveEpoch_, now);
+        if (elapsed.count() + 0.001 >= intervalSeconds && writeIfDirty(*session)) {
+            session->autosaveLastWrite = now;
+        }
+    };
+    const auto considerBytes = [&](Tina::Editor::EditorDocumentKey key, auto documentBytes) {
+        consider(key, [&](const WorkspaceSessionState& session) {
+            const std::span<const std::byte> bytes = documentBytes();
+            return !bytes.empty() &&
+                   (!session.savedBaseline.captured ||
+                    !baselineBytesMatch(session.savedBaseline.primaryBytes, bytes)) &&
+                   writeBackup(key, bytes);
+        });
+    };
+    const auto resolveDocument = [this](const auto& resident,
+                                        Tina::Editor::EditorDocumentKey owner,
+                                        Tina::Editor::EditorDocumentKey key) {
+        if (owner == key) return &resident;
+        const auto* suspended = std::as_const(*this).findSuspendedAuthoringDocument(key);
+        using Document = std::remove_cvref_t<decltype(resident)>;
+        return suspended ? std::get_if<Document>(&suspended->document) : nullptr;
     };
 
     using Tina::Editor::EditorDocumentKind;
-    consider({.kind = EditorDocumentKind::World2D}, [&] {
+    considerBytes({.kind = EditorDocumentKind::World2D}, [&] {
         return workspaceSessionDocumentBytes(WorkspaceMode::World2D);
     });
-    consider({.kind = EditorDocumentKind::World3D}, [&] {
+    considerBytes({.kind = EditorDocumentKind::World3D}, [&] {
         return workspaceSessionDocumentBytes(WorkspaceMode::World3D);
     });
     for (Tina::Core::usize index = 0; index < documentTabs_.tabCount(); ++index) {
         const auto* tab = documentTabs_.tab(index);
-        if (tab == nullptr || tab->key.kind != EditorDocumentKind::Fx2D || !tab->key.assetId) {
-            continue;
-        }
+        if (tab == nullptr || !tab->key.assetId) continue;
         const auto key = tab->key;
-        consider(key, [this, key]() -> std::span<const std::byte> {
-            if (key == fx2DDocumentOwnerKey_) return fx2DDocument_.payloadBytes();
-            const auto* suspended = findSuspendedAuthoringDocument(key);
-            const auto* document = suspended
-                ? std::get_if<Tina::Editor::Fx2DAuthoringDocument>(&suspended->document)
-                : nullptr;
-            return document ? document->payloadBytes() : std::span<const std::byte>{};
-        });
+        if (key.kind == EditorDocumentKind::Fx2D) {
+            considerBytes(key, [&]() -> std::span<const std::byte> {
+                const auto* document = resolveDocument(fx2DDocument_, fx2DDocumentOwnerKey_, key);
+                return document ? document->payloadBytes() : std::span<const std::byte>{};
+            });
+        } else if (key.kind == EditorDocumentKind::SpriteAnimation2D) {
+            consider(key, [&](const WorkspaceSessionState& session) {
+                const auto* document = resolveDocument(
+                    spriteAnimationDocument_, spriteAnimationDocumentOwnerKey_, key);
+                if (!document || savedBaselineMatches(session.savedBaseline, *document)) {
+                    return false;
+                }
+                // The payload's frame indices need the cooked Sprite dependency table.
+                auto backup = document->cookPreview(session.targetPlatform);
+                if (!backup) {
+                    authoringFeedback_ = "Animation autosave failed: ";
+                    authoringFeedback_ += backup.error().message;
+                    return false;
+                }
+                if (backup->assetId != key.assetId ||
+                    backup->cookedBytes.size() > autosaveMaximumBytes()) {
+                    authoringFeedback_ = "Animation autosave failed: invalid clip ID or backup size";
+                    return false;
+                }
+                return writeBackup(key, backup->cookedBytes);
+            });
+        }
     }
 }
 
@@ -233,7 +268,9 @@ auto EditorWorkspaceState::queueAutosaveRestoreScan() noexcept -> void
     }
     for (Tina::Core::usize index = 0; index < documentTabs_.tabCount(); ++index) {
         const auto* tab = documentTabs_.tab(index);
-        if (tab && tab->key.kind == EditorDocumentKind::Fx2D && consider(tab->key)) {
+        if (tab && (tab->key.kind == EditorDocumentKind::Fx2D ||
+                    tab->key.kind == EditorDocumentKind::SpriteAnimation2D) &&
+            consider(tab->key)) {
             return;
         }
     }
@@ -334,6 +371,8 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
     };
     Tina::Core::Status loaded = Tina::Core::success();
     bool refreshPreview = false;
+    bool refreshAnimation = false;
+    bool dirty = true;
     switch (key.kind) {
     case Tina::Editor::EditorDocumentKind::World2D: {
         auto* target = resolveDocument(document_, world2DDocumentOwnerKey_);
@@ -347,6 +386,30 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         if (target) loaded = target->loadPayload(*bytes);
         else loaded = missingDocument();
         refreshPreview = target == &document3D_ && workspaceMode_ == WorkspaceMode::World3D;
+        break;
+    }
+    case Tina::Editor::EditorDocumentKind::SpriteAnimation2D: {
+        auto* target = resolveDocument(spriteAnimationDocument_, spriteAnimationDocumentOwnerKey_);
+        const auto* session = findDocumentSession(key);
+        if (!target || !session) {
+            loaded = missingDocument();
+            break;
+        }
+        auto cooked = Tina::AssetFormat::parseCookedAssetView(*bytes);
+        if (!cooked) {
+            loaded = Tina::Core::failure(std::move(cooked.error()));
+            break;
+        }
+        if (cooked->header().assetId != key.assetId) {
+            loaded = Tina::Core::failure(Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
+                                         "Animation autosave belongs to another clip");
+            break;
+        }
+        loaded = target->loadCookedAsset(*bytes);
+        if (!loaded) break;
+        dirty = !savedBaselineMatches(session->savedBaseline, *target);
+        refreshAnimation = target == &spriteAnimationDocument_;
+        refreshPreview = refreshAnimation && workspaceMode_ == WorkspaceMode::World2D;
         break;
     }
     case Tina::Editor::EditorDocumentKind::Fx2D: {
@@ -385,10 +448,22 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         authoringFeedback_ += loaded.error().message;
         return finishRestore();
     }
-    if (auto status = documentTabs_.setDirty(*tabIndex, true); !status) return status;
-    authoringFeedback_ = "Autosave restored; save the document to keep the recovery";
+    if (auto status = documentTabs_.setDirty(*tabIndex, dirty); !status) return status;
+    authoringFeedback_ = dirty ? "Autosave restored; save the document to keep the recovery"
+                               : "Autosave matches the saved document";
     if (auto status = finishRestore(); !status) {
         return status;
+    }
+    if (refreshAnimation) {
+        animationPreview_.resetAnimator();
+        animationPreview_.clampSelection(static_cast<u32>(spriteAnimationDocument_.frameCount()));
+        animationSelectedEventIndex_ = 0U;
+        counters_.animationCookPreviewBytes = bytes->size();
+        if (auto status = rebuildAnimationAnimator(); !status) {
+            animationPreview_.resetAnimator();
+            previewAssetBindingsRefreshPending_ = true;
+            authoringFeedback_ += " | Animation preview rebuild pending";
+        }
     }
     if (refreshPreview) {
         if (auto preview = validateRuntimePreview(); !preview) {
