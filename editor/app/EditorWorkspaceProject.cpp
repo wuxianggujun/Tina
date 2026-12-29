@@ -1394,7 +1394,7 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     const std::string_view previousSearchQuery = projectAssets_.searchQuery();
 
     if (!publishedProjectCatalog_) {
-        auto candidate = resolveProjectCatalog(workspace);
+        auto candidate = resolveProjectCatalog(workspace, assetResources_.memory);
         if (!candidate) return reportSwitchFailure(std::move(candidate.error()));
         if (candidate->importRecovered) ++counters_.sourceImportRecoveries;
         if (temporaryProjectMigration_) {
@@ -1413,7 +1413,7 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
                 return true;
             }
         }
-        if (auto published = applyCatalogSnapshot(candidate->catalogRootUtf8, nullptr); !published) {
+        if (auto published = applyCatalogSnapshot(candidate->catalogRootUtf8, &candidate->snapshot); !published) {
             return reportSwitchFailure(std::move(published.error()));
         }
         publishedProjectCatalog_.emplace(std::move(*candidate));
@@ -1458,7 +1458,7 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
             !feedback) {
             return Tina::Core::failure(std::move(feedback.error()));
         }
-        // reloadCatalog has already published the candidate Catalog. Keep the
+        // AssetSystem has already published the candidate Catalog. Keep the
         // project switch pending, suppress preview extraction, and retry the
         // Browser transaction on a later frame instead of terminating Runtime.
         counters_.runtimePreviewValid = false;

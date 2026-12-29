@@ -499,8 +499,9 @@ normalization。`CreateNewEditorProject()` 进一步创建或采用一个既有�
 EditorApp 的 Project `New` action 在 Windows 先选择空目录，再调用该 API，写零 entry 的 current-schema manifest，通过
 `publishCatalogPackage()` manifest-last 发布，并以 typed validation 重新打开磁盘 package。Project `Open` 要求所选目录下有物理 `Source/` 目录。
 首次打开时可自动创建 `Catalog/`。已存在的项目目录必须通过物理路径检查，拒绝符号链接、junction 和其他重解析点。New/Open 成功后只排队
-workspace，下一安全帧在 Render packet 建立前通过 `AssetSystem::reloadCatalog()` 的 Sprite/Mesh/Shader participant transaction
-验证并切换 live Catalog。commit 前脏 Catalog document 会阻止切换，其他动态 Catalog tab 在成功切换后失效；Browser
+workspace。编辑器恢复来源映射并选定活动编辑快照、导入快照或基础 Catalog，对选中的快照进行完整内容和类型校验。
+启动时直接绑定这份快照，运行中在 Render packet 建立前通过 `AssetSystem::reloadPreparedCatalog()` 的 Sprite/Mesh/Shader
+participant transaction 发布，无需重新打开同一个包。commit 前脏 Catalog document 会阻止切换，其他动态 Catalog tab 在成功切换后失效；Browser
 只从 AssetSystem 已提交 snapshot 重建，固定 TileMap/Animation document 也从新 Catalog 重新打开。owning workspace、
 Browser/selection、2D/3D binding 与 animation preview 全部验证成功后才增加 project-switch 计数；commit 前失败保留旧
 Catalog，提交后 Browser、文档或预览的可恢复错误会保留已发布的 Catalog，并在后续帧重试重建。

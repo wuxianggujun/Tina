@@ -37,6 +37,7 @@
 #include <tina/asset/CatalogPackage.hpp>
 #include <tina/asset/CatalogPackageChangeDetector.hpp>
 #include <tina/asset/CatalogPackagePublish.hpp>
+#include <tina/asset/CatalogPackageValidation.hpp>
 #include <tina/asset/CookedAssetFile.hpp>
 #include <tina/asset/Mesh3DBindingRegistry.hpp>
 #include <tina/asset/Mesh3DShaderOverride.hpp>
@@ -1045,6 +1046,7 @@ struct ResolvedEditorProjectCatalog final {
     std::vector<Tina::Asset::SourceImportPipelineUnitOutput> sourceImportUnitOutputs{};
     std::vector<EditorAssetMetadataRecord> assetMetadata{};
     bool importRecovered = false;
+    Tina::Asset::CatalogSnapshot snapshot{};
 };
 inline constexpr char PendingProjectSaveFile[] = "pending-save";
 [[nodiscard]] inline EditorSourceImportCachePaths sourceImportCachePaths(
@@ -1508,8 +1510,18 @@ restoreSourceImportUnitOutputs(
             "Editor source-import output mapping allocation failed");
     }
 }
+[[nodiscard]] inline Tina::Core::Result<Tina::Asset::CatalogSnapshot> openEditorProjectCatalogManifest(
+    std::string_view root, std::pmr::memory_resource& snapshotMemory)
+{
+    Tina::Asset::CatalogPackageOpenConfig config{};
+    Tina::EditorApp::Detail::applyEditorCatalogLimits(config.manifest.catalog);
+    config.manifest.catalog.memoryResource = &snapshotMemory;
+    config.objectValidation = Tina::Asset::CatalogObjectValidation::OnDemand;
+    return Tina::Asset::openCatalogPackage(root, config);
+}
+
 [[nodiscard]] inline Tina::Core::Result<ResolvedEditorProjectCatalog> resolveSourceImportCatalog(
-    const Tina::Editor::EditorProjectWorkspace& workspace)
+    const Tina::Editor::EditorProjectWorkspace& workspace, std::pmr::memory_resource& snapshotMemory)
 {
     try {
         const auto cache = sourceImportCachePaths(workspace);
@@ -1644,12 +1656,7 @@ restoreSourceImportUnitOutputs(
         if (!metadata) {
             return Tina::Core::failure(std::move(metadata.error()));
         }
-        Tina::Asset::CatalogPackageOpenConfig openConfig{};
-        Tina::EditorApp::Detail::applyEditorCatalogLimits(openConfig.manifest.catalog);
-        openConfig.manifest.catalog.memoryResource = &validationMemory;
-        openConfig.validation.file.memoryResource = &validationMemory;
-        openConfig.validation.verifyTypedPayload = true;
-        auto catalog = Tina::Asset::openCatalogPackage(pathToUtf8(catalogRoot), openConfig);
+        auto catalog = openEditorProjectCatalogManifest(pathToUtf8(catalogRoot), snapshotMemory);
         if (!catalog) {
             return Tina::Core::failure(std::move(catalog.error()));
         }
@@ -1690,6 +1697,7 @@ restoreSourceImportUnitOutputs(
             .sourceImportUnits = std::move(*units),
             .sourceImportUnitOutputs = std::move(*unitOutputs),
             .assetMetadata = std::move(*assetMetadata),
+            .snapshot = std::move(*catalog),
         };
     } catch (const std::bad_alloc&) {
         return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
@@ -1702,9 +1710,9 @@ restoreSourceImportUnitOutputs(
     }
 }
 [[nodiscard]] inline Tina::Core::Result<ResolvedEditorProjectCatalog> resolveProjectCatalogSnapshots(
-    const Tina::Editor::EditorProjectWorkspace& workspace)
+    const Tina::Editor::EditorProjectWorkspace& workspace, std::pmr::memory_resource& snapshotMemory)
 {
-    auto resolved = resolveSourceImportCatalog(workspace);
+    auto resolved = resolveSourceImportCatalog(workspace, snapshotMemory);
     if (!resolved) {
         return Tina::Core::failure(std::move(resolved.error()));
     }
@@ -1759,17 +1767,13 @@ restoreSourceImportUnitOutputs(
             return Tina::Core::failure(Tina::Core::CoreErrorCode::PermissionDenied,
                                        "Editor active authoring Catalog escaped its project cache");
         }
-        Tina::Asset::CatalogPackageOpenConfig openConfig{};
-        Tina::EditorApp::Detail::applyEditorCatalogLimits(openConfig.manifest.catalog);
-        openConfig.manifest.catalog.memoryResource = &validationMemory;
-        openConfig.validation.file.memoryResource = &validationMemory;
-        openConfig.validation.verifyTypedPayload = true;
-        if (auto catalog = Tina::Asset::openCatalogPackage(pathToUtf8(catalogRoot), openConfig);
-            !catalog) {
+        resolved->catalogRootUtf8 = pathToUtf8(catalogRoot.lexically_normal());
+        auto catalog = openEditorProjectCatalogManifest(resolved->catalogRootUtf8, snapshotMemory);
+        if (!catalog) {
             return Tina::Core::failure(std::move(catalog.error()));
         }
-        resolved->catalogRootUtf8 = pathToUtf8(catalogRoot.lexically_normal());
         resolved->authoringCatalogRootUtf8 = resolved->catalogRootUtf8;
+        resolved->snapshot = std::move(*catalog);
         return resolved;
     } catch (const std::bad_alloc&) {
         return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
@@ -1785,7 +1789,7 @@ restoreSourceImportUnitOutputs(
 [[nodiscard]] Core::Status prepareSourceOnlyProject(const Editor::EditorProjectWorkspace& workspace);
 
 [[nodiscard]] inline Tina::Core::Result<ResolvedEditorProjectCatalog> resolveProjectCatalog(
-    const Tina::Editor::EditorProjectWorkspace& workspace)
+    const Tina::Editor::EditorProjectWorkspace& workspace, std::pmr::memory_resource& snapshotMemory)
 try {
     const auto saving = Tina::Core::Detail::pathFromUtf8Bytes(workspace.projectRootUtf8()) /
                         ".tina" / PendingProjectSaveFile;
@@ -1796,7 +1800,7 @@ try {
         return Tina::Core::failure(std::move(error));
     }
     if (auto status = prepareSourceOnlyProject(workspace); !status) return Core::failure(std::move(status.error()));
-    auto resolved = resolveProjectCatalogSnapshots(workspace);
+    auto resolved = resolveProjectCatalogSnapshots(workspace, snapshotMemory);
     if (!resolved) return resolved;
     // Recovery may move a media file. Only the verified source manifest and
     // selected editing snapshot can identify the committed side of the move.
@@ -1812,6 +1816,19 @@ try {
     });
     if (!recovered) return Tina::Core::failure(std::move(recovered.error()));
     resolved->importRecovered = *recovered;
+    if (!resolved->snapshot) {
+        auto catalog = openEditorProjectCatalogManifest(resolved->catalogRootUtf8, snapshotMemory);
+        if (!catalog) return Core::failure(std::move(catalog.error()));
+        resolved->snapshot = std::move(*catalog);
+    }
+    // Validate the selected package once and publish this same mounted snapshot.
+    std::pmr::unsynchronized_pool_resource validationMemory;
+    if (auto status = Tina::Asset::validateCatalogPackage(resolved->snapshot, {
+            .file = {.memoryResource = &validationMemory},
+            .verifyTypedPayload = true,
+        }); !status) {
+        return Core::failure(std::move(status.error()));
+    }
     return resolved;
 } catch (const std::bad_alloc&) {
     return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory, "Project recovery allocation failed");
@@ -2005,6 +2022,7 @@ struct EditorAssetResources final {
 [[nodiscard]] inline Tina::Core::Status prepareEditorCatalog(const EditorLaunchOptions& options,
                                                       EditorAssetResources& resources)
 {
+    Tina::Asset::CatalogSnapshot projectCatalog;
     resources.projectCatalogConfigured =
         !options.catalogRootUtf8.empty() || !options.sourceImport.projectRootUtf8.empty();
     resources.testFixtureCatalog = options.autoDemo && !resources.projectCatalogConfigured;
@@ -2014,7 +2032,7 @@ struct EditorAssetResources final {
         if (!workspace) {
             return Tina::Core::failure(std::move(workspace.error()));
         }
-        auto resolvedCatalog = resolveProjectCatalog(*workspace);
+        auto resolvedCatalog = resolveProjectCatalog(*workspace, resources.memory);
         if (!resolvedCatalog) {
             return Tina::Core::failure(std::move(resolvedCatalog.error()));
         }
@@ -2032,6 +2050,7 @@ struct EditorAssetResources final {
         resources.initialAssetMetadata = std::move(resolvedCatalog->assetMetadata);
         resources.initialImportRecovered = resolvedCatalog->importRecovered;
         resources.initialProjectWorkspace.emplace(std::move(*workspace));
+        projectCatalog = std::move(resolvedCatalog->snapshot);
     } else if (resources.projectCatalogConfigured) {
         resources.catalogRootUtf8 = options.catalogRootUtf8;
         resources.sourceImportCatalogRootUtf8 = options.catalogRootUtf8;
@@ -2073,12 +2092,10 @@ struct EditorAssetResources final {
     if (!system) {
         return Tina::Core::failure(std::move(system.error()));
     }
-    Tina::Asset::CatalogPackageOpenConfig openConfig{};
-    if (resources.initialProjectWorkspace) {
-        Tina::EditorApp::Detail::applyEditorCatalogLimits(openConfig.manifest.catalog);
-    }
-    openConfig.validation.verifyTypedPayload = true;
-    if (auto status = system->openAndBindCatalog(resources.catalogRootUtf8, openConfig); !status) {
+    auto status = resources.initialProjectWorkspace
+        ? system->bindCatalog(resources.catalogRootUtf8, std::move(projectCatalog))
+        : system->openAndBindCatalog(resources.catalogRootUtf8);
+    if (!status) {
         return status;
     }
     resources.catalogEntryCount = system->catalog() != nullptr
