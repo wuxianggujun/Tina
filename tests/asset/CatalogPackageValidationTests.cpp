@@ -4,6 +4,7 @@
 #include <tina/asset/CatalogPackage.hpp>
 #include <tina/asset/CatalogPackageValidation.hpp>
 #include <tina/asset/CatalogSnapshot.hpp>
+#include <tina/asset_format/AnimationClip3DPayload.hpp>
 #include <tina/asset_format/AssetFormat.hpp>
 #include <tina/asset_format/AssetFormatErrors.hpp>
 #include <tina/asset_format/AudioClipPayload.hpp>
@@ -660,6 +661,136 @@ TEST(CatalogPackageValidationTests, CancelledSkinnedMeshOpenStopsBeforeInvalidTa
 {
     constexpr std::array cases{VertexScan, TangentScan, JointScan, WeightScan, IndexScan};
     expectCancelledMeshOpen(AssetFormat::AssetKind::SkinnedMesh, cases);
+}
+
+enum class AnimationFault { None, Event, Order, KeyRange, ValueRange, KeyCount, Time, Quaternion };
+
+Core::Result<Bytes> makeAnimationClip(Core::AssetId id, AnimationFault fault = AnimationFault::None)
+{
+    namespace Wire = AssetFormat::AnimationClip3DWire;
+    constexpr std::array times{0.0F, 1.0F};
+    constexpr std::array values{0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F};
+    const std::array tracks{
+        AssetFormat::AnimationTrackDesc{.jointIndex = 0, .channel = AssetFormat::AnimationChannel::Rotation,
+                                        .times = times, .values = values},
+        AssetFormat::AnimationTrackDesc{.jointIndex = 1, .channel = AssetFormat::AnimationChannel::Rotation,
+                                        .times = times, .values = values}};
+    std::vector<AssetFormat::AnimationEvent3D> events(1025U);
+    for (Core::u32 i = 0; i < events.size(); ++i) events[i] = {0.5F, i + 1U};
+    auto payload = AssetFormat::writeAnimationClip3DPayloadBytes({.jointCount = 2, .durationSeconds = 1.0F,
+        .tracks = tracks, .skeletonSignature = TestSupport::defaultPayloadHash(), .events = events});
+    if (!payload) return Core::failure(std::move(payload.error()));
+
+    // Keep both digests valid. Only the second event block or second track contains the error.
+    constexpr auto lastTrack = Wire::HeaderBytes + Wire::TrackBytes;
+    constexpr auto timesEnd = lastTrack + Wire::TrackBytes + 2U * times.size() * sizeof(float);
+    const auto valuesEnd = payload->size() - events.size() * Wire::EventBytes;
+    if (fault == AnimationFault::Event) putU32(*payload, payload->size() - sizeof(Core::u32), 0U);
+    if (fault == AnimationFault::Order) putU16(*payload, lastTrack, 0U);
+    if (fault == AnimationFault::KeyCount) putU16(*payload, lastTrack + 4U, 3U);
+    if (fault == AnimationFault::KeyRange) putU32(*payload, lastTrack + 8U, 0U);
+    if (fault == AnimationFault::ValueRange) putU32(*payload, lastTrack + 12U, 0U);
+    if (fault == AnimationFault::Time) putU32(*payload, timesEnd - sizeof(float), 0U);
+    if (fault == AnimationFault::Quaternion) putU32(*payload, valuesEnd - sizeof(float), 0U);
+    return AssetFormat::writeCookedAssetBytes({.assetKind = AssetFormat::AssetKind::AnimationClip3D,
+        .assetTypeVersion = Wire::SchemaVersion, .assetId = id, .payload = *payload});
+}
+
+TEST(CatalogPackageValidationTests, InterruptedAnimationScansRequireFullTypedRetryOnSameMapping)
+{
+    TrackingMemoryResource memory;
+    const auto id = TestSupport::assetId(1U);
+    auto clip = makeAnimationClip(id);
+    ASSERT_TRUE(clip);
+    const auto package = TestSupport::writeCookedPackage("tina_cancelled_catalog_animation",
+        {{.assetId = id, .assetKind = AssetFormat::AssetKind::AnimationClip3D, .cookedBytes = std::move(*clip)}});
+    const auto root = toUtf8(package.root);
+    {
+        auto catalog = openCatalogPackage(root, {.manifest = {.catalog = {.memoryResource = &memory}}});
+        ASSERT_TRUE(catalog);
+        const auto before = catalog->packageReader().statistics();
+        auto system = AssetSystem::Create({.memoryResource = &memory, .requireTypedPayloads = true});
+        ASSERT_TRUE(system);
+        CatalogPackageValidationConfig config{.file = {.memoryResource = &memory}, .verifyTypedPayload = true};
+        for (std::string_view stage : {"animationEvents", "animationTrack"})
+        {
+            SCOPED_TRACE(stage);
+            Core::CancellationSignal signal;
+            auto check = Detail::importValidationCheckpoint(Core::CancellationToken{signal});
+            Core::usize blocks = 0;
+            auto stopped = Detail::CatalogPackageValidator::validate(*catalog, config, [&](std::string_view phase) {
+                if (phase == stage && ++blocks == 2U) signal.requestCancellation();
+                return check(phase);
+            });
+            ASSERT_FALSE(stopped);
+            EXPECT_EQ(stopped.error().code, AssetErrorCode::SourceImportCancelled);
+            ASSERT_FALSE(stopped.error().context.empty());
+            EXPECT_EQ(stopped.error().context.front().detail, stage);
+            EXPECT_EQ(stopped.error().context.back().detail, "typedAnimationClip3D");
+            EXPECT_FALSE(system->bindCatalog(root, std::move(*catalog)));
+            ASSERT_TRUE(*catalog);
+        }
+
+        std::vector<std::string> scans;
+        ASSERT_TRUE(Detail::CatalogPackageValidator::validate(*catalog, config, [&](std::string_view phase) {
+            if (phase == "cookedHash" || phase.starts_with("animation")) scans.emplace_back(phase);
+            return Core::success();
+        }));
+        const std::vector<std::string> expected{"cookedHash", "animationEvents", "animationEvents",
+                                                 "animationTrack", "animationTrack"};
+        EXPECT_EQ(scans, expected);
+        const auto after = catalog->packageReader().statistics();
+        EXPECT_EQ(after.payloadValidationPasses, before.payloadValidationPasses + 1U);
+        EXPECT_EQ(after.payloadValidationCacheHits, before.payloadValidationCacheHits + 2U);
+        EXPECT_EQ(after.payloadValidationFailures, before.payloadValidationFailures);
+        EXPECT_TRUE(system->bindCatalog(root, std::move(*catalog)));
+    }
+    TestSupport::removePackage(package);
+    EXPECT_EQ(memory.outstandingAllocations(), 0U);
+}
+
+TEST(CatalogPackageValidationTests, CancelledAnimationOpenStopsBeforeInvalidTailsAndRetryRejectsThem)
+{
+    TrackingMemoryResource memory;
+    const auto id = TestSupport::assetId(1U);
+    CatalogPackageOpenConfig config{.manifest = {.catalog = {.memoryResource = &memory}},
+        .objectValidation = CatalogObjectValidation::OnOpen, .validation = {.verifyTypedPayload = true}};
+    for (const auto fault : {AnimationFault::Event, AnimationFault::Order, AnimationFault::KeyRange,
+                             AnimationFault::ValueRange, AnimationFault::KeyCount, AnimationFault::Time,
+                             AnimationFault::Quaternion})
+    {
+        SCOPED_TRACE(static_cast<int>(fault));
+        auto clip = makeAnimationClip(id, fault);
+        ASSERT_TRUE(clip);
+        const auto package = TestSupport::writeCookedPackage("tina_cancelled_animation_open",
+            {{.assetId = id, .assetKind = AssetFormat::AssetKind::AnimationClip3D, .cookedBytes = std::move(*clip)}});
+        const auto root = toUtf8(package.root);
+        const std::string_view stage = fault == AnimationFault::Event ? "animationEvents" : "animationTrack";
+        Core::CancellationSignal signal;
+        auto check = Detail::importValidationCheckpoint(Core::CancellationToken{signal});
+        Core::usize blocks = 0;
+        auto stopped = Detail::CatalogPackageValidator::open(root, config, [&](std::string_view phase) {
+            if (phase == stage && ++blocks == 2U) signal.requestCancellation();
+            return check(phase);
+        });
+        ASSERT_FALSE(stopped);
+        EXPECT_EQ(stopped.error().code, AssetErrorCode::SourceImportCancelled);
+        ASSERT_FALSE(stopped.error().context.empty());
+        EXPECT_EQ(stopped.error().context.front().detail, stage);
+        blocks = 0;
+        auto retry = Detail::CatalogPackageValidator::open(root, config, [&](std::string_view phase) {
+            if (phase == stage) ++blocks;
+            return Core::success();
+        });
+        ASSERT_FALSE(retry);
+        EXPECT_EQ(blocks, 2U);
+        EXPECT_EQ(retry.error().code, AssetFormat::AssetFormatErrorCode::InvalidLayout);
+        EXPECT_TRUE(std::ranges::any_of(retry.error().context, [](const auto& context) {
+            return context.operation == "validateCatalogPackage" && context.detail == "typedAnimationClip3D";
+        }));
+        TestSupport::removePackage(package);
+        EXPECT_EQ(memory.outstandingAllocations(), 0U);
+    }
 }
 
 TEST(CatalogPackageValidationTests, CancelledEmptyBaselineDoesNotUpgradeContentValidation)

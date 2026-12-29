@@ -2,8 +2,10 @@
 
 #include <tina/asset/AssetErrors.hpp>
 
+#include "CookedAnimationClip3DView.hpp"
 #include "CookedAudioClipView.hpp"
 #include "CookedMeshView.hpp"
+#include "asset_format/AnimationClip3DVerification.hpp"
 #include "asset_format/AudioClipVerification.hpp"
 #include "asset_format/MeshVerification.hpp"
 
@@ -294,6 +296,12 @@ Core::Result<AssetFormat::SkinnedMeshPayloadView> Detail::parseSkinnedMeshFromCo
 Core::Result<AssetFormat::AnimationClip3DPayloadView>
 parseAnimationClip3DFromCooked(const CookedAssetFile& file)
 {
+    return Detail::parseAnimationClip3DFromCooked(file, nullptr);
+}
+
+Core::Result<AssetFormat::AnimationClip3DPayloadView> Detail::parseAnimationClip3DFromCooked(
+    const CookedAssetFile& file, Core::Detail::HashCheckpoint* checkpoint)
+{
     if (!file)
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "cooked asset is empty");
@@ -304,7 +312,7 @@ parseAnimationClip3DFromCooked(const CookedAssetFile& file)
         return Core::failure(AssetErrorCode::CatalogEntryMismatch,
                              "cooked asset is not a supported AnimationClip3D");
     }
-    return AssetFormat::parseAnimationClip3DPayload(file.payload());
+    return AssetFormat::Detail::parseAnimationClip3DPayload(file.payload(), checkpoint);
 }
 
 Core::Result<AssetFormat::MaterialPayloadView> parseMaterialFromCooked(const CookedAssetFile& file)

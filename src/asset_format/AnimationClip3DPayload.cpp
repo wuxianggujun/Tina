@@ -1,4 +1,5 @@
 #include "AnimationClip3DPayloadWriter.hpp"
+#include "AnimationClip3DVerification.hpp"
 #include <tina/core/base/Types.hpp>
 
 #include <tina/asset_format/AssetFormatErrors.hpp>
@@ -404,6 +405,12 @@ Core::Result<std::vector<std::byte>> Detail::writeAnimationClip3DPayloadBytes(
 Core::Result<AnimationClip3DPayloadView>
 parseAnimationClip3DPayload(std::span<const std::byte> payload)
 {
+    return Detail::parseAnimationClip3DPayload(payload, nullptr);
+}
+
+Core::Result<AnimationClip3DPayloadView> Detail::parseAnimationClip3DPayload(
+    std::span<const std::byte> payload, Core::Detail::HashCheckpoint* checkpoint)
+{
     if (payload.size() < AnimationClip3DWire::HeaderBytes)
     {
         return Core::failure(AssetFormatErrorCode::InvalidLayout,
@@ -467,8 +474,13 @@ parseAnimationClip3DPayload(std::span<const std::byte> payload)
     const usize timesOffset = AnimationClip3DWire::HeaderBytes + trackBytes;
     const usize valuesOffset = timesOffset + timeBytes;
     view.eventsBytes = payload.subspan(valuesOffset + valueBytes);
+    const bool cancellable = checkpoint && *checkpoint;
     std::optional<AnimationEvent3D> previousEvent;
     for (u32 index = 0; index < view.eventCount; ++index) {
+        if (cancellable && index % 1024U == 0U) {
+            if (auto status = (*checkpoint)("animationEvents"); !status)
+                return Core::failure(std::move(status.error()));
+        }
         const auto event = view.event(index);
         if (!event || !std::isfinite(event->timeSeconds) || event->timeSeconds < 0.0F ||
             event->timeSeconds > view.durationSeconds || event->eventTag == 0 ||
@@ -498,6 +510,12 @@ parseAnimationClip3DPayload(std::span<const std::byte> payload)
     float maximumLastKeyTime = 0.0F;
     for (u16 index = 0; index < view.trackCount; ++index)
     {
+        // A track bounds the entire time, value and quaternion scan to 4,096 keys.
+        if (cancellable)
+        {
+            if (auto status = (*checkpoint)("animationTrack"); !status)
+                return Core::failure(std::move(status.error()));
+        }
         const usize offset = static_cast<usize>(index) * AnimationClip3DWire::TrackBytes;
         const auto trackView = view.track(index);
         if (!trackView || readU16(view.tracksBytes, offset + 6U) != 0U ||
@@ -515,10 +533,9 @@ parseAnimationClip3DPayload(std::span<const std::byte> payload)
             return Core::failure(AssetFormatErrorCode::InvalidLayout,
                                  "3D animation track ranges are not canonical exclusive scans");
         }
-        const u32 componentCount = animationChannelComponentCount(trackView->channel);
+        const u32 valueCount = trackView->keyCount * animationChannelComponentCount(trackView->channel);
         if (trackView->keyCount > view.totalKeyframeCount - expectedKeyStart ||
-            static_cast<u32>(trackView->keyCount) * componentCount >
-                view.totalValueFloatCount - expectedValueStart)
+            valueCount > view.totalValueFloatCount - expectedValueStart)
         {
             return Core::failure(AssetFormatErrorCode::InvalidLayout,
                                  "3D animation track range exceeds payload blocks");
@@ -532,7 +549,8 @@ parseAnimationClip3DPayload(std::span<const std::byte> payload)
         previousSortKey = sortKey;
         hasPrevious = true;
 
-        const auto trackTimeValues = view.trackTimes(index);
+        // Both ranges were checked above. Reuse them without decoding the record twice more.
+        const auto trackTimeValues = view.times.subspan(expectedKeyStart, trackView->keyCount);
         float previousTime = -1.0F;
         for (const float time : trackTimeValues)
         {
@@ -544,12 +562,13 @@ parseAnimationClip3DPayload(std::span<const std::byte> payload)
             previousTime = time;
         }
         maximumLastKeyTime = (std::max)(maximumLastKeyTime, trackTimeValues.back());
-        if (Core::Status status = validateValues(trackView->channel, view.trackValues(index)); !status)
+        const auto trackValues = view.values.subspan(expectedValueStart, valueCount);
+        if (Core::Status status = validateValues(trackView->channel, trackValues); !status)
         {
             return Core::failure(status.error());
         }
         expectedKeyStart += trackView->keyCount;
-        expectedValueStart += static_cast<u32>(trackView->keyCount) * componentCount;
+        expectedValueStart += valueCount;
     }
     if (expectedKeyStart != view.totalKeyframeCount || expectedValueStart != view.totalValueFloatCount ||
         maximumLastKeyTime != view.durationSeconds)

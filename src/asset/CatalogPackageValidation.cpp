@@ -1,6 +1,7 @@
 #include <tina/asset/CatalogPackageValidation.hpp>
 
 #include "CatalogPackageValidator.hpp"
+#include "CookedAnimationClip3DView.hpp"
 #include "CookedAssetLoader.hpp"
 #include "CookedAudioClipView.hpp"
 #include "CookedMeshView.hpp"
@@ -231,7 +232,7 @@ Core::Status Detail::CatalogPackageValidator::validate(CatalogSnapshot& catalog,
                     }
                 } else if (entry->assetKind == AssetFormat::AssetKind::AnimationClip3D)
                 {
-                    auto typed = parseAnimationClip3DFromCooked(*asset);
+                    auto typed = Detail::parseAnimationClip3DFromCooked(*asset, &checkpoint);
                     if (!typed)
                     {
                         return Core::failure(withEntryContext(std::move(typed.error()), *entry,
