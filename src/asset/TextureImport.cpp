@@ -147,6 +147,12 @@ Core::Result<std::vector<std::byte>> encodeImportedTexture(
     Core::u16 width, Core::u16 height, std::span<const std::byte> pixels,
     TextureImportSettings settings, Core::CancellationToken cancellation)
 {
+    const auto mip = !settings.mipmaps ? Texture2DMipFilterMode::None :
+        settings.filter == Texture2DFilterMode::Point ? Texture2DMipFilterMode::Point : Texture2DMipFilterMode::Linear;
+    Texture2DSamplerDesc sampler{settings.wrap, settings.wrap, settings.filter, settings.filter, mip};
+    if (settings.compression != TextureImportCompression::Bc3)
+        return writeRgba8TexturePayload({width, height, pixels}, settings.colorSpace, sampler, cancellation);
+
     TextureLevels descs{};
     std::vector<std::byte> mipBytes;
     descs[0] = {width, height, pixels};
@@ -158,25 +164,19 @@ Core::Result<std::vector<std::byte>> encodeImportedTexture(
             return Core::failure(std::move(levelCount.error()).withContext("encodeImportedTexture", "buildMipChain"));
         count = *levelCount;
     }
-    const bool compressed = settings.compression == TextureImportCompression::Bc3;
-    const auto format = compressed ? Texture2DPixelFormat::Bc3Rgba : Texture2DPixelFormat::Rgba8Unorm;
     std::array<std::vector<std::byte>, Texture2DWire::MaxLevelCount> blocks;
-    if (compressed) {
-        for (Core::usize i = 0; i < count; ++i) {
-            if (auto status = compressBc3Level(descs[i], blocks[i], cancellation); !status)
-                return Core::failure(std::move(status.error()).withContext("encodeImportedTexture", "compressBc3"));
-            descs[i].bytes = blocks[i];
-        }
-        // Every descriptor now borrows compressed blocks. Drop the RGBA8 tail
-        // before the payload writer allocates the final contiguous buffer.
-        std::vector<std::byte>{}.swap(mipBytes);
+    for (Core::usize i = 0; i < count; ++i) {
+        if (auto status = compressBc3Level(descs[i], blocks[i], cancellation); !status)
+            return Core::failure(std::move(status.error()).withContext("encodeImportedTexture", "compressBc3"));
+        descs[i].bytes = blocks[i];
     }
+    // Every descriptor now borrows compressed blocks. Drop the RGBA8 tail
+    // before the payload writer allocates the final contiguous buffer.
+    std::vector<std::byte>{}.swap(mipBytes);
     if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
-    const auto mip = count == 1U ? Texture2DMipFilterMode::None :
-        settings.filter == Texture2DFilterMode::Point ? Texture2DMipFilterMode::Point : Texture2DMipFilterMode::Linear;
-    return writeTexture2DPayloadBytes({.pixelFormat = format, .colorSpace = settings.colorSpace,
-        .sampler = {settings.wrap, settings.wrap, settings.filter, settings.filter, mip},
-        .levels = std::span{descs}.first(count)});
+    if (count == 1U) sampler.mipFilter = Texture2DMipFilterMode::None;
+    return writeTexture2DPayloadBytes({.pixelFormat = Texture2DPixelFormat::Bc3Rgba, .colorSpace = settings.colorSpace,
+        .sampler = sampler, .levels = std::span{descs}.first(count)});
 }
 
 Core::Status appendSheetCells(CatalogCookRequest& request, Core::AssetId texture, TextureImportSettings settings)

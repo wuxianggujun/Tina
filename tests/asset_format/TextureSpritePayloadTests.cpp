@@ -82,6 +82,13 @@ TEST(Texture2DPayloadTests, RejectsSizeMismatch)
     });
     ASSERT_FALSE(written.has_value());
     EXPECT_EQ(written.error().code, AssetFormatErrorCode::InvalidLayout);
+
+    // The public writer requires the bytes of every level, even with a complete table.
+    std::array<std::byte, 16> base{};
+    const std::array missingTail{Texture2DLevelDesc{2, 2, base}, Texture2DLevelDesc{1, 1, {}}};
+    auto missing = writeTexture2DPayloadBytes({.levels = missingTail});
+    ASSERT_FALSE(missing);
+    EXPECT_EQ(missing.error().code, AssetFormatErrorCode::InvalidLayout);
 }
 
 TEST(Texture2DPayloadTests, CompressedFormatSizesAndRoundTrips)

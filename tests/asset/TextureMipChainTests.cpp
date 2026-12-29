@@ -139,6 +139,43 @@ TEST(TextureMipChainTests, SynchronousCookBorrowsOnlyTheBaseAndMatchesTheOwnedCh
     }
 }
 
+TEST(TextureMipChainTests, Rgba8ImportMatchesSuppliedLevelsAcrossTheBaseCopyBoundary)
+{
+    // One full 1 MiB chunk and one short chunk, with odd edges in both axes.
+    constexpr Core::u16 side = 513;
+    std::vector<std::byte> pixels(side * side * 4U);
+    for (Core::usize i = 0; i < pixels.size(); ++i)
+        pixels[i] = static_cast<std::byte>((i * 17U + i / 127U) % 256U);
+    auto owned = buildTexture2DMipChainRgba8(side, side, pixels, Texture2DColorSpace::Srgb);
+    ASSERT_TRUE(owned) << owned.error().message;
+    Asset::Detail::TextureLevels descriptors{};
+    const auto levels = owned->fillLevelDescs(descriptors);
+    using AssetFormat::Texture2DFilterMode;
+    using AssetFormat::Texture2DMipFilterMode;
+    using AssetFormat::Texture2DWrapMode;
+    for (const bool mipmaps : {false, true})
+    {
+        SCOPED_TRACE(mipmaps);
+        const Asset::TextureImportSettings settings{
+            .filter = Texture2DFilterMode::Point, .wrap = Texture2DWrapMode::Mirror, .mipmaps = mipmaps};
+        auto reference = AssetFormat::writeTexture2DPayloadBytes({
+            .sampler = {settings.wrap, settings.wrap, settings.filter, settings.filter,
+                        mipmaps ? Texture2DMipFilterMode::Point : Texture2DMipFilterMode::None},
+            .levels = mipmaps ? levels : levels.first(1),
+        });
+        ASSERT_TRUE(reference) << reference.error().message;
+
+        Core::CancellationSignal stop;
+        stop.requestCancellation();
+        auto cancelled = Asset::Detail::encodeImportedTexture(side, side, pixels, settings, Core::CancellationToken{stop});
+        ASSERT_FALSE(cancelled);
+        EXPECT_EQ(cancelled.error().code, Asset::AssetErrorCode::SourceImportCancelled);
+        auto payload = Asset::Detail::encodeImportedTexture(side, side, pixels, settings, {});
+        ASSERT_TRUE(payload) << payload.error().message;
+        EXPECT_EQ(*payload, *reference);
+    }
+}
+
 TEST(TextureMipChainTests, Bc3ImportMatchesIndependentCompressionOfEveryOwnedLevel)
 {
     auto pixels = solidRgba8(17, 9, 12, 70, 201, 255);

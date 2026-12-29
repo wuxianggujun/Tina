@@ -1,10 +1,10 @@
 #include <tina/asset_format/Texture2DPayload.hpp>
+#include "Texture2DPayloadWriter.hpp"
 #include <tina/core/base/Types.hpp>
 
 #include <tina/asset_format/AssetFormatErrors.hpp>
 
 #include <array>
-#include <cstring>
 #include <limits>
 
 namespace Tina::AssetFormat {
@@ -236,7 +236,8 @@ Core::Status validateTexture2DSamplerDesc(const Texture2DSamplerDesc& sampler) n
     return Core::success();
 }
 
-Core::Result<std::vector<std::byte>> writeTexture2DPayloadBytes(const Texture2DPayloadDesc& desc)
+Core::Result<std::vector<std::byte>> Detail::beginTexture2DPayload(
+    const Texture2DPayloadDesc& desc, TextureLevelSource source)
 {
     if (!isKnownPixelFormat(desc.pixelFormat))
     {
@@ -277,11 +278,13 @@ Core::Result<std::vector<std::byte>> writeTexture2DPayloadBytes(const Texture2DP
                              "texture mip chain must run from the base level down to 1x1");
     }
 
+    std::array<u32, Texture2DWire::MaxLevelCount> levelSizes{};
     u32 levelBytes = 0;
     u16 expectedWidth = base.width;
     u16 expectedHeight = base.height;
-    for (const Texture2DLevelDesc& level : desc.levels)
+    for (usize index = 0; index < desc.levels.size(); ++index)
     {
+        const auto& level = desc.levels[index];
         if (level.width != expectedWidth || level.height != expectedHeight)
         {
             return Core::failure(AssetFormatErrorCode::InvalidLayout,
@@ -292,7 +295,8 @@ Core::Result<std::vector<std::byte>> writeTexture2DPayloadBytes(const Texture2DP
         {
             return Core::failure(AssetFormatErrorCode::ArithmeticOverflow, "texture level size overflow");
         }
-        if (level.bytes.size() != expectedSize)
+        const bool generated = source == TextureLevelSource::GenerateMipTail && index != 0;
+        if (level.bytes.size() != (generated ? 0U : expectedSize))
         {
             return Core::failure(AssetFormatErrorCode::InvalidLayout,
                                  "texture level byte count does not match its extent and format");
@@ -301,6 +305,7 @@ Core::Result<std::vector<std::byte>> writeTexture2DPayloadBytes(const Texture2DP
         {
             return Core::failure(AssetFormatErrorCode::ArithmeticOverflow, "texture payload size overflow");
         }
+        levelSizes[index] = expectedSize;
         expectedWidth = nextMipExtent(expectedWidth);
         expectedHeight = nextMipExtent(expectedHeight);
     }
@@ -322,7 +327,10 @@ Core::Result<std::vector<std::byte>> writeTexture2DPayloadBytes(const Texture2DP
 
     try
     {
-        std::vector<std::byte> bytes(totalBytes, std::byte{0});
+        std::vector<std::byte> bytes;
+        bytes.reserve(totalBytes);
+        u32 dataOffset = Texture2DWire::HeaderBytes + descriptorBytes;
+        bytes.resize(dataOffset);
         writeU16(bytes, 0U, Texture2DWire::SchemaVersion);
         writeU16(bytes, 2U, base.width);
         writeU16(bytes, 4U, base.height);
@@ -340,19 +348,13 @@ Core::Result<std::vector<std::byte>> writeTexture2DPayloadBytes(const Texture2DP
         writeU32(bytes, 24U, 0U);
         writeU32(bytes, 28U, 0U);
 
-        u32 dataOffset = Texture2DWire::HeaderBytes + descriptorBytes;
         for (usize index = 0; index < desc.levels.size(); ++index)
         {
-            const Texture2DLevelDesc& level = desc.levels[index];
             const usize descriptorOffset =
                 Texture2DWire::HeaderBytes + index * Texture2DWire::LevelDescriptorBytes;
-            const auto levelSize = static_cast<u32>(level.bytes.size());
+            const auto levelSize = levelSizes[index];
             writeU32(bytes, descriptorOffset, dataOffset);
             writeU32(bytes, descriptorOffset + 4U, levelSize);
-            if (levelSize > 0)
-            {
-                std::memcpy(bytes.data() + dataOffset, level.bytes.data(), levelSize);
-            }
             dataOffset += levelSize;
         }
         return bytes;
@@ -360,6 +362,17 @@ Core::Result<std::vector<std::byte>> writeTexture2DPayloadBytes(const Texture2DP
     {
         return Core::failure(Core::CoreErrorCode::OutOfMemory, "texture payload allocation failed");
     }
+}
+
+Core::Result<std::vector<std::byte>> writeTexture2DPayloadBytes(const Texture2DPayloadDesc& desc)
+{
+    auto bytes = Detail::beginTexture2DPayload(desc, Detail::TextureLevelSource::Supplied);
+    if (!bytes) return bytes;
+    for (const auto& level : desc.levels)
+    {
+        bytes->insert(bytes->end(), level.bytes.begin(), level.bytes.end());
+    }
+    return bytes;
 }
 
 Core::Result<std::vector<std::byte>>

@@ -18,6 +18,10 @@ enum class MipBaseStorage { Copy, Borrow };
     AssetFormat::Texture2DLevelDesc base, AssetFormat::Texture2DColorSpace colorSpace,
     MipBaseStorage baseStorage, std::vector<std::byte>& storage, TextureLevels& levels,
     Core::CancellationToken cancellation);
+// A mip filter requests a complete chain. A 1x1 base always disables the filter.
+[[nodiscard]] Core::Result<std::vector<std::byte>> writeRgba8TexturePayload(
+    AssetFormat::Texture2DLevelDesc base, AssetFormat::Texture2DColorSpace colorSpace,
+    AssetFormat::Texture2DSamplerDesc sampler, Core::CancellationToken cancellation);
 [[nodiscard]] Core::Result<std::vector<std::byte>> encodeImportedTexture(
     Core::u16 width, Core::u16 height, std::span<const std::byte> pixels,
     TextureImportSettings settings, Core::CancellationToken cancellation);
