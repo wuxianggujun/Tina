@@ -1172,8 +1172,85 @@ void freeCgltfMemory(void* user, void* pointer) noexcept
     return Core::success();
 }
 
-// Decode PNG/JPEG (or other stb_image formats) to RGBA8 for Texture2D cook.
-// Supports buffer-view embedded images and relative file URIs next to the glTF.
+[[nodiscard]] constexpr int base64Digit(char ch) noexcept
+{
+    if (ch >= 'A' && ch <= 'Z') return ch - 'A';
+    if (ch >= 'a' && ch <= 'z') return ch - 'a' + 26;
+    if (ch >= '0' && ch <= '9') return ch - '0' + 52;
+    if (ch == '+') return 62;
+    if (ch == '/') return 63;
+    return -1;
+}
+
+struct GltfDataUriImage final {
+    std::unique_ptr<stbi_uc[]> bytes;
+    Core::usize size = 0;
+};
+
+[[nodiscard]] Core::Result<GltfDataUriImage>
+decodeGltfDataUriImage(std::string_view uri, HashCheckpoint& checkpoint)
+{
+    constexpr std::string_view PngPrefix = "data:image/png;base64,";
+    constexpr std::string_view JpegPrefix = "data:image/jpeg;base64,";
+    const bool isPng = uri.starts_with(PngPrefix);
+    if (!isPng && !uri.starts_with(JpegPrefix))
+    {
+        return Core::failure(AssetErrorCode::InvalidCatalogConfig,
+                             "glTF image data URI must be base64 PNG or JPEG");
+    }
+    const auto payload = uri.substr(isPng ? PngPrefix.size() : JpegPrefix.size());
+    const auto invalidBase64 = [] {
+        return Core::failure(AssetErrorCode::InvalidCatalogConfig, "glTF image data URI has invalid base64");
+    };
+    if (payload.empty() || payload.size() % 4U != 0U) return invalidBase64();
+    const Core::usize padding = payload.ends_with("==") ? 2U : payload.ends_with('=') ? 1U : 0U;
+    const Core::usize size = (payload.size() / 4U) * 3U - padding;
+    if (size > kMaxGltfExternalFileBytes)
+    {
+        return Core::failure(AssetErrorCode::InvalidCatalogConfig, "glTF image data URI size exceeds limit");
+    }
+    if (auto status = checkGltfCook(checkpoint, "imageDataUri"); !status)
+        return Core::failure(std::move(status.error()));
+
+    auto bytes = std::make_unique_for_overwrite<stbi_uc[]>(size);
+    constexpr Core::usize BlockSize = 64U * 1024U;
+    const Core::usize unpaddedSize = payload.size() - padding;
+    Core::usize out = 0;
+    for (Core::usize i = 0; i < payload.size(); i += 4U)
+    {
+        if (i != 0 && i % BlockSize == 0)
+        {
+            if (auto status = checkGltfCook(checkpoint, "imageDataUri"); !status)
+                return Core::failure(std::move(status.error()));
+        }
+        const bool hasThird = i + 2U < unpaddedSize;
+        const bool hasFourth = i + 3U < unpaddedSize;
+        const int a = base64Digit(payload[i]);
+        const int b = base64Digit(payload[i + 1U]);
+        const int c = hasThird ? base64Digit(payload[i + 2U]) : 0;
+        const int d = hasFourth ? base64Digit(payload[i + 3U]) : 0;
+        if (a < 0 || b < 0 || c < 0 || d < 0 || (!hasThird && (b & 0x0F) != 0) ||
+            (!hasFourth && (c & 0x03) != 0))
+            return invalidBase64();
+
+        bytes[out++] = static_cast<stbi_uc>((a << 2) | (b >> 4));
+        if (hasThird) bytes[out++] = static_cast<stbi_uc>((b << 4) | (c >> 2));
+        if (hasFourth) bytes[out++] = static_cast<stbi_uc>((c << 6) | d);
+    }
+
+    constexpr std::array<stbi_uc, 8> PngSignature{0x89U, 'P', 'N', 'G', 0x0DU, 0x0AU, 0x1AU, 0x0AU};
+    const bool imageMatchesType = isPng
+        ? size >= PngSignature.size() && std::ranges::equal(PngSignature, std::span{bytes.get(), PngSignature.size()})
+        : size >= 3U && bytes[0] == 0xFFU && bytes[1] == 0xD8U && bytes[2] == 0xFFU;
+    if (!imageMatchesType)
+    {
+        return Core::failure(AssetErrorCode::InvalidCatalogConfig,
+                             "glTF image data URI bytes do not match the declared image type");
+    }
+    return GltfDataUriImage{std::move(bytes), size};
+}
+
+// Decode embedded or external encoded images to RGBA8 for Texture2D cook.
 struct GltfImageDecodeBudget final {
     Tina::Core::u64 remainingExternalFileBytes = kMaxGltfTotalBufferBytes;
     Tina::Core::u64 decodedBytes = 0;
@@ -1199,6 +1276,7 @@ struct DecodedImage final {
     }
     const stbi_uc* encoded = nullptr;
     int encodedSize = 0;
+    GltfDataUriImage inlineImage;
     std::vector<std::byte> fileBytes;
 
     if (image->buffer_view != nullptr)
@@ -1215,15 +1293,20 @@ struct DecodedImage final {
         encoded = static_cast<const stbi_uc*>(view->buffer->data) + view->offset;
         encodedSize = static_cast<int>(view->size);
     }
+    else if (image->uri != nullptr && std::strncmp(image->uri, "data:", 5) == 0)
+    {
+        auto decodedUri = decodeGltfDataUriImage(image->uri, checkpoint);
+        if (!decodedUri)
+        {
+            return Core::failure(std::move(decodedUri.error()));
+        }
+        // The primary source snapshot already covers these bytes.
+        inlineImage = std::move(*decodedUri);
+        encoded = inlineImage.bytes.get();
+        encodedSize = static_cast<int>(inlineImage.size);
+    }
     else if (image->uri != nullptr && image->uri[0] != '\0')
     {
-        // data: URI
-        if (std::strncmp(image->uri, "data:", 5) == 0)
-        {
-            // cgltf may not expand data URIs into buffer views for all images; fail clearly.
-            return Core::failure(AssetErrorCode::InvalidCatalogConfig,
-                                 "glTF data-URI images must be bufferView-backed for cook (use GLB or buffer views)");
-        }
         if (auto status = checkGltfCook(checkpoint, "imageOpen"); !status)
             return Core::failure(std::move(status.error()));
         auto imagePath = resolveContainedGltfExternalPath(gltfFilePath, image->uri);

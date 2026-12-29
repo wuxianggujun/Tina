@@ -181,6 +181,8 @@ resolver，把 live handle intern 为当前 packet 的 `Mesh3DGeometry`/`Mesh3DM
 Cooker 为每个 glTF mesh 建立 StaticMesh 或 SkinnedMesh 和 Material，并让 Prefab node 通过 AssetId 引用它们。
 Prefab 采用源文件 `scene` 指定的默认场景。未指定时采用第一个场景，未定义场景时遍历无父节点。
 所选场景为空时，Prefab 只有一个无网格和材质引用的 `Node3D` 根节点。其他场景的网格和材质仍可作为独立资源导入。
+PNG/JPEG 贴图可以通过相对路径、bufferView 或标准 Base64 data URI 提供。内嵌贴图随主文件记录和重新烘焙，
+无需另外解包。Base64 解码沿用输入大小上限，分块检查取消，并校验贴图类型与声明一致。
 SkinnedMesh 的 skeleton/inverse bind 已内嵌在 mesh payload，AnimationClip3D 是独立 Cooked asset。
 产品 skin witness 已在 Scene 侧以 `SkinnedMeshRenderer3D` + `Animator3D` 绑定：Animator 复制 wire 数据并在
 owner thread 无分配地计算 local/global pose 与 `globalPose * inverseBind` palette，extraction 同步复制到
@@ -285,8 +287,8 @@ capture 均已回收。
 ## 当前限制
 
 - glTF multi-primitive 采用 **SPLIT**（非 merge）：每 TRIANGLES prim 独立 StaticMesh/SkinnedMesh+Material，
-  Prefab 1 mesh/1 material 节点契约不变；不支持多 submesh 合并进单一 mesh、无 bufferView 的 data-URI
-  image、Draco、morph、sparse accessor 或非三角 primitive；skin 只接受当前 SkinnedMesh v4 的固定4
+  Prefab 1 mesh/1 material 节点契约不变；不支持多 submesh 合并进单一 mesh、Draco、morph、
+  sparse accessor 或非三角 primitive；skin 只接受当前 SkinnedMesh v4 的固定4
   influences/最多256 joints，animation 只接受 joint target + LINEAR/STEP；不支持项返回结构化错误。
   **SkinnedMesh v4 保留逐 joint 64 字节名称块**：cooker 保留 glTF node name 并保证名称
   跨 `(depth, sourceIndex)` 重排后仍跟随其 joint，重名在 encode/parse/cook 三处拒绝；

@@ -779,7 +779,7 @@ TEST(GltfCookTests, VersionedDefaultIdsUseCanonicalLocatorAndAvoidLegacyCollisio
             << "output index " << index;
     }
     ASSERT_EQ(original->sourceImports.units.size(), 1U);
-    EXPECT_EQ(original->sourceImports.units.front().importerVersion, 4U);
+    EXPECT_EQ(original->sourceImports.units.front().importerVersion, 5U);
 
     auto transposedLeft = cookWithRoot(root / "ab.gltf", root);
     auto transposedRight = cookWithRoot(root / "ba.gltf", root);
@@ -2441,7 +2441,7 @@ TEST(GltfCookTests, CapturesPrimaryExternalBufferPrefixAndExternalImage)
 
     const auto& unit = cooked->sourceImports.units[0];
     EXPECT_EQ(unit.importerKind, SourceImporterKind::Gltf);
-    EXPECT_EQ(unit.importerVersion, 4U);
+    EXPECT_EQ(unit.importerVersion, 5U);
     ASSERT_EQ(unit.inputs.size(), 3U);
     Tina::Core::usize primaryInputCount = 0;
     for (const auto& input : unit.inputs)
@@ -2545,6 +2545,116 @@ TEST(GltfCookTests, CancelsEmbeddedPngAndRetriesWithoutAnExternalSource)
     EXPECT_EQ(retry->request.assets.size(), 4U);
     ASSERT_EQ(retry->sourceImports.sources.size(), 1U);
     EXPECT_EQ(retry->sourceImports.sources.front().path, "scene.glb");
+}
+
+[[nodiscard]] std::string imageDataUri(std::string_view mediaType, std::span<const unsigned char> bytes)
+{
+    constexpr std::string_view Digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string uri = "data:" + std::string{mediaType} + ";base64,";
+    for (Core::usize i = 0; i < bytes.size(); i += 3U)
+    {
+        const unsigned a = bytes[i];
+        const unsigned b = i + 1U < bytes.size() ? bytes[i + 1U] : 0U;
+        const unsigned c = i + 2U < bytes.size() ? bytes[i + 2U] : 0U;
+        uri += Digits[a >> 2U];
+        uri += Digits[((a & 3U) << 4U) | (b >> 4U)];
+        uri += i + 1U < bytes.size() ? Digits[((b & 15U) << 2U) | (c >> 6U)] : '=';
+        uri += i + 2U < bytes.size() ? Digits[c & 63U] : '=';
+    }
+    return uri;
+}
+
+TEST(GltfCookTests, CooksPngAndJpegDataUriImagesLikeExternalTextures)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_image_data_uri";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "scene.gltf";
+    const auto root = dir.string();
+    const SourceImportCaptureConfig capture{.sourceRootUtf8 = root};
+    constexpr auto platform = AssetFormat::TargetPlatform::WindowsX64;
+    const auto png = tinyRedPngBytes();
+    for (const auto& [mediaType, bytes] : std::array{
+             std::pair{std::string_view{"image/png"}, std::span<const unsigned char>{png}},
+             std::pair{std::string_view{"image/jpeg"}, std::span<const unsigned char>{Tests::ImageFixtures::ProgressiveJpeg}},
+         })
+    {
+        SCOPED_TRACE(mediaType);
+        const auto image = dir / (mediaType == "image/png" ? "tex.png" : "tex.jpg");
+        writeBinaryFile(image, bytes);
+        writeTextFile(path, externalImageTriangleGltfJson(image.filename().string()));
+        auto external = cookGltfFileToCatalogSourceResult(path.string(), platform, capture);
+        std::filesystem::remove(image);
+        const auto json = externalImageTriangleGltfJson(imageDataUri(mediaType, bytes));
+        writeTextFile(path, json);
+        auto embedded = Detail::cookGltfSource(path.string(), platform, &capture, {}, [](std::string_view phase) noexcept {
+            return phase == "imageOpen";
+        });
+        std::filesystem::remove(path);
+        ASSERT_TRUE(external) << external.error().message;
+        ASSERT_TRUE(embedded) << embedded.error().message;
+        ASSERT_EQ(external->sourceImports.sources.size(), 2U);
+        ASSERT_EQ(embedded->sourceImports.sources.size(), 1U);
+        const auto& source = embedded->sourceImports.sources.front();
+        EXPECT_EQ(source.path, "scene.gltf");
+        EXPECT_EQ(source.fileBytes, json.size());
+        auto digest = Core::digestContentHashV1(std::as_bytes(std::span{json.data(), json.size()}));
+        ASSERT_TRUE(digest);
+        EXPECT_EQ(source.contentHash, *digest);
+
+        const auto findTexture = [](const auto& assets) {
+            return std::ranges::find_if(assets, [](const auto& asset) {
+                return asset.assetKind == AssetFormat::AssetKind::Texture2D;
+            });
+        };
+        const auto externalTexture = findTexture(external->request.assets);
+        const auto embeddedTexture = findTexture(embedded->request.assets);
+        ASSERT_NE(externalTexture, external->request.assets.end());
+        ASSERT_NE(embeddedTexture, embedded->request.assets.end());
+        EXPECT_EQ(embeddedTexture->assetId, externalTexture->assetId);
+        EXPECT_EQ(embeddedTexture->payload, externalTexture->payload);
+    }
+    std::filesystem::remove(dir);
+}
+
+TEST(GltfCookTests, RejectsMalformedImageDataUris)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_invalid_image_data_uri";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "scene.gltf";
+    const auto png = tinyRedPngBytes();
+    const auto wrongMediaType = imageDataUri("image/jpeg", png);
+    for (const auto& [uri, errorText] : std::array<std::pair<std::string_view, std::string_view>, 9>{
+             {{"data:image/png,iVBORw==", "base64 PNG or JPEG"},
+              {"data:image/gif;base64,R0lG", "base64 PNG or JPEG"},
+              {"data:image/png;base64,", "invalid base64"},
+              {"data:image/png;base64,AAA", "invalid base64"},
+              {"data:image/png;base64,AA?=", "invalid base64"},
+              {"data:image/png;base64,AA==AAAA", "invalid base64"},
+              {"data:image/png;base64,AB==", "invalid base64"},
+              {"data:image/png;base64,AAB=", "invalid base64"},
+              {wrongMediaType, "declared image type"}}})
+    {
+        SCOPED_TRACE(uri);
+        writeTextFile(path, externalImageTriangleGltfJson(uri));
+        auto cooked = cookGltfFileToCatalogRequest(path.string(), AssetFormat::TargetPlatform::WindowsX64);
+        std::filesystem::remove(path);
+        ASSERT_FALSE(cooked);
+        EXPECT_EQ(cooked.error().code, AssetErrorCode::InvalidCatalogConfig);
+        EXPECT_NE(cooked.error().message.find(errorText), std::string::npos) << cooked.error().message;
+    }
+    std::filesystem::remove(dir);
+}
+
+TEST(GltfCookTests, CancelsImageDataUriDecodeBeforeAllocationAndBetweenBlocks)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_cancel_image_data_uri";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "scene.gltf";
+    writeTextFile(path, externalImageTriangleGltfJson("data:image/png;base64," + std::string(128U * 1024U, 'A')));
+    expectGltfCookCancellation(path, "imageDataUri", 1);
+    expectGltfCookCancellation(path, "imageDataUri", 2);
+    std::filesystem::remove(path);
+    std::filesystem::remove(dir);
 }
 
 TEST(GltfCookTests, CancelsProgressiveJpegDecodeAndLastMipRowBeforeRetry)

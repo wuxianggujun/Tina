@@ -31,7 +31,7 @@ using Detail::checkStopped;
 
 // Both recipe and direct audio imports can contain Opus with the old end trim.
 inline constexpr Core::u32 CatalogRecipeImporterVersion = 6U;
-inline constexpr Core::u32 GltfImporterVersion = 4U;
+inline constexpr Core::u32 GltfImporterVersion = 5U;
 inline constexpr Core::u32 TextureImporterVersion = 2U;
 inline constexpr Core::u32 AudioImporterVersion = 6U;
 

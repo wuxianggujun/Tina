@@ -13,6 +13,7 @@ namespace Tina::Asset {
 // - strict UTF-8 glTF 2.0 JSON or GLB path, read from one bounded opened-file snapshot
 // - relative external buffers/images, percent-decoded as UTF-8 and read from opened-file
 //   snapshots only after their final paths are contained by the glTF authoring root
+// - PNG/JPEG images embedded as buffer views or standard base64 image data URIs
 // - every primitive: TRIANGLES with POSITION(float3) + optional NORMAL/TEXCOORD_0
 // - multi-mesh files produce StaticMesh + Material assets (multi-prim SPLIT below)
 // - multi-primitive meshes: SPLIT (not merge) — one StaticMesh + Material per prim;
@@ -28,7 +29,7 @@ namespace Tina::Asset {
 // Output is a CatalogCookRequest ready for cookCatalogPackage / publish.
 //
 // Not supported (structured failure): Draco, morph, multi-submesh merge,
-// data-URI images without bufferView, non-triangle primitives, sparse accessors.
+// non-triangle primitives, sparse accessors.
 
 struct GltfCookIds final {
     // Optional fixed ids for single-mesh files (or mesh index 0 / its material / prefab).
