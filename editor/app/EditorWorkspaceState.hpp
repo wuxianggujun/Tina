@@ -3482,6 +3482,7 @@ struct WorkspaceSessionState final {
     bool loadedFromPath = false;
     bool autosaveRestoreChecked = false;
     Tina::Core::MonotonicTimePoint autosaveLastWrite{};
+    Tina::Core::MonotonicTimePoint autosaveLastFailure{};
     std::optional<Tina::Core::u64> tileMapAutosaveRevision{};
 
     [[nodiscard]] bool hasDocumentPath() const noexcept

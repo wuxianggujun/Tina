@@ -258,23 +258,36 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
                 path, bytes, Tina::Core::WriteFileConfig{.atomicReplace = true, .createParents = true});
         });
     };
+    enum class BackupOutcome { Skipped, Failed, Written };
     const auto consider = [&](Tina::Editor::EditorDocumentKey key, auto attemptBackup) {
         auto* session = findDocumentSession(key);
         if (session == nullptr) return;
-        const auto lastWrite = session->autosaveLastWrite;
+        // A failed attempt throttles retries without claiming that a backup exists.
+        const auto lastAttempt = session->autosaveLastFailure != Tina::Core::MonotonicTimePoint{}
+            ? session->autosaveLastFailure : session->autosaveLastWrite;
         const auto elapsed = Tina::Core::durationBetween(
-            lastWrite != Tina::Core::MonotonicTimePoint{} ? lastWrite : autosaveEpoch_, now);
-        if (elapsed.count() + 0.001 >= intervalSeconds && attemptBackup(*session)) {
+            lastAttempt != Tina::Core::MonotonicTimePoint{} ? lastAttempt : autosaveEpoch_, now);
+        if (elapsed.count() + 0.001 < intervalSeconds) return;
+        switch (attemptBackup(*session)) {
+        case BackupOutcome::Written:
             session->autosaveLastWrite = now;
+            session->autosaveLastFailure = {};
+            break;
+        case BackupOutcome::Failed:
+            session->autosaveLastFailure = now;
+            break;
+        case BackupOutcome::Skipped:
+            break;
         }
     };
     const auto considerBytes = [&](Tina::Editor::EditorDocumentKey key, auto documentBytes) {
         consider(key, [&](const WorkspaceSessionState& session) {
             const std::span<const std::byte> bytes = documentBytes();
-            return !bytes.empty() &&
-                   (!session.savedBaseline.captured ||
-                    !baselineBytesMatch(session.savedBaseline.primaryBytes, bytes)) &&
-                   writeBackup(key, bytes);
+            if (bytes.empty() || (session.savedBaseline.captured &&
+                baselineBytesMatch(session.savedBaseline.primaryBytes, bytes))) {
+                return BackupOutcome::Skipped;
+            }
+            return writeBackup(key, bytes) ? BackupOutcome::Written : BackupOutcome::Failed;
         });
     };
     const auto resolveDocument = [this](const auto& resident,
@@ -308,17 +321,16 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
                 if (!document || session.tileMapAutosaveRevision == document->revision() ||
                     (document == &tileMapDocument_ &&
                      (tileStroke_.captured || tileStroke_.commitRequested))) {
-                    return false;
+                    return BackupOutcome::Skipped;
                 }
                 if (savedBaselineMatches(session.savedBaseline, *document)) {
                     if (session.autosaveLastWrite != Tina::Core::MonotonicTimePoint{}) {
                         clearDocumentAutosave(key);
                     }
                     session.tileMapAutosaveRevision = document->revision();
-                    return false;
+                    return BackupOutcome::Skipped;
                 }
-                // A failed publish should retry at the next interval, not every frame.
-                if (publishBackup(key, [&](std::string_view path) -> Tina::Core::Status {
+                if (!publishBackup(key, [&](std::string_view path) -> Tina::Core::Status {
                         if (document->tileMapId() != key.assetId) {
                             return Tina::Core::failure(
                                 Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
@@ -326,30 +338,31 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
                         }
                         return writeTileMapAutosave(path, *document, session.targetPlatform);
                     })) {
-                    session.tileMapAutosaveRevision = document->revision();
+                    return BackupOutcome::Failed;
                 }
-                return true;
+                session.tileMapAutosaveRevision = document->revision();
+                return BackupOutcome::Written;
             });
         } else if (key.kind == EditorDocumentKind::SpriteAnimation2D) {
             consider(key, [&](const WorkspaceSessionState& session) {
                 const auto* document = resolveDocument(
                     spriteAnimationDocument_, spriteAnimationDocumentOwnerKey_, key);
                 if (!document || savedBaselineMatches(session.savedBaseline, *document)) {
-                    return false;
+                    return BackupOutcome::Skipped;
                 }
                 // The payload's frame indices need the cooked Sprite dependency table.
                 auto backup = document->cookPreview(session.targetPlatform);
                 if (!backup) {
                     authoringFeedback_ = "Animation autosave failed: ";
                     authoringFeedback_ += backup.error().message;
-                    return false;
+                    return BackupOutcome::Failed;
                 }
                 if (backup->assetId != key.assetId ||
                     backup->cookedBytes.size() > autosaveMaximumBytes()) {
                     authoringFeedback_ = "Animation autosave failed: invalid clip ID or backup size";
-                    return false;
+                    return BackupOutcome::Failed;
                 }
-                return writeBackup(key, backup->cookedBytes);
+                return writeBackup(key, backup->cookedBytes) ? BackupOutcome::Written : BackupOutcome::Failed;
             });
         }
     }
@@ -370,6 +383,7 @@ auto EditorWorkspaceState::clearDocumentAutosave(
     (void)std::filesystem::remove(path, removeError);
     if (auto* session = findDocumentSession(key)) {
         session->autosaveLastWrite = {};
+        session->autosaveLastFailure = {};
         session->tileMapAutosaveRevision.reset();
     }
 }
@@ -556,6 +570,7 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         if (!loaded) break;
         session->tileMapAutosaveRevision = target->revision();
         session->autosaveLastWrite = autosaveClock_.now();
+        session->autosaveLastFailure = {};
         dirty = !savedBaselineMatches(session->savedBaseline, *target);
         if (!dirty) clearDocumentAutosave(key);
         if (target == &tileMapDocument_) {

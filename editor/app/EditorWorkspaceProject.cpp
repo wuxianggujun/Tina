@@ -1533,6 +1533,7 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
         auto& session = documentSessions_.workspaceSession(mode);
         session.autosaveRestoreChecked = false;
         session.autosaveLastWrite = {};
+        session.autosaveLastFailure = {};
     }
     queueAutosaveRestoreScan();
     rememberRecentProject(activeProjectWorkspace_->projectRootUtf8());
