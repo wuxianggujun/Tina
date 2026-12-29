@@ -30,8 +30,10 @@ class UIPaintSnapshotBuilder final {
 
     void invalidate() noexcept { reusable_ = false; }
     void invalidateEntry(u32 paintOrdinal) noexcept;
-    // Only the publication coordinator can authorize reuse after Semantics succeeds.
-    void publish() noexcept { reusable_ = true; }
+    // Both buffers share the context's allocator. Only publish after Semantics
+    // succeeds: the candidate may contain just a replacement range.
+    void publish(std::pmr::vector<UICommittedPaintEntry>& published,
+                 std::pmr::vector<UICommittedPaintEntry>& candidate) noexcept;
 
     // Output and previous must be distinct snapshot buffers. A failed candidate
     // leaves the published buffer intact and forces a full preflight on retry.
@@ -52,6 +54,8 @@ class UIPaintSnapshotBuilder final {
     usize entryCapacity_ = 0;
     usize layoutCount_ = 0;
     usize emittedCount_ = 0;
+    usize patchOffset_ = 0;
+    bool patch_ = false;
     bool reusable_ = false;
     std::pmr::vector<Block> blocks_;
 };

@@ -66,8 +66,8 @@ TEST(UIPaintSnapshotBuilderTests, LocalChangesReuseCleanBlocksAndRenumberTheirEn
     std::pmr::vector<UI::UICommittedPaintEntry> previous, output;
     previous.reserve(5);
     output.reserve(5);
-    ASSERT_TRUE(builder.build(previous, layout, {}, &source, PaintSourceAdapter));
-    builder.publish();
+    ASSERT_TRUE(builder.build(output, layout, previous, &source, PaintSourceAdapter));
+    builder.publish(previous, output);
     ASSERT_EQ(source.countCallCount, size);
     layout[31].worldRect.width = 2.0F;
     builder.invalidateEntry(31);
@@ -80,8 +80,7 @@ TEST(UIPaintSnapshotBuilderTests, LocalChangesReuseCleanBlocksAndRenumberTheirEn
     EXPECT_EQ(output[3].worldRect.x, 32.0F);
     EXPECT_EQ(output[4].worldRect.x, 65'536.0F);
     for (usize i = 0; i < output.size(); ++i) { EXPECT_EQ(output[i].paintOrdinal, i + 1); }
-    builder.publish();
-    previous.swap(output);
+    builder.publish(previous, output);
 
     // The last clean block pushes the dirty prefix over capacity.
     layout[0].worldRect.width = 2.0F;
@@ -101,8 +100,7 @@ TEST(UIPaintSnapshotBuilderTests, LocalChangesReuseCleanBlocksAndRenumberTheirEn
     source = {};
     ASSERT_TRUE(builder.build(output, layout, previous, &source, PaintSourceAdapter));
     EXPECT_EQ(source.countCallCount, size);
-    builder.publish();
-    previous.swap(output);
+    builder.publish(previous, output);
     builder.invalidateEntry(65'536);
     layout.back().worldRect.width = 0.0F;
     source = {};
@@ -110,6 +108,76 @@ TEST(UIPaintSnapshotBuilderTests, LocalChangesReuseCleanBlocksAndRenumberTheirEn
     EXPECT_EQ(source.countCallCount, 1U);
     ASSERT_EQ(output.size(), 3U);
     EXPECT_EQ(output.back().worldRect.x, 32.0F);
+}
+
+TEST(UIPaintSnapshotBuilderTests, LocalRangeStaysPrivateUntilPublicationAndFallsBackOnLengthChange)
+{
+    std::array<UI::UICommittedLayoutEntry, 225> layout{};
+    for (usize i = 0; i < layout.size(); i += 32)
+    {
+        layout[i].worldRect = {.x = static_cast<float>(i), .width = 1.0F};
+    }
+    UI::Detail::UIPaintSnapshotBuilder builder(9, layout.size(), *std::pmr::get_default_resource());
+    PaintSnapshotSource source{};
+    std::pmr::vector<UI::UICommittedPaintEntry> published, candidate;
+    published.reserve(9);
+    candidate.reserve(9);
+    const auto build = [&] { return builder.build(candidate, layout, published, &source, PaintSourceAdapter); };
+    ASSERT_TRUE(build());
+    builder.publish(published, candidate);
+    ASSERT_EQ(published.size(), 8U);
+    const auto* original = published.data();
+
+    // Two edits shift a clean middle block but preserve the total length.
+    layout[64].worldRect.width = 2.0F;
+    layout[128].worldRect.width = 0.0F;
+    builder.invalidateEntry(64);
+    builder.invalidateEntry(128);
+    ASSERT_TRUE(build());
+    ASSERT_EQ(candidate.size(), 3U);
+    EXPECT_EQ(candidate[2].paintOrdinal, 5U);
+    EXPECT_EQ(candidate[2].worldRect.x, 96.0F);
+    EXPECT_EQ(published[2].worldRect.width, 1.0F);
+    EXPECT_EQ(published[4].worldRect.x, 128.0F);
+    builder.publish(published, candidate);
+    EXPECT_EQ(published.data(), original);
+    EXPECT_EQ(published[2].worldRect.width, 2.0F);
+    EXPECT_EQ(published[4].worldRect.x, 96.0F);
+
+    ASSERT_TRUE(build());
+    EXPECT_TRUE(candidate.empty());
+    builder.publish(published, candidate);
+    layout[128].worldRect.width = 1.0F;
+    builder.invalidateEntry(128);
+    source = {};
+    ASSERT_TRUE(build());
+    EXPECT_EQ(source.appendCallCount, 1U);
+    ASSERT_EQ(candidate.size(), 9U);
+    EXPECT_EQ(published.size(), 8U);
+    builder.publish(published, candidate);
+    constexpr std::array expectedX{0, 32, 64, 64, 96, 128, 160, 192, 224};
+    ASSERT_EQ(published.size(), expectedX.size());
+    for (usize i = 0; i < expectedX.size(); ++i)
+    {
+        EXPECT_EQ(published[i].worldRect.x, static_cast<float>(expectedX[i]));
+        EXPECT_EQ(published[i].paintOrdinal, i + 1);
+    }
+
+    // Reject an equal-length candidate after paint and retry a different edit.
+    layout[224].worldRect.x = 999.0F;
+    builder.invalidateEntry(224);
+    ASSERT_TRUE(build());
+    ASSERT_EQ(candidate.size(), 1U);
+    EXPECT_EQ(candidate.front().paintOrdinal, 9U);
+    EXPECT_EQ(published.back().worldRect.x, 224.0F);
+    layout[224].worldRect.x = 224.0F;
+    layout[0].worldRect.x = 42.0F;
+    source = {};
+    ASSERT_TRUE(build());
+    EXPECT_EQ(source.countCallCount, layout.size());
+    builder.publish(published, candidate);
+    EXPECT_EQ(published.front().worldRect.x, 42.0F);
+    EXPECT_EQ(published.back().worldRect.x, 224.0F);
 }
 
 TEST(UIPaintSnapshotBuilderTests, DynamicBlockUsesActualOffsetsAndCleanBlocksReserveTheirUpperBound)
@@ -134,9 +202,9 @@ TEST(UIPaintSnapshotBuilderTests, DynamicBlockUsesActualOffsetsAndCleanBlocksRes
     std::pmr::vector<UI::UICommittedPaintEntry> previous, output;
     previous.reserve(4);
     output.reserve(4);
-    ASSERT_TRUE(builder.build(previous, layout, {}, &source, adapter));
+    ASSERT_TRUE(builder.build(output, layout, previous, &source, adapter));
+    builder.publish(previous, output);
     ASSERT_EQ(previous.size(), 3U);
-    builder.publish();
 
     // No explicit invalidation. The middle block must refresh even at zero output.
     layout[32].worldRect.width = 0.0F;
@@ -148,8 +216,7 @@ TEST(UIPaintSnapshotBuilderTests, DynamicBlockUsesActualOffsetsAndCleanBlocksRes
     EXPECT_EQ(output[0].worldRect.x, 1.0F);
     EXPECT_EQ(output[1].worldRect.x, 3.0F);
     EXPECT_EQ(output[1].paintOrdinal, 2U);
-    builder.publish();
-    previous.swap(output);
+    builder.publish(previous, output);
 
     layout[32].worldRect.width = 2.0F;
     const auto rejected = builder.build(output, layout, previous, &source, adapter);

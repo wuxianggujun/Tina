@@ -126,8 +126,8 @@ UIContext::Impl::Impl(Platform::WindowId owner, UIContextCapacityConfig capaciti
                                   std::pmr::vector<UILayoutDebugEntry>(&allocationLedger->resource())},
       committedHitBuffers{std::pmr::vector<UICommittedHitEntry>(&allocationLedger->resource()),
                           std::pmr::vector<UICommittedHitEntry>(&allocationLedger->resource())},
-      committedPaintBuffers{std::pmr::vector<UICommittedPaintEntry>(&allocationLedger->resource()),
-                            std::pmr::vector<UICommittedPaintEntry>(&allocationLedger->resource())},
+      publishedPaint(&allocationLedger->resource()),
+      candidatePaint(&allocationLedger->resource()),
       committedSemanticsBuffers{std::pmr::vector<UISemanticsEntry>(&allocationLedger->resource()),
                                 std::pmr::vector<UISemanticsEntry>(&allocationLedger->resource())},
       committedSemanticsTextBuffers{std::pmr::vector<char>(&allocationLedger->resource()),
@@ -305,8 +305,8 @@ UIContext::Impl::Create(Platform::WindowId ownerWindow, NormalizedUIContextCapac
     impl->committedLayoutDebugBuffers[1].reserve(normalized.layoutDebuggerSnapshotCapacity);
     impl->committedHitBuffers[0].reserve(normalized.hitSnapshotCapacity);
     impl->committedHitBuffers[1].reserve(normalized.hitSnapshotCapacity);
-    impl->committedPaintBuffers[0].reserve(normalized.paintSnapshotCapacity);
-    impl->committedPaintBuffers[1].reserve(normalized.paintSnapshotCapacity);
+    impl->publishedPaint.reserve(normalized.paintSnapshotCapacity);
+    impl->candidatePaint.reserve(normalized.paintSnapshotCapacity);
     impl->committedSemanticsBuffers[0].reserve(normalized.nodeCapacity);
     impl->committedSemanticsBuffers[1].reserve(normalized.nodeCapacity);
     impl->committedSemanticsTextBuffers[0].resize(normalized.textByteCapacity, '\0');
@@ -400,7 +400,7 @@ void UIContext::Impl::detachLifetime(UIContext* context) noexcept
         .committedHitTargetCount = committedHitTargetCount,
         .hitRevision = committedHitRevision,
         .paintOrderRevision = committedHitPaintOrderRevision,
-        .committedPaintNodeCount = committedPaintBuffers[publishedPaintBufferIndex].size(),
+        .committedPaintNodeCount = publishedPaint.size(),
         .paintRevision = committedPaintRevision,
         .committedSemanticsNodeCount = committedSemanticsBuffers[publishedSemanticsBufferIndex].size(),
         .semanticsRevision = committedSemanticsRevision,

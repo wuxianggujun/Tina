@@ -1138,7 +1138,7 @@ UIContext::Impl::PaintSnapshotSourceContext UIContext::Impl::paintSnapshotSource
     }
     auto source = paintSnapshotSource(layoutEntries, useCandidateTextEditVisualState);
     return paintSnapshotBuilder.build(
-        output, layoutEntries, committedPaintBuffers[publishedPaintBufferIndex], &source, paintSnapshotSourceAdapter());
+        output, layoutEntries, publishedPaint, &source, paintSnapshotSourceAdapter());
 }
 
 } // namespace Tina::UI

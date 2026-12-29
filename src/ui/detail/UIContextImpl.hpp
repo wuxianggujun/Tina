@@ -233,7 +233,8 @@ struct UIContext::Impl final {
     std::array<std::pmr::vector<UICommittedLayoutEntry>, 2> committedLayoutBuffers;
     std::array<std::pmr::vector<UILayoutDebugEntry>, 2> committedLayoutDebugBuffers;
     std::array<std::pmr::vector<UICommittedHitEntry>, 2> committedHitBuffers;
-    std::array<std::pmr::vector<UICommittedPaintEntry>, 2> committedPaintBuffers;
+    std::pmr::vector<UICommittedPaintEntry> publishedPaint;
+    std::pmr::vector<UICommittedPaintEntry> candidatePaint;
     std::array<std::pmr::vector<UISemanticsEntry>, 2> committedSemanticsBuffers;
     // Semantics entries borrow from the published buffer's private text copy;
     // mutating the live widget text arena must not rewrite an older snapshot.
@@ -244,7 +245,6 @@ struct UIContext::Impl final {
     usize publishedLayoutBufferIndex = 0;
     usize publishedLayoutDebugBufferIndex = 0;
     usize publishedHitBufferIndex = 0;
-    usize publishedPaintBufferIndex = 0;
     u64 committedRevision = 0;
     u64 committedLayoutRevision = 0;
     u64 committedLayoutDebugStructureRevision = 0;

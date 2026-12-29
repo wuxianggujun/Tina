@@ -788,16 +788,12 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
         paintNeedsCommit = true;
     }
 
-    usize writePaintBufferIndex = publishedPaintBufferIndex;
     PaintCacheRebuildStatistics candidatePaintCacheStatistics{};
     if (paintNeedsCommit)
     {
         styleInteractionCachesMayNeedRollback = true;
         candidatePaintCacheStatistics = rebuildDirtyPaintCaches(styleInteractionCandidates);
-        writePaintBufferIndex = 1 - publishedPaintBufferIndex;
-        if (Core::Status status =
-                buildCommittedPaint(
-                    committedPaintBuffers[writePaintBufferIndex], candidateLayoutEntries, layoutNeedsCommit);
+        if (Core::Status status = buildCommittedPaint(candidatePaint, candidateLayoutEntries, layoutNeedsCommit);
             !status)
         {
             return status;
@@ -890,11 +886,11 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
     }
     if (paintNeedsCommit)
     {
-        publishedPaintBufferIndex = writePaintBufferIndex;
+        paintSnapshotBuilder.publish(publishedPaint, candidatePaint);
         // Motion can finish or be cancelled without a per-node dirty entry.
-        if (motionTrackStorage.activeCount() == 0 && timelineStorage.activeCount() == 0)
+        if (motionTrackStorage.activeCount() != 0 || timelineStorage.activeCount() != 0)
         {
-            paintSnapshotBuilder.publish();
+            paintSnapshotBuilder.invalidate();
         }
         ++committedPaintRevision;
         committedPaintStructureRevision = candidateStructureRevision;
@@ -1003,9 +999,8 @@ UIContext::Impl::committedLayoutDebugSnapshot() const noexcept
 
 [[nodiscard]] UICommittedPaintView UIContext::Impl::committedPaint() const noexcept
 {
-    const std::pmr::vector<UICommittedPaintEntry>& entries = committedPaintBuffers[publishedPaintBufferIndex];
     return UICommittedPaintView{
-        std::span<const UICommittedPaintEntry>(entries.data(), entries.size()),
+        publishedPaint,
         committedPaintViewportSize,
         committedPaintStructureRevision,
         committedPaintLayoutRevision,

@@ -23,6 +23,20 @@ void UIPaintSnapshotBuilder::invalidateEntry(u32 paintOrdinal) noexcept
     }
 }
 
+void UIPaintSnapshotBuilder::publish(std::pmr::vector<UICommittedPaintEntry>& published,
+                                     std::pmr::vector<UICommittedPaintEntry>& candidate) noexcept
+{
+    if (patch_)
+    {
+        if (!candidate.empty()) { std::copy(candidate.begin(), candidate.end(), published.data() + patchOffset_); }
+    }
+    else
+    {
+        published.swap(candidate);
+    }
+    reusable_ = true;
+}
+
 Core::Status UIPaintSnapshotBuilder::build(std::pmr::vector<UICommittedPaintEntry>& output,
                                            std::span<const UICommittedLayoutEntry> layoutEntries,
                                            std::span<const UICommittedPaintEntry> previous, void* sourceContext,
@@ -42,16 +56,26 @@ Core::Status UIPaintSnapshotBuilder::build(std::pmr::vector<UICommittedPaintEntr
 
     usize remaining = entryCapacity_;
     bool exhausted = false;
+    usize firstDirty = blockCount;
+    usize dirtyEnd = 0;
+    usize prefix = 0;
+    usize suffix = 0;
     for (usize i = 0; i < blockCount; ++i)
     {
         Block& block = blocks_[i];
         block.dirty = !reuse || block.dirty || block.dynamic;
         if (!block.dirty)
         {
+            if (firstDirty == blockCount) { prefix += block.emitted; }
+            else { suffix += block.emitted; }
             if (block.bound > remaining) { exhausted = true; }
             else { remaining -= block.bound; }
             continue;
         }
+
+        if (firstDirty == blockCount) { firstDirty = i; }
+        dirtyEnd = i + 1;
+        suffix = 0;
 
         // Retain the previous emitted length until assembly. A conservative
         // count (e.g. clipped text) is not an offset into the previous buffer.
@@ -88,9 +112,15 @@ Core::Status UIPaintSnapshotBuilder::build(std::pmr::vector<UICommittedPaintEntr
     }
 
     output.clear();
-    usize previousOffset = 0;
-    u32 nextPaintOrdinal = 1;
-    for (usize i = 0; i < blockCount; ++i)
+    // Only stage a local range when copying it back costs less than copying
+    // the untouched ends. The middle may include clean blocks between edits.
+    const usize oldRange = previous.size() - prefix - suffix;
+    patch_ = reuse && oldRange < prefix + suffix;
+    patchOffset_ = patch_ ? prefix : 0;
+    usize previousOffset = patchOffset_;
+    u32 nextPaintOrdinal = static_cast<u32>(patchOffset_ + 1);
+    const usize endBlock = patch_ ? dirtyEnd : blockCount;
+    for (usize i = patch_ ? firstDirty : 0; i < endBlock; ++i)
     {
         Block& block = blocks_[i];
         const usize start = output.size();
@@ -100,11 +130,11 @@ Core::Status UIPaintSnapshotBuilder::build(std::pmr::vector<UICommittedPaintEntr
             {
                 const auto entries = previous.subspan(previousOffset, block.emitted);
                 output.insert(output.end(), entries.begin(), entries.end());
-                if (start != previousOffset)
+                if (patchOffset_ + start != previousOffset)
                 {
                     for (usize pos = start; pos < output.size(); ++pos)
                     {
-                        output[pos].paintOrdinal = static_cast<u32>(pos + 1);
+                        output[pos].paintOrdinal = static_cast<u32>(patchOffset_ + pos + 1);
                     }
                 }
                 nextPaintOrdinal += block.emitted;
@@ -126,8 +156,23 @@ Core::Status UIPaintSnapshotBuilder::build(std::pmr::vector<UICommittedPaintEntr
         previousOffset += block.emitted;
         block.emitted = static_cast<u32>(output.size() - start);
     }
+    if (patch_ && output.size() != oldRange)
+    {
+        // Only assembly knows the actual number of unclipped entries. Restore
+        // both ends without calling the source (including caret effects) twice.
+        patch_ = false;
+        const auto head = previous.first(prefix);
+        const auto tail = previous.last(suffix);
+        output.insert(output.begin(), head.begin(), head.end());
+        const usize tailStart = output.size();
+        output.insert(output.end(), tail.begin(), tail.end());
+        for (usize pos = tailStart; pos < output.size(); ++pos)
+        {
+            output[pos].paintOrdinal = static_cast<u32>(pos + 1);
+        }
+    }
     layoutCount_ = layoutEntries.size();
-    emittedCount_ = output.size();
+    emittedCount_ = patch_ ? previous.size() : output.size();
     return Core::success();
 }
 
