@@ -4800,8 +4800,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
         std::span<const Tina::Asset::SourceImportPipelineUnitOutput> sourceMappings = {},
         std::span<const EditorAssetMetadataRecord> metadata = {},
         std::string_view sourceRootUtf8 = {});
-    [[nodiscard]] Tina::Core::Result<Tina::Editor::EditorDocumentTabs>
-    prepareProjectSwitchDocumentTabs();
+    [[nodiscard]] Tina::Core::Status requireCleanProjectSwitchDocuments();
     [[nodiscard]] Tina::Core::Result<bool> hasDirtyCatalogDocument();
     [[nodiscard]] Tina::Core::Result<Tina::Editor::EditorDocumentTabs> stageCleanDocumentTabs();
     enum class CatalogDocumentChange { SameProject, NewProject };
@@ -4815,7 +4814,6 @@ class EditorWorkspaceState final : public Tina::IGameState {
         std::string successFeedback);
     [[nodiscard]] Tina::Core::Result<bool> switchLiveProjectCatalog(
         Tina::Editor::EditorProjectWorkspace& workspace);
-    [[nodiscard]] Tina::Core::Status reloadWorkspaceCatalog(std::string_view root);
     [[nodiscard]] Tina::Core::Status applyCatalogSnapshot(
         std::string_view root, Tina::Asset::CatalogSnapshot* prepared);
     [[nodiscard]] Tina::Core::Status commitAuthoringCatalog(
