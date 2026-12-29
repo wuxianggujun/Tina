@@ -555,7 +555,13 @@ auto EditorWorkspaceState::openSelectedProjectAsset(
     }
     ++counters_.projectAssetOpenCount;
     authoringFeedback_ = "Catalog asset opened in a document tab";
-    return activateDocumentTab(tree, static_cast<u32>(*opened));
+    if (auto status = activateDocumentTab(tree, static_cast<u32>(*opened)); !status) {
+        return status;
+    }
+    if (documentKind == Tina::Editor::EditorDocumentKind::Fx2D) {
+        queueAutosaveRestoreScan();
+    }
+    return Tina::Core::success();
 }
 
 auto EditorWorkspaceState::showDirtyCloseModal(

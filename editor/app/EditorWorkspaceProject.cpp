@@ -1529,8 +1529,9 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     hierarchyRefreshPending_ = true;
     autosaveEpoch_ = {};
     autosaveRecords_ = {};
-    autosavePromptedCount_ = 0;
-    autosavePromptedKeys_ = {};
+    pendingAutosaveRestoreKey_.reset();
+    documentSessions_.workspaceSession(WorkspaceMode::World2D).autosaveRestoreChecked = false;
+    documentSessions_.workspaceSession(WorkspaceMode::World3D).autosaveRestoreChecked = false;
     queueAutosaveRestoreScan();
     rememberRecentProject(activeProjectWorkspace_->projectRootUtf8());
     sourceImportUnits_ = std::move(resolvedCatalog->sourceImportUnits);

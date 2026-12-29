@@ -3,7 +3,6 @@
 #include <tina/core/io/ReadFile.hpp>
 #include <tina/core/io/WriteFile.hpp>
 
-#include <array>
 #include <type_traits>
 
 namespace Tina::EditorApp::WorkspaceInternal {
@@ -195,48 +194,45 @@ auto EditorWorkspaceState::clearDocumentAutosave(
 
 auto EditorWorkspaceState::queueAutosaveRestoreScan() noexcept -> void
 {
-    pendingAutosaveRestoreKey_.reset();
-    if (!activeProjectWorkspace_.has_value() || options_.autoDemo ||
-        !editorSettings_.autosaveEnabled) {
+    if (pendingAutosaveRestoreKey_ || !activeProjectWorkspace_.has_value() ||
+        options_.autoDemo || !editorSettings_.autosaveEnabled) {
         return;
     }
-    const auto alreadyPrompted = [&](Tina::Editor::EditorDocumentKey key) noexcept {
-        for (u32 index = 0; index < autosavePromptedCount_; ++index) {
-            if (autosavePromptedKeys_[index] == key) {
-                return true;
-            }
-        }
-        return false;
-    };
     const auto directory = editorAutosaveDirectory(*activeProjectWorkspace_);
-    const std::array candidates{
-        Tina::Editor::EditorDocumentKey{
-            .kind = Tina::Editor::EditorDocumentKind::World2D},
-        Tina::Editor::EditorDocumentKey{
-            .kind = Tina::Editor::EditorDocumentKind::World3D},
-        fx2DDocumentOwnerKey_,
-    };
-    for (const auto& key : candidates) {
+    const auto consider = [&](Tina::Editor::EditorDocumentKey key) {
+        auto* session = findDocumentSession(key);
+        if (session == nullptr || session->autosaveRestoreChecked) return false;
         const std::string stem = autosaveStem(key);
-        if (stem.empty() || alreadyPrompted(key)) {
-            continue;
-        }
+        if (stem.empty()) return false;
+        // A freshly opened session checks disk once. Switching to an existing
+        // tab must not offer the backup written during this editing session.
+        session->autosaveRestoreChecked = true;
         const auto autosavePath = directory / stem;
         std::error_code existsError;
         if (!std::filesystem::is_regular_file(
                 std::filesystem::symlink_status(autosavePath, existsError))) {
-            continue;
+            return false;
         }
-        const auto* session = findDocumentSession(key);
-        if (session != nullptr && session->hasDocumentPath()) {
+        if (session->hasDocumentPath()) {
             const auto documentPath = std::filesystem::u8path(
                 session->documentPathUtf8.begin(), session->documentPathUtf8.end());
             if (!fileIsNewer(autosavePath, documentPath)) {
-                continue;
+                return false;
             }
         }
         pendingAutosaveRestoreKey_ = key;
-        break;
+        return true;
+    };
+    using Tina::Editor::EditorDocumentKind;
+    if (consider({.kind = EditorDocumentKind::World2D}) ||
+        consider({.kind = EditorDocumentKind::World3D})) {
+        return;
+    }
+    for (Tina::Core::usize index = 0; index < documentTabs_.tabCount(); ++index) {
+        const auto* tab = documentTabs_.tab(index);
+        if (tab && tab->key.kind == EditorDocumentKind::Fx2D && consider(tab->key)) {
+            return;
+        }
     }
 }
 
@@ -244,6 +240,11 @@ auto EditorWorkspaceState::processPendingAutosaveRestore(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
     if (!pendingAutosaveRestoreKey_.has_value() || autosaveRestoreDialogVisible_) {
+        return Tina::Core::success();
+    }
+    if (!documentTabs_.find(*pendingAutosaveRestoreKey_)) {
+        pendingAutosaveRestoreKey_.reset();
+        queueAutosaveRestoreScan();
         return Tina::Core::success();
     }
     if (pendingDirtyCloseKey_.has_value() || pendingSceneAddRequest_.has_value() ||
@@ -261,9 +262,11 @@ auto EditorWorkspaceState::showAutosaveRestoreModal(
     if (!pendingAutosaveRestoreKey_.has_value()) {
         return Tina::Core::success();
     }
-    const std::string stem = autosaveStem(*pendingAutosaveRestoreKey_);
+    const auto index = documentTabs_.find(*pendingAutosaveRestoreKey_);
+    const auto* tab = index ? documentTabs_.tab(*index) : nullptr;
     std::string message = "A newer autosave exists for ";
-    message += stem.empty() ? "the document" : stem;
+    if (tab != nullptr) message += tab->title;
+    else message += "the document";
     message += ". Restore it, or discard the backup?";
     if (auto status = tree.setText(autosaveRestoreMessage_, message); !status) {
         return status;
@@ -279,25 +282,33 @@ auto EditorWorkspaceState::showAutosaveRestoreModal(
 auto EditorWorkspaceState::hideAutosaveRestoreModal(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
+    if (auto status = tree.dismissDialog(autosaveRestoreDialog_.modal); !status) {
+        return status;
+    }
     pendingAutosaveRestoreDialogFocus_ = false;
     autosaveRestoreDialogVisible_ = false;
     pendingAutosaveRestoreKey_.reset();
-    return tree.dismissDialog(autosaveRestoreDialog_.modal);
+    return Tina::Core::success();
 }
 
 auto EditorWorkspaceState::confirmAutosaveRestore(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
+    const auto finishRestore = [&]() {
+        auto status = hideAutosaveRestoreModal(tree);
+        if (status) queueAutosaveRestoreScan();
+        return status;
+    };
     if (!pendingAutosaveRestoreKey_.has_value() ||
         !activeProjectWorkspace_.has_value()) {
-        return hideAutosaveRestoreModal(tree);
+        return finishRestore();
     }
     const auto key = *pendingAutosaveRestoreKey_;
     const auto tabIndex = documentTabs_.find(key);
     const std::string stem = autosaveStem(key);
     if (!tabIndex || stem.empty()) {
         authoringFeedback_ = "Autosave restore skipped: document tab is no longer open";
-        return hideAutosaveRestoreModal(tree);
+        return finishRestore();
     }
     const auto path = editorAutosaveDirectory(*activeProjectWorkspace_) / stem;
     auto bytes = Tina::Core::readFile(
@@ -306,7 +317,7 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
     if (!bytes) {
         authoringFeedback_ = "Autosave restore failed: ";
         authoringFeedback_ += bytes.error().message;
-        return hideAutosaveRestoreModal(tree);
+        return finishRestore();
     }
     const auto resolveDocument = [&](auto& resident, Tina::Editor::EditorDocumentKey owner) {
         if (owner == key) return &resident;
@@ -369,17 +380,13 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
     if (!loaded) {
         authoringFeedback_ = "Autosave restore rejected: ";
         authoringFeedback_ += loaded.error().message;
-        return hideAutosaveRestoreModal(tree);
+        return finishRestore();
     }
     if (auto status = documentTabs_.setDirty(*tabIndex, true); !status) return status;
-    if (autosavePromptedCount_ < autosavePromptedKeys_.size()) {
-        autosavePromptedKeys_[autosavePromptedCount_++] = key;
-    }
     authoringFeedback_ = "Autosave restored; save the document to keep the recovery";
-    if (auto status = hideAutosaveRestoreModal(tree); !status) {
+    if (auto status = finishRestore(); !status) {
         return status;
     }
-    queueAutosaveRestoreScan();
     if (refreshPreview) {
         if (auto preview = validateRuntimePreview(); !preview) {
             previewAssetBindingsRefreshPending_ = true;
@@ -394,9 +401,6 @@ auto EditorWorkspaceState::confirmAutosaveDiscard(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
     if (pendingAutosaveRestoreKey_.has_value()) {
-        if (autosavePromptedCount_ < autosavePromptedKeys_.size()) {
-            autosavePromptedKeys_[autosavePromptedCount_++] = *pendingAutosaveRestoreKey_;
-        }
         clearDocumentAutosave(*pendingAutosaveRestoreKey_);
         authoringFeedback_ = "Autosave discarded";
     }

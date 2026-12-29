@@ -3410,6 +3410,7 @@ struct WorkspaceSessionState final {
     Tina::AssetFormat::TargetPlatform targetPlatform =
         Tina::AssetFormat::TargetPlatform::WindowsX64;
     bool loadedFromPath = false;
+    bool autosaveRestoreChecked = false;
 
     [[nodiscard]] bool hasDocumentPath() const noexcept
     {
@@ -6493,8 +6494,6 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::optional<Tina::Editor::EditorDocumentKey> pendingAutosaveRestoreKey_{};
     bool pendingAutosaveRestoreDialogFocus_ = false;
     bool autosaveRestoreDialogVisible_ = false;
-    std::array<Tina::Editor::EditorDocumentKey, 4> autosavePromptedKeys_{};
-    u32 autosavePromptedCount_ = 0;
     Tina::Core::SteadyMonotonicClock autosaveClock_{};
     Tina::Core::MonotonicTimePoint autosaveEpoch_{};
     struct DocumentAutosaveRecord final {
