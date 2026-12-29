@@ -1200,6 +1200,7 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
         command == EditorCommand::ShowAbout || command == EditorCommand::HideAbout ||
         command == EditorCommand::ShowPreferences || command == EditorCommand::HidePreferences ||
         command == EditorCommand::ApplyPreferences ||
+        command == EditorCommand::AutosaveKeepBackup ||
         command == EditorCommand::ShowCommandPalette ||
         command == EditorCommand::HideCommandPalette ||
         command == EditorCommand::CommandPaletteExecute;
@@ -1689,6 +1690,9 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
         case Tina::Editor::EditorDocumentKind::AssetInspector:
         default:
             break;
+        }
+        if (const auto* session = activeDocumentSession(); session && session->autosaveCleanupLastFailure) {
+            authoringFeedback_ += " | Autosave cleanup failed. Backup may remain";
         }
         break;
     }
@@ -3008,6 +3012,9 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
         break;
     case EditorCommand::AutosaveDiscard:
         status = confirmAutosaveDiscard(tree);
+        break;
+    case EditorCommand::AutosaveKeepBackup:
+        status = keepAutosaveBackup(tree);
         break;
     case EditorCommand::ToggleCameraPreview:
         cameraPreviewEnabled_ = !cameraPreviewEnabled_;

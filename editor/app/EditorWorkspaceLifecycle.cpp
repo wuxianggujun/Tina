@@ -2410,6 +2410,12 @@ auto EditorWorkspaceState::processEditorShortcuts(
 
     // Enter belongs to the focused result, linked search edit or dialog button.
     // A global confirm would also run on IME submission or a focused Cancel.
+    if (autosaveRestoreDialogVisible_) {
+        if (editorShortcutStarted(actions, EditorShortcutActions::Escape)) {
+            queue(EditorCommand::AutosaveKeepBackup);
+        }
+        return Tina::Core::success();
+    }
     if (preferencesOpen_) {
         if (editorShortcutStarted(actions, EditorShortcutActions::Escape)) {
             queue(EditorCommand::HidePreferences);

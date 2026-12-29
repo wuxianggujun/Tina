@@ -747,8 +747,12 @@ auto EditorWorkspaceState::confirmDirtyCloseSave(
                                        "Save failure message allocation failed");
         }
     }
+    const bool cleanupFailed = session->autosaveCleanupLastFailure.has_value();
     if (auto status = closeActiveDocument(tree); !status) {
         return status;
+    }
+    if (cleanupFailed) {
+        authoringFeedback_ = "Document saved and closed | Autosave cleanup failed. Backup may remain";
     }
     projectSwitchBlockedByDirty_ = false;
     return hideDirtyCloseModal(tree);
@@ -761,8 +765,9 @@ auto EditorWorkspaceState::confirmDirtyCloseDiscard(
             Tina::Editor::EditorErrorCode::DocumentTabNotFound,
             "Dirty-close target is no longer the active document");
     }
-    if (pendingDirtyCloseKey_.has_value()) {
-        clearDocumentAutosave(*pendingDirtyCloseKey_);
+    if (clearDocumentAutosave(*pendingDirtyCloseKey_)) {
+        authoringFeedback_ = "Autosave discard failed. Tab is still open. Check file access.";
+        return tree.setText(dirtyCloseMessage_, "Backup could not be removed. Retry or cancel.");
     }
     if (auto status = closeActiveDocument(tree, true); !status) {
         return status;
@@ -1026,8 +1031,7 @@ auto EditorWorkspaceState::saveActiveDocument(
         }
         session->savedBaseline = std::move(*preparedBaseline);
         ++counters_.authoringSaves;
-        clearDocumentAutosave(tab->key);
-        return synchronizeActiveTabDirty();
+        return synchronizeActiveTabDirty(true);
     }
 
     std::string preparedPath{};
@@ -1113,10 +1117,7 @@ auto EditorWorkspaceState::saveActiveDocument(
     session->documentPathUtf8 = std::move(preparedPath);
     session->savedBaseline = std::move(*preparedBaseline);
     ++counters_.authoringSaves;
-    if (const auto* tab = documentTabs_.activeTab(); tab != nullptr) {
-        clearDocumentAutosave(tab->key);
-    }
-    return synchronizeActiveTabDirty();
+    return synchronizeActiveTabDirty(true);
 }
 
 auto EditorWorkspaceState::activeWorkspaceSession() noexcept -> WorkspaceSessionState&{
@@ -1203,17 +1204,22 @@ auto EditorWorkspaceState::activeTabDocumentDirty() const noexcept -> bool{
     }
 }
 
-auto EditorWorkspaceState::synchronizeActiveTabDirty() noexcept -> Tina::Core::Status{
+auto EditorWorkspaceState::synchronizeActiveTabDirty(bool documentSaved) noexcept -> Tina::Core::Status{
     const auto* tab = documentTabs_.activeTab();
     if (tab == nullptr) {
         return Tina::Core::success();
     }
     const bool dirty = activeTabDocumentDirty();
-    if (tab->dirty && !dirty) {
-        const auto* session = findDocumentSession(tab->key);
-        if (session && session->autosaveLastWrite != Tina::Core::MonotonicTimePoint{}) {
-            // Undo and History can return to the saved content before the next backup is due.
-            clearDocumentAutosave(tab->key);
+    const auto* session = findDocumentSession(tab->key);
+    // Undo and History can return to the saved content before the next backup is due.
+    const bool returnedToBaseline = tab->dirty && !dirty && session &&
+        session->autosaveLastWrite != Tina::Core::MonotonicTimePoint{};
+    if ((documentSaved || returnedToBaseline) &&
+        !tryCleanupDocumentAutosave(tab->key) && !documentSaved) {
+        try {
+            authoringFeedback_ += " | Autosave cleanup failed. Backup may remain";
+        } catch (const std::bad_alloc&) {
+            // Keep the dirty state accurate even if feedback cannot be recorded.
         }
     }
     if (projectSwitchBlockedByDirty_ && tab->key.assetId && tab->dirty && !dirty) {

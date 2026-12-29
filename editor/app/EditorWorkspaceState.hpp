@@ -2674,6 +2674,7 @@ enum class EditorCommand : u32 {
     DirtyCloseCancel,
     AutosaveRestore,
     AutosaveDiscard,
+    AutosaveKeepBackup,
     ShowPreferences,
     ApplyPreferences,
     HidePreferences,
@@ -3174,6 +3175,7 @@ inline constexpr u32 DirtyCloseDiscardActionIndex = 1U;
 inline constexpr u32 DirtyCloseCancelActionIndex = 2U;
 inline constexpr u32 AutosaveRestoreActionIndex = 0U;
 inline constexpr u32 AutosaveDiscardActionIndex = 1U;
+inline constexpr u32 AutosaveKeepBackupActionIndex = 2U;
 inline constexpr u32 SceneDeleteCancelActionIndex = 0U;
 inline constexpr u32 SceneDeleteConfirmActionIndex = 1U;
 inline constexpr u32 AboutCloseActionIndex = 0U;
@@ -3483,6 +3485,7 @@ struct WorkspaceSessionState final {
     bool autosaveRestoreChecked = false;
     Tina::Core::MonotonicTimePoint autosaveLastWrite{};
     Tina::Core::MonotonicTimePoint autosaveLastFailure{};
+    std::optional<Tina::Core::MonotonicTimePoint> autosaveCleanupLastFailure{};
     std::optional<Tina::Core::u64> tileMapAutosaveRevision{};
 
     [[nodiscard]] bool hasDocumentPath() const noexcept
@@ -5182,7 +5185,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] bool autosaveIdleFrameAvailable() const noexcept;
     void tickDocumentAutosave() noexcept;
-    void clearDocumentAutosave(Tina::Editor::EditorDocumentKey key) noexcept;
+    [[nodiscard]] std::error_code clearDocumentAutosave(Tina::Editor::EditorDocumentKey key) noexcept;
+    [[nodiscard]] bool tryCleanupDocumentAutosave(Tina::Editor::EditorDocumentKey key) noexcept;
     void queueAutosaveRestoreScan() noexcept;
     [[nodiscard]] Tina::Core::Status processPendingAutosaveRestore(
         Tina::PrimaryWindowUITreeUpdater& tree);
@@ -5193,6 +5197,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Status confirmAutosaveRestore(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status confirmAutosaveDiscard(
+        Tina::PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Tina::Core::Status keepAutosaveBackup(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status showSceneDeleteConfirmation(
         Tina::PrimaryWindowUITreeUpdater& tree,
@@ -5267,7 +5273,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     workspaceSessionDocumentBytes(WorkspaceMode mode) const noexcept;
     [[nodiscard]] bool isDocumentDirty(WorkspaceMode mode) const noexcept;
     [[nodiscard]] bool activeTabDocumentDirty() const noexcept;
-    [[nodiscard]] Tina::Core::Status synchronizeActiveTabDirty() noexcept;
+    [[nodiscard]] Tina::Core::Status synchronizeActiveTabDirty(bool documentSaved = false) noexcept;
     void publishWorkspaceSessionCounters() noexcept;
     [[nodiscard]] std::span<const std::byte> activeDocumentBytes() const noexcept;
     [[nodiscard]] u64 activeDocumentCanonicalByteCount() const noexcept;

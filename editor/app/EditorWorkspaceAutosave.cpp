@@ -175,8 +175,7 @@ try {
 
 auto EditorWorkspaceState::autosaveIdleFrameAvailable() const noexcept -> bool
 {
-    if (!editorSettings_.autosaveEnabled || options_.autoDemo ||
-        playSessionActive() || !activeProjectWorkspace_.has_value() ||
+    if (options_.autoDemo || playSessionActive() || !activeProjectWorkspace_.has_value() ||
         pendingProjectSwitch_.has_value()) {
         return false;
     }
@@ -262,6 +261,17 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
     const auto consider = [&](Tina::Editor::EditorDocumentKey key, auto attemptBackup) {
         auto* session = findDocumentSession(key);
         if (session == nullptr) return;
+        if (session->autosaveCleanupLastFailure &&
+            Tina::Core::durationBetween(*session->autosaveCleanupLastFailure, now).count() + 0.001 >=
+                intervalSeconds) {
+            const auto index = documentTabs_.find(key);
+            const auto* tab = index ? documentTabs_.tab(*index) : nullptr;
+            // If editing resumed, leave the old backup until a new one is published.
+            if (tab && !tab->dirty && !tryCleanupDocumentAutosave(key)) {
+                authoringFeedback_ = "Autosave cleanup failed again. Backup may remain";
+            }
+        }
+        if (!editorSettings_.autosaveEnabled) return;
         // A failed attempt throttles retries without claiming that a backup exists.
         const auto lastAttempt = session->autosaveLastFailure != Tina::Core::MonotonicTimePoint{}
             ? session->autosaveLastFailure : session->autosaveLastWrite;
@@ -272,6 +282,8 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
         case BackupOutcome::Written:
             session->autosaveLastWrite = now;
             session->autosaveLastFailure = {};
+            // A fresh backup replaces the stale one that was queued for deletion.
+            session->autosaveCleanupLastFailure.reset();
             break;
         case BackupOutcome::Failed:
             session->autosaveLastFailure = now;
@@ -324,8 +336,9 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
                     return BackupOutcome::Skipped;
                 }
                 if (savedBaselineMatches(session.savedBaseline, *document)) {
-                    if (session.autosaveLastWrite != Tina::Core::MonotonicTimePoint{}) {
-                        clearDocumentAutosave(key);
+                    if (session.autosaveLastWrite != Tina::Core::MonotonicTimePoint{} &&
+                        !session.autosaveCleanupLastFailure && !tryCleanupDocumentAutosave(key)) {
+                        authoringFeedback_ = "Autosave cleanup failed. Backup may remain";
                     }
                     session.tileMapAutosaveRevision = document->revision();
                     return BackupOutcome::Skipped;
@@ -369,23 +382,58 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
 }
 
 auto EditorWorkspaceState::clearDocumentAutosave(
-    Tina::Editor::EditorDocumentKey key) noexcept -> void
-{
+    Tina::Editor::EditorDocumentKey key) noexcept -> std::error_code
+try {
     if (!activeProjectWorkspace_.has_value()) {
-        return;
+        return {};
     }
     const std::string stem = autosaveStem(key);
     if (stem.empty()) {
-        return;
+        return {};
     }
-    const auto path = editorAutosaveDirectory(*activeProjectWorkspace_) / stem;
-    std::error_code removeError;
-    (void)std::filesystem::remove(path, removeError);
+    const auto project = Tina::Core::Detail::pathFromUtf8Bytes(activeProjectWorkspace_->projectRootUtf8());
+    const auto directory = editorAutosaveDirectory(*activeProjectWorkspace_);
+    std::error_code error;
+    const auto physicalProject = std::filesystem::weakly_canonical(project, error);
+    if (error) return error;
+    const auto physicalDirectory = std::filesystem::weakly_canonical(directory, error);
+    if (error) return error;
+    // A redirected cache could contain unrelated files with the same name.
+    if (!pathsReferToSameLocation(physicalDirectory, physicalProject / ".tina" / "cache" / "autosave")) {
+        return std::make_error_code(std::errc::operation_not_permitted);
+    }
+    const auto path = physicalDirectory / stem;
+    const auto entry = std::filesystem::symlink_status(path, error);
+    if (error != std::errc::no_such_file_or_directory) {
+        if (error) return error;
+        if (std::filesystem::is_regular_file(entry)) {
+            (void)std::filesystem::remove(path, error);
+            if (error && error != std::errc::no_such_file_or_directory) return error;
+        } else if (entry.type() != std::filesystem::file_type::not_found) {
+            return std::make_error_code(std::errc::operation_not_permitted);
+        }
+    }
     if (auto* session = findDocumentSession(key)) {
         session->autosaveLastWrite = {};
         session->autosaveLastFailure = {};
+        session->autosaveCleanupLastFailure.reset();
         session->tileMapAutosaveRevision.reset();
     }
+    return {};
+} catch (const std::bad_alloc&) {
+    return std::make_error_code(std::errc::not_enough_memory);
+} catch (const std::filesystem::filesystem_error& error) {
+    return error.code();
+}
+
+auto EditorWorkspaceState::tryCleanupDocumentAutosave(
+    Tina::Editor::EditorDocumentKey key) noexcept -> bool
+{
+    if (!clearDocumentAutosave(key)) return true;
+    if (auto* session = findDocumentSession(key)) {
+        session->autosaveCleanupLastFailure = autosaveClock_.now();
+    }
+    return false;
 }
 
 auto EditorWorkspaceState::queueAutosaveRestoreScan() noexcept -> void
@@ -473,7 +521,7 @@ auto EditorWorkspaceState::showAutosaveRestoreModal(
     std::string message = "A newer autosave exists for ";
     if (tab != nullptr) message += tab->title;
     else message += "the document";
-    message += ". Restore it, or discard the backup?";
+    message += ". Restore, discard, or keep the backup for later.";
     if (auto status = tree.setText(autosaveRestoreMessage_, message); !status) {
         return status;
     }
@@ -648,12 +696,14 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         // Track the restored backup so a later return to the baseline can clear it too.
         session->autosaveLastWrite = autosaveClock_.now();
         session->autosaveLastFailure = {};
-    } else {
-        clearDocumentAutosave(key);
+        session->autosaveCleanupLastFailure.reset();
     }
     if (auto status = documentTabs_.setDirty(*tabIndex, dirty); !status) return status;
     authoringFeedback_ = dirty ? "Autosave restored; save the document to keep the recovery"
                                : "Autosave matches the saved document";
+    if (!dirty && !tryCleanupDocumentAutosave(key)) {
+        authoringFeedback_ += " | Autosave cleanup failed. Backup may remain";
+    }
     if (auto status = finishRestore(); !status) {
         return status;
     }
@@ -682,12 +732,24 @@ auto EditorWorkspaceState::confirmAutosaveDiscard(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
     if (pendingAutosaveRestoreKey_.has_value()) {
-        clearDocumentAutosave(*pendingAutosaveRestoreKey_);
+        if (clearDocumentAutosave(*pendingAutosaveRestoreKey_)) {
+            authoringFeedback_ = "Autosave discard failed. Check file access, then retry or keep the backup.";
+            return tree.setText(autosaveRestoreMessage_, authoringFeedback_);
+        }
         authoringFeedback_ = "Autosave discarded";
     }
     if (auto status = hideAutosaveRestoreModal(tree); !status) {
         return status;
     }
+    queueAutosaveRestoreScan();
+    return refreshAuthoringUi(tree);
+}
+
+auto EditorWorkspaceState::keepAutosaveBackup(
+    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+{
+    authoringFeedback_ = "Autosave kept. Reopen the document or project to check it again.";
+    if (auto status = hideAutosaveRestoreModal(tree); !status) return status;
     queueAutosaveRestoreScan();
     return refreshAuthoringUi(tree);
 }

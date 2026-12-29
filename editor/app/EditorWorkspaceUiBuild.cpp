@@ -5074,6 +5074,10 @@ auto EditorWorkspaceState::buildAutosaveRestoreModalUi(
             .text = "Discard",
             .variant = UI::UIButtonVariant::Danger,
         },
+        UI::UIDialogActionConfig{
+            .text = "Keep Backup",
+            .variant = UI::UIButtonVariant::Text,
+        },
     };
     UI::UILayoutStyle surfaceLayout = editorDialogSurfaceLayout(ui.productTheme);
     surfaceLayout.size.width = UI::UILayoutLength::Px(520.0F);
@@ -6702,6 +6706,8 @@ auto EditorWorkspaceState::registerUiCallbacks(
                   EditorCommand::AutosaveRestore},
         std::pair{autosaveRestoreDialog_.actions[AutosaveDiscardActionIndex],
                   EditorCommand::AutosaveDiscard},
+        std::pair{autosaveRestoreDialog_.actions[AutosaveKeepBackupActionIndex],
+                  EditorCommand::AutosaveKeepBackup},
     };
     for (const auto& [button, command] : autosaveRestoreBindings) {
         if (auto status = ui.tree.setButtonAction(
