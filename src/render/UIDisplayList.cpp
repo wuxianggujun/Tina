@@ -875,6 +875,17 @@ UIClipId UIDisplayListBuilder::findClip(const UIPixelRect& clip) const noexcept
     {
         return {};
     }
+    // One or two contiguous comparisons are cheaper than an indirect lookup.
+    // Beyond that, try the last batch first for glyph runs and image slices.
+    // Every new clip starts a batch, so a nonempty table implies a batch.
+    if (m_clipCount > 2U)
+    {
+        const UIClipId previous = m_batches[m_batchCount - 1U].clip;
+        if (previous.hasClip() && m_clips[previous.m_value - 1U] == clip)
+        {
+            return previous;
+        }
+    }
     const UIPixelRect* const begin = m_clips;
     const UIPixelRect* const end = begin + m_clipCount;
     const UIPixelRect* const found = std::find(begin, end, clip);

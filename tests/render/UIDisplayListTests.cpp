@@ -238,6 +238,51 @@ TEST(UIDisplayListTest, InternsClipsByFirstSeenValueAndBatchesOnlyAdjacentCompat
     EXPECT_NE(changedClip->paintOrderChecksum(), firstChecksum);
 }
 
+TEST(UIDisplayListTest, ReusesANonLastClipAcrossDrawKindsAfterAnUnclippedBatchAtCapacity)
+{
+    Render::RenderFramePacket packet;
+    ASSERT_TRUE(packet.beginFrame(1));
+    const auto texture = internTexture(packet, 71);
+    auto builder = createBuilder({.commandCount = 9, .clipCount = 3, .batchCount = 8});
+    constexpr Render::UIPixelRect bounds{0, 0, 12, 12};
+    constexpr auto color = opaque(10, 20, 30);
+    constexpr std::array clips{Render::UIPixelRect{0, 0, 8, 8}, Render::UIPixelRect{0, 0, 8, 9},
+                               Render::UIPixelRect{0, 0, 8, 10}};
+    ASSERT_TRUE(builder.beginFrame());
+    for (u32 index = 0; index < clips.size(); ++index)
+    {
+        ASSERT_TRUE(builder.addSolidQuad({.paintOrdinal = index, .bounds = bounds, .color = color,
+                                          .effectiveClip = clips[index]}));
+    }
+    ASSERT_TRUE(builder.addSolidQuad({.paintOrdinal = 3, .bounds = bounds, .color = color}));
+    for (u32 ordinal : {4U, 5U})
+    {
+        ASSERT_TRUE(builder.addGlyphQuad({.paintOrdinal = ordinal, .bounds = bounds, .color = color,
+                                          .atlasUv = bounds, .effectiveClip = clips[1]}));
+    }
+    ASSERT_TRUE(builder.addImageQuad({.paintOrdinal = 6, .bounds = bounds, .color = color,
+                                      .texture = texture, .effectiveClip = clips[1]}));
+    ASSERT_TRUE(builder.addSolidEllipse({.paintOrdinal = 7, .bounds = bounds, .color = color,
+                                         .effectiveClip = clips[1]}));
+    ASSERT_TRUE(builder.addSolidEllipse({.paintOrdinal = 8, .bounds = bounds, .color = color,
+                                         .effectiveClip = clips[2]}));
+
+    const auto view = builder.commit();
+    ASSERT_TRUE(view);
+    ASSERT_EQ(view->clips().size(), clips.size());
+    ASSERT_EQ(view->commands().size(), 9U);
+    ASSERT_EQ(view->batches().size(), 8U);
+    EXPECT_FALSE(view->batches()[3].clip.hasClip());
+    EXPECT_EQ(view->batches()[4].commandCount, 2U);
+    for (u32 index = 4; index <= 7; ++index)
+    {
+        EXPECT_EQ(view->commands()[index].clip, view->commands()[1].clip);
+        EXPECT_EQ(view->resolveClip(view->commands()[index].clip), &view->clips()[1]);
+    }
+    EXPECT_EQ(view->batches().back().clip, view->commands()[2].clip);
+    EXPECT_EQ(view->resolveClip(view->batches().back().clip), &view->clips()[2]);
+}
+
 TEST(UIDisplayListTest, CapacityFailureRollsBackTheWholeUnpublishedBuild)
 {
     auto builder = createBuilder({.commandCount = 2, .clipCount = 1, .batchCount = 2});

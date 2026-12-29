@@ -1026,6 +1026,8 @@ Canvas 可提交 `SolidRect`/`SolidEllipse`/`SolidLine`/Image/NineSlice，clip �
 DisplayList 构建时只读已发布的绘制记录，按图元类型变换所需的几何字段。临时位移同步移动旋转中心、
 字形串的像素对齐原点和 NineSlice 共享边界，窗口裁剪保持固定。相邻绘制项在位移后的裁剪矩形完全相同时只投影一次。
 每项仍按自身像素边界判断是否需要裁剪，下一次构建按新的视口重新投影。
+Render 按首次出现顺序给裁剪矩形编号。表内超过两个矩形时，先与上一批次的像素裁剪矩形比较，
+相同就复用编号，未命中再顺序查表。图元类型或采样方式不同的命令即使共用编号也会分批。
 文字按位移后的行原点计算像素对齐偏移。默认的 `Baseline` 只对齐 Y 轴，`RunOrigin` 对齐两轴，
 `None` 跳过对齐。同一行的字形保留相对间距和亚像素边缘，整数包围盒仅用于裁剪和剔除。
 Line 在 integration 中降为携带 exact 四顶点的 SolidQuad，而不是增加 backend command kind。Runtime `RenderFramePacket`/FramePin 的 present-return CPU
