@@ -559,6 +559,7 @@ auto EditorWorkspaceState::openSelectedProjectAsset(
         return status;
     }
     if (documentKind == Tina::Editor::EditorDocumentKind::Fx2D ||
+        documentKind == Tina::Editor::EditorDocumentKind::TileMap2D ||
         documentKind == Tina::Editor::EditorDocumentKind::SpriteAnimation2D) {
         queueAutosaveRestoreScan();
     }
@@ -1208,6 +1209,12 @@ auto EditorWorkspaceState::synchronizeActiveTabDirty() noexcept -> Tina::Core::S
         return Tina::Core::success();
     }
     const bool dirty = activeTabDocumentDirty();
+    if (tab->key.kind == Tina::Editor::EditorDocumentKind::TileMap2D && tab->dirty && !dirty) {
+        const auto* session = findDocumentSession(tab->key);
+        if (session && session->autosaveLastWrite != Tina::Core::MonotonicTimePoint{}) {
+            clearDocumentAutosave(tab->key);
+        }
+    }
     if (projectSwitchBlockedByDirty_ && tab->key.assetId && tab->dirty && !dirty) {
         // Undo or a history jump can return to the saved baseline too. The
         // next switch attempt still checks every other open Catalog tab.

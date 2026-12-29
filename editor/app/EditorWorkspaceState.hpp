@@ -3252,6 +3252,7 @@ struct SavedTileMapChunkBaseline final {
 };
 struct SavedDocumentBaseline final {
     Tina::Core::AssetId assetId{};
+    Tina::Core::AssetId tileMapTilesetId{};
     std::vector<std::byte> primaryBytes{};
     std::vector<SavedTileMapChunkBaseline> tileMapChunks{};
     std::vector<Tina::Core::AssetId> animationFrameSprites{};
@@ -3300,6 +3301,7 @@ captureSavedBaseline(const Tina::Editor::TileMapAuthoringDocument& document)
     try {
         SavedDocumentBaseline baseline{};
         baseline.assetId = document.tileMapId();
+        baseline.tileMapTilesetId = document.tilesetId();
         const std::span<const std::byte> rootBytes = document.rootPayloadBytes();
         baseline.primaryBytes.assign(rootBytes.begin(), rootBytes.end());
         baseline.tileMapChunks.reserve(document.chunkCount());
@@ -3382,6 +3384,7 @@ captureSavedBaseline(const Tina::Editor::Fx2DAuthoringDocument& document)
     const Tina::Editor::TileMapAuthoringDocument& document) noexcept
 {
     if (!baseline.captured || baseline.assetId != document.tileMapId() ||
+        baseline.tileMapTilesetId != document.tilesetId() ||
         !baselineBytesMatch(baseline.primaryBytes, document.rootPayloadBytes()) ||
         baseline.tileMapChunks.size() != document.chunkCount()) {
         return false;
@@ -3428,6 +3431,7 @@ struct WorkspaceSessionState final {
     bool loadedFromPath = false;
     bool autosaveRestoreChecked = false;
     Tina::Core::MonotonicTimePoint autosaveLastWrite{};
+    std::optional<Tina::Core::u64> tileMapAutosaveRevision{};
 
     [[nodiscard]] bool hasDocumentPath() const noexcept
     {

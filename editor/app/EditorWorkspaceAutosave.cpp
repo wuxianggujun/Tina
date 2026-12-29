@@ -1,6 +1,7 @@
 #include "EditorWorkspaceState.hpp"
 
 #include <tina/asset_format/AssetFormat.hpp>
+#include <tina/core/io/PackageFile.hpp>
 #include <tina/core/io/ReadFile.hpp>
 #include <tina/core/io/WriteFile.hpp>
 
@@ -39,6 +40,13 @@ namespace {
             return std::string{"fx2d-"} + std::string{text.data(), text.size()};
         }
     case Tina::Editor::EditorDocumentKind::TileMap2D:
+        if (!key.assetId) {
+            return {};
+        }
+        {
+            const auto text = key.assetId.canonicalText();
+            return std::string{"tilemap-"} + std::string{text.data(), text.size()};
+        }
     case Tina::Editor::EditorDocumentKind::AssetInspector:
     default:
         return {};
@@ -59,6 +67,108 @@ namespace {
         return true;
     }
     return candidateTime > baselineTime;
+}
+
+[[nodiscard]] Tina::Core::Status writeTileMapAutosave(
+    std::string_view path, const Tina::Editor::TileMapAuthoringDocument& document,
+    Tina::AssetFormat::TargetPlatform platform)
+try {
+    auto preview = document.cookPreview(platform);
+    if (!preview) return Tina::Core::failure(std::move(preview.error()));
+
+    std::vector<Tina::Core::PackageWriteEntry> entries;
+    entries.reserve(preview->artifacts.size());
+    // Account for the header, index, paths and worst-case alignment padding.
+    using namespace Tina::Core::PackageWire;
+    auto remaining = autosaveMaximumBytes() - HeaderBytes - (DataAlignment - 1U);
+    for (const auto& artifact : preview->artifacts) {
+        const auto entryOverhead = EntryBytes + artifact.path.view().size() + DataAlignment - 1U;
+        if (entryOverhead > remaining || artifact.cookedBytes.size() > remaining - entryOverhead) {
+            return Tina::Core::failure(Tina::Core::CoreErrorCode::CapacityExceeded,
+                                      "TileMap backup exceeds the autosave size limit");
+        }
+        remaining -= entryOverhead + artifact.cookedBytes.size();
+        entries.push_back({.path = artifact.path.view(), .bytes = artifact.cookedBytes});
+    }
+    return Tina::Core::writePackageFile(path, entries,
+                                       Tina::Core::PackageWriteConfig{.createParents = false});
+} catch (const std::bad_alloc&) {
+    return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
+                              "TileMap backup entry allocation failed");
+}
+
+[[nodiscard]] Tina::Core::Status loadTileMapAutosave(
+    const std::filesystem::path& path, Tina::Core::AssetId mapId,
+    Tina::Editor::TileMapAuthoringDocument& document)
+try {
+    using namespace Tina::AssetFormat;
+    const auto invalid = [](std::string_view message) {
+        return Tina::Core::failure(Tina::Editor::EditorErrorCode::InvalidAuthoringOperation, message);
+    };
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, error))) {
+        return invalid("TileMap backup is no longer a regular file");
+    }
+    const auto size = std::filesystem::file_size(path, error);
+    if (error || size > autosaveMaximumBytes()) {
+        return invalid("TileMap backup size could not be verified within the autosave limit");
+    }
+    auto package = Tina::Core::PackageReader::Open(
+        pathToUtf8(path), {.maxMetadataBytes = autosaveMaximumBytes()});
+    if (!package) return Tina::Core::failure(std::move(package.error()));
+
+    const auto readArtifact = [&](AssetKind kind, Tina::Core::AssetId id)
+        -> Tina::Core::Result<Tina::Core::PackageFileView> {
+        auto artifactPath = makeCookedArtifactPath(kind, id);
+        if (!artifactPath) {
+            return Tina::Core::failure(std::move(artifactPath.error()));
+        }
+        return package->viewFile(artifactPath->view(), autosaveMaximumBytes());
+    };
+    auto rootBytes = readArtifact(AssetKind::TileMap, mapId);
+    if (!rootBytes) return Tina::Core::failure(std::move(rootBytes.error()));
+    auto root = parseCookedAssetView(rootBytes->bytes());
+    if (!root) return Tina::Core::failure(std::move(root.error()));
+    const auto& header = root->header();
+    if (header.assetKind != AssetKind::TileMap || header.assetId != mapId ||
+        header.assetTypeVersion != TileMapWire::SchemaVersion || header.dependencyCount == 0 ||
+        header.dependencyCount - 1U > document.config().chunkCapacity ||
+        package->fileCount() != header.dependencyCount) {
+        return invalid("TileMap backup has the wrong map identity, schema or entry count");
+    }
+
+    Tina::Core::AssetId tilesetId{};
+    std::vector<Tina::Editor::TileMapAuthoringChunkSource> chunks;
+    chunks.reserve(header.dependencyCount - 1U);
+    for (Tina::Core::u32 index = 0; index < header.dependencyCount; ++index) {
+        const auto dependency = root->dependency(index);
+        if (!dependency) return invalid("TileMap backup is missing a dependency");
+        if (dependency->expectedKind == AssetKind::Tileset && !tilesetId) {
+            tilesetId = dependency->assetId;
+            continue;
+        }
+        if (dependency->expectedKind != AssetKind::TileMapChunk) {
+            return invalid("TileMap backup has an unexpected dependency kind");
+        }
+        auto chunkBytes = readArtifact(AssetKind::TileMapChunk, dependency->assetId);
+        if (!chunkBytes) return Tina::Core::failure(std::move(chunkBytes.error()));
+        auto chunk = parseCookedAssetView(chunkBytes->bytes());
+        if (!chunk) return Tina::Core::failure(std::move(chunk.error()));
+        const auto& chunkHeader = chunk->header();
+        if (chunkHeader.assetId != dependency->assetId ||
+            chunkHeader.assetKind != AssetKind::TileMapChunk ||
+            chunkHeader.assetTypeVersion != TileMapChunkWire::SchemaVersion ||
+            chunkHeader.targetPlatform != header.targetPlatform || chunkHeader.dependencyCount != 0) {
+            return invalid("TileMap backup contains a mismatched chunk");
+        }
+        // The package reader retains the immutable storage through loadPayloadFamily().
+        chunks.push_back({.assetId = dependency->assetId, .payloadBytes = chunk->payload()});
+    }
+    if (!tilesetId) return invalid("TileMap backup is missing its Tileset identity");
+    return document.loadPayloadFamily(mapId, tilesetId, root->payload(), chunks);
+} catch (const std::bad_alloc&) {
+    return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
+                              "TileMap backup recovery allocation failed");
 }
 
 } // namespace
@@ -120,8 +230,7 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
         physicalDirectory = std::move(resolved);
         return true;
     };
-    const auto writeBackup = [&](Tina::Editor::EditorDocumentKey key,
-                                std::span<const std::byte> bytes) {
+    const auto publishBackup = [&](Tina::Editor::EditorDocumentKey key, auto publish) {
         const std::string stem = autosaveStem(key);
         if (stem.empty() || !prepareDirectory()) return false;
         const auto path = directory / stem;
@@ -133,9 +242,7 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
             authoringFeedback_ = "Autosave failed: document key escaped the cache";
             return false;
         }
-        auto status = Tina::Core::writeFile(
-            pathToUtf8(path), bytes,
-            Tina::Core::WriteFileConfig{.atomicReplace = true, .createParents = true});
+        auto status = publish(pathToUtf8(path));
         if (!status) {
             authoringFeedback_ = "Autosave failed: ";
             authoringFeedback_ += status.error().message;
@@ -143,13 +250,20 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
         }
         return true;
     };
-    const auto consider = [&](Tina::Editor::EditorDocumentKey key, auto writeIfDirty) {
+    const auto writeBackup = [&](Tina::Editor::EditorDocumentKey key,
+                                 std::span<const std::byte> bytes) {
+        return publishBackup(key, [&](std::string_view path) {
+            return Tina::Core::writeFile(
+                path, bytes, Tina::Core::WriteFileConfig{.atomicReplace = true, .createParents = true});
+        });
+    };
+    const auto consider = [&](Tina::Editor::EditorDocumentKey key, auto attemptBackup) {
         auto* session = findDocumentSession(key);
         if (session == nullptr) return;
         const auto lastWrite = session->autosaveLastWrite;
         const auto elapsed = Tina::Core::durationBetween(
             lastWrite != Tina::Core::MonotonicTimePoint{} ? lastWrite : autosaveEpoch_, now);
-        if (elapsed.count() + 0.001 >= intervalSeconds && writeIfDirty(*session)) {
+        if (elapsed.count() + 0.001 >= intervalSeconds && attemptBackup(*session)) {
             session->autosaveLastWrite = now;
         }
     };
@@ -186,6 +300,34 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
             considerBytes(key, [&]() -> std::span<const std::byte> {
                 const auto* document = resolveDocument(fx2DDocument_, fx2DDocumentOwnerKey_, key);
                 return document ? document->payloadBytes() : std::span<const std::byte>{};
+            });
+        } else if (key.kind == EditorDocumentKind::TileMap2D) {
+            consider(key, [&](WorkspaceSessionState& session) {
+                const auto* document = resolveDocument(tileMapDocument_, tileMapDocumentOwnerKey_, key);
+                if (!document || session.tileMapAutosaveRevision == document->revision() ||
+                    (document == &tileMapDocument_ &&
+                     (tileStroke_.captured || tileStroke_.commitRequested))) {
+                    return false;
+                }
+                if (savedBaselineMatches(session.savedBaseline, *document)) {
+                    if (session.autosaveLastWrite != Tina::Core::MonotonicTimePoint{}) {
+                        clearDocumentAutosave(key);
+                    }
+                    session.tileMapAutosaveRevision = document->revision();
+                    return false;
+                }
+                // A failed publish should retry at the next interval, not every frame.
+                if (publishBackup(key, [&](std::string_view path) -> Tina::Core::Status {
+                        if (document->tileMapId() != key.assetId) {
+                            return Tina::Core::failure(
+                                Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
+                                "TileMap backup does not match the document key");
+                        }
+                        return writeTileMapAutosave(path, *document, session.targetPlatform);
+                    })) {
+                    session.tileMapAutosaveRevision = document->revision();
+                }
+                return true;
             });
         } else if (key.kind == EditorDocumentKind::SpriteAnimation2D) {
             consider(key, [&](const WorkspaceSessionState& session) {
@@ -227,6 +369,7 @@ auto EditorWorkspaceState::clearDocumentAutosave(
     (void)std::filesystem::remove(path, removeError);
     if (auto* session = findDocumentSession(key)) {
         session->autosaveLastWrite = {};
+        session->tileMapAutosaveRevision.reset();
     }
 }
 
@@ -252,8 +395,15 @@ auto EditorWorkspaceState::queueAutosaveRestoreScan() noexcept -> void
             return false;
         }
         if (session->hasDocumentPath()) {
-            const auto documentPath = std::filesystem::u8path(
+            auto documentPath = std::filesystem::u8path(
                 session->documentPathUtf8.begin(), session->documentPathUtf8.end());
+            if (key.kind == Tina::Editor::EditorDocumentKind::TileMap2D) {
+                // TileMap Save As selects a directory, with the root artifact written last.
+                auto root = Tina::AssetFormat::makeCookedArtifactPath(
+                    Tina::AssetFormat::AssetKind::TileMap, key.assetId);
+                if (!root) return false;
+                documentPath /= root->view();
+            }
             if (!fileIsNewer(autosavePath, documentPath)) {
                 return false;
             }
@@ -269,6 +419,7 @@ auto EditorWorkspaceState::queueAutosaveRestoreScan() noexcept -> void
     for (Tina::Core::usize index = 0; index < documentTabs_.tabCount(); ++index) {
         const auto* tab = documentTabs_.tab(index);
         if (tab && (tab->key.kind == EditorDocumentKind::Fx2D ||
+                    tab->key.kind == EditorDocumentKind::TileMap2D ||
                     tab->key.kind == EditorDocumentKind::SpriteAnimation2D) &&
             consider(tab->key)) {
             return;
@@ -351,13 +502,17 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         return finishRestore();
     }
     const auto path = editorAutosaveDirectory(*activeProjectWorkspace_) / stem;
-    auto bytes = Tina::Core::readFile(
-        pathToUtf8(path), Tina::Core::ReadFileConfig{.maxBytes = autosaveMaximumBytes(),
-                                                    .memoryResource = std::pmr::new_delete_resource()});
-    if (!bytes) {
-        authoringFeedback_ = "Autosave restore failed: ";
-        authoringFeedback_ += bytes.error().message;
-        return finishRestore();
+    std::pmr::vector<std::byte> bytes{std::pmr::new_delete_resource()};
+    if (key.kind != Tina::Editor::EditorDocumentKind::TileMap2D) {
+        auto file = Tina::Core::readFile(
+            pathToUtf8(path), Tina::Core::ReadFileConfig{.maxBytes = autosaveMaximumBytes(),
+                                                        .memoryResource = std::pmr::new_delete_resource()});
+        if (!file) {
+            authoringFeedback_ = "Autosave restore failed: ";
+            authoringFeedback_ += file.error().message;
+            return finishRestore();
+        }
+        bytes = std::move(*file);
     }
     const auto resolveDocument = [&](auto& resident, Tina::Editor::EditorDocumentKey owner) {
         if (owner == key) return &resident;
@@ -376,16 +531,44 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
     switch (key.kind) {
     case Tina::Editor::EditorDocumentKind::World2D: {
         auto* target = resolveDocument(document_, world2DDocumentOwnerKey_);
-        if (target) loaded = target->loadSnapshot(*bytes);
+        if (target) loaded = target->loadSnapshot(bytes);
         else loaded = missingDocument();
         refreshPreview = target == &document_ && workspaceMode_ == WorkspaceMode::World2D;
         break;
     }
     case Tina::Editor::EditorDocumentKind::World3D: {
         auto* target = resolveDocument(document3D_, world3DDocumentOwnerKey_);
-        if (target) loaded = target->loadPayload(*bytes);
+        if (target) loaded = target->loadPayload(bytes);
         else loaded = missingDocument();
         refreshPreview = target == &document3D_ && workspaceMode_ == WorkspaceMode::World3D;
+        break;
+    }
+    case Tina::Editor::EditorDocumentKind::TileMap2D: {
+        auto* target = resolveDocument(tileMapDocument_, tileMapDocumentOwnerKey_);
+        auto* session = findDocumentSession(key);
+        if (!target || !session) {
+            loaded = missingDocument();
+            break;
+        }
+        const auto previousTileset = target->tilesetId();
+        loaded = loadTileMapAutosave(path, key.assetId, *target);
+        if (!loaded) break;
+        session->tileMapAutosaveRevision = target->revision();
+        session->autosaveLastWrite = autosaveClock_.now();
+        dirty = !savedBaselineMatches(session->savedBaseline, *target);
+        if (!dirty) clearDocumentAutosave(key);
+        if (target == &tileMapDocument_) {
+            if (target->tilesetId() != previousTileset) tileMapUsesPlaceholderTileset_ = false;
+            tileStroke_ = {};
+            hoveredTileCell_.reset();
+            lastPaintedTile_.reset();
+            refreshPreview = workspaceMode_ == WorkspaceMode::World2D;
+            if (!refreshPreview) previewAssetBindingsRefreshPending_ = true;
+        } else if (target->tilesetId() != previousTileset) {
+            if (auto* suspended = findSuspendedAuthoringDocument(key)) {
+                suspended->usesPlaceholderBinding = false;
+            }
+        }
         break;
     }
     case Tina::Editor::EditorDocumentKind::SpriteAnimation2D: {
@@ -395,7 +578,7 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
             loaded = missingDocument();
             break;
         }
-        auto cooked = Tina::AssetFormat::parseCookedAssetView(*bytes);
+        auto cooked = Tina::AssetFormat::parseCookedAssetView(bytes);
         if (!cooked) {
             loaded = Tina::Core::failure(std::move(cooked.error()));
             break;
@@ -405,7 +588,7 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
                                          "Animation autosave belongs to another clip");
             break;
         }
-        loaded = target->loadCookedAsset(*bytes);
+        loaded = target->loadCookedAsset(bytes);
         if (!loaded) break;
         dirty = !savedBaselineMatches(session->savedBaseline, *target);
         refreshAnimation = target == &spriteAnimationDocument_;
@@ -418,7 +601,7 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
             loaded = missingDocument();
             break;
         }
-        auto parsed = Tina::AssetFormat::parseFx2DPayloadBytes(*bytes);
+        auto parsed = Tina::AssetFormat::parseFx2DPayloadBytes(bytes);
         if (!parsed) {
             loaded = Tina::Core::failure(std::move(parsed.error()));
             break;
@@ -458,7 +641,7 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         animationPreview_.resetAnimator();
         animationPreview_.clampSelection(static_cast<u32>(spriteAnimationDocument_.frameCount()));
         animationSelectedEventIndex_ = 0U;
-        counters_.animationCookPreviewBytes = bytes->size();
+        counters_.animationCookPreviewBytes = bytes.size();
         if (auto status = rebuildAnimationAnimator(); !status) {
             animationPreview_.resetAnimator();
             previewAssetBindingsRefreshPending_ = true;

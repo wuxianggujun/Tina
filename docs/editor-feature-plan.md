@@ -63,7 +63,7 @@ runtime 能力的 authoring 面；P2 = 成熟编辑器的体验补强，可在 P
 | P1 | E6 Physics2D authoring 节点 | 首个 Physics Body/Collision Shape Inspector 属性组已落地；继续补齐完整物理 authoring | World2D current schema 与 `EditorNodePropertyOperations` |
 | P1 | E7 FX2D 面板 | 公共 document API 已就绪；EditorApp tab/Inspector/preview 源码已接线 | `Fx2DAuthoringDocument` |
 | P1 | E8 2D Prefab 工作流 | Prefab2D Catalog 资产 + PrefabInstance2D 展开已接线；待 compile-only / 人工交互 | E5 子树序列化 / ADR 0068 |
-| P2 | E9 自动保存与恢复 | World2D、World3D、Fx2D 和 SpriteAnimation 已接入自动备份与恢复 | E2 settings 键 |
+| P2 | E9 自动保存与恢复 | 基础场景、TileMap、Fx2D 和 SpriteAnimation 已接入自动备份与恢复 | E2 settings 键 |
 | P2 | E10 Audio 预览与 AudioSource 节点 | AudioPlayer2D 已可绑定 clip 并授权 Loop；仍缺 Inspector 内试听 | Runtime AudioEngine 借用 |
 | P2 | E11 viewport 右键菜单 + Camera 预览 | 对齐 Hierarchy 已有的对象操作语言 | 现有 stable ID 拾取 |
 | P2 | E12 Undo History 面板 | 32 步 history 可视化、可跳转 | 现有 document revision |
@@ -227,8 +227,9 @@ settings 写入失败只出 Snackbar warning，不影响 authoring。
 - 已打开项目时，编辑器在空闲帧把已修改的基础 World2D、基础 World3D、Fx2D 和 SpriteAnimation 原子备份到 `<project>/.tina/cache/autosave/<stem>`。切到后台的文档仍使用自身快照和保存基线。上次备份时间随文档会话保留，关闭会话时自动释放。只有到达备份间隔且文档有修改时才检查备份目录。动画复用现有 Cooked 文件结构，在缓存中保存帧数据和 Sprite 依赖表。失败会记录到 Output，编辑可继续。`--auto-demo` 与 Play 期间不写。
 - 成功保存或在关闭时放弃修改会删除对应备份。保存或关闭 Catalog 场景不会清理基础场景的备份。
 - 打开项目时检查两个基础场景和固定动画标签的备份。首次打开 Catalog Fx2D 或 SpriteAnimation 标签时按 AssetId 检查该会话的备份。目标文档有保存路径时，仅提示比目标文件新的备份。等待确认时暂停自动写入。Restore 按文档键恢复目标标签，有差异的内容保持未保存状态。动画先验证备份中的 clip ID 和文件内容，再替换快照。Discard 删除备份。切换已打开的标签不会再次检查磁盘或提示本次会话生成的备份。
+- 固定 TileMap 和 Catalog TileMap 各按 AssetId 写入一份 `tilemap-<AssetId>` 缓存包，包含地图根、Tileset 引用和所有非空区块。正常保存仍按目录输出。打开项目或首次打开 Catalog 地图时检查备份。有保存路径时，以目录中的地图根文件判断备份是否更新。恢复会校验包、地图身份和完整的区块集合，失败时保留原文档。画刷笔划提交后才纳入备份，未变更的修订不会反复打包。手动保存、明确放弃或撤销回保存基线会清理对应备份。
 
-**剩余范围**：TileMap 目录包自动保存、在 Preferences 配置自动保存开关和间隔。
+**剩余范围**：在 Preferences 配置自动保存开关和间隔。
 
 **人工验收**：修改基础 World2D 或 World3D，切到同类 Catalog 场景并等到自动保存。保存 Catalog 场景后，基础场景的备份仍应存在。重新打开项目并恢复该备份后，检查基础场景含有自己的修改，恢复的标签保持未保存状态，Catalog 场景内容不变。
 
@@ -238,6 +239,8 @@ Fx2D 验收时，打开测试项目并修改效果 A，在其首次备份前切�
 来回切换已打开的标签，确认不再次弹窗。
 
 SpriteAnimation 验收覆盖固定标签和 Catalog 标签。修改两条 clip 的帧时长、播放模式或事件，留在第二个标签等待自动保存，检查两个 `anim-<AssetId>` 备份。模拟中断并重开项目后，固定标签在项目打开时提示，Catalog 标签在首次打开时提示。恢复后检查对应时间线、Sprite 绑定和未保存状态，手动保存后检查对应备份已清理。交换两份备份的文件名应拒绝恢复，保留原动画内容。只修改帧的 Sprite 引用，即使依赖索引相同，也应标记未保存并生成备份。
+
+TileMap 验收时，在测试项目修改一张地图的至少两个区块，并改一个图层属性。切到另一张地图并修改，等到产生两份备份。下一次达到间隔时，如果没有新修改，两份包的时间戳应保持不变。模拟中断并重新打开项目，确认可以单独恢复固定地图和首次打开的 Catalog 地图，且恢复的区块、图层、预览和未保存状态都正确。截断备份或将备份复制到另一张地图的缓存名，恢复应失败并保留原文档。保存其中一张地图后，确认只清理该地图备份。对另一张地图验证 Discard，或撤销后回到保存基线时清理对应备份。
 
 ### E10 Audio 预览与 AudioSource 节点（P2）
 
