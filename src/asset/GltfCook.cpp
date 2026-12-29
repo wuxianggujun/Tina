@@ -11,6 +11,7 @@
 #include "SourceImportCook.hpp"
 #include "TextureDecode.hpp"
 #include "TextureImport.hpp"
+#include "../asset_format/AnimationClip3DPayloadWriter.hpp"
 #include "../asset_format/MeshVerification.hpp"
 #include "core/io/PathUtil.hpp"
 
@@ -22,7 +23,6 @@
 #include <tina/asset_format/PrefabPayload.hpp>
 #include <tina/asset_format/StaticMeshPayload.hpp>
 #include <tina/asset_format/SkinnedMeshPayload.hpp>
-#include <tina/asset_format/AnimationClip3DPayload.hpp>
 #include <tina/asset_format/Texture2DPayload.hpp>
 #include <tina/core/text/Utf8.hpp>
 
@@ -53,6 +53,7 @@ using Core::Detail::HashCheckpoint;
 // sorts per vertex, so check more often than for straight attribute reads.
 constexpr Core::usize MeshBlockSize = 4096U;
 constexpr Core::usize InfluenceBlockSize = 1024U;
+constexpr Core::usize AnimationKeyBlockSize = 1024U;
 
 [[nodiscard]] Core::Status checkGltfCook(HashCheckpoint& checkpoint, std::string_view phase)
 {
@@ -202,7 +203,7 @@ makeGltfAnimationDesc(const cgltf_animation& animation,
                       const std::vector<GltfSkinCookInfo>& skins,
                       std::vector<AssetFormat::AnimationTrackDesc>& trackStorage,
                       std::vector<std::vector<float>>& timeStorage,
-                      std::vector<std::vector<float>>& valueStorage);
+                      std::vector<std::vector<float>>& valueStorage, HashCheckpoint& checkpoint);
 
 struct TangentGenerationData final {
     std::span<const float> vertices{};
@@ -2010,20 +2011,24 @@ namespace {
     animations.reserve(data->animations_count);
     for (cgltf_size animationIndex = 0; animationIndex < data->animations_count; ++animationIndex)
     {
+        if (auto status = checkGltfCook(checkpoint, "animation"); !status)
+            return Core::failure(std::move(status.error()));
         std::vector<AssetFormat::AnimationTrackDesc> trackStorage;
         std::vector<std::vector<float>> timeStorage;
         std::vector<std::vector<float>> valueStorage;
         auto animationDesc = makeGltfAnimationDesc(data->animations[animationIndex], cookedSkins,
-                                                   trackStorage, timeStorage, valueStorage);
+                                                   trackStorage, timeStorage, valueStorage, checkpoint);
         if (!animationDesc)
         {
             return Core::failure(std::move(animationDesc.error()));
         }
-        auto animationPayload = AssetFormat::writeAnimationClip3DPayloadBytes(*animationDesc);
+        auto animationPayload = AssetFormat::Detail::writeAnimationClip3DPayloadBytes(*animationDesc, &checkpoint);
         if (!animationPayload)
         {
             return Core::failure(std::move(animationPayload.error()));
         }
+        if (auto status = checkGltfCook(checkpoint, "animationWritten"); !status)
+            return Core::failure(std::move(status.error()));
         animations.push_back(CookedAnimationEntry{
             .assetId = Detail::deriveVersionedAssetId(
                 identityLocator, AssetFormat::AssetKind::AnimationClip3D,
@@ -2585,12 +2590,12 @@ makeGltfAnimationDesc(const cgltf_animation& animation,
                       const std::vector<GltfSkinCookInfo>& skins,
                       std::vector<AssetFormat::AnimationTrackDesc>& trackStorage,
                       std::vector<std::vector<float>>& timeStorage,
-                      std::vector<std::vector<float>>& valueStorage)
+                      std::vector<std::vector<float>>& valueStorage, HashCheckpoint& checkpoint)
 {
     if (animation.channels_count == 0U || animation.channels_count > AssetFormat::AnimationClip3DWire::MaxTracks)
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig,
-                             "glTF animation channel count exceeds AnimationClip3D v1 limit");
+                             "glTF animation channel count exceeds AnimationClip3D limit");
     }
     const GltfSkinCookInfo* selectedSkin = nullptr;
     trackStorage.clear();
@@ -2603,6 +2608,8 @@ makeGltfAnimationDesc(const cgltf_animation& animation,
     Core::u32 totalValueFloats = 0;
     for (cgltf_size channelIndex = 0; channelIndex < animation.channels_count; ++channelIndex)
     {
+        if (auto status = checkGltfCook(checkpoint, "animationChannel"); !status)
+            return Core::failure(std::move(status.error()));
         const cgltf_animation_channel& channel = animation.channels[channelIndex];
         if (channel.sampler == nullptr || channel.target_node == nullptr ||
             (channel.target_path != cgltf_animation_path_type_translation &&
@@ -2668,6 +2675,11 @@ makeGltfAnimationDesc(const cgltf_animation& animation,
         valueStorage.emplace_back(input->count * components);
         for (cgltf_size key = 0; key < input->count; ++key)
         {
+            if (key % AnimationKeyBlockSize == 0U)
+            {
+                if (auto status = checkGltfCook(checkpoint, "animationKeys"); !status)
+                    return Core::failure(std::move(status.error()));
+            }
             float time = 0.0F;
             if (!cgltf_accessor_read_float(input, key, &time, 1U) || !std::isfinite(time) || time < 0.0F ||
                 time > AssetFormat::AnimationClip3DWire::MaxDurationSeconds)

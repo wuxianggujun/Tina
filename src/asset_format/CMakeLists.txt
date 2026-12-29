@@ -30,6 +30,7 @@ tina_add_runtime_module(tina_asset_format
     CookedAssetVerification.hpp
     CookedAssetWriter.hpp
     AnimationClip3DPayload.cpp
+    AnimationClip3DPayloadWriter.hpp
     AudioClipPayload.cpp
     AudioClipPayloadWriter.hpp
     AudioClipVerification.hpp

@@ -19,8 +19,9 @@ TEST(AnimationClip3DPayloadTests, RoundTripsCanonicalTracks)
 {
     const std::array<float, 2> translationTimes{0.0F, 1.0F};
     const std::array<float, 6> translationValues{0, 0, 0, 1, 2, 3};
-    const std::array<float, 2> rotationTimes{0.0F, 1.0F};
+    const std::array<float, 2> rotationTimes{0.25F, 0.75F};
     const std::array<float, 8> rotationValues{0, 0, 0, 1, 0, 0.70710677F, 0, 0.70710677F};
+    const std::array events{AnimationEvent3D{0.25F, 7U}, AnimationEvent3D{1.0F, 23U}};
     const std::array tracks{
         AnimationTrackDesc{.jointIndex = 0, .channel = AnimationChannel::Translation,
                            .interpolation = AnimationInterpolation::Linear,
@@ -31,7 +32,7 @@ TEST(AnimationClip3DPayloadTests, RoundTripsCanonicalTracks)
     };
     auto payload = writeAnimationClip3DPayloadBytes(AnimationClip3DPayloadDesc{
         .playbackMode = AnimationClip3DPlaybackMode::Loop, .jointCount = 1,
-        .durationSeconds = 1.0F, .tracks = tracks, .skeletonSignature = SkeletonSignature});
+        .durationSeconds = 1.0F, .tracks = tracks, .skeletonSignature = SkeletonSignature, .events = events});
     ASSERT_TRUE(payload.has_value()) << payload.error().message;
     auto view = parseAnimationClip3DPayload(*payload);
     ASSERT_TRUE(view.has_value()) << view.error().message;
@@ -39,7 +40,13 @@ TEST(AnimationClip3DPayloadTests, RoundTripsCanonicalTracks)
     EXPECT_EQ(view->skeletonSignature, SkeletonSignature);
     EXPECT_EQ(view->totalKeyframeCount, 4U);
     EXPECT_EQ(view->track(1)->channel, AnimationChannel::Rotation);
-    EXPECT_FLOAT_EQ(view->trackValues(0)[3], 1.0F);
+    EXPECT_TRUE(std::ranges::equal(view->trackTimes(0), translationTimes));
+    EXPECT_TRUE(std::ranges::equal(view->trackTimes(1), rotationTimes));
+    EXPECT_TRUE(std::ranges::equal(view->trackValues(0), translationValues));
+    EXPECT_TRUE(std::ranges::equal(view->trackValues(1), rotationValues));
+    ASSERT_EQ(view->eventCount, events.size());
+    EXPECT_EQ(view->event(0), events[0]);
+    EXPECT_EQ(view->event(1), events[1]);
 }
 
 TEST(AnimationClip3DPayloadTests, CookedAssetRoundTripUsesNewKind)

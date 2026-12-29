@@ -1,4 +1,4 @@
-#include <tina/asset_format/AnimationClip3DPayload.hpp>
+#include "AnimationClip3DPayloadWriter.hpp"
 #include <tina/core/base/Types.hpp>
 
 #include <tina/asset_format/AssetFormatErrors.hpp>
@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstdint>
 #include <new>
+#include <string_view>
+#include <utility>
 
 namespace Tina::AssetFormat {
 namespace {
@@ -65,6 +67,26 @@ void writeU32(std::vector<std::byte>& bytes, usize offset, u32 value) noexcept
 void writeF32(std::vector<std::byte>& bytes, usize offset, float value) noexcept
 {
     writeU32(bytes, offset, std::bit_cast<u32>(value));
+}
+
+// Each validated track contributes at most 16 KiB of times and 64 KiB of values.
+void appendTrackFloats(std::vector<std::byte>& bytes, std::span<const float> values)
+{
+    if constexpr (std::endian::native == std::endian::little)
+    {
+        const auto raw = std::as_bytes(values);
+        bytes.insert(bytes.end(), raw.data(), raw.data() + raw.size());
+    }
+    else
+    {
+        auto offset = bytes.size();
+        bytes.resize(offset + values.size_bytes());
+        for (const float value : values)
+        {
+            writeF32(bytes, offset, value);
+            offset += sizeof(float);
+        }
+    }
 }
 
 [[nodiscard]] constexpr bool isKnownPlaybackMode(AnimationClip3DPlaybackMode mode) noexcept
@@ -202,6 +224,15 @@ std::span<const float> AnimationClip3DPayloadView::trackValues(Core::u16 index) 
 Core::Result<std::vector<std::byte>>
 writeAnimationClip3DPayloadBytes(const AnimationClip3DPayloadDesc& desc)
 {
+    return Detail::writeAnimationClip3DPayloadBytes(desc, nullptr);
+}
+
+Core::Result<std::vector<std::byte>> Detail::writeAnimationClip3DPayloadBytes(
+    const AnimationClip3DPayloadDesc& desc, Core::Detail::HashCheckpoint* checkpoint)
+{
+    const auto check = [checkpoint](std::string_view phase) -> Core::Status {
+        return checkpoint && *checkpoint ? (*checkpoint)(phase) : Core::success();
+    };
     if (!desc.skeletonSignature) {
         return Core::failure(AssetFormatErrorCode::InvalidLayout,
                              "3D animation requires a canonical skeleton signature");
@@ -233,6 +264,8 @@ writeAnimationClip3DPayloadBytes(const AnimationClip3DPayloadDesc& desc)
     float maximumLastKeyTime = 0.0F;
     for (const AnimationTrackDesc& trackDesc : desc.tracks)
     {
+        if (auto status = check("animationValidate"); !status)
+            return Core::failure(std::move(status.error()));
         const u16 componentCount = animationChannelComponentCount(trackDesc.channel);
         if (trackDesc.jointIndex >= desc.jointCount || !isKnownChannel(trackDesc.channel) ||
             !isKnownInterpolation(trackDesc.interpolation))
@@ -307,7 +340,11 @@ writeAnimationClip3DPayloadBytes(const AnimationClip3DPayloadDesc& desc)
 
     try
     {
-        std::vector<std::byte> bytes(totalBytes, std::byte{0});
+        if (auto status = check("animationReserve"); !status)
+            return Core::failure(std::move(status.error()));
+        std::vector<std::byte> bytes;
+        bytes.reserve(totalBytes);
+        bytes.resize(AnimationClip3DWire::HeaderBytes + trackBytes);
         writeU16(bytes, 0U, AnimationClip3DWire::SchemaVersion);
         writeU8(bytes, 2U, static_cast<u8>(desc.playbackMode));
         writeU8(bytes, 3U, 0U);
@@ -323,10 +360,11 @@ writeAnimationClip3DPayloadBytes(const AnimationClip3DPayloadDesc& desc)
 
         u32 keyStart = 0;
         u32 valueStart = 0;
-        usize timeOffset = AnimationClip3DWire::HeaderBytes + trackBytes;
-        usize valueOffset = timeOffset + timeBytes;
+        // The wire layout groups all times before all values, in canonical track order.
         for (usize index = 0; index < desc.tracks.size(); ++index)
         {
+            if (auto status = check("animationTimes"); !status)
+                return Core::failure(std::move(status.error()));
             const AnimationTrackDesc& trackDesc = desc.tracks[index];
             const usize trackOffset = AnimationClip3DWire::HeaderBytes +
                                       index * AnimationClip3DWire::TrackBytes;
@@ -337,23 +375,22 @@ writeAnimationClip3DPayloadBytes(const AnimationClip3DPayloadDesc& desc)
             writeU16(bytes, trackOffset + 6U, 0U);
             writeU32(bytes, trackOffset + 8U, keyStart);
             writeU32(bytes, trackOffset + 12U, valueStart);
-            for (const float time : trackDesc.times)
-            {
-                writeF32(bytes, timeOffset, time);
-                timeOffset += sizeof(float);
-            }
-            for (const float value : trackDesc.values)
-            {
-                writeF32(bytes, valueOffset, value);
-                valueOffset += sizeof(float);
-            }
+            appendTrackFloats(bytes, trackDesc.times);
             keyStart += static_cast<u32>(trackDesc.times.size());
             valueStart += static_cast<u32>(trackDesc.values.size());
         }
+        for (const auto& trackDesc : desc.tracks)
+        {
+            if (auto status = check("animationValues"); !status)
+                return Core::failure(std::move(status.error()));
+            appendTrackFloats(bytes, trackDesc.values);
+        }
+        usize eventOffset = bytes.size();
+        bytes.resize(totalBytes);
         for (const auto& event : desc.events) {
-            writeF32(bytes, valueOffset, event.timeSeconds);
-            writeU32(bytes, valueOffset + 4U, event.eventTag);
-            valueOffset += AnimationClip3DWire::EventBytes;
+            writeF32(bytes, eventOffset, event.timeSeconds);
+            writeU32(bytes, eventOffset + 4U, event.eventTag);
+            eventOffset += AnimationClip3DWire::EventBytes;
         }
         return bytes;
     }

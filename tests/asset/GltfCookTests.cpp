@@ -1030,6 +1030,111 @@ TEST(GltfCookTests, CooksSkinAndAnimationClip3D)
     std::filesystem::remove_all(dir, ec);
 }
 
+TEST(GltfCookTests, CancelsSecondAnimationAndRevalidatesLastKeyOnRetry)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_cancel_animation";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "skin.gltf";
+    // Reuse the triangle's short translation. The second clip lists rotation first,
+    // so its one-key tail is read before translation but validated and written last.
+    writeBinaryFile(dir / "geometry.bin", skinnedTriangleBufferBytes());
+    writeTextFile(path, R"json({
+      "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
+      "nodes":[{},{"mesh":0,"skin":0}],"skins":[{"joints":[0]}],
+      "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2,"TANGENT":3,"JOINTS_0":4,"WEIGHTS_0":5}}]}],
+      "animations":[
+        {"samplers":[{"input":6,"output":7}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]},
+        {"samplers":[{"input":8,"output":9,"interpolation":"STEP"},{"input":6,"output":7}],
+         "channels":[{"sampler":0,"target":{"node":0,"path":"rotation"}},{"sampler":1,"target":{"node":0,"path":"translation"}}]}
+      ],
+      "accessors":[
+        {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+        {"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"},
+        {"bufferView":2,"componentType":5126,"count":3,"type":"VEC2"},
+        {"bufferView":3,"componentType":5126,"count":3,"type":"VEC4"},
+        {"bufferView":4,"componentType":5123,"count":3,"type":"VEC4"},
+        {"bufferView":5,"componentType":5126,"count":3,"type":"VEC4"},
+        {"bufferView":6,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},
+        {"bufferView":7,"componentType":5126,"count":2,"type":"VEC3"},
+        {"bufferView":8,"componentType":5126,"count":1025,"type":"SCALAR","min":[0],"max":[32]},
+        {"bufferView":9,"componentType":5126,"count":1025,"type":"VEC4"}
+      ],
+      "bufferViews":[
+        {"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":36},
+        {"buffer":0,"byteOffset":72,"byteLength":24},{"buffer":0,"byteOffset":96,"byteLength":48},
+        {"buffer":0,"byteOffset":144,"byteLength":24},{"buffer":0,"byteOffset":168,"byteLength":48},
+        {"buffer":0,"byteOffset":288,"byteLength":8},{"buffer":0,"byteOffset":296,"byteLength":24},
+        {"buffer":1,"byteOffset":0,"byteLength":4100},{"buffer":1,"byteOffset":4100,"byteLength":16400}
+      ],
+      "buffers":[{"byteLength":320,"uri":"geometry.bin"},{"byteLength":20500,"uri":"keys.bin"}]
+    })json");
+    constexpr Core::usize keyCount = 1025U;
+    std::vector<float> keys(keyCount * 5U);
+    for (Core::usize key = 0; key < keyCount; ++key)
+    {
+        keys[key] = static_cast<float>(key) / 32.0F;
+        keys[keyCount + key * 4U + 3U] = 1.0F;
+    }
+    const auto root = dir.string();
+    const SourceImportCaptureConfig capture{.sourceRootUtf8 = root};
+    constexpr auto platform = AssetFormat::TargetPlatform::WindowsX64;
+    keys[keyCount - 1U] = -1.0F;
+    writeBinaryFile(dir / "keys.bin", std::as_bytes(std::span{keys}));
+    expectGltfCookCancellation(path, "animation", 2);
+    expectGltfCookCancellation(path, "animationChannel", 2);
+    expectGltfCookCancellation(path, "animationKeys", 3);
+    auto badTime = cookGltfFileToCatalogSourceResult(path.string(), platform, capture);
+    ASSERT_FALSE(badTime);
+    EXPECT_NE(badTime.error().message.find("key time"), std::string::npos) << badTime.error().message;
+
+    keys[keyCount - 1U] = 32.0F;
+    keys.back() = 0.0F;
+    writeBinaryFile(dir / "keys.bin", std::as_bytes(std::span{keys}));
+    expectGltfCookCancellation(path, "animationValidate", 3);
+    auto badRotation = cookGltfFileToCatalogSourceResult(path.string(), platform, capture);
+    ASSERT_FALSE(badRotation);
+    EXPECT_NE(badRotation.error().message.find("normalizable"), std::string::npos) << badRotation.error().message;
+
+    keys[keys.size() - 2U] = 1.0F;
+    writeBinaryFile(dir / "keys.bin", std::as_bytes(std::span{keys}));
+    for (const auto* phase : {"animationReserve", "animationWritten"})
+        expectGltfCookCancellation(path, phase, 2);
+    for (const auto* phase : {"animationTimes", "animationValues"})
+        expectGltfCookCancellation(path, phase, 3);
+
+    auto retry = Detail::cookGltfSource(path.string(), platform, &capture, {},
+                                        [](std::string_view) noexcept { return false; });
+    auto reference = cookGltfFileToCatalogSourceResult(path.string(), platform, capture);
+    std::filesystem::remove(dir / "keys.bin");
+    std::filesystem::remove(dir / "geometry.bin");
+    std::filesystem::remove(path);
+    std::filesystem::remove(dir);
+    ASSERT_TRUE(retry) << retry.error().message;
+    ASSERT_TRUE(reference) << reference.error().message;
+    ASSERT_EQ(retry->request.assets.size(), reference->request.assets.size());
+    int clips = 0;
+    for (Core::usize i = 0; i < retry->request.assets.size(); ++i)
+    {
+        const auto& asset = retry->request.assets[i];
+        EXPECT_EQ(asset.assetId, reference->request.assets[i].assetId);
+        EXPECT_EQ(asset.payload, reference->request.assets[i].payload);
+        if (asset.assetKind != AssetFormat::AssetKind::AnimationClip3D) continue;
+        const auto clip = AssetFormat::parseAnimationClip3DPayload(asset.payload);
+        ASSERT_TRUE(clip) << clip.error().message;
+        ++clips;
+        ASSERT_EQ(clip->trackCount, clips);
+        EXPECT_EQ(clip->track(0)->channel, AssetFormat::AnimationChannel::Translation);
+        if (clips == 2)
+        {
+            EXPECT_EQ(clip->track(1)->interpolation, AssetFormat::AnimationInterpolation::Step);
+            EXPECT_EQ(clip->durationSeconds, 32.0F);
+            EXPECT_TRUE(std::ranges::equal(clip->trackTimes(1), std::span{keys}.first(keyCount)));
+            EXPECT_TRUE(std::ranges::equal(clip->trackValues(1), std::span{keys}.subspan(keyCount)));
+        }
+    }
+    EXPECT_EQ(clips, 2);
+}
+
 TEST(GltfCookTests, CanonicalizesSkinInfluencesAfterWeightQuantization)
 {
     const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_skin_quantized_order";
