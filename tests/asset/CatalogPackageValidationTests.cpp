@@ -6,6 +6,7 @@
 #include <tina/asset/CatalogSnapshot.hpp>
 #include <tina/asset_format/AssetFormat.hpp>
 #include <tina/asset_format/AssetFormatErrors.hpp>
+#include <tina/asset_format/AudioClipPayload.hpp>
 #include <tina/asset_format/LocalizationTablePayload.hpp>
 #include <tina/asset_format/ShaderPayload.hpp>
 #include <tina/asset_format/TileMapChunkPayload.hpp>
@@ -364,6 +365,96 @@ TEST(CatalogPackageValidationTests, InterruptingEitherDigestRequiresCompleteRetr
         EXPECT_EQ(after.payloadValidationCacheHits, before.payloadValidationCacheHits + 1U);
         ASSERT_TRUE(system->bindCatalog(root, std::move(*catalog)));
     }
+    TestSupport::removePackage(package);
+    EXPECT_EQ(memory.outstandingAllocations(), 0U);
+}
+
+TEST(CatalogPackageValidationTests, InterruptedPcmScanRequiresFullTypedRetryOnSameMapping)
+{
+    TrackingMemoryResource memory;
+    const auto id = TestSupport::assetId(1U);
+    const std::vector<float> samples(2U * Core::Detail::HashChunkBytes / sizeof(float) + 1U, 0.25F);
+    auto clip = AssetFormat::writeCookedAudioClipAsset(id, {
+        .frameCount = static_cast<Core::u32>(samples.size()), .interleavedPcm = samples});
+    ASSERT_TRUE(clip);
+    const auto package = TestSupport::writeCookedPackage("tina_cancelled_catalog_pcm",
+        {{.assetId = id, .assetKind = AssetFormat::AssetKind::AudioClip, .cookedBytes = std::move(*clip)}});
+    const auto root = toUtf8(package.root);
+    {
+        auto catalog = openCatalogPackage(root, {.manifest = {.catalog = {.memoryResource = &memory}}});
+        ASSERT_TRUE(catalog);
+        const auto before = catalog->packageReader().statistics();
+        CatalogPackageValidationConfig config{.file = {.memoryResource = &memory}, .verifyTypedPayload = true};
+        Core::CancellationSignal signal;
+        auto check = Detail::importValidationCheckpoint(Core::CancellationToken{signal});
+        Core::usize chunks = 0;
+        auto stopped = Detail::CatalogPackageValidator::validate(*catalog, config, [&](std::string_view phase) {
+            if (phase == "pcm" && ++chunks == 2) signal.requestCancellation();
+            return check(phase);
+        });
+        ASSERT_FALSE(stopped);
+        EXPECT_EQ(stopped.error().code, AssetErrorCode::SourceImportCancelled);
+        ASSERT_FALSE(stopped.error().context.empty());
+        EXPECT_EQ(stopped.error().context.front().detail, "pcm");
+        EXPECT_EQ(stopped.error().context.back().detail, "typedAudioClip");
+        EXPECT_EQ(chunks, 2U);
+        auto system = AssetSystem::Create({.memoryResource = &memory, .requireTypedPayloads = true});
+        ASSERT_TRUE(system);
+        EXPECT_FALSE(system->bindCatalog(root, std::move(*catalog)));
+        ASSERT_TRUE(*catalog);
+
+        Core::usize hashChunks = 0;
+        chunks = 0;
+        ASSERT_TRUE(Detail::CatalogPackageValidator::validate(*catalog, config, [&](std::string_view phase) {
+            if (phase == "cookedHash") ++hashChunks;
+            if (phase == "pcm") ++chunks;
+            return Core::success();
+        }));
+        EXPECT_EQ(hashChunks, 3U);
+        EXPECT_EQ(chunks, 3U);
+        const auto after = catalog->packageReader().statistics();
+        EXPECT_EQ(after.payloadValidationPasses, before.payloadValidationPasses + 1U);
+        EXPECT_EQ(after.payloadValidationCacheHits, before.payloadValidationCacheHits + 1U);
+        EXPECT_EQ(after.payloadValidationFailures, before.payloadValidationFailures);
+        EXPECT_TRUE(system->bindCatalog(root, std::move(*catalog)));
+    }
+    TestSupport::removePackage(package);
+    EXPECT_EQ(memory.outstandingAllocations(), 0U);
+}
+
+TEST(CatalogPackageValidationTests, CancelledAudioOpenStopsBeforeInvalidTailAndRetryRejectsIt)
+{
+    TrackingMemoryResource memory;
+    const auto id = TestSupport::assetId(1U);
+    const std::vector<float> samples(Core::Detail::HashChunkBytes / sizeof(float) + 1U, 0.25F);
+    auto payload = AssetFormat::writeAudioClipPayloadBytes({
+        .frameCount = static_cast<Core::u32>(samples.size()), .interleavedPcm = samples});
+    ASSERT_TRUE(payload);
+    // Include the final NaN in both digests so only the PCM scan can reject it.
+    putU32(*payload, payload->size() - sizeof(float), 0x7FC0'0000U);
+    auto clip = AssetFormat::writeCookedAssetBytes({.assetKind = AssetFormat::AssetKind::AudioClip,
+        .assetTypeVersion = AssetFormat::AudioClipWire::SchemaVersion, .assetId = id, .payload = *payload});
+    ASSERT_TRUE(clip);
+    const auto package = TestSupport::writeCookedPackage("tina_cancelled_audio_open",
+        {{.assetId = id, .assetKind = AssetFormat::AssetKind::AudioClip, .cookedBytes = std::move(*clip)}});
+    const auto root = toUtf8(package.root);
+    CatalogPackageOpenConfig config{.manifest = {.catalog = {.memoryResource = &memory}},
+        .objectValidation = CatalogObjectValidation::OnOpen, .validation = {.verifyTypedPayload = true}};
+    Core::CancellationSignal signal;
+    auto check = Detail::importValidationCheckpoint(Core::CancellationToken{signal});
+    Core::usize chunks = 0;
+    auto stopped = Detail::CatalogPackageValidator::open(root, config, [&](std::string_view phase) {
+        if (phase == "pcm" && ++chunks == 2) signal.requestCancellation();
+        return check(phase);
+    });
+    ASSERT_FALSE(stopped);
+    EXPECT_EQ(stopped.error().code, AssetErrorCode::SourceImportCancelled);
+    auto retry = Detail::CatalogPackageValidator::open(root, config, Detail::importValidationCheckpoint({}));
+    ASSERT_FALSE(retry);
+    EXPECT_EQ(retry.error().code, AssetFormat::AssetFormatErrorCode::InvalidLayout);
+    EXPECT_TRUE(std::ranges::any_of(retry.error().context, [](const auto& context) {
+        return context.operation == "validateCatalogPackage" && context.detail == "typedAudioClip";
+    }));
     TestSupport::removePackage(package);
     EXPECT_EQ(memory.outstandingAllocations(), 0U);
 }

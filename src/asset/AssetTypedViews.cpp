@@ -2,6 +2,9 @@
 
 #include <tina/asset/AssetErrors.hpp>
 
+#include "CookedAudioClipView.hpp"
+#include "asset_format/AudioClipVerification.hpp"
+
 #include <algorithm>
 #include <new>
 #include <vector>
@@ -227,6 +230,12 @@ Core::Result<AssetFormat::TileMapPayloadView> parseTileMapFromCooked(const Cooke
 
 Core::Result<AssetFormat::AudioClipPayloadView> parseAudioClipFromCooked(const CookedAssetFile& file)
 {
+    return Detail::parseAudioClipFromCooked(file, nullptr);
+}
+
+Core::Result<AssetFormat::AudioClipPayloadView> Detail::parseAudioClipFromCooked(
+    const CookedAssetFile& file, Core::Detail::HashCheckpoint* checkpoint)
+{
     if (!file)
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "cooked asset is empty");
@@ -236,7 +245,7 @@ Core::Result<AssetFormat::AudioClipPayloadView> parseAudioClipFromCooked(const C
     {
         return Core::failure(AssetErrorCode::CatalogEntryMismatch, "unsupported AudioClip kind or version");
     }
-    return AssetFormat::parseAudioClipPayload(file.payload());
+    return AssetFormat::Detail::parseAudioClipPayload(file.payload(), checkpoint);
 }
 
 Core::Result<AssetFormat::StaticMeshPayloadView> parseStaticMeshFromCooked(const CookedAssetFile& file)

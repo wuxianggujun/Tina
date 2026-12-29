@@ -110,6 +110,7 @@ set(TINA_ASSET_SOURCES
     CookedAssetBatch.cpp
     CookedAssetFile.cpp
     CookedAssetLoader.hpp
+    CookedAudioClipView.hpp
     CatalogPackagePath.hpp
 )
 

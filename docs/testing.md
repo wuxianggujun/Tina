@@ -1253,6 +1253,17 @@ Core 的目录替换失败回归保留在 `WriteFileTests.FailedAtomicReplacePre
 `CatalogPackageValidationTests` 对同一映射连续两次在第二块前发出取消，分别覆盖包条目和 cooked 载荷。
 确认每次都返回 `SourceImportCancelled`，快照仍无法挂载。再次完整校验应复用已完成的包条目校验并通过类型检查。
 
+`CatalogPackageValidationTests.InterruptedPcmScan*` 在第二个 PCM 块开始前取消，确认要求类型校验的 AssetSystem 拒绝挂载，
+重试只复用包条目摘要，重新检查两个完整块和最后一个样本。`CancelledAudioOpen*` 在打开候选包时取消，
+验证取消发生在读取末尾 NaN 之前，完整重试仍在 `typedAudioClip` 拒绝这份摘要正确的载荷。
+
+2026-12-29 在 Windows x64、MSVC Debug 上，将同一测量程序的目标文件分别链接 `9670cbb9` 和支持 PCM 分块取消的库。
+用 8 MiB 单声道 PCM16 WAV 导入的 16 MiB PCM 样本，在进入类型解析约 0.8 ms 后由另一线程请求取消。
+每条路径预热后交替运行 16 对独立进程。请求到校验函数返回的中位耗时，在已有快照上从 4.79 降至 0.18 ms，
+重新打开同一包并执行 `OnOpen` 校验时从 7.27 降至 3.79 ms。32 对中旧版均在 `complete` 响应，新版均在 `pcm` 响应。
+这些计时不含此前的读取和摘要计算。另经 `executeSourceImportPipeline()` 分别在复用基线和回读增量候选包的 `pcm` 阶段取消，
+旧包和旧状态的内容及修改时间保持不变。回读取消时已写完候选包，尚未提交新状态。用新目录重试后，包和状态与未取消对照一致。
+
 2026-12-29 在 Windows x64、MSVC Debug 上，用同一份测量程序目标文件分别链接 `67a2d904` 和分块校验版本。
 基线为一张 4096×4096 PNG，烘焙为 RGBA8，关闭 mip，开启类型检查。增量导入另加一张 32×32 PNG。
 每组预热后交替运行六对独立进程。下表为实际请求取消到同步调用返回的中位耗时。

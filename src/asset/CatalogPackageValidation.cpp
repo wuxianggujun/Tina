@@ -2,6 +2,7 @@
 
 #include "CatalogPackageValidator.hpp"
 #include "CookedAssetLoader.hpp"
+#include "CookedAudioClipView.hpp"
 #include "SourceImportCook.hpp"
 
 #include <tina/asset/AssetErrors.hpp>
@@ -208,7 +209,7 @@ Core::Status Detail::CatalogPackageValidator::validate(CatalogSnapshot& catalog,
                     }
                 } else if (entry->assetKind == AssetFormat::AssetKind::AudioClip)
                 {
-                    auto typed = parseAudioClipFromCooked(*asset);
+                    auto typed = Detail::parseAudioClipFromCooked(*asset, &checkpoint);
                     if (!typed)
                     {
                         return Core::failure(withEntryContext(std::move(typed.error()), *entry, "typedAudioClip"));
