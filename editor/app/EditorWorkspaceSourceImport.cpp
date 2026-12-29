@@ -891,11 +891,6 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
     auto checked = recheckSourceImportFiles(ready);
     if (!checked) return recoverReadyFailure("Source import rejected. ", std::move(checked.error()));
     if (!*checked) return false;
-    auto candidateTabs = stageCleanDocumentTabs();
-    if (!candidateTabs) {
-        return recoverReadyFailure("Source import could not prepare Catalog documents. ",
-                                   std::move(candidateTabs.error()));
-    }
     if (auto stopped = stopAudioPreview(); !stopped) {
         if (stopped.error().code != Tina::Asset::AssetErrorCode::CatalogReloadBusy) {
             return recoverReadyFailure("Could not stop audio preview: ", std::move(stopped.error()));
@@ -903,6 +898,12 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
         ++counters_.sourceImportBusyRetries;
         authoringFeedback_ = "Source import is waiting for audio preview to stop";
         return false;
+    }
+    // Stopping a live voice can span frames. Build the tab model only after it stops.
+    auto candidateTabs = stageCleanDocumentTabs();
+    if (!candidateTabs) {
+        return recoverReadyFailure("Source import could not prepare Catalog documents. ",
+                                   std::move(candidateTabs.error()));
     }
     if (auto status = prepareSourceImportOverlay(ready); !status) {
         return recoverReadyFailure("Could not stage local edits: ", std::move(status.error()));
