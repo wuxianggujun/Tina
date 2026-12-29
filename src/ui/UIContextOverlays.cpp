@@ -870,56 +870,12 @@ UIContext::Impl::tooltipMetrics(UINodeId tooltip) const
            hasValidSubmenuRelationship(anchor, menu);
 }
 
-void UIContext::Impl::appendMenuMutationNode(UINodeId node)
-{
-    if (!node.hasValue() || !contains(node) ||
-        std::find(menuMutationNodeScratch.begin(),
-                  menuMutationNodeScratch.end(), node) !=
-            menuMutationNodeScratch.end())
-    {
-        return;
-    }
-    menuMutationNodeScratch.push_back(node);
-}
-
-void UIContext::Impl::appendActiveMenuBranchMutationNodes(UINodeId menu)
-{
-    UINodeId current = menu;
-    usize visited = 0;
-    while (current.hasValue() && visited++ < menuStorage.capacity())
-    {
-        appendMenuMutationNode(current);
-        appendMenuMutationNode(menuPlacementAnchor(current));
-        current = menuStorage.activeChildMenu(current);
-    }
-}
-
-[[nodiscard]] Core::Status UIContext::Impl::markMenuMutationLayoutDirty(
-    std::initializer_list<UINodeId> nodesToDirty,
-    std::initializer_list<UINodeId> activeBranchRoots)
-{
-    menuMutationNodeScratch.clear();
-    for (const UINodeId node : nodesToDirty)
-    {
-        appendMenuMutationNode(node);
-    }
-    for (const UINodeId branchRoot : activeBranchRoots)
-    {
-        appendActiveMenuBranchMutationNodes(branchRoot);
-    }
-    return markLayoutDirtyBatch(std::span<const UINodeId>(
-        menuMutationNodeScratch.data(), menuMutationNodeScratch.size()));
-}
-
 void UIContext::Impl::addActiveMenuBranchDirtyReservationCandidates(UINodeId menu)
 {
-    UINodeId current = menu;
-    usize visited = 0;
-    while (current.hasValue() && visited++ < menuStorage.capacity())
+    for (const UINodeId current : Detail::menuMutationBranch(menuStorage, menu, menuBranchScratch))
     {
         addRouteLayoutDirtyReservationCandidates(current);
         addRouteLayoutDirtyReservationCandidates(menuPlacementAnchor(current));
-        current = menuStorage.activeChildMenu(current);
     }
 }
 

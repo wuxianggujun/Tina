@@ -175,7 +175,7 @@ struct UIContext::Impl final {
     UISplitViewStateStorage splitViewStorage;
     UITabViewStateStorage tabViewStorage;
     UIMenuStateStorage menuStorage;
-    std::pmr::vector<UINodeId> menuMutationNodeScratch;
+    std::pmr::vector<UINodeId> menuBranchScratch;
     std::pmr::vector<ListViewState> listViewStatesByNodeIndex;
     std::pmr::vector<ListViewLayoutScratch> listViewLayoutScratchByNodeIndex;
     std::pmr::vector<ListViewItemState> listViewItemStatesByNodeIndex;
@@ -1034,6 +1034,11 @@ struct UIContext::Impl final {
 
 
     void releaseRouteDirtyQueueReservations() noexcept;
+
+
+    template <typename VisitLayoutNodes>
+    [[nodiscard]] Core::Status markDirtyBatch(VisitLayoutNodes visitLayoutNodes,
+                                               std::span<const UINodeId> requestedPaintNodes);
 
 
     [[nodiscard]] Core::Status markLayoutAndPaintDirtyBatch(
@@ -2205,12 +2210,6 @@ struct UIContext::Impl final {
 
     [[nodiscard]] bool hasValidMenuPlacementRelationship(
         UINodeId menu, UINodeId anchor) const noexcept;
-
-
-    void appendMenuMutationNode(UINodeId node);
-
-
-    void appendActiveMenuBranchMutationNodes(UINodeId menu);
 
 
     [[nodiscard]] Core::Status markMenuMutationLayoutDirty(

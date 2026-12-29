@@ -78,7 +78,7 @@ UIContext::Impl::Impl(Platform::WindowId owner, UIContextCapacityConfig capaciti
       menuStorage(capacities.componentStates.menuCapacity,
                   capacities.componentStates.menuItemCapacity,
                   allocationLedger->resource()),
-      menuMutationNodeScratch(&allocationLedger->resource()),
+      menuBranchScratch(&allocationLedger->resource()),
       listViewStatesByNodeIndex(&allocationLedger->resource()),
       listViewLayoutScratchByNodeIndex(&allocationLedger->resource()), listViewItemStatesByNodeIndex(&allocationLedger->resource()),
       virtualGridViewStorage(
@@ -203,7 +203,7 @@ UIContext::Impl::Create(Platform::WindowId ownerWindow, NormalizedUIContextCapac
     impl->motionClock = &impl->motionDefaultClock;
     impl->timelineLayoutNodeScratch.reserve(normalized.timelineTrackCapacity);
     impl->timelinePaintNodeScratch.reserve(normalized.timelineTrackCapacity);
-    impl->menuMutationNodeScratch.reserve(normalized.nodeCapacity);
+    impl->menuBranchScratch.resize(normalized.componentStates.menuCapacity);
     impl->virtualGridItemLinkScratch.reserve(
         normalized.componentStates.virtualGridItemCapacity);
     impl->dataGridPoolScratch.columns.reserve(

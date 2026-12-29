@@ -6,8 +6,34 @@
 #include "UIBoundedNodeStateTable.hpp"
 
 #include <memory_resource>
+#include <span>
 
 namespace Tina::UI::Detail {
+
+// Dirty preflight needs the branch root first, including its old anchor when
+// relinking an inactive menu. Write the active path backwards so a miss can
+// discard the whole unrelated path without touching the dirty queue.
+template <typename Menus>
+[[nodiscard]] std::span<const UINodeId> menuMutationBranch(
+    const Menus& menus, UINodeId root, std::span<UINodeId> scratch) noexcept
+{
+    if (!root.hasValue() || scratch.empty())
+    {
+        return {};
+    }
+    usize first = scratch.size();
+    for (UINodeId menu = menus.activeMenu(); menu.hasValue() && first != 0;
+         menu = menus.parentMenu(menu))
+    {
+        scratch[--first] = menu;
+        if (menu == root)
+        {
+            return scratch.subspan(first);
+        }
+    }
+    scratch.back() = root;
+    return scratch.last(1);
+}
 
 struct MenuLayoutScratch final {
     UIMenuMetrics metrics{};

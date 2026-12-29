@@ -1391,8 +1391,11 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
     dirtyQueueStorage.releaseRouteReservations();
 }
 
-[[nodiscard]] Core::Status UIContext::Impl::markLayoutAndPaintDirtyBatch(
-    std::span<const UINodeId> requestedLayoutNodes,
+// Enumerate layout requests directly into the shared batch. The producer may
+// repeat nodes, but only first visits consume scratch and queue capacity.
+template <typename VisitLayoutNodes>
+[[nodiscard]] Core::Status UIContext::Impl::markDirtyBatch(
+    VisitLayoutNodes visitLayoutNodes,
     std::span<const UINodeId> requestedPaintNodes)
 {
     constexpr UIDirty AncestorDirty = UIDirty::Measure | UIDirty::Arrange | UIDirty::Composite | UIDirty::HitTest;
@@ -1415,15 +1418,16 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
         return firstVisit;
     };
 
-    for (const UINodeId requested : requestedLayoutNodes)
-    {
-        if (!requested.hasValue())
+    const char* layoutError = nullptr;
+    visitLayoutNodes([&](UINodeId requested) {
+        if (!requested.hasValue() || layoutError != nullptr)
         {
-            continue;
+            return;
         }
         if (!contains(requested) || requested.index() >= dirtyQueueStorage.nodeCapacity())
         {
-            return fail(UIErrorCode::InvalidNode, "UI dirty node is invalid");
+            layoutError = "UI dirty node is invalid";
+            return;
         }
 
         u32 index = requested.index();
@@ -1432,7 +1436,8 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
             const NodeRecord* record = recordByIndex(index);
             if (record == nullptr)
             {
-                return fail(UIErrorCode::InvalidNode, "UI dirty ancestry is invalid");
+                layoutError = "UI dirty ancestry is invalid";
+                return;
             }
             // Layout precedes paint, so a repeated slot already has its entire
             // path staged. Merge first: an ancestor can now be a direct request.
@@ -1442,6 +1447,10 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
             }
             index = record->parentIndex;
         }
+    });
+    if (layoutError != nullptr)
+    {
+        return fail(UIErrorCode::InvalidNode, layoutError);
     }
     const bool hasLayout = !layoutOrderScratch.dirtyBatch().empty();
     for (const UINodeId requested : requestedPaintNodes)
@@ -1510,6 +1519,44 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
         phaseDirty |= PhasePaint;
     }
     return Core::success();
+}
+
+[[nodiscard]] Core::Status UIContext::Impl::markLayoutAndPaintDirtyBatch(
+    std::span<const UINodeId> requestedLayoutNodes,
+    std::span<const UINodeId> requestedPaintNodes)
+{
+    return markDirtyBatch([&](const auto& stageLayout) {
+        for (const UINodeId node : requestedLayoutNodes)
+        {
+            stageLayout(node);
+        }
+    }, requestedPaintNodes);
+}
+
+[[nodiscard]] Core::Status UIContext::Impl::markMenuMutationLayoutDirty(
+    std::initializer_list<UINodeId> nodesToDirty,
+    std::initializer_list<UINodeId> activeBranchRoots)
+{
+    return markDirtyBatch([&](const auto& stageLayout) {
+        const auto stageLive = [&](UINodeId node) {
+            if (node.hasValue() && contains(node))
+            {
+                stageLayout(node);
+            }
+        };
+        for (const UINodeId node : nodesToDirty)
+        {
+            stageLive(node);
+        }
+        for (const UINodeId root : activeBranchRoots)
+        {
+            for (const UINodeId menu : Detail::menuMutationBranch(menuStorage, root, menuBranchScratch))
+            {
+                stageLive(menu);
+                stageLive(menuPlacementAnchor(menu));
+            }
+        }
+    }, {});
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::markLayoutDirtyBatch(std::span<const UINodeId> requestedNodes)
