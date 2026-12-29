@@ -4,9 +4,12 @@
 #include <tina/core/time/MonotonicClock.hpp>
 #include <tina/ui/UI.hpp>
 
+#include "detail/UITooltipStateStorage.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <memory>
+#include <memory_resource>
 #include <utility>
 
 namespace Tina::Tests {
@@ -618,7 +621,9 @@ TEST_F(UITooltipTest, InputVisibilityEnableDestroyAndModalBarriersDismiss)
 
 TEST_F(UITooltipTest, AccessibilityUsesTooltipTextOnlyAsAnchorDescriptionFallback)
 {
-    auto context = createContext();
+    UI::UIContextCapacityConfig capacities{};
+    capacities.componentStates.tooltipCapacity = 2;
+    auto context = createContext(capacities);
     ASSERT_NE(context, nullptr);
     auto root = createRoot(*context);
     auto updater = createUpdater(*context, root);
@@ -630,11 +635,12 @@ TEST_F(UITooltipTest, AccessibilityUsesTooltipTextOnlyAsAnchorDescriptionFallbac
     explicitDescription.semantics.description = "Authored description";
     auto implicitAnchor = updater.createElement(root.rootNodeId(), implicit);
     auto explicitAnchor = updater.createElement(root.rootNodeId(), explicitDescription);
+    auto spare = updater.createElement(root.rootNodeId(), UI::makeButtonElement("Spare"));
     auto implicitTooltip = updater.createElement(
         root.rootNodeId(), UI::makeTooltipElement("Fallback help"));
     auto explicitTooltip = updater.createElement(
         root.rootNodeId(), UI::makeTooltipElement("Must not replace"));
-    ASSERT_TRUE(implicitAnchor && explicitAnchor && implicitTooltip && explicitTooltip);
+    ASSERT_TRUE(implicitAnchor && explicitAnchor && spare && implicitTooltip && explicitTooltip);
     assertOk(updater.setTooltipAnchor(*implicitTooltip, *implicitAnchor));
     assertOk(updater.setTooltipAnchor(*explicitTooltip, *explicitAnchor));
     assertOk(context->publication().commitLayout({.width = 200.0F, .height = 100.0F}));
@@ -649,6 +655,19 @@ TEST_F(UITooltipTest, AccessibilityUsesTooltipTextOnlyAsAnchorDescriptionFallbac
     EXPECT_EQ(explicitEntry->description, "Authored description");
     EXPECT_EQ(findSemantics(context->publication().committedSemantics(), *implicitTooltip), nullptr);
     EXPECT_EQ(findSemantics(context->publication().committedSemantics(), *explicitTooltip), nullptr);
+
+    const auto allocations = context->statistics().pmrAllocationCount;
+    ASSERT_TRUE(updater.setTooltipAnchor(*implicitTooltip, *spare));
+    ASSERT_TRUE(updater.setTooltipAnchor(*explicitTooltip, *implicitAnchor));
+    ASSERT_TRUE(context->publication().commitLayout({.width = 200.0F, .height = 100.0F}));
+    const auto updated = context->publication().committedSemantics();
+    const auto* moved = findSemantics(updated, *spare);
+    const auto* reused = findSemantics(updated, *implicitAnchor);
+    ASSERT_NE(moved, nullptr);
+    ASSERT_NE(reused, nullptr);
+    EXPECT_EQ(moved->description, "Fallback help");
+    EXPECT_EQ(reused->description, "Must not replace");
+    EXPECT_EQ(context->statistics().pmrAllocationCount, allocations);
 }
 
 TEST_F(UITooltipTest, FailedCommitKeepsLastPublishedMetricsAndSnapshots)
@@ -753,6 +772,65 @@ TEST_F(UITooltipTest, FailedCommitRollsBackClockDrivenReshowState)
     clock.advance(Core::Duration{0.001});
     assertOk(context->publication().commitLayout({.width = 200.0F, .height = 120.0F}));
     EXPECT_TRUE(updater.isTooltipOpen(second.tooltip).value());
+}
+
+TEST_F(UITooltipTest, DelayedReleasesPreserveReusedAnchorAndTooltipPresentation)
+{
+    auto context = createContext();
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto parent = root.rootNodeId();
+    const auto old = createPair(updater, parent);
+
+    // Reuse real slots, then deliver stale IDs below the updater's validation.
+    UI::Detail::UITooltipStateStorage storage(1, *std::pmr::get_default_resource());
+    ASSERT_TRUE(storage.initializeTooltip(old.tooltip, {}));
+    storage.linkValidated(old.tooltip, old.anchor);
+    ASSERT_TRUE(storage.requestManual(old.tooltip, true));
+    ASSERT_TRUE(storage.releaseNode(old.anchor, {}));
+    ASSERT_FALSE(storage.activeTooltip());
+    ASSERT_FALSE(storage.manualTooltip());
+    ASSERT_FALSE(storage.anchorForTooltip(old.tooltip));
+    ASSERT_TRUE(updater.destroy(old.anchor));
+    auto anchor = updater.createElement(parent, UI::makeButtonElement("New anchor"));
+    ASSERT_TRUE(anchor);
+    ASSERT_EQ(anchor->index(), old.anchor.index());
+    ASSERT_NE(*anchor, old.anchor);
+    storage.linkValidated(old.tooltip, *anchor);
+    storage.setHoveredAnchor(*anchor);
+    UI::Detail::UITooltipAdvanceInput input{};
+    input.hover = {.tooltip = old.tooltip, .eligible = true};
+    ASSERT_FALSE(storage.advance(input));
+    ASSERT_EQ(storage.pendingTooltip(), old.tooltip);
+    EXPECT_FALSE(storage.releaseNode(old.anchor, {}));
+    EXPECT_EQ(storage.hoveredAnchor(), *anchor);
+    EXPECT_EQ(storage.pendingTooltip(), old.tooltip);
+    EXPECT_TRUE(storage.hasRelationship(old.tooltip, *anchor));
+
+    // Removing a pending tooltip cancels its timer without dirtying visibility.
+    EXPECT_FALSE(storage.releaseNode(old.tooltip, {}));
+    ASSERT_FALSE(storage.pendingTooltip());
+    ASSERT_FALSE(storage.tooltipForAnchor(*anchor));
+    ASSERT_TRUE(updater.destroy(old.tooltip));
+    auto tooltip = updater.createElement(parent, UI::makeTooltipElement("New help"));
+    ASSERT_TRUE(tooltip);
+    ASSERT_EQ(tooltip->index(), old.tooltip.index());
+    ASSERT_NE(*tooltip, old.tooltip);
+    ASSERT_TRUE(storage.initializeTooltip(*tooltip, {}));
+    storage.linkValidated(*tooltip, *anchor);
+    ASSERT_TRUE(storage.requestManual(*tooltip, true));
+    EXPECT_FALSE(storage.releaseNode(old.tooltip, {}));
+    EXPECT_EQ(storage.activeTooltip(), *tooltip);
+    EXPECT_EQ(storage.manualTooltip(), *tooltip);
+    EXPECT_TRUE(storage.hasRelationship(*tooltip, *anchor));
+    storage.resetNode(anchor->index());
+    EXPECT_FALSE(storage.hoveredAnchor());
+    EXPECT_FALSE(storage.activeTooltip());
+    EXPECT_FALSE(storage.manualTooltip());
+    EXPECT_FALSE(storage.tooltipForAnchor(*anchor));
+    EXPECT_FALSE(storage.anchorForTooltip(*tooltip));
+    EXPECT_TRUE(storage.containsTooltip(*tooltip));
 }
 
 TEST_F(UITooltipTest, DestroyGenerationReuseAndRootReleaseLeaveNoAnchorEdges)

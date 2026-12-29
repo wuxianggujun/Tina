@@ -69,7 +69,6 @@ class UITooltipStateStorage final {
     [[nodiscard]] UINodeId anchorForTooltip(UINodeId tooltip) const noexcept;
     void linkValidated(UINodeId tooltip, UINodeId anchor) noexcept;
     [[nodiscard]] UINodeId unlinkTooltip(UINodeId tooltip) noexcept;
-    [[nodiscard]] UINodeId unlinkAnchor(UINodeId anchor) noexcept;
 
     void setHoveredAnchor(UINodeId anchor) noexcept;
     [[nodiscard]] UINodeId hoveredAnchor() const noexcept;
@@ -92,6 +91,11 @@ class UITooltipStateStorage final {
     void rollbackCommitTransaction() noexcept;
 
   private:
+    struct AnchorLink final {
+        UINodeId node{};
+        UINodeId tooltip{};
+    };
+
     struct PresentationState final {
         UINodeId active{};
         UINodeId pending{};
@@ -118,6 +122,9 @@ class UITooltipStateStorage final {
     [[nodiscard]] UINodeId desiredTooltip(const UITooltipAdvanceInput& input) const noexcept;
 
     UIBoundedNodeStateTable<TooltipState> states_;
+    // Authoring changes links outside the layout transaction. Only tooltip
+    // presentation and metrics can change during commit.
+    UIBoundedNodeStateTable<AnchorLink> anchors_;
     std::pmr::vector<TooltipState> rollbackStates_;
     PresentationState presentation_{};
     PresentationState rollbackPresentation_{};

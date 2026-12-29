@@ -271,6 +271,9 @@ Popup 的 focus/input barrier。`UITooltipConfig` 提供 `Auto/Above/Below/Left/
 `PointerHover/KeyboardFocus/Manual` trigger flags。`setTooltipAnchor(tooltip, anchor)` 建立同 root 的显式双向关系；
 自身锚定、祖先/后代循环、跨 root、stale generation、Tooltip/Popup/Modal/虚拟 row 等不稳定 Anchor 均拒绝。
 一个 Anchor 至多关联一个 Tooltip，一个 Window 同时最多发布一个 Tooltip。
+上下文按 `tooltipCapacity` 预分配锚点索引，每个槽位保存两个节点 ID。悬停、焦点和无障碍描述按锚点
+二分查找 Tooltip，换绑时先释放原索引，满容量也能换绑。销毁按完整节点 ID 解绑，旧代节点的延迟释放
+不会清空复用槽位上的悬停、等待显示或手动显示状态。
 
 延迟由 `Core::IMonotonicClock`/`MonotonicTimePoint` 推进并复用 `context.motion().setMotionClock()` 的可注入时钟；
 没有第二条 update loop，现有 `commitLayout()` 帧阶段只推进 fixed-capacity 状态。Tooltip 读取**最后一次成功
