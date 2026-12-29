@@ -174,6 +174,7 @@ tina_add_runtime_module(tina_ui
     detail/UIPointerRouteInspection.hpp
     detail/UIPointerRoutePath.hpp
     detail/UILayoutMeasurement.hpp
+    detail/UILayoutOrderScratch.hpp
     detail/UILayoutPrimitives.hpp
     detail/UIPropertyNormalization.hpp
     detail/UIPropertyNormalization.cpp

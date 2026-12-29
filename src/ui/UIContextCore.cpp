@@ -1397,9 +1397,9 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
 {
     constexpr UIDirty AncestorDirty = UIDirty::Measure | UIDirty::Arrange | UIDirty::Composite | UIDirty::HitTest;
     constexpr UIDirty ChangedNodeDirty = AncestorDirty | UIDirty::Style | UIDirty::Semantics;
-    layoutOrderScratch.clear();
+    layoutOrderScratch.beginDirtyBatch();
     auto rollback = Core::makeScopeExit([this]() noexcept {
-        for (const u32 index : layoutOrderScratch)
+        for (const u32 index : layoutOrderScratch.dirtyBatch())
         {
             dirtyBatchByIndex[index] = UIDirty::None;
         }
@@ -1409,7 +1409,7 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
         const bool firstVisit = !anyDirty(staged);
         if (firstVisit)
         {
-            layoutOrderScratch.push_back(index);
+            layoutOrderScratch.appendDirtyIndex(index);
         }
         staged |= dirty;
         return firstVisit;
@@ -1443,7 +1443,7 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
             index = record->parentIndex;
         }
     }
-    const bool hasLayout = !layoutOrderScratch.empty();
+    const bool hasLayout = !layoutOrderScratch.dirtyBatch().empty();
     for (const UINodeId requested : requestedPaintNodes)
     {
         if (!requested.hasValue())
@@ -1456,24 +1456,25 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
         }
         stage(requested.index(), UIDirty::Paint);
     }
-    if (layoutOrderScratch.empty())
+    const auto batch = layoutOrderScratch.dirtyBatch();
+    if (batch.empty())
     {
         return Core::success();
     }
 
-    const auto fitsQueue = [this]() noexcept {
+    const auto fitsQueue = [this, batch]() noexcept {
         const usize occupied = occupiedDirtyQueueSlotCount();
         if (occupied > dirtyQueueStorage.queueCapacity())
         {
             return false;
         }
         const usize available = dirtyQueueStorage.queueCapacity() - occupied;
-        if (layoutOrderScratch.size() <= available)
+        if (batch.size() <= available)
         {
             return true;
         }
         usize required = 0;
-        for (const u32 index : layoutOrderScratch)
+        for (const u32 index : batch)
         {
             if (dirtyQueueStorage.isQueued(index) || dirtyQueueStorage.isReserved(index))
             {
@@ -1495,7 +1496,7 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
         }
     }
 
-    for (const u32 index : layoutOrderScratch)
+    for (const u32 index : batch)
     {
         dirtyQueueStorage.enqueue(idForIndex(index), std::exchange(dirtyBatchByIndex[index], UIDirty::None));
     }

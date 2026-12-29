@@ -1,5 +1,7 @@
 #include "UILayoutTestSupport.hpp"
 
+#include "detail/UILayoutOrderScratch.hpp"
+
 #include <vector>
 
 namespace Tina::Tests {
@@ -131,6 +133,115 @@ TEST_F(UILayoutTest, SparseChildBeforeParentUpdatesKeepInheritedTextAndInvalidat
     const auto& edited = requireLayoutEntry(context->publication().committedLayout(), *label);
     EXPECT_FLOAT_EQ(edited.contentPlacement.intrinsicSize.height, 19.2F);
     EXPECT_EQ(context->statistics().dirtyQueuePendingCount, 0U);
+    EXPECT_EQ(resource.allocationCount(), allocations);
+}
+
+TEST_F(UILayoutTest, LayoutOrderRestoresOnlyTheLongestBorrowedPrefix)
+{
+    constexpr usize count = 64;
+    auto context = makeContext({.nodeCapacity = count, .rootCapacity = 1});
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    const auto group = createPanel(*context, root.rootNodeId());
+    for (usize i = 2; i < count; ++i)
+    {
+        ASSERT_TRUE(createPanel(*context, i % 2 == 0 ? root.rootNodeId() : group));
+    }
+    ASSERT_TRUE(context->publication().commitStructure());
+    const auto structure = context->publication().committedStructure().entries();
+    ASSERT_EQ(structure.size(), count);
+
+    ObservingMemoryResource resource;
+    UI::Detail::UILayoutOrderScratch scratch(&resource);
+    scratch.reserve(count);
+    const auto allocations = resource.allocationCount();
+    EXPECT_EQ(scratch.restore(structure, false), count);
+    EXPECT_EQ(scratch.restore(structure, true), 0U);
+    const auto* storage = scratch.order().data();
+    for (const usize length : {4U, 2U, 0U})
+    {
+        scratch.beginDirtyBatch();
+        for (usize i = 0; i < length; ++i)
+        {
+            scratch.appendDirtyIndex(structure[count - i - 1].node.index());
+        }
+        ASSERT_EQ(scratch.dirtyBatch().size(), length);
+    }
+    EXPECT_EQ(scratch.restore(structure, true), 4U);
+    EXPECT_EQ(scratch.restore(structure, true), 0U);
+    ASSERT_EQ(scratch.order().size(), count);
+    for (usize i = 0; i < count; ++i)
+    {
+        EXPECT_EQ(scratch.order()[i], structure[i].node.index()) << i;
+    }
+
+    scratch.beginDirtyBatch();
+    for (const auto& entry : structure)
+    {
+        scratch.appendDirtyIndex(entry.node.index());
+    }
+    EXPECT_EQ(scratch.restore(structure, true), count);
+    EXPECT_EQ(scratch.restore({}, false), 0U);
+    EXPECT_TRUE(scratch.order().empty());
+    EXPECT_EQ(scratch.restore(structure, false), count);
+    EXPECT_EQ(scratch.order().data(), storage);
+    EXPECT_EQ(resource.allocationCount(), allocations);
+}
+
+TEST_F(UILayoutTest, RejectedDeepBatchAndSeparateStructureCommitPreserveCurrentPreorder)
+{
+    constexpr UI::UILogicalSize viewport{160.0F, 120.0F};
+    ObservingMemoryResource resource;
+    auto context = makeContext({.nodeCapacity = 5, .rootCapacity = 1, .dirtyQueueCapacity = 2}, resource);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto updater = createUpdater(*context, root);
+    const auto group = createPanel(*context, root.rootNodeId());
+    const auto sibling = createPanel(*context, root.rootNodeId());
+    const auto nested = createPanel(*context, group);
+    const auto leaf = createPanel(*context, nested);
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const auto allocations = resource.allocationCount();
+
+    // The rejected path borrowed four slots. The next successful path only
+    // borrows two, so tracking just the most recent batch would lose the leaf.
+    const auto rejected = updater.setLayoutStyle(leaf, fixedSize(9.0F, 7.0F));
+    ASSERT_FALSE(rejected);
+    EXPECT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, 0U);
+    ASSERT_TRUE(updater.setLayoutStyle(sibling, fixedSize(30.0F, 10.0F)));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const auto before = context->publication().committedLayout();
+    ASSERT_EQ(before.size(), 5U);
+    EXPECT_EQ(before.entries()[2].node, nested);
+    EXPECT_EQ(before.entries()[3].node, leaf);
+    EXPECT_EQ(before.entries()[4].node, sibling);
+    EXPECT_FLOAT_EQ(before.entries()[4].worldRect.width, 30.0F);
+
+    // Same slot count and a new generation, but a different parent and
+    // preorder. Standalone structure publication leaves the old layout live.
+    ASSERT_TRUE(updater.destroy(leaf));
+    const auto replacement = createPanel(*context, root.rootNodeId());
+    ASSERT_EQ(replacement.index(), leaf.index());
+    ASSERT_NE(replacement.generation(), leaf.generation());
+    ASSERT_TRUE(context->publication().commitStructure());
+    const auto structure = context->publication().committedStructure();
+    ASSERT_EQ(structure.size(), before.size());
+    EXPECT_GT(structure.revision(), before.structureRevision());
+    EXPECT_EQ(before.entries()[3].node, leaf);
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const auto after = context->publication().committedLayout();
+    EXPECT_EQ(after.structureRevision(), structure.revision());
+    ASSERT_EQ(after.size(), structure.size());
+    for (usize i = 0; i < after.size(); ++i)
+    {
+        EXPECT_EQ(after.entries()[i].node, structure.entries()[i].node);
+        EXPECT_EQ(after.entries()[i].layoutOrdinal, i);
+    }
+    EXPECT_EQ(after.entries()[3].node, sibling);
+    EXPECT_EQ(after.entries()[4].node, replacement);
     EXPECT_EQ(resource.allocationCount(), allocations);
 }
 

@@ -305,14 +305,38 @@ TEST_F(UIPopupDropdownTest, LayoutPublishesPopupSubtreesAfterNormalContentInStab
     const std::array expectedLayoutOrdinals{
         0U, 1U, 2U, 6U, 7U, 8U, 9U, 13U, 3U, 4U, 5U, 10U, 11U, 12U,
     };
-    const UI::UICommittedLayoutView layout = localContext->publication().committedLayout();
-    ASSERT_EQ(layout.size(), expectedOrder.size());
-    for (usize index = 0; index < expectedOrder.size(); ++index)
-    {
-        EXPECT_EQ(layout.entries()[index].node, expectedOrder[index]) << "index=" << index;
-        EXPECT_EQ(layout.entries()[index].layoutOrdinal, expectedLayoutOrdinals[index]) << "index=" << index;
-        EXPECT_EQ(layout.entries()[index].paintOrdinal, index) << "index=" << index;
-    }
+    const auto checkOrder = [&]() {
+        const auto layout = localContext->publication().committedLayout();
+        const auto structure = localContext->publication().committedStructure();
+        ASSERT_EQ(layout.size(), expectedOrder.size());
+        ASSERT_EQ(structure.size(), layout.size());
+        for (usize index = 0; index < expectedOrder.size(); ++index)
+        {
+            const auto& entry = layout.entries()[index];
+            EXPECT_EQ(entry.node, expectedOrder[index]) << index;
+            EXPECT_EQ(entry.layoutOrdinal, expectedLayoutOrdinals[index]) << index;
+            EXPECT_EQ(entry.paintOrdinal, index) << index;
+            EXPECT_EQ(structure.entries()[expectedLayoutOrdinals[index]].node, entry.node) << index;
+        }
+    };
+    checkOrder();
+
+    // A four-slot path crosses the first deferred popup. Slot three in the
+    // paint buffer is first.after, whereas in preorder it is first.popup.
+    const auto revision = localContext->publication().committedStructure().revision();
+    const auto allocations = localContext->statistics().pmrAllocationCount;
+    ASSERT_TRUE(firstUpdater.setPopupOpen(first.popup, true));
+    ASSERT_TRUE(firstUpdater.setLayoutStyle(first.secondItem, fixedSize(110.0F, 26.0F)));
+    ASSERT_TRUE(secondUpdater.setLayoutStyle(second.before, fixedSize(120.0F, 34.0F)));
+    ASSERT_TRUE(localContext->publication().commitLayout({320.0F, 240.0F}));
+    checkOrder();
+    const auto updated = localContext->publication().committedLayout();
+    ASSERT_EQ(updated.size(), expectedOrder.size());
+    EXPECT_EQ(updated.structureRevision(), revision);
+    EXPECT_EQ(updated.entries()[8].effectiveVisibility, UI::UIVisibility::Visible);
+    EXPECT_EQ(updated.entries()[11].effectiveVisibility, UI::UIVisibility::Collapsed);
+    EXPECT_FLOAT_EQ(updated.entries()[6].worldRect.y, 34.0F);
+    EXPECT_EQ(localContext->statistics().pmrAllocationCount, allocations);
 }
 
 TEST_F(UIPopupDropdownTest, AutoPlacementMatchesAnchorAndClampsToViewport)

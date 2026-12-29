@@ -1,6 +1,7 @@
 #pragma once
 
 #include "UIContextPrivateTypes.hpp"
+#include "UILayoutOrderScratch.hpp"
 #include "UITextWrapping.hpp"
 
 namespace Tina::UI {
@@ -208,7 +209,7 @@ struct UIContext::Impl final {
     // After arrange, paint preflight can borrow these bytes as a temporary
     // mask. initializeLayoutWork overwrites all live slots on each layout.
     std::pmr::vector<u8> layoutWorkByIndex;
-    std::pmr::vector<u32> layoutOrderScratch;
+    Detail::UILayoutOrderScratch layoutOrderScratch;
     std::pmr::vector<u32> hitEntryIndexByNodeIndex;
     Detail::UIRoutedPointerListenerRegistry routedPointerListenerRegistry;
     std::pmr::vector<u32> routePathScratch;
@@ -410,12 +411,6 @@ struct UIContext::Impl final {
 
 
     void buildCommittedStructure(std::pmr::vector<UICommittedNodeEntry>& output) const noexcept;
-
-
-    void appendLayoutOrderTree(u32 index, std::pmr::vector<u32>& output) const noexcept;
-
-
-    void buildLayoutOrder(std::pmr::vector<u32>& output) const noexcept;
 
 
     void ensureLayoutSubtreeWork(u32 rootIndex, u8 work) noexcept;

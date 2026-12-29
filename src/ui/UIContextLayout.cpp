@@ -105,60 +105,6 @@ void UIContext::Impl::buildCommittedStructure(std::pmr::vector<UICommittedNodeEn
     }
 }
 
-void UIContext::Impl::appendLayoutOrderTree(u32 index, std::pmr::vector<u32>& output) const noexcept
-{
-    const u32 rootIndex = index;
-    u32 currentIndex = rootIndex;
-    while (currentIndex != InvalidNodeIndex)
-    {
-        const NodeRecord* record = recordByIndex(currentIndex);
-        if (record == nullptr)
-        {
-            return;
-        }
-
-        output.push_back(currentIndex);
-
-        if (record->firstChildIndex != InvalidNodeIndex)
-        {
-            currentIndex = record->firstChildIndex;
-            continue;
-        }
-
-        while (currentIndex != rootIndex)
-        {
-            record = recordByIndex(currentIndex);
-            if (record == nullptr)
-            {
-                return;
-            }
-            if (record->nextSiblingIndex != InvalidNodeIndex)
-            {
-                currentIndex = record->nextSiblingIndex;
-                break;
-            }
-            currentIndex = record->parentIndex;
-        }
-        if (currentIndex == rootIndex)
-        {
-            currentIndex = InvalidNodeIndex;
-        }
-    }
-}
-
-void UIContext::Impl::buildLayoutOrder(std::pmr::vector<u32>& output) const noexcept
-{
-    output.clear();
-    u32 rootIndex = firstRootIndex;
-    while (rootIndex != InvalidNodeIndex)
-    {
-        const NodeRecord* root = recordByIndex(rootIndex);
-        const u32 nextRootIndex = root == nullptr ? InvalidNodeIndex : root->nextSiblingIndex;
-        appendLayoutOrderTree(rootIndex, output);
-        rootIndex = nextRootIndex;
-    }
-}
-
 void UIContext::Impl::ensureLayoutSubtreeWork(u32 rootIndex, u8 work) noexcept
 {
     Detail::markLayoutSubtreeWork(layoutWorkByIndex, rootIndex, work, [this](u32 index) noexcept {
@@ -1247,13 +1193,14 @@ Core::Status UIContext::Impl::bindCollectionImage(
         // Arrange visits owners in preorder and binds their private children
         // in sibling order. Only reclaim rows still due for a binding this pass.
         const usize ordinal = layoutScratchByIndex[index].layoutOrdinal;
-        if (ordinal >= layoutOrderScratch.size() || layoutOrderScratch[ordinal] != index)
+        const auto& order = layoutOrderScratch.order();
+        if (ordinal >= order.size() || order[ordinal] != index)
         {
             return fail(Core::CoreErrorCode::Internal, "UI collection image row is outside the layout order");
         }
-        for (usize next = ordinal + 1; next < layoutOrderScratch.size(); ++next)
+        for (usize next = ordinal + 1; next < order.size(); ++next)
         {
-            const u32 candidate = layoutOrderScratch[next];
+            const u32 candidate = order[next];
             if (imageContentStorage.get(candidate) == nullptr)
             {
                 continue;

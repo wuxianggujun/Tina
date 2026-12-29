@@ -369,36 +369,40 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
         std::pmr::vector<UICommittedLayoutEntry>& writeLayout = committedLayoutBuffers[writeLayoutBufferIndex];
         writeLayout.clear();
 
-        buildLayoutOrder(layoutOrderScratch);
+        // Structure contains every live slot in preorder. The layout buffer
+        // itself is in paint order, with modal and popup subtrees deferred.
+        const usize structureIndex = structureNeedsCommit ? writeStructureBufferIndex : publishedBufferIndex;
+        layoutOrderScratch.restore(committedBuffers[structureIndex], allowLayoutReuse);
+        const auto& order = layoutOrderScratch.order();
         pass.passCount = 0U;
         layoutSafeInsets_ = safeInsets;
-        prepareLayoutState(viewportSize, layoutOrderScratch, allowLayoutReuse);
+        prepareLayoutState(viewportSize, order, allowLayoutReuse);
         constexpr usize MaximumResolvedLayoutPasses = 8U;
         std::array<Detail::ResolvedLayoutStateFingerprint,
                    MaximumResolvedLayoutPasses + 1U>
             resolvedStateHistory{};
         usize resolvedStateHistoryCount = 1U;
         resolvedStateHistory[0] =
-            resolvedLayoutStateFingerprint(layoutOrderScratch);
+            resolvedLayoutStateFingerprint(order);
         Detail::ResolvedLayoutDelta lastResolvedDelta{};
-        bool layoutStabilized = layoutOrderScratch.empty();
+        bool layoutStabilized = order.empty();
         for (usize resolvedPass = 0U;
              resolvedPass < MaximumResolvedLayoutPasses && !layoutStabilized;
              ++resolvedPass)
         {
             if (resolvedPass != 0U)
             {
-                initializeLayoutWork(layoutOrderScratch, false);
+                initializeLayoutWork(order, false);
             }
             ++pass.passCount;
-            measureLayout(layoutOrderScratch, pass);
+            measureLayout(order, pass);
             if (Core::Status arranged =
-                    arrangeLayout(viewportSize, layoutOrderScratch, pass);
+                    arrangeLayout(viewportSize, order, pass);
                 !arranged)
             {
                 return arranged;
             }
-            auto delta = refreshResolvedLayoutAfterArrange(layoutOrderScratch);
+            auto delta = refreshResolvedLayoutAfterArrange(order);
             if (!delta)
             {
                 return Core::failure(delta.error());
@@ -411,7 +415,7 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
             }
 
             const Detail::ResolvedLayoutStateFingerprint fingerprint =
-                resolvedLayoutStateFingerprint(layoutOrderScratch);
+                resolvedLayoutStateFingerprint(order);
             usize repeatedStateIndex = resolvedStateHistoryCount;
             for (usize historyIndex = 0;
                  historyIndex < resolvedStateHistoryCount;
@@ -441,11 +445,11 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
                 "UI resolved layout convergence pass budget exhausted",
                 lastResolvedDelta);
         }
-        if (Core::Status candidateStatus = validateLayoutCandidate(layoutOrderScratch); !candidateStatus)
+        if (Core::Status candidateStatus = validateLayoutCandidate(order); !candidateStatus)
         {
             return candidateStatus;
         }
-        buildCommittedLayout(writeLayout, layoutOrderScratch);
+        buildCommittedLayout(writeLayout, order);
         candidateLayoutEntries = std::span<const UICommittedLayoutEntry>(writeLayout.data(), writeLayout.size());
         if (capacityConfig.layoutDebuggerSnapshotCapacity != 0)
         {
@@ -910,7 +914,7 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
     lastStyleCandidateRuleCount = candidatePaintCacheStatistics.styleCandidateRuleCount;
     if (layoutNeedsCommit)
     {
-        publishControlLayoutState(layoutOrderScratch);
+        publishControlLayoutState(layoutOrderScratch.order());
         layoutReuseCacheValid = true;
     }
     clearDirtyState();
