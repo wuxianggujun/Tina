@@ -280,6 +280,10 @@ Popup 的 focus/input barrier。`UITooltipConfig` 提供 `Auto/Above/Below/Left/
 提交**的 Anchor `worldRect`：Auto 按可用空间选方向，显式方向空间不足时 flip，最终在 `viewportMargin` 内
 clamp。`UITooltipMetrics` 只报告最后成功 publication 的 `anchorRect/tooltipRect/resolvedPlacement/open`；
 Layout/Hit/Paint/Semantics 或容量失败会回滚本次时钟状态推进并保留旧 snapshot/metrics，后续按绝对时钟重试。
+窗口只记录一份当前显示和手动请求的 ID。帧开始时备份计时与显示状态，以及等待触发条件复位的 Tooltip ID。
+这份列表和它的回滚副本各按 `tooltipCapacity` 预分配，复位检查只访问列表中的控件。列表为空时，
+无需扫描或复制 Tooltip 状态表，仍会推进显示和关闭计时。提交失败时恢复原有列表，失败帧中的鼠标移出
+不会让已关闭的提示框在重试时提前重开。
 所有有限非负 delay 均合法，超过 native steady-clock 可表示范围时 deadline 饱和到最大时间点而不溢出。
 
 Tooltip 固定 Ignore hit、Exclude semantics、不可聚焦、不捕获 Pointer，也不建立 Modal/Popup barrier；Pointer Down、

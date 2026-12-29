@@ -774,6 +774,94 @@ TEST_F(UITooltipTest, FailedCommitRollsBackClockDrivenReshowState)
     EXPECT_TRUE(updater.isTooltipOpen(second.tooltip).value());
 }
 
+TEST_F(UITooltipTest, FailedHoverChangeDoesNotResetDismissalAtCapacity)
+{
+    UI::UIContextCapacityConfig capacities{};
+    capacities.componentStates.tooltipCapacity = 2;
+    capacities.layoutSnapshotCapacity = 5;
+    auto context = createContext(capacities);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const UI::UITooltipConfig config{
+        .initialDelay = Core::Duration::zero(),
+        .reshowDelay = Core::Duration::zero(),
+        .dismissDelay = Core::Duration::zero(),
+        .triggers = UI::UITooltipTrigger::PointerHover,
+    };
+    const auto first = createPair(updater, root.rootNodeId(), config, overlay(10, 20, 40, 24));
+    const auto second = createPair(updater, root.rootNodeId(), config, overlay(100, 20, 40, 24));
+    const auto commit = [&] {
+        return context->publication().commitLayout({.width = 200.0F, .height = 120.0F});
+    };
+    const auto hover = [&](u64 sequence, float x) {
+        return context->input().routePointerInput(pointerInput(
+            window, UI::UIRoutedPointerEventKind::Move, sequence, {.x = x, .y = 30.0F}));
+    };
+    ASSERT_TRUE(commit());
+    ASSERT_TRUE(hover(1, 30));
+    ASSERT_TRUE(commit());
+    ASSERT_TRUE(updater.isTooltipOpen(first.tooltip).value());
+    const auto allocations = context->statistics().pmrAllocationCount;
+    ASSERT_TRUE(updater.dismissTooltip(first.tooltip));
+    ASSERT_TRUE(updater.dismissTooltip(second.tooltip));
+    ASSERT_TRUE(updater.dismissTooltip(first.tooltip));
+
+    // The failed frame removes the first suppression and moves the second
+    // into its slot. A retry over the original anchor must still be blocked.
+    ASSERT_TRUE(hover(2, 120));
+    auto overflow = updater.createElement(root.rootNodeId(), UI::makePanelElement(fixedSize(10, 10)));
+    ASSERT_TRUE(overflow);
+    const auto failed = commit();
+    ASSERT_FALSE(failed);
+    EXPECT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_TRUE(updater.isTooltipOpen(first.tooltip).value());
+    ASSERT_TRUE(updater.destroy(*overflow));
+    ASSERT_TRUE(hover(3, 30));
+    ASSERT_TRUE(commit());
+    EXPECT_FALSE(updater.isTooltipOpen(first.tooltip).value());
+    ASSERT_TRUE(commit());
+    EXPECT_FALSE(updater.isTooltipOpen(first.tooltip).value());
+
+    // A successful trigger reset makes both anchors usable again.
+    ASSERT_TRUE(hover(4, 120));
+    ASSERT_TRUE(commit());
+    EXPECT_TRUE(updater.isTooltipOpen(second.tooltip).value());
+    ASSERT_TRUE(hover(5, 30));
+    ASSERT_TRUE(commit());
+    EXPECT_TRUE(updater.isTooltipOpen(first.tooltip).value());
+    EXPECT_FALSE(updater.isTooltipOpen(second.tooltip).value());
+    EXPECT_EQ(context->statistics().pmrAllocationCount, allocations);
+}
+
+TEST_F(UITooltipTest, RollbackRestoresManualRequestAndDiscardsCandidateSuppression)
+{
+    auto context = createContext();
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto pair = createPair(updater, root.rootNodeId());
+    UI::Detail::UITooltipStateStorage storage(1, *std::pmr::get_default_resource());
+    ASSERT_TRUE(storage.initializeTooltip(pair.tooltip, {}));
+    storage.linkValidated(pair.tooltip, pair.anchor);
+    ASSERT_TRUE(storage.requestManual(pair.tooltip, true));
+    storage.beginCommitTransaction();
+    ASSERT_TRUE(storage.advance({}));
+    EXPECT_FALSE(storage.activeTooltip());
+    EXPECT_FALSE(storage.manualTooltip());
+    storage.rollbackCommitTransaction();
+    EXPECT_EQ(storage.activeTooltip(), pair.tooltip);
+    EXPECT_EQ(storage.manualTooltip(), pair.tooltip);
+    UI::Detail::UITooltipAdvanceInput input{};
+    input.active = input.manual = {.tooltip = pair.tooltip, .eligible = true};
+    input.now = Core::MonotonicTimePoint::max();
+    EXPECT_FALSE(storage.advance(input));
+    EXPECT_EQ(storage.activeTooltip(), pair.tooltip);
+    EXPECT_TRUE(storage.hardDismiss(pair.anchor, true));
+    EXPECT_FALSE(storage.releaseNode(pair.tooltip, {}));
+    EXPECT_FALSE(storage.advance(input));
+}
+
 TEST_F(UITooltipTest, DelayedReleasesPreserveReusedAnchorAndTooltipPresentation)
 {
     auto context = createContext();

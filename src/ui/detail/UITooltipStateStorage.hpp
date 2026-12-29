@@ -22,9 +22,8 @@ struct TooltipState final {
     UINodeId anchor{};
     UITooltipMetrics committedMetrics{};
     TooltipLayoutScratch layoutScratch{};
-    bool open = false;
-    bool manualRequested = false;
-    bool suppressedUntilTriggerReset = false;
+    // One-based position in suppressed_, or zero while triggers are enabled.
+    usize suppressionSlot = 0;
 };
 
 struct UITooltipAdvanceCandidate final {
@@ -85,8 +84,8 @@ class UITooltipStateStorage final {
     void publishMetrics(u32 tooltipIndex) noexcept;
     [[nodiscard]] UITooltipMetrics committedMetrics(UINodeId tooltip) const noexcept;
 
-    // The rollback copy is allocated at construction and reused for every
-    // layout transaction. rollbackCommitTransaction() performs no allocation.
+    // Only presentation and suppression can change before publication.
+    // Layout scratch is rebuilt after failure, metrics publish on success.
     void beginCommitTransaction() noexcept;
     void rollbackCommitTransaction() noexcept;
 
@@ -119,13 +118,14 @@ class UITooltipStateStorage final {
     [[nodiscard]] bool deactivate(UINodeId tooltip, bool suppress, bool allowReshow,
                                   Core::MonotonicTimePoint now) noexcept;
     void suppress(UINodeId tooltip) noexcept;
+    void clearSuppression(TooltipState& state) noexcept;
     [[nodiscard]] UINodeId desiredTooltip(const UITooltipAdvanceInput& input) const noexcept;
 
     UIBoundedNodeStateTable<TooltipState> states_;
-    // Authoring changes links outside the layout transaction. Only tooltip
-    // presentation and metrics can change during commit.
+    // Authoring changes links outside the layout transaction.
     UIBoundedNodeStateTable<AnchorLink> anchors_;
-    std::pmr::vector<TooltipState> rollbackStates_;
+    std::pmr::vector<UINodeId> suppressed_;
+    std::pmr::vector<UINodeId> rollbackSuppressed_;
     PresentationState presentation_{};
     PresentationState rollbackPresentation_{};
 };

@@ -249,11 +249,7 @@ void UIContext::Impl::prepareLayoutState(UILogicalSize viewportSize, const std::
             ownVisibility = UIVisibility::Collapsed;
         }
         const UINodeId node = idForIndex(index);
-        const TooltipState* tooltip =
-            record->kind == BuiltinElementKind::Tooltip
-                ? tooltipStorage.tryState(node)
-                : nullptr;
-        if (tooltip != nullptr && !tooltip->open)
+        if (record->kind == BuiltinElementKind::Tooltip && tooltipStorage.activeTooltip() != node)
         {
             ownVisibility = UIVisibility::Collapsed;
         }
@@ -441,11 +437,7 @@ UIContext::Impl::refreshResolvedLayoutAfterArrange(
                 ownVisibility = UIVisibility::Collapsed;
             }
             const UINodeId node = idForIndex(index);
-            const TooltipState* tooltip =
-                record->kind == BuiltinElementKind::Tooltip
-                    ? tooltipStorage.tryState(node)
-                    : nullptr;
-            if (tooltip != nullptr && !tooltip->open)
+            if (record->kind == BuiltinElementKind::Tooltip && tooltipStorage.activeTooltip() != node)
             {
                 ownVisibility = UIVisibility::Collapsed;
             }
@@ -1049,7 +1041,7 @@ void UIContext::Impl::arrangeTooltipChild(u32 tooltipIndex, UILogicalRect parent
     TooltipState& tooltip = tooltipStorage.stateByIndex(tooltipIndex);
     LayoutScratchState& tooltipScratch = layoutScratchByIndex[tooltipIndex];
     const UINodeId tooltipNode = idForIndex(tooltipIndex);
-    const bool active = tooltip.open && tooltipStorage.activeTooltip() == tooltipNode;
+    const bool active = tooltipStorage.activeTooltip() == tooltipNode;
     const UICommittedLayoutEntry* anchorEntry = active ? committedLayoutEntryFor(tooltip.anchor) : nullptr;
     if (anchorEntry == nullptr || !hasValidTooltipRelationship(tooltipNode, tooltip.anchor) ||
         anchorEntry->effectiveVisibility != UIVisibility::Visible)
