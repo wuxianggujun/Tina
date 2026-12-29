@@ -3473,6 +3473,92 @@ TEST(EngineHostRunTest, GameSdkBuildsAndUpdatesAPrimaryWindowRetainedTree)
     EXPECT_EQ(game.shutdownCount, 1U);
 }
 
+TEST(EngineHostRunTest, ReplacementMenuWaitsForItsOwnLayoutBeforeTakingFocus)
+{
+    struct Application final : IGameApplication {
+        EventLog events;
+
+        struct State final : IGameState {
+            EventLog& events;
+            bool menu;
+            UI::UIRootOwner root;
+            UI::UINodeId button{};
+            bool pendingFocus = true;
+
+            State(EventLog& log, bool isMenu) : events(log), menu(isMenu) {}
+
+            Core::Status onEnter(GameStateEnterContext& context) override
+            {
+                auto builder = context.primaryWindowUIRootBuilder();
+                if (!builder) { return Core::failure(std::move(builder.error())); }
+                auto owner = builder->createRoot();
+                if (!owner) { return Core::failure(std::move(owner.error())); }
+                root = std::move(*owner);
+                auto tree = builder->treeUpdater(root);
+                if (!tree) { return Core::failure(std::move(tree.error())); }
+                auto descriptor = UI::makeButtonElement();
+                descriptor.layout.size.width = UI::UILayoutLength::Px(160.0F);
+                descriptor.layout.size.height = UI::UILayoutLength::Px(48.0F);
+                auto node = tree->createElement(root.rootNodeId(), descriptor);
+                if (!node) { return Core::failure(std::move(node.error())); }
+                button = *node;
+                return Core::success();
+            }
+
+            Core::Status updateFrame(FrameUpdateContext& context) override
+            {
+                const auto frame = context.frameTiming().frameIndex;
+                if (!menu && frame == 1) { return context.requestReplace(std::make_unique<State>(events, true)); }
+                if (frame == 3) { context.requestExitAfterFrame(); }
+                return Core::success();
+            }
+
+            Core::Status updateUI(UIUpdateContext& context) override
+            {
+                auto tree = context.primaryWindowUITreeUpdater(root);
+                if (!tree) { return Core::failure(std::move(tree.error())); }
+                const auto frame = std::to_string(context.frameTiming().frameIndex);
+                if (pendingFocus)
+                {
+                    auto published = tree->hasCommittedLayout(button);
+                    if (!published) { return Core::failure(std::move(published.error())); }
+                    if (!*published)
+                    {
+                        events.emplace_back("pending." + frame);
+                        EXPECT_EQ(tree->isEnabled(button), true);
+                        return Core::success();
+                    }
+                    if (auto status = tree->requestFocus(button); !status) { return status; }
+                    pendingFocus = false;
+                    events.emplace_back((menu ? "menu.focus." : "game.focus.") + frame);
+                }
+                else
+                {
+                    events.emplace_back("retained." + frame);
+                }
+                EXPECT_EQ(tree->focusedNode(), button);
+                return Core::success();
+            }
+        };
+
+        Core::Result<std::unique_ptr<IGameState>> createInitialState(GameStartupContext&) override
+        {
+            return std::make_unique<State>(events, false);
+        }
+    } application;
+
+    RuntimeProbe runtime;
+    runtime.frameDeltas.assign(4, Core::Duration::zero());
+    auto host = createRuntimeHost(runtime);
+    ASSERT_TRUE(host.has_value()) << host.error().message;
+    auto result = (*host)->run(application);
+
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    EXPECT_EQ(*result, RunExitReason::GameRequestedExitAfterCurrentFrame);
+    EXPECT_EQ(application.events, (EventLog{"game.focus.0", "pending.1", "menu.focus.2", "retained.3"}));
+    EXPECT_EQ(runtime.presentedFrames, 4U);
+}
+
 TEST(EngineHostRunTest, ExtractRenderScenePublishesCameraAndSpriteDataToSubmitFrame)
 {
     RuntimeProbe runtime;
