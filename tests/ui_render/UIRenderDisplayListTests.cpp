@@ -12,6 +12,7 @@
 #include <memory>
 #include <memory_resource>
 #include <new>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <utility>
@@ -1504,6 +1505,57 @@ TEST_F(UIRenderDisplayListTest, GlyphsKeepFractionalEdgesAndOnlySnapTheSharedRun
                                                     {.framebufferViewport = {0, 0, 150, 150}});
     ASSERT_TRUE(unsnapped);
     EXPECT_NEAR(unsnapped->displayList.commands()[0].vertices->topLeft.y, 3.3F, 0.00001F);
+}
+
+TEST_F(UIRenderDisplayListTest, TransientTransformMovesLinePivotAndGlyphOriginWithoutChangingSnapshot)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    constexpr UI::UILogicalSize viewport{100, 100};
+    constexpr UI::UILogicalRect clip{0, 0, 100, 100};
+    const std::array layout{UI::UILayoutDebugEntry{.node = root.rootNodeId(), .effectiveClip = clip}};
+    auto line = solidEntry(0, {10, 9, 10, 2}, clip);
+    line.kind = UI::UICommittedPaintKind::SolidLine;
+    line.lineStart = {10, 10};
+    line.lineEnd = {20, 10};
+    line.lineThickness = 2;
+    line.rotationPivot = line.lineStart;
+    line.rotationRadians = std::numbers::pi_v<float> / 2;
+    auto glyph = glyphEntry(1, {21.25F, 25, 4, 6}, clip, {0, 0, 4, 6}, 0);
+    glyph.glyphRunOrigin = {20.25F, 25};
+    glyph.glyphPixelSnap = UI::UITextPixelSnap::RunOrigin;
+    const std::array entries{line, glyph};
+    auto builder = createBuilder({.commandCount = 2, .clipCount = 1, .batchCount = 2});
+    const Integration::UIRenderViewportMapping mapping{.framebufferViewport = {0, 0, 100, 100}};
+    auto moved = Integration::buildUIDisplayList(
+        builder, paintView(entries, viewport), mapping, {},
+        {.options = {.enabled = true,
+                     .excludedSubtreeRoot = root.rootNodeId(),
+                     .transientTransformRoot = root.rootNodeId(),
+                     .transientTransformOffset = {4.5F, 2.75F}},
+         .snapshot = {layout, 1, 1, viewport}});
+    ASSERT_TRUE(moved.has_value()) << moved.error().message;
+    const auto commands = moved->displayList.commands();
+    ASSERT_EQ(commands.size(), 2U);
+    ASSERT_TRUE(commands[0].vertices);
+    EXPECT_FLOAT_EQ(commands[0].vertices->topLeft.x, 15.5F);
+    EXPECT_FLOAT_EQ(commands[0].vertices->topLeft.y, 12.75F);
+    EXPECT_FLOAT_EQ(commands[0].vertices->topRight.x, 15.5F);
+    EXPECT_FLOAT_EQ(commands[0].vertices->topRight.y, 22.75F);
+    ASSERT_TRUE(commands[1].vertices);
+    EXPECT_EQ(commands[1].vertices->topLeft, (Render::UISubpixelPoint{26, 28}));
+
+    auto original = Integration::buildUIDisplayList(builder, paintView(entries, viewport), mapping);
+    ASSERT_TRUE(original.has_value()) << original.error().message;
+    const auto restored = original->displayList.commands();
+    ASSERT_EQ(restored.size(), 2U);
+    ASSERT_TRUE(restored[0].vertices);
+    EXPECT_FLOAT_EQ(restored[0].vertices->topRight.x, 11.0F);
+    EXPECT_FLOAT_EQ(restored[0].vertices->topRight.y, 20.0F);
+    ASSERT_TRUE(restored[1].vertices);
+    EXPECT_EQ(restored[1].vertices->topLeft, (Render::UISubpixelPoint{21, 25}));
 }
 
 TEST_F(UIRenderDisplayListTest, LayoutDebugTransientTransformMovesOnlyItsSubtree)

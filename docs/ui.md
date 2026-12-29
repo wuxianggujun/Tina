@@ -955,7 +955,8 @@ UI 不调用 bgfx。`tina_ui_render_integration` 把 committed paint 转为固�
 
 当前支持 SolidQuad/SolidEllipse/Glyph/ImageQuad；Element `UIBoxPaint` 可选择 Rectangle/Ellipse/Line，
 Canvas 可提交 `SolidRect`/`SolidEllipse`/`SolidLine`/Image/NineSlice，clip 仍为 axis-aligned scissor。
-同一次 DisplayList 构建中，相邻绘制项在临时位移后的裁剪矩形完全相同时只投影一次。
+DisplayList 构建时只读已发布的绘制记录，按图元类型变换所需的几何字段。临时位移同步移动旋转中心、
+字形串的像素对齐原点和 NineSlice 共享边界，窗口裁剪保持固定。相邻绘制项在位移后的裁剪矩形完全相同时只投影一次。
 每项仍按自身像素边界判断是否需要裁剪，下一次构建按新的视口重新投影。
 Line 在 integration 中降为携带 exact 四顶点的 SolidQuad，而不是增加 backend command kind。Runtime `RenderFramePacket`/FramePin 的 present-return CPU
 completion 已落地（Null 同步 complete）；root-scoped resolver 在 frame packet 构建时按

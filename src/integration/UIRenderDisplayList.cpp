@@ -541,16 +541,17 @@ struct ProjectedQuad final {
 }
 
 [[nodiscard]] Core::Result<ProjectedQuad> projectGlyph(
-    const UI::UICommittedPaintEntry& entry, const PixelProjection& projection)
+    const UI::UILogicalRect& rect, UI::UILogicalPoint runOrigin,
+    UI::UITextPixelSnap snap, const PixelProjection& projection)
 {
-    const double originX = projection.viewportLeft + entry.glyphRunOrigin.x * projection.scaleX;
-    const double originY = projection.viewportTop + entry.glyphRunOrigin.y * projection.scaleY;
-    const double offsetX = entry.glyphPixelSnap == UI::UITextPixelSnap::RunOrigin ? std::round(originX) - originX : 0.0;
-    const double offsetY = entry.glyphPixelSnap != UI::UITextPixelSnap::None ? std::round(originY) - originY : 0.0;
-    const double x0 = projection.viewportLeft + entry.worldRect.x * projection.scaleX + offsetX;
-    const double y0 = projection.viewportTop + entry.worldRect.y * projection.scaleY + offsetY;
-    const double x1 = x0 + entry.worldRect.width * projection.scaleX;
-    const double y1 = y0 + entry.worldRect.height * projection.scaleY;
+    const double originX = projection.viewportLeft + runOrigin.x * projection.scaleX;
+    const double originY = projection.viewportTop + runOrigin.y * projection.scaleY;
+    const double offsetX = snap == UI::UITextPixelSnap::RunOrigin ? std::round(originX) - originX : 0.0;
+    const double offsetY = snap != UI::UITextPixelSnap::None ? std::round(originY) - originY : 0.0;
+    const double x0 = projection.viewportLeft + rect.x * projection.scaleX + offsetX;
+    const double y0 = projection.viewportTop + rect.y * projection.scaleY + offsetY;
+    const double x1 = x0 + rect.width * projection.scaleX;
+    const double y1 = y0 + rect.height * projection.scaleY;
     constexpr double minimum = static_cast<double>((std::numeric_limits<i32>::min)());
     constexpr double maximum = static_cast<double>((std::numeric_limits<i32>::max)());
     if (!std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) || !std::isfinite(y1) ||
@@ -578,18 +579,18 @@ struct ProjectedQuad final {
 }
 
 [[nodiscard]] Core::Result<ProjectedQuad> projectLine(
-    const UI::UICommittedPaintEntry& entry,
-    const PixelProjection& projection)
+    UI::UILogicalPoint start, UI::UILogicalPoint end,
+    float thickness, const PixelProjection& projection)
 {
     struct DoublePoint final {
         double x = 0.0;
         double y = 0.0;
     };
 
-    const double startX = static_cast<double>(entry.lineStart.x);
-    const double startY = static_cast<double>(entry.lineStart.y);
-    const double endX = static_cast<double>(entry.lineEnd.x);
-    const double endY = static_cast<double>(entry.lineEnd.y);
+    const double startX = static_cast<double>(start.x);
+    const double startY = static_cast<double>(start.y);
+    const double endX = static_cast<double>(end.x);
+    const double endY = static_cast<double>(end.y);
     const double deltaX = endX - startX;
     const double deltaY = endY - startY;
     const double length = std::hypot(deltaX, deltaY);
@@ -598,7 +599,7 @@ struct ProjectedQuad final {
         return Core::failure(Core::CoreErrorCode::InvalidArgument,
                              "A committed UI line is degenerate");
     }
-    const double halfThickness = static_cast<double>(entry.lineThickness) * 0.5;
+    const double halfThickness = static_cast<double>(thickness) * 0.5;
     const double normalX = -deltaY / length * halfThickness;
     const double normalY = deltaX / length * halfThickness;
     const auto projectCorner = [&](double logicalX, double logicalY) noexcept {
@@ -1263,33 +1264,12 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         const bool transientTransform =
             transformRange.valid && entry.layoutOrdinal >= transformRange.begin &&
             entry.layoutOrdinal < transformRange.end;
-        const UI::UILogicalPoint transformOffset = transientTransform
-                                                        ? layoutDebugOverlay.options.transientTransformOffset
-                                                        : UI::UILogicalPoint{};
-        UI::UICommittedPaintEntry transformedEntry = entry;
-        if (transientTransform)
-        {
-            transformedEntry.worldRect = translatedRect(entry.worldRect, transformOffset);
-            transformedEntry.glyphRunOrigin = {entry.glyphRunOrigin.x + transformOffset.x,
-                                               entry.glyphRunOrigin.y + transformOffset.y};
-            // Node clips are local subtree geometry and move with the window.
-            // The top-level UI viewport remains fixed so transformed content
-            // cannot escape the primary window.
-            if (!transformRange.hasViewportClip ||
-                entry.effectiveClip != transformRange.viewportClip)
-            {
-                transformedEntry.effectiveClip = translatedRect(entry.effectiveClip, transformOffset);
-            }
-            transformedEntry.lineStart = {
-                entry.lineStart.x + transformOffset.x,
-                entry.lineStart.y + transformOffset.y};
-            transformedEntry.lineEnd = {
-                entry.lineEnd.x + transformOffset.x,
-                entry.lineEnd.y + transformOffset.y};
-            transformedEntry.rotationPivot = {
-                entry.rotationPivot.x + transformOffset.x,
-                entry.rotationPivot.y + transformOffset.y};
-        }
+        // Keep the committed entry borrowed. Only transform geometry used by this primitive.
+        const auto offset = layoutDebugOverlay.options.transientTransformOffset;
+        const auto transformPoint = [transientTransform, offset](UI::UILogicalPoint point) noexcept {
+            return transientTransform ? UI::UILogicalPoint{point.x + offset.x, point.y + offset.y} : point;
+        };
+        const auto worldRect = transientTransform ? translatedRect(entry.worldRect, offset) : entry.worldRect;
         if (entry.paintOrdinal == (std::numeric_limits<u32>::max)())
         {
             nextDebugPaintOrdinal = static_cast<u64>((std::numeric_limits<u32>::max)()) + 1U;
@@ -1299,35 +1279,29 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
             nextDebugPaintOrdinal =
                 (std::max)(nextDebugPaintOrdinal, static_cast<u64>(entry.paintOrdinal) + 1U);
         }
-        const std::optional<UI::UILogicalPoint> sharedBoundsEnd =
-            entry.kind == UI::UICommittedPaintKind::Image &&
-                    entry.imageBoundsProjection == UI::UICommittedImageBoundsProjection::SharedBoundary
-                ? std::optional<UI::UILogicalPoint>{
-                      UI::UILogicalPoint{
-                          .x = entry.imageProjectionEnd.x + transformOffset.x,
-                          .y = entry.imageProjectionEnd.y + transformOffset.y}}
-                : std::nullopt;
         const bool solidLine = entry.kind == UI::UICommittedPaintKind::SolidLine;
         Render::UIPixelRect boundsValue{};
         std::optional<Render::UISolidQuadVertices> explicitVertices;
         if (entry.kind == UI::UICommittedPaintKind::Glyph &&
             entry.worldRect.width > 0.0F && entry.worldRect.height > 0.0F)
         {
-            auto projected = projectGlyph(transformedEntry, *projection);
+            auto projected = projectGlyph(
+                worldRect, transformPoint(entry.glyphRunOrigin), entry.glyphPixelSnap, *projection);
             if (!projected) { return Core::failure(projected.error()); }
             boundsValue = projected->bounds;
             explicitVertices = projected->vertices;
         }
         else if (solidLine)
         {
-            if (transformedEntry.rotationRadians != 0.0F)
+            auto start = transformPoint(entry.lineStart);
+            auto end = transformPoint(entry.lineEnd);
+            if (entry.rotationRadians != 0.0F)
             {
-                transformedEntry.lineStart = rotateLogicalPoint(
-                    transformedEntry.lineStart, transformedEntry.rotationPivot, transformedEntry.rotationRadians);
-                transformedEntry.lineEnd = rotateLogicalPoint(
-                    transformedEntry.lineEnd, transformedEntry.rotationPivot, transformedEntry.rotationRadians);
+                const auto pivot = transformPoint(entry.rotationPivot);
+                start = rotateLogicalPoint(start, pivot, entry.rotationRadians);
+                end = rotateLogicalPoint(end, pivot, entry.rotationRadians);
             }
-            auto projected = projectLine(transformedEntry, *projection);
+            auto projected = projectLine(start, end, entry.lineThickness, *projection);
             if (!projected)
             {
                 return Core::failure(std::move(projected.error()));
@@ -1335,13 +1309,12 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
             boundsValue = projected->bounds;
             explicitVertices = projected->vertices;
         }
-        else if (transformedEntry.rotationRadians != 0.0F &&
+        else if (entry.rotationRadians != 0.0F &&
                  (entry.kind == UI::UICommittedPaintKind::SolidQuad ||
                   entry.kind == UI::UICommittedPaintKind::Image))
         {
             auto projected = projectOrientedRect(
-                transformedEntry.worldRect, transformedEntry.rotationPivot, transformedEntry.rotationRadians,
-                *projection);
+                worldRect, transformPoint(entry.rotationPivot), entry.rotationRadians, *projection);
             if (!projected)
             {
                 return Core::failure(std::move(projected.error()));
@@ -1351,23 +1324,33 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         }
         else
         {
-            auto bounds = projectRect(transformedEntry.worldRect, *projection, sharedBoundsEnd, false);
+            std::optional<UI::UILogicalPoint> sharedBoundsEnd;
+            if (entry.kind == UI::UICommittedPaintKind::Image &&
+                entry.imageBoundsProjection == UI::UICommittedImageBoundsProjection::SharedBoundary)
+            {
+                sharedBoundsEnd = transformPoint(entry.imageProjectionEnd);
+            }
+            auto bounds = projectRect(worldRect, *projection, sharedBoundsEnd, false);
             if (!bounds)
             {
                 return Core::failure(std::move(bounds.error()));
             }
             boundsValue = *bounds;
         }
+        // Local clips move with the subtree, but the window viewport stays fixed.
+        const bool moveClip = transientTransform &&
+            (!transformRange.hasViewportClip || entry.effectiveClip != transformRange.viewportClip);
+        const auto effectiveClip = moveClip ? translatedRect(entry.effectiveClip, offset) : entry.effectiveClip;
         // Glyph runs and NineSlice patches often share a clip. Only the
         // projection is shared; coverage still depends on this command's bounds.
-        if (previousClip != transformedEntry.effectiveClip)
+        if (previousClip != effectiveClip)
         {
-            auto clip = projectRect(transformedEntry.effectiveClip, *projection);
+            auto clip = projectRect(effectiveClip, *projection);
             if (!clip)
             {
                 return Core::failure(std::move(clip.error()));
             }
-            previousClip = transformedEntry.effectiveClip;
+            previousClip = effectiveClip;
             projectedClip = *clip;
         }
 
