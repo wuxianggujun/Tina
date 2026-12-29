@@ -1174,11 +1174,14 @@ auto EditorWorkspaceState::prepareWorld2DViewport() -> Tina::Core::Status {
 
 auto EditorWorkspaceState::catalogPreviewBlocked() const noexcept -> bool
 {
-    // Copying files and retrying a disk marker do not mutate the live snapshot.
-    return (pendingProjectSwitch_ && !temporaryProjectCopy_.valid()) ||
-           previewAssetBindingsRefreshPending_ || catalogRefreshPublished_ ||
-           (!sourceImportPublishPending_ && sourceImportState() ==
-               Tina::EditorApp::Detail::EditorSourceImportServiceState::Ready);
+    if ((pendingProjectSwitch_ && !temporaryProjectCopy_.valid()) ||
+        previewAssetBindingsRefreshPending_ || catalogRefreshPublished_) return true;
+    if (sourceImportPublishPending_ || sourceImportState() !=
+            Tina::EditorApp::Detail::EditorSourceImportServiceState::Ready) return false;
+    // CleanReuse only checks files and adopts source mappings. Keep rendering
+    // while those checks span frames since the live Catalog stays in place.
+    const auto* ready = sourceImportService_.readyStage();
+    return !ready || ready->stageCreated;
 }
 
 auto EditorWorkspaceState::extractRenderScene(Tina::RenderSceneExtractionContext& context) const -> Tina::Core::Status{
