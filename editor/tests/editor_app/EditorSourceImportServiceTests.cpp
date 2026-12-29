@@ -1,5 +1,6 @@
 #include "EditorSourceImportService.hpp"
 #include "EditorSourceWatch.hpp"
+#include <tina/asset/SourceImportCapture.hpp>
 #include <tina/core/base/Types.hpp>
 
 #include <gtest/gtest.h>
@@ -536,6 +537,9 @@ TEST_P(EditorExternalModelImportTests, CooksModelAndWatchesDependenciesWithoutDi
     EXPECT_TRUE(std::filesystem::is_regular_file(modelPackage / "nested/unused.png"));
     const auto albedo = modelPackage / "nested/albedo.png";
     ASSERT_TRUE(std::filesystem::is_regular_file(albedo));
+    const auto albedoLocator = Tina::Asset::normalizeSourceImportPath(
+        {.sourceRootUtf8 = request.sourceRootUtf8}, pathToUtf8(albedo));
+    ASSERT_TRUE(albedoLocator);
 
     Detail::EditorSourceWatch watch;
     watch.rescan();
@@ -550,6 +554,27 @@ TEST_P(EditorExternalModelImportTests, CooksModelAndWatchesDependenciesWithoutDi
     EXPECT_FALSE(files->manual);
     EXPECT_TRUE(files->recheck);
     EXPECT_TRUE(files->added.empty());
+
+    // Temporarily move a dependency directory outside Source. Restoring it
+    // preserves file identities and stamps, but must still trigger a recheck.
+    const auto held = externalRoot_ / "held-dependencies";
+    std::filesystem::rename(albedo.parent_path(), held);
+    const auto newTexture = sourceRoot_ / "new.png";
+    writePngFixture(newTexture);
+    watch.rescan();
+    files = nextScan(watch, request.sourceRootUtf8, request.freshStageStatePathUtf8, false);
+    ASSERT_TRUE(files);
+    EXPECT_TRUE(files->manual);
+    EXPECT_EQ(files->missing, *albedoLocator);
+    EXPECT_TRUE(files->added.empty());
+
+    std::filesystem::rename(held, albedo.parent_path());
+    files = nextScan(watch, request.sourceRootUtf8, request.freshStageStatePathUtf8, true);
+    ASSERT_TRUE(files);
+    EXPECT_FALSE(files->manual);
+    EXPECT_TRUE(files->missing.empty());
+    EXPECT_TRUE(files->recheck);
+    EXPECT_EQ(files->added, std::vector<std::string>{pathToUtf8(newTexture)});
 }
 
 INSTANTIATE_TEST_SUITE_P(GltfAndGlb, EditorExternalModelImportTests, testing::Bool());

@@ -1150,7 +1150,7 @@ Core::Status EditorWorkspaceState::updateSourceWatch() try
                                     assetResources_.sourceImportStatePathUtf8, autoImport_ && !unmanaged);
     if (!result || (*result && !(**result).missing.empty())) {
         std::string warning = !result ? result.error().message :
-            "Source file missing. Restore or remove the import for " + (**result).missing;
+            "Missing Source file: " + (**result).missing + ". Restore the file or remove its owning import.";
         if (warning != sourceWatchWarning_ || (result && (**result).manual)) {
             sourceWatchWarning_ = warning;
             authoringFeedback_ = std::move(warning);

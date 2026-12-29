@@ -181,7 +181,8 @@ struct EditorSourceWatch::Worker final {
         EditorSourceChanges changes{.manual = fullScan};
         for (const auto& input : inputs) {
             if (!current.contains(input)) {
-                changes.missing = pathToUtf8(input.filename());
+                const auto relative = Core::Detail::pathRelativeToAncestor(input, root);
+                changes.missing = Core::Detail::pathToUtf8Generic(relative ? *relative : input);
                 break;
             }
         }
@@ -204,7 +205,9 @@ struct EditorSourceWatch::Worker final {
             } else if (fullScan || pendingAdditions.contains(path) ||
                        (old == accepted.end() && recent)) {
                 pendingAdditions.insert(path);
-                changes.added.push_back(pathToUtf8(path));
+                // A missing input blocks publication. Keep the discoveries for
+                // recovery without transferring their paths to the workspace.
+                if (changes.missing.empty()) changes.added.push_back(pathToUtf8(path));
             }
         }
         changes.recheck = recheckPending || (fullScan && !inputs.empty());

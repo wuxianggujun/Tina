@@ -13,7 +13,7 @@ namespace Tina::EditorApp::Detail {
 
 struct EditorSourceChanges final {
     std::vector<std::string> added;
-    std::string missing;
+    std::string missing; // Source-relative path of the first missing registered input
     bool recheck{};
     bool manual{};
 };
