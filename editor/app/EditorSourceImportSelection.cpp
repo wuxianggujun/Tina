@@ -7,7 +7,6 @@
 #include <tina/core/text/Utf8.hpp>
 
 #include <algorithm>
-#include <cctype>
 #include <cstddef>
 #include <filesystem>
 #include <map>
@@ -200,27 +199,30 @@ Core::Result<std::vector<EditorSourceImportUnit>> indexIntendedUnits(
 
 } // namespace
 
+std::optional<EditorSourceImportUnitKind>
+classifyEditorSourceImportPath(const std::filesystem::path& path)
+{
+    const auto extensionPath = path.extension();
+    const auto& extension = extensionPath.native();
+    const auto matches = [&](std::string_view supported) {
+        return std::ranges::equal(extension, supported, [](auto input, char expected) {
+            const auto lower = input >= 'A' && input <= 'Z' ? input + ('a' - 'A') : input;
+            return lower == expected;
+        });
+    };
+    if (matches(".recipe")) return EditorSourceImportUnitKind::CatalogRecipe;
+    if (matches(".gltf") || matches(".glb")) return EditorSourceImportUnitKind::Gltf;
+    if (matches(".png") || matches(".jpg") || matches(".jpeg")) return EditorSourceImportUnitKind::Texture;
+    if (std::ranges::any_of(Audio::AudioSourceExtensions, matches)) return EditorSourceImportUnitKind::Audio;
+    return std::nullopt;
+}
+
 Core::Result<EditorSourceImportUnitKind>
 editorSourceImportUnitKindForPath(std::string_view sourcePathUtf8)
 {
     try {
-        const auto path = pathFromUtf8Bytes(sourcePathUtf8);
-        std::string extension = pathToUtf8(path.extension());
-        std::transform(extension.begin(), extension.end(), extension.begin(),
-                       [](unsigned char value) {
-                           return static_cast<char>(std::tolower(value));
-                       });
-        if (extension == ".recipe") {
-            return EditorSourceImportUnitKind::CatalogRecipe;
-        }
-        if (extension == ".gltf" || extension == ".glb") {
-            return EditorSourceImportUnitKind::Gltf;
-        }
-        if (extension == ".png" || extension == ".jpg" || extension == ".jpeg") {
-            return EditorSourceImportUnitKind::Texture;
-        }
-        if (Audio::isSupportedAudioSourceExtension(extension)) {
-            return EditorSourceImportUnitKind::Audio;
+        if (auto kind = classifyEditorSourceImportPath(pathFromUtf8Bytes(sourcePathUtf8))) {
+            return *kind;
         }
         Core::Error error{
             Core::CoreErrorCode::InvalidArgument,

@@ -6,6 +6,8 @@
 
 #include <tina/core/error/Result.hpp>
 
+#include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -21,6 +23,10 @@ struct EditorSourceImportSelectionResult final {
 
 [[nodiscard]] Core::Result<EditorSourceImportUnitKind>
 editorSourceImportUnitKindForPath(std::string_view sourcePathUtf8);
+
+// Discovery already has a native path. Unsupported extensions aren't errors here.
+[[nodiscard]] std::optional<EditorSourceImportUnitKind>
+classifyEditorSourceImportPath(const std::filesystem::path& path);
 
 [[nodiscard]] Core::Result<std::vector<EditorSourceImportUnit>>
 validateEditorSourceImportIntendedSet(

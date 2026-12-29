@@ -152,8 +152,9 @@ struct EditorSourceWatch::Worker final {
             }
             const auto status = it->symlink_status();
             if (!localDirectory(path, status)) it.disable_recursion_pending();
+            if (!fs::is_regular_file(status)) continue;
+            if (!inputs.contains(path) && !classifyEditorSourceImportPath(path)) continue;
             if (!isPhysicalImportFile(path, status)) continue;
-            if (!inputs.contains(path) && !editorSourceImportUnitKindForPath(pathToUtf8(path))) continue;
             auto stamp = sourceFileStamp(path);
             if (!stamp) return Core::failure(std::move(stamp.error()));
             current.emplace(path, *stamp);
