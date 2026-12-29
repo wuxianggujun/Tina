@@ -37,12 +37,19 @@ bool isDotEntry(const fs::path& name) noexcept
     return !name.empty() && name.native().front() == '.';
 }
 
-bool localDirectory(const fs::path& path, fs::file_status status) noexcept
+// Keep attribute failures distinct from entries deliberately excluded from the snapshot.
+bool localEntry(const fs::path& path, fs::file_status status, fs::file_type expected)
 {
-    if (!fs::is_directory(status)) return false;
+    if (status.type() != expected) return false;
 #if defined(_WIN32)
     const auto attributes = ::GetFileAttributesW(path.c_str());
-    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        const std::error_code error{static_cast<int>(::GetLastError()), std::system_category()};
+        throw fs::filesystem_error{"Cannot inspect Source attributes", path, error};
+    }
+    const bool isDirectory = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    return !(attributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+           isDirectory == (expected == fs::file_type::directory);
 #else
     (void)path;
     return true;
@@ -192,10 +199,10 @@ struct EditorSourceWatch::Worker final {
             }
             const auto status = it->symlink_status();
             if (status.type() == fs::file_type::not_found) return false;
-            if (!localDirectory(path, status)) it.disable_recursion_pending();
+            if (!localEntry(path, status, fs::file_type::directory)) it.disable_recursion_pending();
             if (!fs::is_regular_file(status)) continue;
             if (!inputs.contains(path) && !classifyEditorSourceImportPath(path)) continue;
-            if (!isPhysicalImportFile(path, status)) continue;
+            if (!localEntry(path, status, fs::file_type::regular)) continue;
             if (auto observed = appendObservedFile(current, path); !observed || !*observed) return observed;
         }
         // Discovery ignores dot entries and model packages. Check only their
@@ -206,13 +213,13 @@ struct EditorSourceWatch::Worker final {
             if (stop.stop_requested()) return false;
             const auto parent = skippedDirectories.find(dir.parent_path());
             isLocal = (parent == skippedDirectories.end() || parent->second) &&
-                      localDirectory(dir, knownInputStatus(dir));
+                      localEntry(dir, knownInputStatus(dir), fs::file_type::directory);
         }
         for (const auto& path : skippedInputs) {
             if (stop.stop_requested()) return false;
             const auto parent = skippedDirectories.find(path.parent_path());
             if ((parent != skippedDirectories.end() && !parent->second) ||
-                !isPhysicalImportFile(path, knownInputStatus(path))) continue;
+                !localEntry(path, knownInputStatus(path), fs::file_type::regular)) continue;
             if (auto observed = appendObservedFile(current, path); !observed || !*observed) return observed;
         }
         return true;
@@ -223,7 +230,7 @@ struct EditorSourceWatch::Worker final {
 
     Core::Status scan(const fs::path& root, const std::string& state, std::stop_token stop)
     {
-        if (!localDirectory(root, fs::symlink_status(root))) {
+        if (!localEntry(root, fs::symlink_status(root), fs::file_type::directory)) {
             return Core::failure(Core::CoreErrorCode::Io, "Source must be a local project directory");
         }
         if (auto s = loadInputs(root, state); !s) return s;
