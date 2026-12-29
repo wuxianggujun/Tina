@@ -1059,7 +1059,7 @@ struct ProjectedQuad final {
     Render::UIDisplayListBuilder& builder,
     const PixelProjection& projection,
     const UIRenderLayoutDebugOverlay& overlay,
-    u64& nextPaintOrdinal,
+    const UI::UICommittedPaintView& paintView,
     UIRenderDisplayListBuildStatistics& statistics)
 {
     if (!overlay.options.enabled || overlay.snapshot.empty())
@@ -1067,6 +1067,10 @@ struct ProjectedQuad final {
         return Core::success();
     }
 
+    // validatePaintView guarantees strict order, including pruned or unresolved
+    // entries. Widen before adding so an exhausted ordinal cannot wrap to zero.
+    const auto paint = paintView.entries();
+    u64 nextPaintOrdinal = paint.empty() ? 0 : static_cast<u64>(paint.back().paintOrdinal) + 1U;
     const auto entries = overlay.snapshot.entries();
     const UI::UILayoutDebugEntry* selected = nullptr;
     const UI::UILayoutDebugEntry* excludedRoot = nullptr;
@@ -1244,7 +1248,6 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         return Core::failure(std::move(projection.error()));
     }
 
-    u64 nextDebugPaintOrdinal = 0;
     std::optional<UI::UILogicalRect> previousClip;
     Render::UIPixelRect projectedClip{};
     // Fixed cache slots stay put until this build ends. NineSlice patches can
@@ -1261,15 +1264,6 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
             return transientTransform ? UI::UILogicalPoint{point.x + offset.x, point.y + offset.y} : point;
         };
         const auto worldRect = transientTransform ? translatedRect(entry.worldRect, offset) : entry.worldRect;
-        if (entry.paintOrdinal == (std::numeric_limits<u32>::max)())
-        {
-            nextDebugPaintOrdinal = static_cast<u64>((std::numeric_limits<u32>::max)()) + 1U;
-        }
-        else
-        {
-            nextDebugPaintOrdinal =
-                (std::max)(nextDebugPaintOrdinal, static_cast<u64>(entry.paintOrdinal) + 1U);
-        }
         const bool solidLine = entry.kind == UI::UICommittedPaintKind::SolidLine;
         Render::UIPixelRect boundsValue{};
         std::optional<Render::UISolidQuadVertices> explicitVertices;
@@ -1482,7 +1476,7 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
     }
 
     Core::Status debugStatus = appendLayoutDebugOverlay(
-        builder, *projection, layoutDebugOverlay, nextDebugPaintOrdinal, statistics);
+        builder, *projection, layoutDebugOverlay, paintView, statistics);
     if (!debugStatus)
     {
         return Core::failure(std::move(debugStatus.error()));

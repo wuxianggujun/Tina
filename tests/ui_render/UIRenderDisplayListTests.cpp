@@ -1435,6 +1435,44 @@ TEST_F(UIRenderDisplayListTest, RejectsMalformedImageMetadataBeforeResolverInvoc
     EXPECT_EQ(builder.statistics().rolledBackBuildCount, malformedEntries.size());
 }
 
+TEST_F(UIRenderDisplayListTest, LayoutDebugOrdinalsFollowSourceEvenWhenTheLastImageIsSkipped)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    constexpr UI::UILogicalSize viewport{100, 100};
+    constexpr UI::UILogicalRect clip{0, 0, 100, 100};
+    const std::array layout{UI::UILayoutDebugEntry{.node = root.rootNodeId(), .worldRect = clip}};
+    const Integration::UIRenderLayoutDebugOverlay overlay{
+        .options = {.enabled = true, .showAllVisibleBounds = true},
+        .snapshot = {layout, 1, 1, viewport}};
+    const Integration::UIRenderViewportMapping mapping{.framebufferViewport = {0, 0, 100, 100}};
+    auto builder = createBuilder({.commandCount = 8, .clipCount = 0, .batchCount = 8});
+    std::array<Integration::UIRenderImageResolutionCacheEntry, 1> cache{};
+    std::array entries{solidEntry(3, clip, clip), imageEntry(97, root.rootNodeId(), imageAsset())};
+    auto skipped = Integration::buildUIDisplayList(
+        builder, paintView(entries, viewport), mapping, {.cache = cache}, overlay);
+    ASSERT_TRUE(skipped.has_value()) << skipped.error().message;
+    EXPECT_EQ(skipped->statistics.skippedImageMissingResolverCount, 1U);
+    ASSERT_GT(skipped->displayList.commands().size(), 1U);
+    EXPECT_EQ(skipped->displayList.commands()[1].paintOrdinal, 98U);
+
+    entries.back().paintOrdinal = (std::numeric_limits<u32>::max)();
+    auto exhausted = Integration::buildUIDisplayList(
+        builder, paintView(entries, viewport), mapping, {.cache = cache}, overlay);
+    ASSERT_FALSE(exhausted.has_value());
+    EXPECT_EQ(exhausted.error().code, Core::CoreErrorCode::CapacityExceeded);
+    EXPECT_TRUE(builder.publishedView().empty());
+
+    const std::array<UI::UICommittedPaintEntry, 0> empty{};
+    auto overlayOnly = Integration::buildUIDisplayList(
+        builder, paintView(empty, viewport), mapping, {}, overlay);
+    ASSERT_TRUE(overlayOnly.has_value()) << overlayOnly.error().message;
+    ASSERT_FALSE(overlayOnly->displayList.empty());
+    EXPECT_EQ(overlayOnly->displayList.commands().front().paintOrdinal, 0U);
+}
+
 TEST_F(UIRenderDisplayListTest, LayoutDebugOverlaySkipsExcludedWindowArea)
 {
     auto contextResult = UI::UIContext::Create(
