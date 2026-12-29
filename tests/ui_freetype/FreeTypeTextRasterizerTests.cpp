@@ -380,6 +380,60 @@ TEST(FreeTypeTextMeasurementTests, SharesShapedMetricsWithRasterAndRetainedText)
     }
 }
 
+TEST(FreeTypeTextRasterizerTests, MultilineEditMovesFromReversedGraphemeSelectionToChineseCaret)
+{
+    const auto font = loadFontBytes(resolveOptionalFontPath());
+    if (font.empty()) { GTEST_SKIP() << "No outline font fixture"; }
+    auto windows = WindowPool::Create(1).value();
+    auto context = UI::UIContext::Create(windows.tryEmplace(1).value(),
+        {.applyDefaultProductChrome = false}, UI::createFreeTypeTextRasterizer().value()).value();
+    ASSERT_TRUE(context->text().openTextFont(font));
+    auto root = context->authoring().rootBuilder().createRoot().value();
+    auto updater = context->authoring().treeUpdater(root).value();
+    auto descriptor = UI::makeTextEditElement("中文\na\u0301B\n中文");
+    descriptor.layout.size.width = UI::UILayoutLength::Px(200.0F);
+    descriptor.layout.size.height = UI::UILayoutLength::Px(100.0F);
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    constexpr UI::UITextStyle style{.logicalSize = 16.0F, .lineHeightScale = 1.5F};
+    descriptor.textStyle = style;
+    descriptor.textEditMultiline = {.enabled = true, .maximumVisualLines = 4};
+    const auto field = updater.createElement(root.rootNodeId(), descriptor).value();
+    const UI::UITextEditPaint paint{.selectionBackgroundColor = UI::rgb(0x123456)};
+    ASSERT_TRUE(updater.setTextEditPaint(field, paint));
+    const auto commit = [&] { return context->publication().commitLayout({200.0F, 100.0F}); };
+    ASSERT_TRUE(commit());
+    ASSERT_TRUE(context->input().requestFocus(field));
+    const auto highlight = [&](const UI::UICommittedPaintEntry& entry) {
+        return entry.node == field && entry.kind != UI::UICommittedPaintKind::Glyph &&
+               entry.solidFill == UI::premultiply(paint.selectionBackgroundColor);
+    };
+
+    // The acute accent is a second scalar, but part of the same grapheme.
+    ASSERT_TRUE(updater.setTextSelection(field, {5, 3}));
+    ASSERT_TRUE(commit());
+    const auto start = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(start);
+    const auto accent = context->text().measureText("a\u0301", style).value();
+    {
+        const auto entries = context->publication().committedPaint().entries();
+        ASSERT_EQ(std::count_if(entries.begin(), entries.end(), highlight), 1);
+        const auto& rect = std::find_if(entries.begin(), entries.end(), highlight)->worldRect;
+        EXPECT_FLOAT_EQ(rect.x, start->x);
+        EXPECT_FLOAT_EQ(rect.y, start->y);
+        EXPECT_FLOAT_EQ(rect.width, accent.measuredSize.width);
+    }
+
+    ASSERT_TRUE(updater.setTextSelection(field, {8, 8}));
+    ASSERT_TRUE(commit());
+    const auto end = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(end);
+    const auto chinese = context->text().measureText("中", style).value();
+    EXPECT_FLOAT_EQ(end->x, start->x + chinese.measuredSize.width);
+    EXPECT_FLOAT_EQ(end->y, start->y + chinese.measuredSize.height);
+    const auto entries = context->publication().committedPaint().entries();
+    EXPECT_TRUE(std::none_of(entries.begin(), entries.end(), highlight));
+}
+
 TEST(FreeTypeTextMeasurementTests, UsesTheConfiguredFallbackChain)
 {
     const auto latin = systemTestFont("arial.ttf");
