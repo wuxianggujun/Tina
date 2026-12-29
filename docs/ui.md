@@ -317,6 +317,10 @@ Anchor/Menu disable、Hidden/Collapsed、destroy 与 Modal scope 改变都会关
 Auto/flip 并在 viewport 内 clamp；`UIMenuMetrics` 只在 Layout/Hit/Paint/Semantics 同一提交成功后更新
 `anchorRect/menuRect/resolvedPlacement/open`，失败提交保留旧 snapshot 与 metrics。
 
+发布成功后，UI 从活动叶菜单向上回溯一次，复用分支缓冲区按根到叶的顺序检查新快照。若多级锚点同时
+失效，从最靠近根的失效菜单开始关闭整条分支，保留其上层菜单。锚点矩形变化时，下一次布局使用新位置。
+由右键打开的菜单以调用点为准。发布失败时跳过这次检查，重试成功后再处理。
+
 Keyboard Up/Down/Home/End/Escape 与 Gamepad D-pad Up/Down/East 通过同一 `UIMenuCommand` 路径导航或关闭，
 handled Down 的匹配 Up 由固定容量 latch 消费；Menu 命令先于 Dropdown、TabView 和通用空间焦点。
 Pointer、Keyboard/Gamepad Accept 与 accessibility Invoke/Toggle 共用 MenuItem 默认激活路径。Menu/MenuItem

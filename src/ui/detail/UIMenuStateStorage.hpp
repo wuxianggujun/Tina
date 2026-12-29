@@ -10,17 +10,13 @@
 
 namespace Tina::UI::Detail {
 
-// Dirty preflight needs the branch root first, including its old anchor when
-// relinking an inactive menu. Write the active path backwards so a miss can
-// discard the whole unrelated path without touching the dirty queue.
+// Write from the leaf backwards into the context's menuCapacity slots. With
+// no root requested, return the full path in parent-first order. A requested
+// root must be on the active path or the result is empty.
 template <typename Menus>
-[[nodiscard]] std::span<const UINodeId> menuMutationBranch(
-    const Menus& menus, UINodeId root, std::span<UINodeId> scratch) noexcept
+[[nodiscard]] std::span<const UINodeId> activeMenuPath(
+    const Menus& menus, std::span<UINodeId> scratch, UINodeId root = {}) noexcept
 {
-    if (!root.hasValue() || scratch.empty())
-    {
-        return {};
-    }
     usize first = scratch.size();
     for (UINodeId menu = menus.activeMenu(); menu.hasValue() && first != 0;
          menu = menus.parentMenu(menu))
@@ -30,6 +26,22 @@ template <typename Menus>
         {
             return scratch.subspan(first);
         }
+    }
+    return root.hasValue() ? std::span<const UINodeId>{} : scratch.subspan(first);
+}
+
+// Relinking an inactive menu still needs to dirty the menu and its old anchor.
+template <typename Menus>
+[[nodiscard]] std::span<const UINodeId> menuMutationBranch(
+    const Menus& menus, UINodeId root, std::span<UINodeId> scratch) noexcept
+{
+    if (!root.hasValue() || scratch.empty())
+    {
+        return {};
+    }
+    if (const auto branch = activeMenuPath(menus, scratch, root); !branch.empty())
+    {
+        return branch;
     }
     scratch.back() = root;
     return scratch.last(1);

@@ -403,9 +403,9 @@ void UIContext::Impl::reconcileTooltipAfterPublication(
 
 void UIContext::Impl::reconcileMenuAfterPublication() noexcept
 {
-    UINodeId active = menuStorage.rootMenu();
-    usize visited = 0;
-    while (active.hasValue() && visited++ < menuStorage.capacity())
+    // Check parents first so one close discards the entire invalid branch.
+    // No callbacks run while this loop borrows the shared path buffer.
+    for (const UINodeId active : Detail::activeMenuPath(menuStorage, menuBranchScratch))
     {
         const MenuState* state = menuStorage.tryMenu(active);
         const UINodeId anchor = menuPlacementAnchor(active);
@@ -438,7 +438,6 @@ void UIContext::Impl::reconcileMenuAfterPublication() noexcept
                 PhaseLayout | PhaseHit | PhasePaint | PhaseSemantics;
             layoutReuseCacheValid = false;
         }
-        active = menuStorage.activeChildMenu(active);
     }
 }
 

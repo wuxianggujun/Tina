@@ -723,6 +723,10 @@ TEST_F(UIMenuTest, MenuChromePreventsCapturedReleaseAndSecondaryInvocationOnCove
     auto release = secondary(Kind::ButtonUp, exposed);
     ASSERT_TRUE(release);
     EXPECT_TRUE(release->consumed);
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const UI::UILogicalRect invocation{exposed.x, exposed.y, 0, 0};
+    EXPECT_EQ(updater.menuMetrics(back.menu).value().anchorRect, invocation);
+    EXPECT_FALSE(context->statistics().layoutDirty);
 }
 
 template <usize Depth>
@@ -757,6 +761,12 @@ TEST_F(UIMenuTest, MutationBranchStopsAtRequestedRootAndDiscardsUnrelatedPaths)
         chain.parents[menu.index()] = chain.leaf;
         chain.leaf = menu;
     }
+    // Publication needs the whole path, including the previously unknown root.
+    EXPECT_TRUE(std::ranges::equal(UI::Detail::activeMenuPath(chain, scratch), menus));
+    for (const auto menu : menus)
+    {
+        EXPECT_EQ(chain.reads[menu.index()], 1U);
+    }
     const auto check = [&](usize first) {
         chain.reads.fill(0);
         const auto branch = UI::Detail::menuMutationBranch(chain, menus[first], scratch);
@@ -770,10 +780,15 @@ TEST_F(UIMenuTest, MutationBranchStopsAtRequestedRootAndDiscardsUnrelatedPaths)
     check(depth / 2);
     check(depth - 1);
     chain.leaf = menus[depth / 2];
+    EXPECT_TRUE(std::ranges::equal(UI::Detail::activeMenuPath(chain, scratch),
+                                   std::span{menus}.first(depth / 2 + 1)));
+    EXPECT_TRUE(UI::Detail::activeMenuPath(chain, scratch, menus.back()).empty());
     const auto inactive = UI::Detail::menuMutationBranch(chain, menus.back(), scratch);
     ASSERT_EQ(inactive.size(), 1U);
     EXPECT_EQ(inactive.front(), menus.back());
     EXPECT_TRUE(UI::Detail::menuMutationBranch(chain, {}, scratch).empty());
+    chain.leaf = {};
+    EXPECT_TRUE(UI::Detail::activeMenuPath(chain, scratch).empty());
 }
 
 TEST_F(UIMenuTest, ActiveMenuPointerReadsEachParentOnceAndValidatesCommittedHitIndices)
@@ -961,6 +976,100 @@ TEST_F(UIMenuTest, FailedCommitPreservesCommittedMetricsAndSnapshots)
     assertOk(updater.destroy(*overflow));
     assertOk(context->publication().commitLayout({.width = 180.0F, .height = 100.0F}));
     EXPECT_FALSE(updater.menuMetrics(pair.menu).value().open);
+}
+
+TEST_F(UIMenuTest, PublicationRepositionsLeafAndClosesHighestInvalidBranchOnlyOnSuccess)
+{
+    constexpr usize depth = 4;
+    constexpr UI::UILogicalSize viewport{800, 240};
+    auto context = createContext({.nodeCapacity = 16, .rootCapacity = 1,
+                                  .hitSnapshotCapacity = 2 * depth + 1,
+                                  .componentStates = {.menuCapacity = depth}});
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto commit = [&] { return context->publication().commitLayout(viewport); };
+    auto anchorStyle = overlay(20, 20, 60, 24);
+    anchorStyle.responsiveRules = UI::UIResponsiveLayoutRuleList::Of({
+        {.maxParentWidth = 400, .overrides = {.visibility = UI::UIVisibility::Collapsed}},
+    });
+    const auto pair = createPair(updater, root.rootNodeId(), {}, anchorStyle);
+    std::array<UI::UINodeId, depth> menus{pair.menu};
+    std::array<UI::UINodeId, depth - 1> items{};
+    for (usize i = 0; i < items.size(); ++i)
+    {
+        const auto item = updater.createElement(menus[i], UI::makeMenuItemElement(
+            "More", {.kind = UI::UIMenuItemKind::Submenu}, fixedSize(90, 24)));
+        const auto child = updater.createElement(root.rootNodeId(), UI::makeMenuElement({}, fixedSize(100, 60)));
+        ASSERT_TRUE(item && child);
+        ASSERT_TRUE(updater.setMenuItemSubmenu(*item, *child));
+        items[i] = *item;
+        menus[i + 1] = *child;
+    }
+    ASSERT_TRUE(commit());
+    const auto allocations = context->statistics().pmrAllocationCount;
+    for (const auto menu : menus)
+    {
+        ASSERT_TRUE(updater.setMenuOpen(menu, true));
+        ASSERT_TRUE(commit());
+    }
+    ASSERT_FALSE(context->statistics().layoutDirty);
+
+    // Placement uses the previous snapshot. Even the last anchor must trigger
+    // a follow-up layout, and the second publication should settle.
+    const auto oldLeaf = updater.menuMetrics(menus.back()).value();
+    ASSERT_TRUE(oldLeaf.open);
+    ASSERT_TRUE(updater.setLayoutStyle(items.back(), fixedSize(70, 18)));
+    ASSERT_TRUE(commit());
+    const auto* entry = findLayout(context->publication().committedLayout(), items.back());
+    ASSERT_NE(entry, nullptr);
+    const auto moved = entry->worldRect;
+    ASSERT_NE(moved, oldLeaf.anchorRect);
+    EXPECT_EQ(updater.menuMetrics(menus.back()).value().anchorRect, oldLeaf.anchorRect);
+    EXPECT_TRUE(context->statistics().layoutDirty);
+    ASSERT_TRUE(commit());
+    const auto leaf = updater.menuMetrics(menus.back()).value();
+    EXPECT_EQ(leaf.anchorRect, moved);
+    EXPECT_FALSE(context->statistics().layoutDirty);
+
+    // Two anchors disappear only in the candidate layout. Three extra hit
+    // entries exceed capacity by one, so neither branch may close yet.
+    const auto revision = context->statistics().layoutRevision;
+    auto hidden = fixedSize(90, 24);
+    hidden.responsiveRules = UI::UIResponsiveLayoutRuleList::Of({
+        {.maxParentWidth = 120, .overrides = {.visibility = UI::UIVisibility::Hidden}},
+    });
+    ASSERT_TRUE(updater.setLayoutStyle(items[1], hidden));
+    ASSERT_TRUE(updater.setLayoutStyle(items[2], hidden));
+    const auto extra = updater.createElement(root.rootNodeId(), UI::makePanelElement());
+    ASSERT_TRUE(extra);
+    ASSERT_TRUE(updater.createElement(*extra, UI::makePanelElement()));
+    ASSERT_TRUE(updater.createElement(*extra, UI::makePanelElement()));
+    const auto failed = commit();
+    ASSERT_FALSE(failed);
+    EXPECT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(context->statistics().layoutRevision, revision);
+    EXPECT_EQ(context->input().activeMenu(), menus.back());
+    EXPECT_EQ(updater.menuMetrics(menus.back()).value(), leaf);
+
+    ASSERT_TRUE(updater.destroy(*extra));
+    ASSERT_TRUE(commit());
+    EXPECT_EQ(context->input().activeMenu(), menus[1]);
+    EXPECT_TRUE(context->statistics().layoutDirty);
+    ASSERT_TRUE(commit());
+    for (usize i = 0; i < depth; ++i)
+    {
+        EXPECT_EQ(updater.menuMetrics(menus[i]).value().open, i < 2);
+    }
+    EXPECT_FALSE(context->statistics().layoutDirty);
+
+    ASSERT_TRUE(context->publication().commitLayout({320, 240}));
+    EXPECT_FALSE(context->input().activeMenu().hasValue());
+    EXPECT_TRUE(context->statistics().layoutDirty);
+    ASSERT_TRUE(context->publication().commitLayout({320, 240}));
+    EXPECT_FALSE(updater.menuMetrics(pair.menu).value().open);
+    EXPECT_FALSE(context->statistics().layoutDirty);
+    EXPECT_EQ(context->statistics().pmrAllocationCount, allocations);
 }
 
 TEST_F(UIMenuTest, BranchDismissalAndRelinkingRetryAtExactDirtyCapacity)
