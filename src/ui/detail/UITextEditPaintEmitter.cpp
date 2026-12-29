@@ -25,15 +25,9 @@ struct DisplayText final {
     usize lineCount = 0;
 };
 
-Core::Result<UITextRasterBatch> raster(const UITextEditPaintState& state, std::string_view text)
+Core::Result<UITextShapeView> shape(const UITextPaintRasterSource& source, std::string_view text, UITextStyle style)
 {
-    return state.rasterSource.rasterizer->raster(
-        state.rasterSource.face, text, state.style, state.rasterSource.scale);
-}
-
-Core::Result<UITextShapeView> shape(const UITextEditPaintState& state, std::string_view text)
-{
-    return state.rasterSource.rasterizer->shape(state.rasterSource.face, text, state.style);
+    return source.rasterizer->shape(source.face, text, style);
 }
 
 bool hasRaster(const UITextEditPaintState& state) noexcept
@@ -92,15 +86,15 @@ try
     const auto count = Core::countStrictUtf8CodepointsWithoutNul(display.text);
     if (!count) { return Core::failure(UIErrorCode::InvalidText, "TextEdit display text is not strict UTF-8"); }
     scratch.visualLines.resize(state.multilineEnabled ? static_cast<usize>(*count) + 1U : 1U);
-    std::span<const UITextScalarMetrics> scalars{};
-    if (hasRaster(state))
-    {
-        auto batch = shape(state, display.text);
-        if (!batch) { return Core::failure(batch.error()); }
-        scalars = batch->scalars;
-    }
     if (state.multilineEnabled)
     {
+        std::span<const UITextScalarMetrics> scalars{};
+        if (hasRaster(state))
+        {
+            auto batch = shape(state.rasterSource, display.text, state.style);
+            if (!batch) { return Core::failure(batch.error()); }
+            scalars = batch->scalars;
+        }
         UITextEditVisualLayout layout{};
         if (!buildTextEditVisualLayout(display.text, state.availableWidth,
             (std::numeric_limits<float>::max)(), state.style.logicalSize * state.style.lineHeightScale,
@@ -112,8 +106,7 @@ try
     }
     else
     {
-        scratch.visualLines[0] = {.beginCodepoint = 0, .endCodepoint = *count,
-            .rightToLeft = scalars.empty() ? state.style.direction == UITextDirection::RightToLeft : scalars.front().paragraphRightToLeft};
+        scratch.visualLines[0] = {.beginCodepoint = 0, .endCodepoint = *count};
         display.lineCount = 1;
     }
     display.lines = std::span<const UITextEditVisualLine>(scratch.visualLines).first(display.lineCount);
@@ -126,6 +119,19 @@ catch (const std::bad_alloc&)
 catch (const std::length_error&)
 {
     return Core::failure(UIErrorCode::CapacityExceeded, "TextEdit display exceeds addressable storage");
+}
+
+UITextStyle styleForLine(const UITextEditPaintState& state, const UITextEditVisualLine& line) noexcept
+{
+    // A single line includes the entire paragraph, even during composition.
+    // Its shaper can resolve Auto directly. Wrapped rows need the paragraph's
+    // resolved direction because their first strong character may differ.
+    auto style = state.style;
+    if (state.multilineEnabled)
+    {
+        style.direction = line.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
+    }
+    return style;
 }
 
 // Both intervals are half-open. A caret, an empty row or a selected LF alone
@@ -243,11 +249,10 @@ Core::Result<usize> UITextEditPaintEmitter::countEntries(
     {
         const auto& line = display.lines[index];
         const auto text = lineCursor.next(display, line);
-        auto lineState = state;
-        lineState.style.direction = line.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
+        const auto lineStyle = styleForLine(state, line);
         if (!state.textColor.isTransparent())
         {
-            auto glyphCount = UITextPaintEmitter::countEntries(scratch.lineLayout, text, lineState.style, state.rasterSource,
+            auto glyphCount = UITextPaintEmitter::countEntries(scratch.lineLayout, text, lineStyle, state.rasterSource,
                                                                0, UITextWrapMode::NoWrap, {});
             if (!glyphCount) { return Core::failure(glyphCount.error()); }
             count += *glyphCount;
@@ -259,7 +264,8 @@ Core::Result<usize> UITextEditPaintEmitter::countEntries(
             const usize beginByte = lineCursor.lineBeginByte;
             if (hasRaster(state))
             {
-                auto batch = raster(lineState, text);
+                const auto& source = state.rasterSource;
+                auto batch = source.rasterizer->raster(source.face, text, lineStyle, source.scale);
                 if (!batch) { return Core::failure(batch.error()); }
                 for (const auto& glyph : batch->glyphs)
                 {
@@ -279,7 +285,7 @@ Core::Result<usize> UITextEditPaintEmitter::countEntries(
         std::span<const UITextScalarMetrics> scalars{};
         if (hasRaster(state))
         {
-            auto run = shape(lineState, text);
+            auto run = shape(state.rasterSource, text, lineStyle);
             if (!run) { return Core::failure(run.error()); }
             scalars = run->scalars;
         }
@@ -335,14 +341,13 @@ Core::Result<std::optional<UITextEditCaretGeometry>> UITextEditPaintEmitter::app
     {
         const auto& line = display.lines[index];
         const auto text = lineCursor.next(display, line);
-        auto lineState = state;
-        lineState.style.direction = line.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
+        const auto lineStyle = styleForLine(state, line);
         const float y = startY + line.top - scroll;
         const bool hasSelection = selectionIntersects(line, display.selection);
         std::span<const UITextScalarMetrics> scalars{};
         if ((hasSelection || index == selectedLine) && hasRaster(state))
         {
-            auto batch = shape(lineState, text);
+            auto batch = shape(state.rasterSource, text, lineStyle);
             if (!batch) { return Core::failure(batch.error()); }
             scalars = batch->scalars;
         }
@@ -366,7 +371,7 @@ Core::Result<std::optional<UITextEditCaretGeometry>> UITextEditPaintEmitter::app
         const UITextPaintRangeTint localTint{
             display.tint.byteBegin > beginByte ? display.tint.byteBegin - beginByte : 0,
             display.tint.byteEnd > beginByte ? display.tint.byteEnd - beginByte : 0, display.tint.color};
-        if (auto status = UITextPaintEmitter::append(scratch.lineLayout, output, layout, ordinal, text, lineState.style,
+        if (auto status = UITextPaintEmitter::append(scratch.lineLayout, output, layout, ordinal, text, lineStyle,
             state.textColor, startX, y, state.rasterSource, nullptr, 0, UITextWrapMode::NoWrap, {}, localTint); !status)
         { return Core::failure(status.error()); }
     }

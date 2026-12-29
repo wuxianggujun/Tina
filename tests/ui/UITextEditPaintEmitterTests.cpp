@@ -72,6 +72,7 @@ class BorrowInvalidatingRasterizer final : public UI::IUITextRasterizer {
         UI::UIFontFaceId face, std::string_view utf8, UI::UITextStyle style) override
     {
         ++shapeCallCount;
+        lastShapeDirection = style.direction;
         auto prepared = prepareGeometry(face, utf8, style);
         if (!prepared) { return Core::failure(prepared.error()); }
         return UI::UITextShapeView{prepared->metrics, prepared->baselineFromLineTop, prepared->scalars};
@@ -81,6 +82,7 @@ class BorrowInvalidatingRasterizer final : public UI::IUITextRasterizer {
         UI::UIFontFaceId face, std::string_view utf8, UI::UITextStyle style, UI::UITextRasterScale = {}) override
     {
         ++rasterCallCount;
+        lastRasterDirection = style.direction;
         return prepareGeometry(face, utf8, style);
     }
 
@@ -154,6 +156,8 @@ class BorrowInvalidatingRasterizer final : public UI::IUITextRasterizer {
     std::unique_ptr<UI::UIGlyphAtlas> atlas = *UI::UIGlyphAtlas::Create({32, 32, 8});
     u32 rasterCallCount = 0;
     u32 shapeCallCount = 0;
+    UI::UITextDirection lastShapeDirection = UI::UITextDirection::Auto;
+    UI::UITextDirection lastRasterDirection = UI::UITextDirection::Auto;
 };
 
 TEST_F(UITextEditPaintEmitterTests, VisualRowsEmitPerRowSelectionAndCaret)
@@ -375,6 +379,44 @@ TEST_F(UITextEditPaintEmitterTests, ReplacesSelectionWithPreeditAndPlacesCaretAt
     EXPECT_EQ(nextPaintOrdinal, 13U);
 }
 
+TEST_F(UITextEditPaintEmitterTests, SingleLinePreservesDirectionWithoutShapingForDirectionAlone)
+{
+    BorrowInvalidatingRasterizer rasterizer;
+    UI::Detail::UITextEditPaintState state{
+        .focused = true, .committedText = "ABC", .selection = {2, 2},
+        .style = testStyle(), .textColor = textColor(),
+        .rasterSource = {.rasterizer = &rasterizer, .face = rasterizer.Face, .atlas = rasterizer.atlas.get()},
+    };
+    for (const auto direction : {UI::UITextDirection::Auto, UI::UITextDirection::LeftToRight,
+                                 UI::UITextDirection::RightToLeft})
+    {
+        state.style.direction = direction;
+        for (const bool selected : {false, true})
+        {
+            state.selection = {selected ? 3U : 2U, 2U};
+            rasterizer.shapeCallCount = rasterizer.rasterCallCount = 0;
+            const auto count = UI::Detail::UITextEditPaintEmitter::countEntries(scratch, state);
+            ASSERT_EQ(count, selected ? 5U : 4U);
+            EXPECT_EQ(rasterizer.shapeCallCount, selected ? 1U : 0U);
+            EXPECT_EQ(rasterizer.lastRasterDirection, direction);
+            if (selected) { EXPECT_EQ(rasterizer.lastShapeDirection, direction); }
+
+            std::pmr::vector<UI::UICommittedPaintEntry> output;
+            output.reserve(*count);
+            u32 ordinal = 0;
+            const auto caret = UI::Detail::UITextEditPaintEmitter::append(scratch, output, testLayout(), ordinal, state);
+            ASSERT_TRUE(caret && *caret);
+            EXPECT_EQ(rasterizer.shapeCallCount, selected ? 2U : 1U);
+            EXPECT_EQ(rasterizer.rasterCallCount, 2U);
+            EXPECT_EQ(rasterizer.lastShapeDirection, direction);
+            EXPECT_EQ(rasterizer.lastRasterDirection, direction);
+            ASSERT_EQ(output.size(), *count);
+            EXPECT_FLOAT_EQ((*caret)->worldRect.x, 20.0F);
+            if (selected) { EXPECT_FLOAT_EQ(output.front().worldRect.width, 3.0F); }
+        }
+    }
+}
+
 TEST_F(UITextEditPaintEmitterTests, ReshapedVisualRowsDoNotReadInvalidatedBorrowedScalars)
 {
     BorrowInvalidatingRasterizer rasterizer;
@@ -476,11 +518,13 @@ TEST_F(UITextEditPaintEmitterTests, TransparentTextStillRastersPreeditAfterSelec
     const auto count = UI::Detail::UITextEditPaintEmitter::countEntries(scratch, state);
     ASSERT_EQ(count, 2U);
     EXPECT_EQ(rasterizer.rasterCallCount, 1U);
+    EXPECT_EQ(rasterizer.shapeCallCount, 0U);
     std::pmr::vector<UI::UICommittedPaintEntry> output;
     output.reserve(*count);
     u32 ordinal = 0;
     const auto caret = UI::Detail::UITextEditPaintEmitter::append(scratch, output, testLayout(), ordinal, state);
     ASSERT_TRUE(caret && *caret);
+    EXPECT_EQ(rasterizer.shapeCallCount, 1U);
     ASSERT_EQ(output.size(), *count);
     EXPECT_EQ(output[0].kind, UI::UICommittedPaintKind::Glyph);
     EXPECT_FLOAT_EQ(output[0].worldRect.x, 13.0F);
