@@ -7,9 +7,24 @@
 #include <limits>
 
 namespace Tina::UI::Detail {
+namespace {
+constexpr usize BitsPerByte = std::numeric_limits<u8>::digits;
+} // namespace
 
 UIPaintSnapshotBuilder::UIPaintSnapshotBuilder(usize entryCapacity) noexcept : entryCapacity_(entryCapacity)
 {
+}
+
+std::span<u8> UIPaintSnapshotBuilder::resetMask(std::span<u8> scratch, usize layoutEntryCount) noexcept
+{
+    const usize bytes = layoutEntryCount / BitsPerByte + (layoutEntryCount % BitsPerByte != 0);
+    if (bytes > scratch.size())
+    {
+        return {};
+    }
+    const auto mask = scratch.first(bytes);
+    std::ranges::fill(mask, u8{0});
+    return mask;
 }
 
 Core::Status UIPaintSnapshotBuilder::build(std::pmr::vector<UICommittedPaintEntry>& output,
@@ -22,14 +37,11 @@ Core::Status UIPaintSnapshotBuilder::build(std::pmr::vector<UICommittedPaintEntr
         return Core::failure(Core::CoreErrorCode::Internal, "UI paint snapshot source is not configured");
     }
 
-    constexpr usize BitsPerByte = std::numeric_limits<u8>::digits;
-    const usize maskBytes = layoutEntries.size() / BitsPerByte + (layoutEntries.size() % BitsPerByte != 0);
-    if (maskBytes > maskScratch.size())
+    const auto mask = resetMask(maskScratch, layoutEntries.size());
+    if (mask.empty() && !layoutEntries.empty())
     {
         return Core::failure(Core::CoreErrorCode::Internal, "UI paint snapshot mask scratch is too small");
     }
-    const auto mask = maskScratch.first(maskBytes);
-    std::ranges::fill(mask, u8{0});
 
     usize remaining = entryCapacity_;
     bool exhausted = false;

@@ -4,8 +4,10 @@
 
 #include "detail/UIPaintSnapshotBuilder.hpp"
 
+#include <algorithm>
 #include <array>
 #include <memory_resource>
+#include <span>
 #include <vector>
 
 namespace Tina::Tests {
@@ -50,6 +52,31 @@ constexpr UI::Detail::UIPaintSnapshotSourceAdapter PaintSourceAdapter{
     .countEntries = &countEntries,
     .appendEntries = &appendEntries,
 };
+
+TEST(UIPaintSnapshotBuilderTests, ResetTouchesOnlyTheBorrowedBytesIncludingThePartialTail)
+{
+    std::array<u8, 4096> scratch{};
+    const auto check = [&](usize entries, usize expectedBytes) {
+        SCOPED_TRACE(entries);
+        scratch.fill(0xff);
+        const auto mask = UI::Detail::UIPaintSnapshotBuilder::resetMask(scratch, entries);
+        ASSERT_EQ(mask.size(), expectedBytes);
+        EXPECT_EQ(mask.data(), scratch.data());
+        EXPECT_TRUE(std::ranges::all_of(mask, [](u8 value) { return value == 0; }));
+        const auto tail = std::span{scratch}.subspan(expectedBytes);
+        EXPECT_TRUE(std::ranges::all_of(tail, [](u8 value) { return value == 0xff; }));
+    };
+    check(0, 0);
+    check(1, 1);
+    check(8, 1);
+    check(9, 2);
+    check(66, 9);
+    check(4096, 512);
+
+    std::array<u8, 1> shortScratch{0xff};
+    EXPECT_TRUE(UI::Detail::UIPaintSnapshotBuilder::resetMask(shortScratch, 9).empty());
+    EXPECT_EQ(shortScratch.front(), 0xff);
+}
 
 TEST(UIPaintSnapshotBuilderTests, SkipsInvisibleEntriesAndBuildsStableOrdinals)
 {

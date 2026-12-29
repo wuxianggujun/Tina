@@ -2,6 +2,7 @@
 
 #include "detail/UILayoutOrderScratch.hpp"
 
+#include <array>
 #include <vector>
 
 namespace Tina::Tests {
@@ -134,6 +135,82 @@ TEST_F(UILayoutTest, SparseChildBeforeParentUpdatesKeepInheritedTextAndInvalidat
     EXPECT_FLOAT_EQ(edited.contentPlacement.intrinsicSize.height, 19.2F);
     EXPECT_EQ(context->statistics().dirtyQueuePendingCount, 0U);
     EXPECT_EQ(resource.allocationCount(), allocations);
+}
+
+TEST_F(UILayoutTest, IncrementalArrangeRetiresWorkAcrossFailedPaintOnlyCommitsAndPoolHoles)
+{
+    constexpr UI::UILogicalSize viewport{128.0F, 128.0F};
+    constexpr usize panelCount = 65;
+    const auto paint = UI::makeSolidBox(UI::rgba8(20, 40, 60, 255));
+    for (const usize capacity : {66U, 512U})
+    {
+        SCOPED_TRACE(capacity);
+        ObservingMemoryResource resource;
+        auto context = makeContext({.nodeCapacity = capacity, .rootCapacity = 1,
+                                    .paintSnapshotCapacity = panelCount}, resource);
+        ASSERT_NE(context, nullptr);
+        auto root = createRoot(*context);
+        ASSERT_TRUE(root);
+        auto updater = createUpdater(*context, root);
+        ASSERT_TRUE(updater.setLayoutStyle(root.rootNodeId(), fixedSize(128.0F, 128.0F)));
+        std::array<UI::UINodeId, panelCount> panels{};
+        UI::UINodeId gap{};
+        for (usize i = 0; i < panels.size(); ++i)
+        {
+            if (i == 12 && capacity > panelCount + 1)
+            {
+                gap = createPanel(*context, root.rootNodeId());
+            }
+            auto panel = updater.createElement(root.rootNodeId(), UI::makePanelElement(fixedSize(1.0F, 1.0F)));
+            ASSERT_TRUE(panel);
+            panels[i] = *panel;
+            ASSERT_TRUE(updater.setBoxPaint(*panel, paint));
+        }
+        if (gap.hasValue())
+        {
+            ASSERT_TRUE(updater.destroy(gap));
+        }
+        ASSERT_TRUE(context->publication().commitLayout(viewport));
+        ASSERT_EQ(context->publication().committedPaint().size(), panelCount);
+        const auto allocations = resource.allocationCount();
+        const auto revision = context->publication().committedPaint().paintRevision();
+
+        // Adding the root sets bits in all nine bytes before the last panel
+        // overflows. The failed paint-only pass leaves layout reuse valid.
+        ASSERT_TRUE(updater.setBoxPaint(root.rootNodeId(), paint));
+        ASSERT_FALSE(context->statistics().layoutDirty);
+        const auto rejected = context->publication().commitLayout(viewport);
+        ASSERT_FALSE(rejected);
+        EXPECT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
+        EXPECT_EQ(context->publication().committedPaint().paintRevision(), revision);
+        ASSERT_TRUE(updater.setBoxPaint(root.rootNodeId(), {}));
+
+        // Successive edits must not retain work on either side of the mask.
+        for (const auto node : {panels.back(), panels[7], panels[32]})
+        {
+            ASSERT_TRUE(updater.setLayoutStyle(node, fixedSize(2.0F, 1.0F)));
+            ASSERT_TRUE(context->publication().commitLayout(viewport));
+            const auto stats = context->statistics();
+            EXPECT_EQ(stats.lastLayoutPassCount, 1U);
+            EXPECT_EQ(stats.lastLayoutMeasuredNodeCount, 2U);
+            EXPECT_EQ(stats.lastLayoutArrangedNodeCount, 2U);
+            EXPECT_FLOAT_EQ(requireLayoutEntry(context->publication().committedLayout(), node).worldRect.width, 2.0F);
+        }
+        const auto layout = context->publication().committedLayout();
+        const std::vector<UI::UICommittedLayoutEntry> saved(layout.begin(), layout.end());
+        ASSERT_TRUE(context->publication().commitLayout({129.0F, 128.0F}));
+        const auto full = context->publication().committedLayout().entries();
+        ASSERT_EQ(full.size(), panelCount + 1);
+        ASSERT_EQ(saved.size(), full.size());
+        EXPECT_EQ(context->statistics().lastLayoutArrangedNodeCount, full.size());
+        for (usize i = 0; i < full.size(); ++i)
+        {
+            EXPECT_EQ(saved[i].node, full[i].node);
+            EXPECT_EQ(saved[i].worldRect, full[i].worldRect);
+            EXPECT_EQ(saved[i].effectiveClip, full[i].effectiveClip);
+        }
+        EXPECT_EQ(resource.allocationCount(), allocations);
+    }
 }
 
 TEST_F(UILayoutTest, LayoutOrderRestoresOnlyTheLongestBorrowedPrefix)

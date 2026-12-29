@@ -1,6 +1,7 @@
 #include "detail/UIContextImpl.hpp"
 
 #include <bit>
+#include <cassert>
 
 namespace Tina::UI {
 
@@ -137,12 +138,9 @@ void UIContext::Impl::initializeLayoutWork(const std::pmr::vector<u32>& order, b
         return;
     }
 
-    // Paint preflight borrows these bytes. Reset all live slots before any
-    // queued child can mark its ancestors or a parent can mark descendants.
-    for (const u32 index : order)
-    {
-        layoutWorkByIndex[index] = 0;
-    }
+    // Reuse guarantees the same live slots and layout entry count. The last
+    // successful arrange retired all work, so only paint's mask can remain.
+    Detail::UIPaintSnapshotBuilder::resetMask(layoutWorkByIndex, order.size());
     const auto schedule = [this](u32 index, UIDirty dirty) noexcept {
         if (hasDirty(dirty, UIDirty::Style | UIDirty::Measure))
         {
@@ -2603,6 +2601,7 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
         }
         if (!hasLayoutWork(layoutWorkByIndex[index], LayoutWorkArrange))
         {
+            assert(layoutWorkByIndex[index] == 0);
             continue;
         }
         ++statistics.arrangedNodeCount;
@@ -2622,6 +2621,10 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
         {
             return arranged;
         }
+        // All scheduled work includes Arrange. Keep the owner marked while
+        // it binds its rows, then only descendants and later branches remain
+        // in preorder. A failed pass forces a full rewrite on retry.
+        layoutWorkByIndex[index] = 0;
     }
     return Core::success();
 }

@@ -206,8 +206,8 @@ struct UIContext::Impl final {
     // layoutOrderScratch records the touched slots in first-visit order.
     std::pmr::vector<UIDirty> dirtyBatchByIndex;
     std::pmr::vector<LayoutScratchState> layoutScratchByIndex;
-    // After arrange, paint preflight can borrow these bytes as a temporary
-    // mask. initializeLayoutWork overwrites all live slots on each layout.
+    // Arrange retires each scheduled slot. Paint can then borrow the prefix
+    // as a bit mask until the next layout, even on a paint-only failure.
     std::pmr::vector<u8> layoutWorkByIndex;
     Detail::UILayoutOrderScratch layoutOrderScratch;
     std::pmr::vector<u32> hitEntryIndexByNodeIndex;

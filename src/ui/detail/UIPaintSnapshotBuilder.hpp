@@ -26,6 +26,10 @@ class UIPaintSnapshotBuilder final {
   public:
     explicit UIPaintSnapshotBuilder(usize entryCapacity) noexcept;
 
+    // Paint and incremental layout share this prefix. Leave the rest of the
+    // node pool untouched. Insufficient scratch returns an empty span.
+    static std::span<u8> resetMask(std::span<u8> scratch, usize layoutEntryCount) noexcept;
+
     // Preflight the complete candidate before touching output. Scratch holds
     // one bit per layout position and is never retained between builds.
     [[nodiscard]] Core::Status build(std::pmr::vector<UICommittedPaintEntry>& output,
