@@ -3,6 +3,7 @@
 #include "core/io/PathUtil.hpp"
 #include <tina/core/io/ReadFile.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <map>
@@ -30,6 +31,11 @@ using Snapshot = std::map<fs::path, EditorSourceFileStamp, EditorSourcePathLess>
 using Paths = std::set<fs::path, EditorSourcePathLess>;
 using DirectoryChecks = std::map<fs::path, bool, EditorSourcePathLess>;
 
+bool isDotEntry(const fs::path& name) noexcept
+{
+    return !name.empty() && name.native().front() == '.';
+}
+
 bool localDirectory(const fs::path& path, fs::file_status status) noexcept
 {
     if (!fs::is_directory(status)) return false;
@@ -46,8 +52,8 @@ bool localDirectory(const fs::path& path, fs::file_status status) noexcept
 struct EditorSourceWatch::Worker final {
     Snapshot accepted, candidate;
     Paths inputs, pendingAdditions;
-    DirectoryChecks modelDirectories;
-    std::vector<fs::path> modelInputs;
+    DirectoryChecks skippedDirectories;
+    std::vector<fs::path> skippedInputs;
     std::string statePath;
     std::optional<EditorSourceFileStamp> initialStateStamp;
     bool initialized{}, inputsChanged{}, staged{}, fullScan{}, recheckPending{};
@@ -84,8 +90,8 @@ struct EditorSourceWatch::Worker final {
     {
         if (state == statePath) return Core::success();
         Paths known;
-        DirectoryChecks knownModelDirectories;
-        std::vector<fs::path> knownModelInputs;
+        DirectoryChecks knownSkippedDirectories;
+        std::vector<fs::path> knownSkippedInputs;
         auto nextStatePath = state;
         const auto imported = root / ImportedDirectory;
         const auto modelPackages = imported / ModelPackageDirectory;
@@ -102,18 +108,21 @@ struct EditorSourceWatch::Worker final {
             for (Core::u32 i = 0; i < metadata->header().sourceCount; ++i) {
                 const auto source = metadata->sourcePath(i);
                 if (!source) return Core::failure(Core::CoreErrorCode::InvalidArgument, "Invalid watched input");
-                const auto [file, inserted] = known.insert((root / pathFromUtf8Bytes(*source)).lexically_normal());
-                if (!inserted || !Core::Detail::pathIsSameOrDescendant(*file, modelPackages)) continue;
-                knownModelInputs.push_back(*file);
-                for (auto dir = file->parent_path(); Core::Detail::pathIsSameOrDescendant(dir, imported);
+                const auto relative = pathFromUtf8Bytes(*source);
+                const auto [file, inserted] = known.insert((root / relative).lexically_normal());
+                if (!inserted ||
+                    (!Core::Detail::pathIsSameOrDescendant(*file, modelPackages) &&
+                     !std::ranges::any_of(relative, isDotEntry))) continue;
+                knownSkippedInputs.push_back(*file);
+                for (auto dir = file->parent_path(); dir != root && Core::Detail::pathIsSameOrDescendant(dir, root);
                      dir = dir.parent_path()) {
-                    if (!knownModelDirectories.try_emplace(dir, false).second) break;
+                    if (!knownSkippedDirectories.try_emplace(dir, false).second) break;
                 }
             }
         }
         inputs.swap(known);
-        modelDirectories.swap(knownModelDirectories);
-        modelInputs.swap(knownModelInputs);
+        skippedDirectories.swap(knownSkippedDirectories);
+        skippedInputs.swap(knownSkippedInputs);
         std::erase_if(pendingAdditions, [&](const auto& file) { return inputs.contains(file); });
         // A commit between the first two scans must not move the cutoff past
         // files that were already new when the watcher started.
@@ -137,7 +146,7 @@ struct EditorSourceWatch::Worker final {
             const auto name = path.filename();
             const bool isModelPackageRoot = it.depth() == 1 && pathComponentEquals(name, ModelPackageDirectory) &&
                                             pathComponentEquals(path.parent_path().filename(), ImportedDirectory);
-            if (isModelPackageRoot || name.native().front() == '.') {
+            if (isModelPackageRoot || isDotEntry(name)) {
                 it.disable_recursion_pending();
                 continue;
             }
@@ -149,18 +158,19 @@ struct EditorSourceWatch::Worker final {
             if (!stamp) return Core::failure(std::move(stamp.error()));
             current.emplace(path, *stamp);
         }
-        // Ingress owns the Models tree. Stat only committed inputs, whose
-        // ancestors sort before their children. Check each parent once and
-        // skip descendants of missing directories, symlinks and reparse points.
-        for (auto& [dir, isLocal] : modelDirectories) {
+        // Discovery ignores dot entries and model packages. Check only their
+        // committed inputs, with ancestors ordered before descendants. Root
+        // was checked above. Never follow symlinks or reparse directories here.
+        for (auto& [dir, isLocal] : skippedDirectories) {
             if (stop.stop_requested()) return Core::success();
-            const auto parent = modelDirectories.find(dir.parent_path());
-            isLocal = (parent == modelDirectories.end() || parent->second) &&
+            const auto parent = skippedDirectories.find(dir.parent_path());
+            isLocal = (parent == skippedDirectories.end() || parent->second) &&
                       localDirectory(dir, fs::symlink_status(dir));
         }
-        for (const auto& path : modelInputs) {
+        for (const auto& path : skippedInputs) {
             if (stop.stop_requested()) return Core::success();
-            if (!modelDirectories.find(path.parent_path())->second ||
+            const auto parent = skippedDirectories.find(path.parent_path());
+            if ((parent != skippedDirectories.end() && !parent->second) ||
                 !isPhysicalImportFile(path, fs::symlink_status(path))) continue;
             auto stamp = sourceFileStamp(path);
             if (!stamp) return Core::failure(std::move(stamp.error()));
