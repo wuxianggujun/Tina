@@ -322,7 +322,7 @@ Core::Status EditorWorkspaceState::pollSourceImportPreflight()
 
 auto EditorWorkspaceState::startSourceImport(
     std::span<const Tina::EditorApp::Detail::EditorSourceImportUnit> intendedUnits,
-    const SourceImportFiles& files, Tina::EditorApp::Detail::SourceRenameRequest rename) -> Tina::Core::Status
+    SourceImportFiles files, Tina::EditorApp::Detail::SourceRenameRequest rename) -> Tina::Core::Status
 {
     if (!activeProjectWorkspace_) {
         authoringFeedback_ = "Source import requires an open Tina project";
@@ -330,15 +330,15 @@ auto EditorWorkspaceState::startSourceImport(
     }
     SourceImportRetry retry;
     try {
-        // Retry and the rename dialog may own the spans only for this call.
+        // Snapshot borrowed units and the rename before starting preflight.
         retry.units.assign(intendedUnits.begin(), intendedUnits.end());
-        retry.files = files;
         retry.renameAssetId = rename.assetId;
         retry.renameName.assign(rename.newName);
     } catch (const std::bad_alloc&) {
         protectUnverifiedImportOutputs();
         return Core::failure(Core::CoreErrorCode::OutOfMemory, "Editor could not retain the source-import request");
     }
+    retry.files = std::move(files);
     return startSourceImportPreflight(std::move(retry), false);
 }
 
@@ -1322,9 +1322,22 @@ auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
         if (sourceImportState() != State::Idle) return rollback;
         return finishSourceImportCancellation(std::move(rollback));
     }
+    // Preserve queued and retryable files on synchronous launch errors.
+    const auto startRetainedImport = [this](std::span<const Detail::EditorSourceImportUnit> units,
+                                            const SourceImportFiles& retainedFiles,
+                                            Detail::SourceRenameRequest rename = {}) -> Core::Status {
+        SourceImportFiles files;
+        try {
+            files = retainedFiles;
+        } catch (const std::bad_alloc&) {
+            protectUnverifiedImportOutputs();
+            return Core::failure(Core::CoreErrorCode::OutOfMemory, "Editor could not retain the source-import request");
+        }
+        return startSourceImport(units, std::move(files), rename);
+    };
     if (!pendingSourceImportFiles_.pathsUtf8.empty()) {
         retrySourceImportPending_ = false;
-        if (auto status = startSourceImport(sourceImportUnits_, pendingSourceImportFiles_);
+        if (auto status = startRetainedImport(sourceImportUnits_, pendingSourceImportFiles_);
             !status) {
             return status;
         }
@@ -1335,7 +1348,7 @@ auto EditorWorkspaceState::updateSourceImport() -> Tina::Core::Status{
         // Empty is a valid intended set when removing the last source unit.
         if (sourceImportLastFailed_ && !sourceImportTransaction_ &&
             sourceImportState() == Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle) {
-            if (auto status = startSourceImport(
+            if (auto status = startRetainedImport(
                     sourceImportRetry_.units, sourceImportRetry_.files,
                     {sourceImportRetry_.renameAssetId, sourceImportRetry_.renameName});
                 !status) {

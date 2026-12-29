@@ -4906,7 +4906,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Status openProjectFromDialog();
     [[nodiscard]] Tina::Core::Status startSourceImport(
         std::span<const Tina::EditorApp::Detail::EditorSourceImportUnit> intendedUnits,
-        const SourceImportFiles& files,
+        SourceImportFiles files,
         Tina::EditorApp::Detail::SourceRenameRequest rename = {});
     [[nodiscard]] static bool isFatalSourceImportError(
         const Tina::Core::Error& error) noexcept;

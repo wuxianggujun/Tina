@@ -3128,7 +3128,7 @@ auto EditorWorkspaceState::importStreamAudioFromDialog() -> Tina::Core::Status
         return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
                                    "Editor could not stage stream audio selection");
     }
-    if (activeProjectWorkspace_) return startSourceImport(sourceImportUnits_, files);
+    if (activeProjectWorkspace_) return startSourceImport(sourceImportUnits_, std::move(files));
     return startSourceImportPreflight({.files = std::move(files)}, true);
 }
 

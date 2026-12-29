@@ -538,6 +538,8 @@ row selection；`Remove` 只读取 selected logical row。非空集合只常驻�
 Catalog 和零 unit import state；没有有效 baseline 的首次 full cook 仍拒绝空集合。Import/Remove、项目切换和 Catalog
 refresh 互斥，隔离 PlaySession active 时列表与 authoring command 同步锁定。Editor 以 4096 unit 为产品上限。
 创建临时项目前和每次启动导入前，Editor 在后台检查原文件与编辑器设置、截图和报告输出的路径冲突。
+文件选择器、拖放和自动扫描生成的文件列表直接移交给导入请求，避免主线程为预检再复制一份。
+从临时项目的待导入队列启动或点击 Retry 时仍保留一份请求，以便启动出错时保留原数据。
 预检任务独占本批请求，工作区按帧轮询，在取回结果前保持 `Preparing` 状态。此时项目切换、自动扫描、下一批拖入和 Play 等待，已有 Catalog 仍可预览。
 只有通过预检，工作区才可创建临时项目，或为已有项目发起后台事务准备。取回预检结果前取消不会创建候选目录、获取项目锁或改名。
 每次检查中，各输出只解析一次，已有和新选的每条输入记录只解析一次，比较目录项与链接目标，检查两侧的包含关系。
