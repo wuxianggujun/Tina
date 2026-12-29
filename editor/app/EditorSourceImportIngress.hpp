@@ -57,11 +57,12 @@ private:
         std::filesystem::path path;
         EditorSourceFileStamp stamp;
         FileOrigin origin;
-        [[nodiscard]] Core::Status validate() const;
+        [[nodiscard]] Core::Status validate(const std::filesystem::path& sourceRoot) const;
     };
+    std::filesystem::path sourceRoot_{};
     std::vector<std::string> projectPathsUtf8_{};
     std::vector<ProjectFile> projectFiles_{};
-    std::vector<std::string> createdDirectoryPathsUtf8_{};
+    std::vector<std::filesystem::path> createdDirectories_{};
     Core::u32 copiedFileCount_ = 0;
     Core::u32 reusedFileCount_ = 0;
     bool committed_ = false;
@@ -76,7 +77,7 @@ private:
 };
 
 // Worker-only ingress transaction. Resolves files already below Source directly and copies
-// external image/audio files into Source/Imported. Cancellation and progress are explicit so the
+// external images, audio, and glTF packages into Source/Imported. Cancellation and progress are explicit so the
 // UI cannot accidentally invoke the former synchronous convenience path.
 [[nodiscard]] Core::Result<EditorSourceImportIngress>
 prepareEditorSourceImportIngress(

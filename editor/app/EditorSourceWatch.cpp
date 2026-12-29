@@ -111,14 +111,21 @@ struct EditorSourceWatch::Worker final {
         }
         if (auto s = loadInputs(root, state); !s) return s;
         Snapshot current;
+        const auto modelPackages = root / "Imported" / "Models";
         for (fs::recursive_directory_iterator it(root), end; it != end; ++it) {
             if (stop.stop_requested()) return Core::success();
             const auto& path = it->path();
             const auto status = it->symlink_status();
-            const bool hidden = path.filename().native().front() == '.';
+            const bool inModelPackage = Core::Detail::pathIsSameOrDescendant(path, modelPackages);
+            const bool hidden = !inModelPackage && path.filename().native().front() == '.';
             if (hidden || !localDirectory(path, status)) it.disable_recursion_pending();
             if (hidden || !isPhysicalImportFile(path, status)) continue;
-            if (!inputs.contains(path) && !editorSourceImportUnitKindForPath(pathToUtf8(path))) continue;
+            if (!inputs.contains(path)) {
+                // Ingress owns this tree. Only committed inputs are watched
+                // here, including dependencies with standalone asset extensions.
+                if (inModelPackage ||
+                    !editorSourceImportUnitKindForPath(pathToUtf8(path))) continue;
+            }
             auto stamp = sourceFileStamp(path);
             if (!stamp) return Core::failure(std::move(stamp.error()));
             current.emplace(path, *stamp);

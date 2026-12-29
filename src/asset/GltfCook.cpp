@@ -8,6 +8,7 @@
 
 #include "DerivedAssetId.hpp"
 #include "GltfFileSnapshot.hpp"
+#include "GltfSourceFiles.hpp"
 #include "SourceImportCook.hpp"
 #include "TextureDecode.hpp"
 #include "TextureImport.hpp"
@@ -799,8 +800,8 @@ readGltfMaterial(const cgltf_material* material)
 
 inline constexpr Tina::Core::u64 kMebibyte = 1024ULL * 1024ULL;
 inline constexpr Tina::Core::u64 kMaxGltfSourceFileBytes = 64ULL * kMebibyte;
-inline constexpr Tina::Core::u64 kMaxGltfExternalFileBytes = 64ULL * kMebibyte;
-inline constexpr Tina::Core::u64 kMaxGltfTotalBufferBytes = 256ULL * kMebibyte;
+inline constexpr Tina::Core::u64 kMaxGltfExternalFileBytes = GltfDetail::MaxExternalFileBytes;
+inline constexpr Tina::Core::u64 kMaxGltfTotalBufferBytes = GltfDetail::MaxExternalBufferBytes;
 inline constexpr Tina::Core::u64 kMaxGltfAccessorLogicalBytes = 256ULL * kMebibyte;
 inline constexpr Tina::Core::u64 kMaxGltfDecodedImageBytes = 64ULL * kMebibyte;
 inline constexpr Tina::Core::u64 kMaxGltfTotalDecodedImageBytes = 256ULL * kMebibyte;
@@ -894,6 +895,28 @@ void freeCgltfMemory(void* user, void* pointer) noexcept
         budget->liveBytes -= header->bytes;
     }
     std::free(header);
+}
+
+using GltfDocument = std::unique_ptr<cgltf_data, decltype(&cgltf_free)>;
+
+[[nodiscard]] Core::Result<GltfDocument> parseGltfDocument(
+    std::span<const std::byte> bytes, CgltfMemoryBudget& budget,
+    cgltf_options& options, HashCheckpoint& checkpoint)
+{
+    options.memory.alloc_func = &allocateCgltfMemory;
+    options.memory.free_func = &freeCgltfMemory;
+    options.memory.user_data = &budget;
+    if (auto status = checkGltfCook(checkpoint, "parse"); !status)
+        return Core::failure(std::move(status.error()));
+    cgltf_data* rawData = nullptr;
+    const auto result = cgltf_parse(&options, bytes.data(), bytes.size(), &rawData);
+    if (result != cgltf_result_success)
+    {
+        if (result == cgltf_result_out_of_memory && budget.limitExceeded)
+            return Core::failure(AssetErrorCode::InvalidCatalogConfig, "glTF parser memory budget exceeded");
+        return Core::failure(mapCgltfResult(result).error());
+    }
+    return GltfDocument{rawData, &cgltf_free};
 }
 
 [[nodiscard]] Core::Status validateGltfResourceStructure(const cgltf_data* data) noexcept
@@ -1252,7 +1275,7 @@ decodeGltfDataUriImage(std::string_view uri, HashCheckpoint& checkpoint)
 
 // Decode embedded or external encoded images to RGBA8 for Texture2D cook.
 struct GltfImageDecodeBudget final {
-    Tina::Core::u64 remainingExternalFileBytes = kMaxGltfTotalBufferBytes;
+    Tina::Core::u64 remainingExternalFileBytes = GltfDetail::MaxExternalImageBytes;
     Tina::Core::u64 decodedBytes = 0;
 };
 
@@ -1426,6 +1449,58 @@ struct DecodedImage final {
 
 } // namespace
 
+Core::Result<std::vector<GltfDetail::ExternalSourceFile>> GltfDetail::listExternalSourceFiles(
+    const std::filesystem::path& primary, HashCheckpoint& checkpoint)
+{
+    const auto root = snapshotContainmentPath(primary.parent_path());
+    auto source = readFileSnapshot(primary, &root, kMaxGltfSourceFileBytes, &checkpoint);
+    if (!source) return Core::failure(std::move(source.error()));
+    CgltfMemoryBudget budget{};
+    cgltf_options options{};
+    auto document = parseGltfDocument(source->bytes, budget, options, checkpoint);
+    if (!document) return Core::failure(std::move(document.error()));
+    auto* data = document->get();
+    if (auto status = validateGltfResourceStructure(data); !status)
+        return Core::failure(std::move(status.error()));
+    if (auto status = mapCgltfResult(cgltf_validate(data)); !status)
+        return Core::failure(std::move(status.error()));
+    if (data->meshes_count == 0)
+        return Core::failure(AssetErrorCode::InvalidCatalogConfig, "glTF has no meshes");
+
+    std::vector<ExternalSourceFile> files;
+    files.reserve(data->buffers_count + data->images_count);
+    const auto addUri = [&](std::string_view uri, Core::u64 minimumBytes, bool isBuffer) -> Core::Status {
+        if (auto status = checkGltfCook(checkpoint, "dependencies"); !status) return status;
+        if (uri.starts_with("data:")) return Core::success();
+        auto path = resolveContainedGltfExternalPath(primary, uri);
+        if (!path) return Core::failure(std::move(path.error()));
+        auto relative = Core::Detail::pathRelativeToAncestor(*path, primary.parent_path());
+        if (!relative || relative->empty() || !relative->has_filename())
+            return Core::failure(AssetErrorCode::InvalidCatalogConfig, "glTF URI must name a file");
+        files.push_back({std::move(*relative), minimumBytes, isBuffer});
+        return Core::success();
+    };
+    for (cgltf_size i = 0; i < data->buffers_count; ++i)
+    {
+        const auto& buffer = data->buffers[i];
+        if (buffer.uri == nullptr)
+        {
+            if (i == 0 && data->bin != nullptr && data->bin_size >= buffer.size) continue;
+            return Core::failure(AssetErrorCode::InvalidCatalogConfig, "glTF buffer has no complete binary source");
+        }
+        if (auto status = addUri(buffer.uri, buffer.size, true); !status)
+            return Core::failure(std::move(status.error()));
+    }
+    for (cgltf_size i = 0; i < data->images_count; ++i)
+    {
+        const auto& image = data->images[i];
+        if (image.buffer_view != nullptr) continue;
+        if (auto status = addUri(image.uri != nullptr ? image.uri : "", 1, false); !status)
+            return Core::failure(std::move(status.error()));
+    }
+    return files;
+}
+
 namespace {
 
 [[nodiscard]] Core::Status finalizeGltfSourceImports(CatalogCookSourceResult& result,
@@ -1592,26 +1667,9 @@ namespace {
 
     CgltfMemoryBudget memoryBudget{};
     cgltf_options options{};
-    options.memory.alloc_func = &allocateCgltfMemory;
-    options.memory.free_func = &freeCgltfMemory;
-    options.memory.user_data = &memoryBudget;
-
-    if (auto status = checkGltfCook(checkpoint, "parse"); !status)
-        return Core::failure(std::move(status.error()));
-    cgltf_data* rawData = nullptr;
-    const cgltf_result parseResult =
-        cgltf_parse(&options, source->bytes.data(), source->bytes.size(), &rawData);
-    if (parseResult != cgltf_result_success)
-    {
-        if (parseResult == cgltf_result_out_of_memory && memoryBudget.limitExceeded)
-        {
-            return Core::failure(AssetErrorCode::InvalidCatalogConfig,
-                                 "glTF parser memory budget exceeded");
-        }
-        return Core::failure(mapCgltfResult(parseResult).error());
-    }
-    std::unique_ptr<cgltf_data, decltype(&cgltf_free)> dataOwner{rawData, &cgltf_free};
-    cgltf_data* data = dataOwner.get();
+    auto dataOwner = parseGltfDocument(source->bytes, memoryBudget, options, checkpoint);
+    if (!dataOwner) return Core::failure(std::move(dataOwner.error()));
+    cgltf_data* data = dataOwner->get();
 
     if (const auto status = validateGltfResourceStructure(data); !status)
     {

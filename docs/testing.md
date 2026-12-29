@@ -1115,13 +1115,14 @@ intended/total unit=`2/2`、`sourceImportStateCommitted=true`、Running/Ready=fa
 `.tina/cache/source-import/active-catalog.path` 作为原子 commit marker。结束后以同一 `--project-root` 无
 `--import-on-start` reopen，要求恢复该 stage 及完整 intended unit 集，而不是退回固定 `Catalog/`。这是一轮大功能定向验收，
 不要求同时运行全量 UI、Runtime 或 product-2d gate。ingress unit 需覆盖外部媒体分类复制、未 commit 回滚、整批预检零写入、
-同名同内容复用、同名异内容后缀和重复物理选择单次复制；另需覆盖外部 recipe/glTF、缺失物理文件和 cooker 首错，确认均保留旧
-Catalog，且有限帧 JSON 返回真实错误而不是 lifecycle 通用失败。
+同名同内容复用、同名异内容后缀和重复物理选择单次复制。模型包验证覆盖嵌套依赖保留、按整包复用或分配后缀、回滚，
+以及单个外部模型烘焙到 Ready Catalog。Rescan 不应将包内依赖登记为独立导入项，已登记依赖的改动仍触发重导入。
+另需覆盖拒绝外部 recipe、缺失物理文件和 cooker 首错，确认均保留旧 Catalog，且有限帧 JSON 返回真实错误而不是 lifecycle 通用失败。
 真实资源人工验收必须从普通模式 New/Open Project 开始，不使用 `--auto-demo`：用 `Import Files...` 直接选择项目外
 `.png`/`.jpg`/`.jpeg`，确认源文件复制到 `Source/Imported/Images/`，Catalog 每张图只出现一个 Texture2D，并可把该
 Texture2D AssetId 直接用于 Sprite2D 文档预览；关闭后第二次打开 `Import Files...`，确认 Windows dialog 仍能解析
 项目初始目录（workspace 的 canonical `C:/.../Source` 必须先转换为 Windows native path，Shell 不得返回
-`E_INVALIDARG`）。再把 `.gltf`/`.glb` 及其相对依赖完整放入项目 `Source/` 后选择，确认 Mesh/Material/Prefab 出现在 Browser
+`E_INVALIDARG`）。再从项目外选择带相对依赖的 `.gltf`/`.glb` 主文件，确认 Mesh/Material/Prefab 出现在 Browser
 且 3D 文档能解析并绘制对应资源。live 切换前导入失败时旧 Catalog、
 Browser 和 preview 必须保持不变，且不能显示 test fixture 的纹理或 Cube 作为回退。
 Core 的目录替换失败回归保留在 `WriteFileTests.FailedAtomicReplacePreservesExistingTargetDirectory`；当前

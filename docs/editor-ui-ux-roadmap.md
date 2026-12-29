@@ -284,7 +284,7 @@ Project Assets 与活动视口接受同一套 Source Import 支持集。2D 场�
 ### 6.3 复用现有导入安全规则
 
 拖入路径必须直接复用 Source Import service 的既有规则：strict UTF-8、absolute path、containment、扩展名和大小限制、批内去重、
-4096 unit 上限、外部媒体安全复制、glTF/recipe 相对依赖拒绝、同名内容复用/冲突后缀、fresh-stage、Catalog 原子 commit 和失败清理。
+4096 unit 上限、外部媒体安全复制、外部 glTF/GLB 相对依赖随主文件导入、外部 recipe 需预先放入 Source、同名内容复用/冲突后缀、fresh-stage、Catalog 原子 commit 和失败清理。
 Drop UI 不得另写一套复制、cook 或路径校验逻辑。
 
 ## 7. 其他 Editor 区域的视觉升级

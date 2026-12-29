@@ -3,6 +3,7 @@
 
 #include "EditorSourceImportSelection.hpp"
 
+#include "asset/GltfSourceFiles.hpp"
 #include "core/io/PathUtil.hpp"
 
 #include <tina/asset/AssetErrors.hpp>
@@ -17,6 +18,7 @@
 #include <map>
 #include <new>
 #include <optional>
+#include <set>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -41,6 +43,7 @@ struct PlannedCopy final {
     std::filesystem::path source{};
     std::filesystem::path destination{};
     EditorSourceFileStamp sourceStamp{};
+    std::filesystem::path externalRoot{};
 };
 
 struct ContentVerification final {
@@ -48,11 +51,22 @@ struct ContentVerification final {
     std::filesystem::path destination{};
     EditorSourceFileStamp sourceStamp{};
     bool alreadyTracked = false;
+    std::filesystem::path externalRoot{};
 };
 
 struct ExternalSourceMapping final {
     EditorSourceFileStamp stamp{};
     std::filesystem::path destination{};
+};
+
+struct ModelSourceFile final {
+    std::filesystem::path relativePath;
+    EditorSourceFileStamp stamp;
+};
+
+struct ModelCopyRange final {
+    Core::usize begin;
+    Core::usize count;
 };
 
 [[nodiscard]] Core::Status checkStopped(const std::stop_token stopToken)
@@ -137,6 +151,34 @@ using Core::Detail::pathToUtf8;
     return rejectWindowsReparsePoint(path, message);
 }
 
+[[nodiscard]] Core::Status validateDirectoryChain(
+    const std::filesystem::path& root, const std::filesystem::path& directory)
+{
+    auto relative = Core::Detail::pathRelativeToAncestor(directory, root);
+    if (!relative || Core::Detail::pathHasParentComponent(*relative)) {
+        return Core::failure(Core::CoreErrorCode::PermissionDenied, "Import directory escapes its source root");
+    }
+    auto current = root;
+    constexpr auto message = "Expected a physical directory in the import path";
+    if (auto status = validatePhysicalDirectory(current, message); !status) return status;
+    for (const auto& component : *relative) {
+        current /= component;
+        if (auto status = validatePhysicalDirectory(current, message); !status) return status;
+    }
+    return Core::success();
+}
+
+[[nodiscard]] Core::Status validateImportPathLength(const std::filesystem::path& path)
+{
+    const auto utf8 = pathToUtf8(path);
+    if (utf8.empty() || utf8.size() > AssetFormat::SourceImportWire::MaxPathBytes ||
+        !Core::isStrictUtf8WithoutNul(utf8)) {
+        return Core::failure(Core::CoreErrorCode::InvalidArgument,
+                             "Import file path exceeds the bounded UTF-8 path limit");
+    }
+    return Core::success();
+}
+
 [[nodiscard]] Core::Result<bool> filesHaveSameContent(
     const std::filesystem::path& left,
     const std::filesystem::path& right,
@@ -208,8 +250,12 @@ using Core::Detail::pathToUtf8;
 // the scratch file's parent and can reclaim the file after process termination.
 [[nodiscard]] Core::Result<EditorSourceFileStamp> publishCopy(
     const PlannedCopy& copy, const std::filesystem::path& scratch,
-    std::vector<char>& buffer, std::stop_token stop)
+    const std::filesystem::path& sourceRoot, std::vector<char>& buffer, std::stop_token stop)
 {
+    if (!copy.externalRoot.empty()) {
+        if (auto status = validateDirectoryChain(copy.externalRoot, copy.source.parent_path()); !status)
+            return Core::failure(std::move(status.error()));
+    }
     auto before = sourceFileStamp(copy.source);
     if (!before) return Core::failure(std::move(before.error()));
     if (*before != copy.sourceStamp) {
@@ -218,6 +264,8 @@ using Core::Detail::pathToUtf8;
     std::ifstream input{copy.source, std::ios::binary};
     if (!input) return Core::failure(ioError("Cannot open import source", copy.source, {}));
     buffer.resize(FileComparisonBufferSize * 2U);
+    if (auto status = validatePhysicalDirectory(scratch.parent_path(), "Import scratch directory must be physical"); !status)
+        return Core::failure(std::move(status.error()));
     std::ofstream output{scratch, std::ios::binary | std::ios::noreplace};
     if (!output) return Core::failure(ioError("Cannot reserve a private import copy", scratch, {}));
     auto cleanup = Core::makeScopeExit([&]() noexcept {
@@ -225,13 +273,17 @@ using Core::Detail::pathToUtf8;
         std::error_code ignored;
         std::filesystem::remove(scratch, ignored);
     });
+    auto remaining = copy.sourceStamp.size;
     for (;;) {
         if (auto status = checkStopped(stop); !status) return Core::failure(std::move(status.error()));
         input.read(buffer.data(), static_cast<std::streamsize>(FileComparisonBufferSize));
         if (input.bad() || (input.fail() && !input.eof())) {
             return Core::failure(ioError("Cannot read import source", copy.source, {}));
         }
-        if (input.gcount() != 0 && !output.write(buffer.data(), input.gcount())) {
+        const auto read = static_cast<Core::u64>(input.gcount());
+        if (read > remaining) return Core::failure(ioError("Import source grew while copying", copy.source, {}));
+        remaining -= read;
+        if (read != 0 && !output.write(buffer.data(), input.gcount())) {
             return Core::failure(ioError("Cannot write import copy", scratch, {}));
         }
         if (input.eof()) break;
@@ -248,11 +300,7 @@ using Core::Detail::pathToUtf8;
         return Core::failure(ioError("Source changed during import copy", copy.source, {}));
     }
     if (auto status = checkStopped(stop); !status) return Core::failure(std::move(status.error()));
-    if (auto status = validatePhysicalDirectory(copy.destination.parent_path().parent_path(),
-                                                "Import root changed during copy"); !status)
-        return Core::failure(std::move(status.error()));
-    if (auto status = validatePhysicalDirectory(copy.destination.parent_path(),
-                                                "Import directory changed during copy"); !status)
+    if (auto status = validateDirectoryChain(sourceRoot, copy.destination.parent_path()); !status)
         return Core::failure(std::move(status.error()));
     if (auto status = moveSourceFile(scratch, copy.destination); !status) {
         return Core::failure(std::move(status.error()));
@@ -288,14 +336,7 @@ existingStatus(const std::filesystem::path& path)
         fileName += source.extension();
     }
     const auto candidate = (directory / fileName).lexically_normal();
-    const std::string candidateUtf8 = pathToUtf8(candidate);
-    if (candidateUtf8.empty() ||
-        candidateUtf8.size() > AssetFormat::SourceImportWire::MaxPathBytes ||
-        !Core::isStrictUtf8WithoutNul(candidateUtf8)) {
-        return Core::failure(
-            Core::CoreErrorCode::InvalidArgument,
-            "Editor import destination path exceeds the bounded UTF-8 path limit");
-    }
+    if (auto status = validateImportPathLength(candidate); !status) return Core::failure(std::move(status.error()));
     return candidate;
 }
 
@@ -313,6 +354,91 @@ existingStatus(const std::filesystem::path& path)
         directory, "Editor import destination must be a physical directory");
 }
 
+[[nodiscard]] Core::Result<std::vector<ModelSourceFile>> inspectModelSourceFiles(
+    const std::filesystem::path& primary, EditorSourceFileStamp primaryStamp, std::stop_token stop)
+{
+    const auto root = primary.parent_path();
+    Core::Detail::HashCheckpoint checkpoint = [stop](std::string_view) { return checkStopped(stop); };
+    auto dependencies = Asset::GltfDetail::listExternalSourceFiles(primary, checkpoint);
+    if (!dependencies) return Core::failure(std::move(dependencies.error()));
+    auto currentPrimary = sourceFileStamp(primary);
+    if (!currentPrimary) return Core::failure(std::move(currentPrimary.error()));
+    if (*currentPrimary != primaryStamp) {
+        return Core::failure(ioError("glTF primary changed during dependency discovery", primary, {}));
+    }
+
+    std::vector<ModelSourceFile> files{{primary.filename(), primaryStamp}};
+    files.reserve(1 + dependencies->size());
+    std::map<std::filesystem::path, Core::usize, EditorSourcePathLess> byPath;
+    byPath.emplace(primary.filename(), 0);
+    auto remainingBuffers = Asset::GltfDetail::MaxExternalBufferBytes;
+    auto remainingImages = Asset::GltfDetail::MaxExternalImageBytes;
+    for (auto& dependency : *dependencies) {
+        if (auto status = checkStopped(stop); !status) return Core::failure(std::move(status.error()));
+#if defined(_WIN32)
+        // Win32 can collapse trailing dots/spaces, including variants of '..'.
+        for (const auto& component : dependency.relativePath) {
+            const auto& name = component.native();
+            if (!name.empty() && (name.back() == L'.' || name.back() == L' ')) {
+                return Core::failure(Asset::AssetErrorCode::InvalidCatalogConfig,
+                                     "glTF external URI contains an ambiguous Windows path component");
+            }
+        }
+#endif
+        const auto source = root / dependency.relativePath;
+        if (auto status = validateImportPathLength(source); !status)
+            return Core::failure(std::move(status.error()));
+        if (auto status = validateDirectoryChain(root, source.parent_path()); !status)
+            return Core::failure(std::move(status.error()));
+        auto stamp = sourceFileStamp(source);
+        if (!stamp) return Core::failure(std::move(stamp.error()));
+        auto& remaining = dependency.isBuffer ? remainingBuffers : remainingImages;
+        if (stamp->size < dependency.minimumBytes || stamp->size > (std::min)(remaining, Asset::GltfDetail::MaxExternalFileBytes)) {
+            Core::Error error{Asset::AssetErrorCode::InvalidCatalogConfig,
+                              "glTF dependency size does not match the declaration or exceeds the import budget"};
+            error.addContext("path", pathToUtf8(source));
+            return Core::failure(std::move(error));
+        }
+        remaining -= stamp->size;
+        const auto [entry, inserted] = byPath.try_emplace(dependency.relativePath, files.size());
+        if (inserted) {
+            files.push_back({std::move(dependency.relativePath), *stamp});
+        } else if (*stamp != files[entry->second].stamp) {
+            return Core::failure(ioError("glTF dependency changed during preflight", source, {}));
+        }
+    }
+    return files;
+}
+
+[[nodiscard]] Core::Result<bool> modelFileMatches(
+    const std::filesystem::path& sourceRoot, const ModelSourceFile& file,
+    const std::filesystem::path& candidate, std::vector<char>& buffer, std::stop_token stop)
+{
+    const auto source = sourceRoot / file.relativePath;
+    if (auto status = validateDirectoryChain(sourceRoot, source.parent_path()); !status)
+        return Core::failure(std::move(status.error()));
+    auto current = sourceFileStamp(source);
+    if (!current) return Core::failure(std::move(current.error()));
+    if (*current != file.stamp)
+        return Core::failure(ioError("glTF dependency changed during preflight", source, {}));
+    auto directory = candidate;
+    for (const auto& component : file.relativePath.parent_path()) {
+        directory /= component;
+        auto status = existingStatus(directory);
+        if (!status) return Core::failure(std::move(status.error()));
+        if (!*status || !std::filesystem::is_directory(**status)) return false;
+        if (auto physical = rejectWindowsReparsePoint(directory, "glTF copy directory must be physical"); !physical)
+            return Core::failure(std::move(physical.error()));
+    }
+    const auto path = candidate / file.relativePath;
+    auto status = existingStatus(path);
+    if (!status) return Core::failure(std::move(status.error()));
+    if (!*status || !std::filesystem::is_regular_file(**status)) return false;
+    if (auto physical = rejectWindowsReparsePoint(path, "glTF copy must be a physical file"); !physical)
+        return Core::failure(std::move(physical.error()));
+    return filesHaveSameContent(source, path, buffer, stop);
+}
+
 [[nodiscard]] Core::Result<bool> ensureDestinationDirectory(
     const std::filesystem::path& directory)
 {
@@ -322,10 +448,10 @@ existingStatus(const std::filesystem::path& path)
         return Core::failure(ioError("Editor could not create an import destination directory",
                                      directory, createError));
     }
-    if (auto status = validatePhysicalDirectory(
+    if (!created) {
+        if (auto status = validatePhysicalDirectory(
             directory, "Editor import destination must be a physical directory");
-        !status) {
-        return Core::failure(std::move(status.error()));
+            !status) return Core::failure(std::move(status.error()));
     }
     return created;
 }
@@ -339,9 +465,10 @@ EditorSourceImportIngress::~EditorSourceImportIngress() noexcept
 
 EditorSourceImportIngress::EditorSourceImportIngress(
     EditorSourceImportIngress&& other) noexcept
-    : projectPathsUtf8_(std::move(other.projectPathsUtf8_)),
+    : sourceRoot_(std::move(other.sourceRoot_)),
+      projectPathsUtf8_(std::move(other.projectPathsUtf8_)),
       projectFiles_(std::move(other.projectFiles_)),
-      createdDirectoryPathsUtf8_(std::move(other.createdDirectoryPathsUtf8_)),
+      createdDirectories_(std::move(other.createdDirectories_)),
       copiedFileCount_(other.copiedFileCount_),
       reusedFileCount_(other.reusedFileCount_),
       committed_(other.committed_)
@@ -366,8 +493,11 @@ Core::u32 EditorSourceImportIngress::reusedFileCount() const noexcept
     return reusedFileCount_;
 }
 
-Core::Status EditorSourceImportIngress::ProjectFile::validate() const
+Core::Status EditorSourceImportIngress::ProjectFile::validate(const std::filesystem::path& sourceRoot) const
 {
+    if (origin != FileOrigin::Original) {
+        if (auto status = validateDirectoryChain(sourceRoot, path.parent_path()); !status) return status;
+    }
     auto actual = sourceFileStamp(path);
     if (!actual) return Core::failure(std::move(actual.error()));
     if (*actual != stamp) {
@@ -381,7 +511,7 @@ Core::Status EditorSourceImportIngress::validateFiles(std::stop_token stop) cons
 {
     for (const auto& file : projectFiles_) {
         if (auto status = checkStopped(stop); !status) return status;
-        if (auto status = file.validate(); !status) return status;
+        if (auto status = file.validate(sourceRoot_); !status) return status;
     }
     return Core::success();
 }
@@ -391,7 +521,7 @@ try {
     constexpr Core::usize FilesPerFrame = 64;
     const auto end = (std::min)(projectFiles_.size(), cursor + FilesPerFrame);
     for (; cursor < end; ++cursor) {
-        if (auto status = projectFiles_[cursor].validate(); !status) return Core::failure(std::move(status.error()));
+        if (auto status = projectFiles_[cursor].validate(sourceRoot_); !status) return Core::failure(std::move(status.error()));
     }
     return cursor == projectFiles_.size();
 } catch (const std::bad_alloc&) {
@@ -409,7 +539,7 @@ void EditorSourceImportIngress::commit() noexcept
 {
     committed_ = true;
     projectFiles_.clear();
-    createdDirectoryPathsUtf8_.clear();
+    createdDirectories_.clear();
 }
 
 void EditorSourceImportIngress::rollback() noexcept
@@ -420,21 +550,18 @@ void EditorSourceImportIngress::rollback() noexcept
     for (auto file = projectFiles_.rbegin(); file != projectFiles_.rend(); ++file) {
         if (file->origin != FileOrigin::CreatedCopy) continue;
         try {
-            const auto directory = file->path.parent_path();
-            if (!validatePhysicalDirectory(directory.parent_path(), "Cannot verify import root") ||
-                !validatePhysicalDirectory(directory, "Cannot verify import directory") || !file->validate()) continue;
+            if (!file->validate(sourceRoot_)) continue;
             std::error_code cleanupError;
             (void)std::filesystem::remove(file->path, cleanupError);
         } catch (...) {
         }
     }
-    for (auto directory = createdDirectoryPathsUtf8_.rbegin();
-         directory != createdDirectoryPathsUtf8_.rend(); ++directory) {
+    for (auto directory = createdDirectories_.rbegin();
+         directory != createdDirectories_.rend(); ++directory) {
         try {
             std::error_code cleanupError;
-            const auto path = Core::Detail::pathFromUtf8Bytes(*directory);
-            if (validatePhysicalDirectory(path, "Cannot verify import directory")) {
-                (void)std::filesystem::remove(path, cleanupError);
+            if (validateDirectoryChain(sourceRoot_, *directory)) {
+                (void)std::filesystem::remove(*directory, cleanupError);
             }
         } catch (...) {
         }
@@ -492,11 +619,12 @@ prepareEditorSourceImportIngress(
         const auto importedRoot = sourceRoot / "Imported";
         const auto imageRoot = importedRoot / "Images";
         const auto audioRoot = importedRoot / "Audio";
+        const auto modelRoot = importedRoot / "Models";
 
         EditorSourceImportIngress ingress;
+        ingress.sourceRoot_ = sourceRoot;
         ingress.projectPathsUtf8_.reserve(selectedPathsUtf8.size());
         ingress.projectFiles_.reserve(selectedPathsUtf8.size());
-        ingress.createdDirectoryPathsUtf8_.reserve(3U);
 
         // A local selection can also be the identical destination of an
         // external selection. Check it once, retaining copy checks on retry.
@@ -522,11 +650,20 @@ prepareEditorSourceImportIngress(
         std::map<std::filesystem::path, Core::usize, EditorSourcePathLess> plannedDestinations;
         std::vector<ContentVerification> verifications;
         std::map<std::pair<Core::u64, Core::u64>, ExternalSourceMapping> externalMappings;
+        std::map<std::filesystem::path, ExternalSourceMapping, EditorSourcePathLess> modelMappings;
+        std::map<std::filesystem::path, ModelCopyRange, EditorSourcePathLess> plannedModels;
+        std::set<std::filesystem::path, EditorSourcePathLess> checkedRoots;
         copies.reserve(selectedPathsUtf8.size());
         verifications.reserve(selectedPathsUtf8.size());
 
-        bool requiresImageDirectory = false;
-        bool requiresAudioDirectory = false;
+        const auto checkDestinationRoot = [&](const std::filesystem::path& root) -> Core::Status {
+            for (const auto* directory : {&importedRoot, &root}) {
+                if (checkedRoots.insert(*directory).second) {
+                    if (auto status = validateOptionalDestinationDirectory(*directory); !status) return status;
+                }
+            }
+            return Core::success();
+        };
         for (const std::string& selectedPathUtf8 : selectedPathsUtf8) {
             if (const auto status = checkStopped(stopToken); !status) {
                 return Core::failure(std::move(status.error()));
@@ -569,14 +706,119 @@ prepareEditorSourceImportIngress(
                 ingress.projectPathsUtf8_.push_back(pathToUtf8(selected.lexically_normal()));
                 continue;
             }
-            if (*kind != EditorSourceImportUnitKind::Texture &&
-                *kind != EditorSourceImportUnitKind::Audio) {
+            if (*kind == EditorSourceImportUnitKind::CatalogRecipe) {
                 Core::Error error{
                     Core::CoreErrorCode::PermissionDenied,
-                    "External recipe and glTF sources cannot be copied safely; place their complete "
+                    "External recipes are not supported; place the recipe and its complete "
                     "dependency set below the project's Source directory before importing"};
                 error.addContext("sourcePath", pathToUtf8(selected));
                 return Core::failure(std::move(error));
+            }
+            if (*kind == EditorSourceImportUnitKind::Gltf) {
+                // Relative dependencies belong to the selected path, including for hard links.
+                if (const auto duplicate = modelMappings.find(selected); duplicate != modelMappings.end()) {
+                    if (duplicate->second.stamp != *selectedStamp) {
+                        return Core::failure(ioError("Import selection changed during preflight", selected, {}));
+                    }
+                    ingress.projectPathsUtf8_.push_back(pathToUtf8(duplicate->second.destination));
+                    continue;
+                }
+                if (auto status = checkDestinationRoot(modelRoot); !status)
+                    return Core::failure(std::move(status.error()));
+                auto files = inspectModelSourceFiles(selected, *selectedStamp, stopToken);
+                if (!files) {
+                    auto error = std::move(files.error());
+                    error.addContext("model", pathToUtf8(selected));
+                    return Core::failure(std::move(error));
+                }
+                const auto externalRoot = selected.parent_path();
+                std::optional<std::filesystem::path> modelDestination;
+                for (Core::u32 suffix = 1U; suffix <= MaximumCollisionSuffix; ++suffix) {
+                    if (auto status = checkStopped(stopToken); !status)
+                        return Core::failure(std::move(status.error()));
+                    // Keep the extension so trailing dots or spaces in a Windows
+                    // source stem do not alias a different package directory.
+                    auto candidatePath = collisionCandidate(modelRoot, selected, suffix);
+                    if (!candidatePath) return Core::failure(std::move(candidatePath.error()));
+                    const auto& candidate = *candidatePath;
+                    for (const auto& file : *files) {
+                        if (auto status = validateImportPathLength(candidate / file.relativePath); !status)
+                            return Core::failure(std::move(status.error()));
+                    }
+
+                    const auto planned = plannedModels.find(candidate);
+                    if (planned != plannedModels.end()) {
+                        const auto range = planned->second;
+                        if (range.count != files->size()) continue;
+                        bool matches = true;
+                        // Equal primary bytes imply the same ordered URI list.
+                        for (Core::usize i = 0; i < range.count && matches; ++i) {
+                            const auto& copy = copies[range.begin + i];
+                            const auto& file = (*files)[i];
+                            if (!pathsReferToSameLocation(copy.destination, candidate / file.relativePath)) {
+                                matches = false;
+                                break;
+                            }
+                            if (auto status = validateDirectoryChain(copy.externalRoot, copy.source.parent_path()); !status)
+                                return Core::failure(std::move(status.error()));
+                            const auto source = externalRoot / file.relativePath;
+                            if (auto status = validateDirectoryChain(externalRoot, source.parent_path()); !status)
+                                return Core::failure(std::move(status.error()));
+                            auto original = sourceFileStamp(copy.source);
+                            if (!original) return Core::failure(std::move(original.error()));
+                            auto current = sourceFileStamp(source);
+                            if (!current) return Core::failure(std::move(current.error()));
+                            if (*original != copy.sourceStamp || *current != file.stamp)
+                                return Core::failure(ioError("glTF dependency changed during preflight", source, {}));
+                            auto same = filesHaveSameContent(source, copy.source, buffer, stopToken);
+                            if (!same) return Core::failure(std::move(same.error()));
+                            matches = *same;
+                        }
+                        if (!matches) continue;
+                        for (Core::usize i = 0; i < range.count; ++i) {
+                            const auto& file = (*files)[i];
+                            verifications.push_back({externalRoot / file.relativePath,
+                                copies[range.begin + i].destination, file.stamp, true, externalRoot});
+                        }
+                        ++ingress.reusedFileCount_;
+                    } else {
+                        auto existing = existingStatus(candidate);
+                        if (!existing) return Core::failure(std::move(existing.error()));
+                        if (*existing) {
+                            if (!std::filesystem::is_directory(**existing)) continue;
+                            if (auto status = rejectWindowsReparsePoint(candidate, "glTF package directory must be physical"); !status)
+                                return Core::failure(std::move(status.error()));
+                            bool matches = true;
+                            for (const auto& file : *files) {
+                                auto same = modelFileMatches(externalRoot, file, candidate, buffer, stopToken);
+                                if (!same) return Core::failure(std::move(same.error()));
+                                if (!*same) { matches = false; break; }
+                            }
+                            if (!matches) continue;
+                            for (const auto& file : *files) {
+                                verifications.push_back({externalRoot / file.relativePath,
+                                    candidate / file.relativePath, file.stamp, false, externalRoot});
+                            }
+                            ++ingress.reusedFileCount_;
+                        } else {
+                            plannedModels.emplace(candidate, ModelCopyRange{copies.size(), files->size()});
+                            for (const auto& file : *files) {
+                                copies.push_back({externalRoot / file.relativePath,
+                                    candidate / file.relativePath, file.stamp, externalRoot});
+                            }
+                            ++ingress.copiedFileCount_;
+                        }
+                    }
+                    modelDestination = candidate / selected.filename();
+                    break;
+                }
+                if (!modelDestination) {
+                    return Core::failure(Core::CoreErrorCode::CapacityExceeded,
+                                         "Editor could not allocate a non-conflicting glTF package directory");
+                }
+                modelMappings.emplace(selected, ExternalSourceMapping{*selectedStamp, *modelDestination});
+                ingress.projectPathsUtf8_.push_back(pathToUtf8(*modelDestination));
+                continue;
             }
 
             // Compare physical identities once per selection, even for hard links.
@@ -593,17 +835,8 @@ prepareEditorSourceImportIngress(
                 *kind == EditorSourceImportUnitKind::Texture ? imageRoot : audioRoot;
             // Validate each parent before looking up or comparing any existing
             // candidate below it, including batches that reuse every file.
-            if (!requiresImageDirectory && !requiresAudioDirectory) {
-                if (auto status = validateOptionalDestinationDirectory(importedRoot); !status)
-                    return Core::failure(std::move(status.error()));
-            }
-            auto& required = *kind == EditorSourceImportUnitKind::Texture
-                ? requiresImageDirectory : requiresAudioDirectory;
-            if (!required) {
-                if (auto status = validateOptionalDestinationDirectory(destinationRoot); !status)
-                    return Core::failure(std::move(status.error()));
-                required = true;
-            }
+            if (auto status = checkDestinationRoot(destinationRoot); !status)
+                return Core::failure(std::move(status.error()));
 
             std::optional<std::filesystem::path> destination;
             bool destinationNeedsCopy = false;
@@ -667,60 +900,48 @@ prepareEditorSourceImportIngress(
             if (destinationNeedsCopy) {
                 plannedDestinations.emplace(*destination, copies.size());
                 copies.push_back({selected, *destination, *selectedStamp});
+                ++ingress.copiedFileCount_;
             }
             externalMappings.emplace(identity, ExternalSourceMapping{*selectedStamp, *destination});
             ingress.projectPathsUtf8_.push_back(pathToUtf8(*destination));
         }
 
-        plannedDestinations.clear();
-        externalMappings.clear();
-
-        std::string importedRootUtf8;
-        std::string imageRootUtf8;
-        std::string audioRootUtf8;
-        if (!copies.empty()) {
-            progress.notifyCopyingStarted();
-            if (const auto status = checkStopped(stopToken); !status) {
-                return Core::failure(std::move(status.error()));
+        // Prepare rollback storage and the complete parent list before writing.
+        std::set<std::filesystem::path, EditorSourcePathLess> knownDirectories;
+        std::vector<std::filesystem::path> destinationDirectories;
+        for (const auto& copy : copies) {
+            if (auto status = checkStopped(stopToken); !status) return Core::failure(std::move(status.error()));
+            const auto relative = Core::Detail::pathRelativeToAncestor(copy.destination.parent_path(), sourceRoot);
+            if (!relative || Core::Detail::pathHasParentComponent(*relative)) {
+                return Core::failure(Core::CoreErrorCode::PermissionDenied, "Import destination escapes project Source");
             }
-            importedRootUtf8 = pathToUtf8(importedRoot);
-            if (requiresImageDirectory) {
-                imageRootUtf8 = pathToUtf8(imageRoot);
-            }
-            if (requiresAudioDirectory) {
-                audioRootUtf8 = pathToUtf8(audioRoot);
-            }
-
-            auto importedCreated = ensureDestinationDirectory(importedRoot);
-            if (!importedCreated) {
-                return Core::failure(std::move(importedCreated.error()));
-            }
-            if (*importedCreated) {
-                ingress.createdDirectoryPathsUtf8_.push_back(std::move(importedRootUtf8));
-            }
-            if (requiresImageDirectory) {
-                auto imagesCreated = ensureDestinationDirectory(imageRoot);
-                if (!imagesCreated) {
-                    return Core::failure(std::move(imagesCreated.error()));
-                }
-                if (*imagesCreated) {
-                    ingress.createdDirectoryPathsUtf8_.push_back(std::move(imageRootUtf8));
-                }
-            }
-            if (requiresAudioDirectory) {
-                auto audioCreated = ensureDestinationDirectory(audioRoot);
-                if (!audioCreated) {
-                    return Core::failure(std::move(audioCreated.error()));
-                }
-                if (*audioCreated) {
-                    ingress.createdDirectoryPathsUtf8_.push_back(std::move(audioRootUtf8));
-                }
+            auto directory = sourceRoot;
+            for (const auto& component : *relative) {
+                directory /= component;
+                if (knownDirectories.insert(directory).second) destinationDirectories.push_back(directory);
             }
         }
-
+        ingress.createdDirectories_.reserve(destinationDirectories.size());
+        ingress.projectFiles_.reserve(ingress.projectFiles_.size() + copies.size() + verifications.size());
         const auto scratchRoot = progress.stageCatalogRootUtf8.empty() ? importedRoot :
             Core::Detail::pathFromUtf8Bytes(progress.stageCatalogRootUtf8).parent_path();
         const auto scratch = scratchRoot / "ingress.part";
+        if (!copies.empty()) {
+            progress.notifyCopyingStarted();
+        }
+        for (auto& directory : destinationDirectories) {
+            if (auto status = checkStopped(stopToken); !status) return Core::failure(std::move(status.error()));
+            if (auto status = validateDirectoryChain(sourceRoot, directory.parent_path()); !status)
+                return Core::failure(std::move(status.error()));
+            auto created = ensureDestinationDirectory(directory);
+            if (!created) return Core::failure(std::move(created.error()));
+            if (*created) {
+                ingress.createdDirectories_.push_back(std::move(directory));
+            } else if (plannedModels.contains(directory)) {
+                return Core::failure(Core::CoreErrorCode::AlreadyExists,
+                                     "glTF package destination appeared after import preflight");
+            }
+        }
         for (auto& copy : copies) {
             if (const auto status = checkStopped(stopToken); !status) {
                 return Core::failure(std::move(status.error()));
@@ -730,30 +951,27 @@ prepareEditorSourceImportIngress(
                 !status) {
                 return Core::failure(std::move(status.error()));
             }
-            auto destinationStatus = existingStatus(copy.destination);
-            if (!destinationStatus) {
-                return Core::failure(std::move(destinationStatus.error()));
-            }
-            if (destinationStatus->has_value()) {
-                Core::Error error{
-                    Core::CoreErrorCode::AlreadyExists,
-                    "Editor import destination changed while the selection was being prepared"};
-                error.addContext("destinationPath", pathToUtf8(copy.destination));
-                return Core::failure(std::move(error));
-            }
-
-            auto stamp = publishCopy(copy, scratch, buffer, stopToken);
+            auto stamp = publishCopy(copy, scratch, sourceRoot, buffer, stopToken);
             if (!stamp) return Core::failure(std::move(stamp.error()));
             // Storage was reserved before copying. From publication until this
             // registration, the only ownership transfer is a noexcept path move.
             ingress.projectFiles_.push_back({std::move(copy.destination), *stamp, FileOrigin::CreatedCopy});
-            ++ingress.copiedFileCount_;
         }
 
         for (auto& verification : verifications) {
             if (const auto status = checkStopped(stopToken); !status) {
                 return Core::failure(std::move(status.error()));
             }
+            if (!verification.externalRoot.empty()) {
+                if (auto status = validateDirectoryChain(verification.externalRoot, verification.source.parent_path()); !status)
+                    return Core::failure(std::move(status.error()));
+            }
+            if (auto status = validateDirectoryChain(sourceRoot, verification.destination.parent_path()); !status)
+                return Core::failure(std::move(status.error()));
+            auto source = sourceFileStamp(verification.source);
+            if (!source) return Core::failure(std::move(source.error()));
+            if (*source != verification.sourceStamp)
+                return Core::failure(ioError("Import source changed before verifying a copy", verification.source, {}));
             auto before = sourceFileStamp(verification.destination);
             if (!before) return Core::failure(std::move(before.error()));
             auto sameContent = filesHaveSameContent(
@@ -761,7 +979,7 @@ prepareEditorSourceImportIngress(
             if (!sameContent) {
                 return Core::failure(std::move(sameContent.error()));
             }
-            auto source = sourceFileStamp(verification.source);
+            source = sourceFileStamp(verification.source);
             if (!source) return Core::failure(std::move(source.error()));
             auto after = sourceFileStamp(verification.destination);
             if (!after) return Core::failure(std::move(after.error()));

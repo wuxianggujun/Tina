@@ -1,4 +1,5 @@
 #include "EditorSourceImportIngress.hpp"
+#include <tina/asset/AssetErrors.hpp>
 
 #include <gtest/gtest.h>
 
@@ -117,7 +118,7 @@ TEST_F(EditorSourceImportIngressTests, RollsBackUncommittedFilesAndDirectories)
     EXPECT_FALSE(std::filesystem::exists(importedRoot));
 }
 
-TEST_F(EditorSourceImportIngressTests, PreflightRejectsExternalGltfBeforeCopyingAnything)
+TEST_F(EditorSourceImportIngressTests, PreflightRejectsInvalidExternalGltfBeforeCopyingAnything)
 {
     const auto image = writeFile(externalRoot_, "valid.png", "valid image");
     const auto gltf = writeFile(externalRoot_, "scene.gltf", "{}");
@@ -128,8 +129,64 @@ TEST_F(EditorSourceImportIngressTests, PreflightRejectsExternalGltfBeforeCopying
         Detail::EditorSourceImportUnitCapacity, {}, {});
 
     ASSERT_FALSE(ingress);
-    EXPECT_EQ(ingress.error().code, Tina::Core::CoreErrorCode::PermissionDenied);
+    EXPECT_EQ(ingress.error().code, Tina::Asset::AssetErrorCode::InvalidCatalogConfig);
     EXPECT_FALSE(std::filesystem::exists(sourceRoot_ / "Imported"));
+}
+
+TEST_F(EditorSourceImportIngressTests, ModelPackageReuseAndCollisionCompareDependenciesBeforeCopy)
+{
+    constexpr std::string_view json = R"({
+        "asset":{"version":"2.0"},
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+        "bufferViews":[{"buffer":0,"byteLength":36}],
+        "buffers":[{"uri":"nested/mesh%20data.bin","byteLength":36}]
+    })";
+    const auto model = writeFile(externalRoot_, "scene.gltf", json);
+    const auto duplicate = writeFile(externalRoot_ / "another", "scene.gltf", json);
+    const auto bytes = std::string(36, 'a');
+    const auto otherBytes = std::string(36, 'b');
+    (void)writeFile(externalRoot_, "nested/mesh data.bin", bytes);
+    (void)writeFile(externalRoot_ / "another", "nested/mesh data.bin", bytes);
+    const auto models = sourceRoot_ / "Imported/Models";
+    const auto first = models / "scene.gltf";
+    const auto second = models / "scene_2.gltf";
+    const auto prepare = [&](const auto& selected) {
+        return Detail::prepareEditorSourceImportIngress(pathToUtf8(sourceRoot_), selected,
+            Detail::EditorSourceImportUnitCapacity, {}, {});
+    };
+    {
+        auto ingress = prepare(std::array{pathToUtf8(model), pathToUtf8(duplicate)});
+        ASSERT_TRUE(ingress) << ingress.error().message;
+        EXPECT_EQ(ingress->copiedFileCount(), 1U);
+        EXPECT_EQ(ingress->reusedFileCount(), 1U);
+        ASSERT_EQ(ingress->projectPathsUtf8().size(), 2U);
+        EXPECT_EQ(ingress->projectPathsUtf8()[0], canonicalPathToUtf8(first / "scene.gltf"));
+        EXPECT_EQ(ingress->projectPathsUtf8()[0], ingress->projectPathsUtf8()[1]);
+        EXPECT_EQ(readFile(first / "nested/mesh data.bin"), bytes);
+        ingress->commit();
+    }
+    {
+        auto ingress = prepare(std::array{pathToUtf8(model)});
+        ASSERT_TRUE(ingress) << ingress.error().message;
+        EXPECT_EQ(ingress->copiedFileCount(), 0U);
+        EXPECT_EQ(ingress->reusedFileCount(), 1U);
+    }
+    const auto dependency = writeFile(externalRoot_, "nested/mesh data.bin", otherBytes);
+    {
+        auto ingress = prepare(std::array{pathToUtf8(model)});
+        ASSERT_TRUE(ingress) << ingress.error().message;
+        EXPECT_EQ(ingress->copiedFileCount(), 1U);
+        EXPECT_EQ(ingress->projectPathsUtf8().front(), canonicalPathToUtf8(second / "scene.gltf"));
+        EXPECT_EQ(readFile(second / "nested/mesh data.bin"), otherBytes);
+    }
+    EXPECT_FALSE(std::filesystem::exists(second));
+    EXPECT_EQ(readFile(first / "nested/mesh data.bin"), bytes);
+    ASSERT_TRUE(std::filesystem::remove(dependency));
+    const auto image = writeFile(externalRoot_, "new.png", "a new image");
+    EXPECT_FALSE(prepare(std::array{pathToUtf8(image), pathToUtf8(model)}));
+    EXPECT_FALSE(std::filesystem::exists(sourceRoot_ / "Imported/Images"));
+    EXPECT_FALSE(std::filesystem::exists(second));
 }
 
 TEST_F(EditorSourceImportIngressTests, KeepsProjectGltfAtItsExistingSourcePath)

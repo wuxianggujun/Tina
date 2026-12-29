@@ -146,8 +146,11 @@ Editor source import 已在同一 Project/Catalog owner 上闭环。launch parse
 项目 `Source/` 内文件直接进入 intended set；外部 PNG/JPEG 与 WAV/FLAC/MP3/Ogg Vorbis/Opus 会在整批预检后复制到
 `Source/Imported/Images/` 或 `Source/Imported/Audio/`。ingress 不覆盖既有文件：同名同内容复用，同名异内容追加
 `_2`、`_3` 后缀，批内重复物理文件只复制一次。外部副本分块写入候选阶段内的 `ingress.part`，完整比对后无覆盖地移入 Source。
-正常回滚只尝试回收本批新建且身份、大小和修改时间仍匹配的文件以及本批创建的空目录。外部 recipe/glTF
-因可能依赖相对文件而拒绝单文件复制，必须先把完整依赖集置于 `Source/`。
+正常回滚只尝试回收本批新建且身份、大小和修改时间仍匹配的文件以及本批创建的空目录。
+外部 glTF/GLB 只需选主文件。编辑器在整批预检时解析相对 URI，将模型及其外部 buffer 和图片按原相对路径复制到
+`Source/Imported/Models/<原文件名>/`，例如 `Models/scene.gltf/scene.gltf`。依赖须位于主文件所在目录内，缺失则拒绝整批。
+模型包按一个导入项计数，整组内容相同才复用，否则给包目录加后缀。Source 扫描只追踪包内已登记的输入，不自动将包内文件加入导入集合。
+外部 recipe 仍须先把完整依赖集置于 `Source/`。Catalog 由编辑器后台自动烘焙，导入时无需手动生成。
 普通媒体一步导入：Texture importer 把一张图片 cook 成一个 path-derived Texture2D；Sprite2D 节点可直接引用该
 Texture2D，不再额外生成全幅默认 Sprite wrapper。显式 recipe authoring 的 Sprite 资产及其 required Texture2D dependency
 继续支持。Audio importer 将 WAV/FLAC/MP3/Ogg Vorbis/Opus 转为 AudioClip v2。编辑器首次普通导入音频时，对预计超过 16 MiB PCM 或长度未知的文件选择流式 Opus。底层工具默认 MemoryPcm，`--import-audio-stream` /

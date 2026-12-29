@@ -484,12 +484,26 @@ template <class ReadExact>
 
 Core::Result<FileSnapshot> readFileSnapshot(const std::filesystem::path& requestedPath,
                                             const std::filesystem::path* containmentRoot,
-                                            Core::u64 maxFileBytes) noexcept
+                                            Core::u64 maxFileBytes,
+                                            Core::Detail::HashCheckpoint* checkpoint) noexcept
 {
     return readSnapshot<FileSnapshot>(requestedPath, containmentRoot, maxFileBytes, 0,
-        false, [](FileSnapshot& result, Core::usize size, const auto& readExact) {
-            result.bytes.resize(size);
-            return readExact(std::span{result.bytes});
+        false, [&](FileSnapshot& result, Core::usize size, const auto& readExact) -> Core::Status {
+            if (checkpoint == nullptr || !*checkpoint)
+            {
+                result.bytes.resize(size);
+                return readExact(std::span{result.bytes});
+            }
+            if (auto status = (*checkpoint)("primaryReserve"); !status) return status;
+            result.bytes.reserve(size);
+            while (result.bytes.size() < size)
+            {
+                if (auto status = (*checkpoint)("primaryRead"); !status) return status;
+                const auto count = (std::min)(size - result.bytes.size(), SourceChunkBytes);
+                result.bytes.resize(result.bytes.size() + count);
+                if (auto status = readExact(std::span{result.bytes}.last(count)); !status) return status;
+            }
+            return (*checkpoint)("primaryComplete");
         });
 }
 

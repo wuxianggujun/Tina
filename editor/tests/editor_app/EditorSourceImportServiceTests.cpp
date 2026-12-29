@@ -9,6 +9,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -74,6 +75,62 @@ void writePngFixture(const std::filesystem::path& path)
     ASSERT_TRUE(output.good());
 }
 
+void writeModelFixture(const std::filesystem::path& path, bool binary)
+{
+    const std::array<float, 24> vertices{
+        0, 0, 0, 1, 0, 0, 0, 1, 0,
+        0, 0, 1, 0, 0, 1, 0, 0, 1,
+        0, 0, 1, 0, 0, 1,
+    };
+    const std::array<std::uint16_t, 3> indices{0, 1, 2};
+    std::array<char, 104> geometry{};
+    std::memcpy(geometry.data(), vertices.data(), sizeof(vertices));
+    std::memcpy(geometry.data() + 96, indices.data(), sizeof(indices));
+    std::string json = R"({
+        "asset":{"version":"2.0"},
+        "scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2},"indices":3,"material":0}]}],
+        "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
+        "textures":[{"source":0}],
+        "images":[{"uri":"nested/albedo.png"},{"uri":"nested/unused.png"}],
+        "accessors":[
+            {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","max":[1,1,0],"min":[0,0,0]},
+            {"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"},
+            {"bufferView":2,"componentType":5126,"count":3,"type":"VEC2"},
+            {"bufferView":3,"componentType":5123,"count":3,"type":"SCALAR"}
+        ],
+        "bufferViews":[
+            {"buffer":0,"byteOffset":0,"byteLength":36},
+            {"buffer":0,"byteOffset":36,"byteLength":36},
+            {"buffer":0,"byteOffset":72,"byteLength":24},
+            {"buffer":0,"byteOffset":96,"byteLength":6}
+        ],
+        "buffers":[{"byteLength":104)";
+    std::ofstream model{path, std::ios::binary};
+    if (binary) {
+        json += "}]}";
+        while (json.size() % 4 != 0) json += ' ';
+        auto writeU32 = [&](std::uint32_t value) {
+            for (unsigned shift = 0; shift < 32; shift += 8) model.put(static_cast<char>(value >> shift));
+        };
+        model.write("glTF", 4);
+        writeU32(2);
+        writeU32(static_cast<std::uint32_t>(28 + json.size() + geometry.size()));
+        writeU32(static_cast<std::uint32_t>(json.size()));
+        model.write("JSON", 4);
+        model << json;
+        writeU32(static_cast<std::uint32_t>(geometry.size()));
+        model.write("BIN\0", 4);
+        model.write(geometry.data(), geometry.size());
+    } else {
+        model << json << R"(,"uri":"nested/mesh%20data.bin"}]})";
+        std::ofstream buffer{path.parent_path() / "nested/mesh data.bin", std::ios::binary};
+        buffer.write(geometry.data(), geometry.size());
+        ASSERT_TRUE(buffer.good());
+    }
+    ASSERT_TRUE(model.good());
+}
+
 class EditorSourceImportServiceTests : public testing::Test {
 protected:
     void SetUp() override
@@ -120,6 +177,9 @@ protected:
     std::filesystem::path externalRoot_{};
     std::filesystem::path recipePath_{};
 };
+
+class EditorExternalModelImportTests : public EditorSourceImportServiceTests,
+                                       public testing::WithParamInterface<bool> {};
 
 } // namespace
 
@@ -437,3 +497,59 @@ TEST_F(EditorSourceImportServiceTests, RealPngIngressCooksValidatedReadyCatalog)
     EXPECT_TRUE(std::filesystem::is_regular_file(
         sourceRoot_ / "Imported" / "Images" / "selected.png"));
 }
+
+TEST_P(EditorExternalModelImportTests, CooksModelAndWatchesDependenciesWithoutDiscoveringThemAsAssets)
+{
+    ASSERT_TRUE(std::filesystem::remove(recipePath_));
+    const bool binary = GetParam();
+    const auto name = binary ? "scene.glb" : "scene.gltf";
+    const auto selected = externalRoot_ / name;
+    ASSERT_TRUE(std::filesystem::create_directory(externalRoot_ / "nested"));
+    writeModelFixture(selected, binary);
+    writePngFixture(externalRoot_ / "nested/albedo.png");
+    writePngFixture(externalRoot_ / "nested/unused.png");
+
+    auto request = makeRequest();
+    request.units.clear();
+    request.selectedPathsUtf8 = {pathToUtf8(selected)};
+    Detail::EditorSourceImportService service{Detail::makeEditorSourceImportPipelineWorker()};
+    ASSERT_TRUE(service.start(request));
+    pollUntilSettled(service);
+    const auto* ready = service.readyStage();
+    ASSERT_NE(ready, nullptr) << (service.failure() ? service.failure()->message : "no result");
+    EXPECT_TRUE(ready->catalog);
+    EXPECT_TRUE(ready->stageCreated);
+    EXPECT_EQ(ready->selectedPathCount, 1U);
+    EXPECT_EQ(ready->addedUnitCount, 1U);
+    EXPECT_EQ(ready->copiedFileCount, 1U);
+    ASSERT_EQ(ready->intendedUnits.size(), 1U);
+    EXPECT_EQ(ready->intendedUnits.front().kind, Detail::EditorSourceImportUnitKind::Gltf);
+    ASSERT_EQ(ready->unitOutputs.size(), 1U);
+    EXPECT_TRUE(std::ranges::any_of(ready->unitOutputs.front().outputs, [](const auto& output) {
+        return output.assetKind == Tina::AssetFormat::AssetKind::Texture2D;
+    }));
+    ASSERT_TRUE(service.commitReady());
+
+    const auto modelPackage = sourceRoot_ / "Imported/Models" / name;
+    EXPECT_TRUE(std::filesystem::is_regular_file(modelPackage / name));
+    EXPECT_EQ(std::filesystem::is_regular_file(modelPackage / "nested/mesh data.bin"), !binary);
+    EXPECT_TRUE(std::filesystem::is_regular_file(modelPackage / "nested/unused.png"));
+    const auto albedo = modelPackage / "nested/albedo.png";
+    ASSERT_TRUE(std::filesystem::is_regular_file(albedo));
+
+    Detail::EditorSourceWatch watch;
+    watch.rescan();
+    auto files = nextScan(watch, request.sourceRootUtf8, request.freshStageStatePathUtf8, false);
+    ASSERT_TRUE(files);
+    EXPECT_TRUE(files->manual);
+    EXPECT_TRUE(files->missing.empty());
+    EXPECT_TRUE(files->added.empty());
+    std::ofstream{albedo, std::ios::binary | std::ios::app}.put(0);
+    files = nextScan(watch, request.sourceRootUtf8, request.freshStageStatePathUtf8, true);
+    ASSERT_TRUE(files);
+    EXPECT_FALSE(files->manual);
+    EXPECT_TRUE(files->recheck);
+    EXPECT_TRUE(files->added.empty());
+}
+
+INSTANTIATE_TEST_SUITE_P(GltfAndGlb, EditorExternalModelImportTests, testing::Bool());

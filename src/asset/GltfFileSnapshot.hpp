@@ -42,7 +42,8 @@ struct ExternalBufferSnapshot final {
 [[nodiscard]] Core::Result<FileSnapshot> readFileSnapshot(
     const std::filesystem::path& requestedPath,
     const std::filesystem::path* containmentRoot,
-    Tina::Core::u64 maxFileBytes) noexcept;
+    Tina::Core::u64 maxFileBytes,
+    Core::Detail::HashCheckpoint* checkpoint = nullptr) noexcept;
 
 enum class CapturedFileKind { Primary, ExternalImage };
 

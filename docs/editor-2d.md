@@ -560,8 +560,9 @@ Editor 在项目日志和候选归属记录写入后改名，以原 AssetId 重�
 失败、取消或退出时，先验证项目指针和候选归属再恢复原名。原名被其他文件占用时保留双方，每秒重试回滚。
 回滚完成后 Retry 可按原 AssetId 和目标文件名重新发起改名。recipe、glTF 和切片子资源不能单独改名。
 每张图都有一个可直接用于 Sprite2D 的 Texture2D。切片在同一导入单元中额外生成可复用的 Sprite。
-外部 `.recipe` / `.gltf` / `.glb` 因相对依赖无法靠复制单个主文件保证完整性而明确拒绝，调用方需先把完整依赖集置于
-`Source/`。已存在或本批重复选择的 unit 只保留一份，但仍会触发完整 intended set 的 reimport；Windows 大小写、
+选择外部 `.gltf` / `.glb` 主文件即可导入。编辑器将模型和相对依赖一起复制到 `Source/Imported/Models/` 的独立目录，
+再后台烘焙。已登记依赖的修改会触发重导入。自动扫描和手动 Rescan 均不将包内文件登记为独立导入项。
+外部 `.recipe` 仍要求先把完整依赖集置于 `Source/`。已存在或本批重复选择的 unit 只保留一份，但仍会触发完整 intended set 的 reimport；Windows 大小写、
 分隔符或 `..` 形成的同文件别名按同一物理路径处理。后台 `EditorSourceImportService` 在单个有界 batch 中执行 ingress、merge 和共享 Asset pipeline，
 按 `Preparing` / `Copying` / `Cooking` 发布批级状态，probe 完整 unit 集并生成 fully validated fresh stage；文件比较每 64 KiB
 检查协作取消，不为几十张图片派生无界 per-file 线程，也不接触 UI、Render 或 `AssetSystem`；pipeline 把精确的 fully
