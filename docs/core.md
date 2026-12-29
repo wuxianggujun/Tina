@@ -138,6 +138,8 @@ ContentHash。详见 [ADR 0065](adr/0065-demand-grown-runtime-owners.md)。
 - `readFile(path, {maxBytes, memoryResource})` 只读普通文件，分配前检查大小，返回使用调用方内存资源的 PMR 字节数组。
   内部的 `Detail::readFileBytes(path, maxBytes, checkpoint)` 与它共用路径、大小和完整读取检查，供 Recipe 直接接管 `std::vector<std::byte>`。
   省略检查点时一次读完。传入同步检查点时一次预留容量，每次最多初始化和读取 1 MiB。检查点失败时丢弃缓冲区，返回调用方的错误。
+  两个入口都按请求块调用二进制 `fread`，避免 MSVC 文件流把大块拆成大量小读。Windows 使用宽字符路径并允许其他读写者同时打开文件。
+  以打开前查询的长度为准，任一块读不足即返回 `Io`，不交付部分数据。该接口不保证并发修改期间的快照一致性。
 - `createParentDirectories(path)`；
 - `writeFile(path, bytes, config)`：默认创建父目录，并使用同目录唯一临时文件 + OS 原子 replace；Windows
   `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)` 与其他平台 rename 均不通过“先删除目标”降级；

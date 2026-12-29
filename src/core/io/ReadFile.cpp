@@ -1,4 +1,5 @@
 #include <tina/core/io/ReadFile.hpp>
+#include <tina/core/base/ScopeExit.hpp>
 #include <tina/core/base/Types.hpp>
 
 #include "PathUtil.hpp"
@@ -8,13 +9,17 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <limits>
 #include <memory>
 #include <new>
 #include <system_error>
 #include <utility>
+
+#if defined(_WIN32)
+#include <share.h>
+#endif
 
 namespace Tina::Core {
 namespace {
@@ -130,13 +135,21 @@ template <class Allocator>
             return bytes;
         }
 
-        std::ifstream input(file->path, std::ios::binary);
+        // MSVC's filebuf splits even binary reads into 4095-byte fread calls.
+        // Read each requested block directly, keeping the default sharing mode.
+#if defined(_WIN32)
+        auto* input = ::_wfsopen(file->path.c_str(), L"rb", _SH_DENYNO);
+#else
+        auto* input = std::fopen(file->path.c_str(), "rb");
+#endif
         if (!input)
         {
+            const auto openError = errno;
             Error error{CoreErrorCode::Io, "failed to open file for reading"};
-            error.setNativeCode(static_cast<i64>(errno));
+            error.setNativeCode(static_cast<i64>(openError));
             return failure(std::move(error));
         }
+        const auto closeInput = makeScopeExit([input]() noexcept { std::fclose(input); });
         usize offset = 0;
         while (offset < byteCount)
         {
@@ -148,8 +161,7 @@ template <class Allocator>
                 bytes.resize(offset + count);
                 if (auto status = (*checkpoint)("read"); !status) return failure(std::move(status.error()));
             }
-            input.read(reinterpret_cast<char*>(bytes.data() + offset), static_cast<std::streamsize>(count));
-            if (!input || static_cast<usize>(input.gcount()) != count)
+            if (std::fread(bytes.data() + offset, 1, count, input) != count)
             {
                 return failure(CoreErrorCode::Io, "failed to read complete file contents");
             }

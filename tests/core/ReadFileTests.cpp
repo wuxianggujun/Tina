@@ -69,6 +69,11 @@ class TempFile final {
         return m_utf8;
     }
 
+    [[nodiscard]] const std::filesystem::path& path() const noexcept
+    {
+        return m_path;
+    }
+
   private:
     static inline int s_counter = 0;
     std::filesystem::path m_path;
@@ -130,11 +135,12 @@ TEST(ReadFileTests, ReadsEmptyFile)
 TEST(ReadFileTests, BothOwnersReadExactBinaryContentsAndKeepAllocatorChoice)
 {
     TrackingMemoryResource resource;
-    constexpr std::string_view Contents{"a\0b\xff", 4};
+    constexpr std::string_view Contents{"a\0b\xff\r\n\x1a!", 8};
     TempFile file(Contents);
     auto bytes = Detail::readFileBytes(file.utf8Path(), Contents.size());
     ASSERT_TRUE(bytes);
-    EXPECT_EQ(*bytes, (std::vector<std::byte>{std::byte{'a'}, std::byte{0}, std::byte{'b'}, std::byte{0xff}}));
+    ASSERT_EQ(bytes->size(), Contents.size());
+    EXPECT_EQ(std::memcmp(bytes->data(), Contents.data(), Contents.size()), 0);
     {
         auto pmr = readFile(file.utf8Path(), {.maxBytes = Contents.size(), .memoryResource = &resource});
         ASSERT_TRUE(pmr);
@@ -200,6 +206,30 @@ TEST(ReadFileTests, CheckedReadDiscardsPartialAndCompletedBuffersOnFailure)
         }
         EXPECT_EQ(reads, stop == "reserve" ? 0U : stop == "read" ? 2U : 3U);
     }
+}
+
+TEST(ReadFileTests, ShortFinalReadAfterOpenFailsAndAllowsRetry)
+{
+    const std::string contents(Detail::ReadFileChunkBytes + 8U, 'x');
+    TempFile file(contents);
+    const auto shortened = contents.size() - 1U;
+    usize reads = 0;
+    Detail::ReadFileCheckpoint checkpoint = [&](std::string_view phase) -> Status {
+        // Truncate after open but before any buffered read can fetch the tail.
+        if (phase == "read" && ++reads == 1U)
+            std::filesystem::resize_file(file.path(), shortened);
+        EXPECT_NE(phase, "readComplete");
+        return success();
+    };
+    auto result = Detail::readFileBytes(file.utf8Path(), contents.size(), &checkpoint);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, CoreErrorCode::Io);
+    EXPECT_EQ(reads, 2U);
+
+    auto retry = Detail::readFileBytes(file.utf8Path(), contents.size());
+    ASSERT_TRUE(retry);
+    ASSERT_EQ(retry->size(), shortened);
+    EXPECT_EQ(std::memcmp(retry->data(), contents.data(), shortened), 0);
 }
 
 } // namespace
