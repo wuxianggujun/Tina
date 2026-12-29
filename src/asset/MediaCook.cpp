@@ -127,9 +127,11 @@ captureMediaPrimarySource(std::string_view sourceUtf8Path,
 
 [[nodiscard]] Core::Status
 finalizeMediaSourceImportUnit(CatalogCookSourceResult& result, Core::u32 primarySourceIndex,
-                              const SourceImportUnitContract& contract)
+                              const SourceImportUnitContract& contract,
+                              Core::CancellationToken cancellation)
 try
 {
+    if (auto status = Detail::checkStopped(cancellation); !status) return status;
     if (primarySourceIndex >= result.sourceImports.sources.size() ||
         result.request.assets.size() > AssetFormat::SourceImportWire::MaxOutputs)
     {
@@ -155,11 +157,13 @@ try
     unit.outputs.reserve(result.request.assets.size());
     for (const auto& asset : result.request.assets)
     {
+        if (auto status = Detail::checkStopped(cancellation); !status) return status;
         unit.outputs.push_back(SourceImportCapturedOutput{
             .assetId = asset.assetId,
             .assetKind = asset.assetKind,
         });
     }
+    if (auto status = Detail::checkStopped(cancellation); !status) return status;
     result.sourceImports.units.push_back(std::move(unit));
     return Core::success();
 }
@@ -310,10 +314,17 @@ try
         .payload = std::move(*texturePayload),
     });
 
-    if (auto s = Detail::appendSheetCells(capture->result.request, textureId, settings); !s)
-        return Core::failure(std::move(s.error()));
+    if (settings.sheet()) {
+        TextureCheckpoint checkpoint = [cancellation](std::string_view phase) -> Core::Status {
+            if (auto status = checkStopped(cancellation); !status)
+                return Core::failure(std::move(status.error()).withContext("appendSheetCells", phase));
+            return Core::success();
+        };
+        if (auto status = appendSheetCells(capture->result.request, textureId, settings, checkpoint); !status)
+            return Core::failure(std::move(status.error()));
+    }
     if (auto status = finalizeMediaSourceImportUnit(capture->result,
-                                                    capture->primarySourceIndex, *contract);
+                                                    capture->primarySourceIndex, *contract, cancellation);
         !status)
     {
         return Core::failure(std::move(status.error()));
@@ -394,7 +405,7 @@ try
     });
 
     if (auto status = finalizeMediaSourceImportUnit(capture->result,
-                                                    capture->primarySourceIndex, *contract);
+                                                    capture->primarySourceIndex, *contract, cancellation);
         !status)
     {
         return Core::failure(std::move(status.error()));

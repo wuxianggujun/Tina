@@ -39,6 +39,7 @@ enum class Rgba8Alpha { Preserve, Opaque };
 [[nodiscard]] Core::Result<std::vector<std::byte>> encodeImportedTexture(
     Core::u16 width, Core::u16 height, std::span<const std::byte> pixels,
     TextureImportSettings settings, Core::CancellationToken cancellation);
+// Requires a validated sheet grid. On failure the caller discards the unpublished request.
 [[nodiscard]] Core::Status appendSheetCells(CatalogCookRequest& request, Core::AssetId texture,
-                                             TextureImportSettings settings);
+                                            TextureImportSettings settings, TextureCheckpoint& checkpoint);
 } // namespace Tina::Asset::Detail

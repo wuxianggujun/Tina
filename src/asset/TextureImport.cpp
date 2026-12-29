@@ -209,12 +209,15 @@ Core::Result<std::vector<std::byte>> encodeImportedTexture(
     return writeBc3TexturePayload({width, height, pixels}, settings.colorSpace, sampler, checkpoint);
 }
 
-Core::Status appendSheetCells(CatalogCookRequest& request, Core::AssetId texture, TextureImportSettings settings)
+Core::Status appendSheetCells(CatalogCookRequest& request, Core::AssetId texture,
+                              TextureImportSettings settings, TextureCheckpoint& checkpoint)
 {
-    if (!settings.sheet()) return Core::success();
+    if (auto status = checkpoint("sheetReserve"); !status) return status;
+    request.assets.reserve(request.assets.size() + static_cast<Core::usize>(settings.columns) * settings.rows);
     const auto seed = texture.canonicalText();
     for (Core::u32 row = 0; row < settings.rows; ++row) {
         for (Core::u32 column = 0; column < settings.columns; ++column) {
+            if (auto status = checkpoint("sheetCell"); !status) return status;
             // The cell coordinate survives adding columns, unlike a flat index.
             const auto id = deriveVersionedAssetId({seed.data(), 32U}, AssetKind::Sprite, SheetCellAssetIdTag,
                                                     (row << 16U) | column);
@@ -231,6 +234,6 @@ Core::Status appendSheetCells(CatalogCookRequest& request, Core::AssetId texture
                                   .flags = DependencyFlags::Required}}});
         }
     }
-    return Core::success();
+    return checkpoint("sheetComplete");
 }
 } // namespace Tina::Asset::Detail

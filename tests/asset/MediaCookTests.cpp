@@ -223,6 +223,39 @@ TEST_F(MediaCookTests, GridCellsHaveStableIdentitiesAndSamplerSettings)
     EXPECT_FALSE(currentTextureSourceImportContract("textures/sheet.png", {}, settings));
 }
 
+TEST(MediaSheetCookTests, ChecksCancellationBeforeAllocationBetweenCellsAndAfterLastCell)
+{
+    const auto texture = deriveTextureMediaAssetId("textures/sheet.png");
+    ASSERT_TRUE(texture);
+    constexpr TextureImportSettings settings{.mipmaps = false, .columns = 32, .rows = 32};
+    constexpr Core::usize cellCount = static_cast<Core::usize>(settings.columns) * settings.rows;
+    static_assert(cellCount == TextureImportSettings::MaxCells);
+
+    for (const auto stopAt : {Core::usize{0}, Core::usize{17}, cellCount}) {
+        SCOPED_TRACE(stopAt);
+        CatalogCookRequest request{};
+        request.assets.push_back({.assetKind = AssetFormat::AssetKind::Texture2D, .assetId = *texture});
+        const auto originalCapacity = request.assets.capacity();
+        Core::CancellationSignal signal;
+        Detail::TextureCheckpoint checkpoint = [&](std::string_view phase) {
+            const auto cellsWritten = request.assets.size() - 1;
+            if ((stopAt == 0 && phase == "sheetReserve") ||
+                (stopAt > 0 && stopAt < cellCount && phase == "sheetCell" && cellsWritten == stopAt) ||
+                (stopAt == cellCount && phase == "sheetComplete")) {
+                signal.requestCancellation();
+            }
+            return Detail::checkStopped(Core::CancellationToken{signal});
+        };
+
+        auto status = Detail::appendSheetCells(request, *texture, settings, checkpoint);
+        ASSERT_FALSE(status);
+        EXPECT_EQ(status.error().code, AssetErrorCode::SourceImportCancelled);
+        EXPECT_EQ(request.assets.size(), stopAt + 1U);
+        EXPECT_EQ(request.assets.front().assetId, *texture);
+        if (stopAt == 0) EXPECT_EQ(request.assets.capacity(), originalCapacity);
+    }
+}
+
 TEST_F(MediaCookTests, CachedBc3CoversPartialBlocksAndRecoversFromDamagedPackage)
 {
     cacheRootUtf8();
