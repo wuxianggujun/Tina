@@ -1140,14 +1140,16 @@ Core::Status EditorWorkspaceState::updateSourceWatch() try
         return Core::success();
     }
     nextSourceWatchPoll_ = now + std::chrono::milliseconds{200};
-    auto dirty = hasDirtyCatalogDocument();
-    if (!dirty) return Core::failure(std::move(dirty.error()));
-    if (*dirty) return Core::success();
     // A prebuilt package with no import metadata has no source ownership map.
     const bool unmanaged = sourceImportUnits_.empty() && assetResources_.system &&
         assetResources_.system->catalog() && assetResources_.system->catalog()->entryCount() != 0U;
+    const bool enabled = autoImport_ && !unmanaged;
+    if (!sourceWatch_.needsPoll(now, enabled)) return Core::success();
+    auto dirty = hasDirtyCatalogDocument();
+    if (!dirty) return Core::failure(std::move(dirty.error()));
+    if (*dirty) return Core::success();
     auto result = sourceWatch_.poll(activeProjectWorkspace_->sourceRootUtf8(),
-                                    assetResources_.sourceImportStatePathUtf8, autoImport_ && !unmanaged);
+                                    assetResources_.sourceImportStatePathUtf8, enabled);
     if (!result || (*result && !(**result).missing.empty())) {
         std::string warning = !result ? formatAuthoringFailure({}, result.error()) :
             "Missing Source file: " + (**result).missing + ". Restore the file or remove its owning import.";

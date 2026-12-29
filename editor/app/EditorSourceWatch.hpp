@@ -27,6 +27,8 @@ public:
     void reset() noexcept;
     void pauseAutomatic() noexcept { automaticPausePending_ = true; }
     void rescan() noexcept;
+    // A cheap readiness check before the workspace inspects unsaved edits.
+    [[nodiscard]] bool needsPoll(std::chrono::steady_clock::time_point now, bool enabled) const noexcept;
     [[nodiscard]] Core::Result<std::optional<EditorSourceChanges>> poll(
         std::string_view root, std::string_view state, bool enabled);
 private:

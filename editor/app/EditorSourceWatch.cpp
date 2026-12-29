@@ -347,6 +347,14 @@ void EditorSourceWatch::rescan() noexcept
     if (!worker_ || !worker_->fullScan || worker_->scanFailed) manual_ = true;
 }
 
+bool EditorSourceWatch::needsPoll(std::chrono::steady_clock::time_point now, bool enabled) const noexcept
+{
+    if (!worker_) return enabled || manual_;
+    const auto& w = *worker_;
+    if (w.busy) return w.done.load(std::memory_order_acquire);
+    return manual_ || automaticPausePending_ || ((enabled || w.fullScan) && now >= next_);
+}
+
 Core::Result<std::optional<EditorSourceChanges>> EditorSourceWatch::poll(
     std::string_view root, std::string_view state, bool enabled) try
 {
