@@ -1507,6 +1507,43 @@ TEST_F(UIRenderDisplayListTest, GlyphsKeepFractionalEdgesAndOnlySnapTheSharedRun
     EXPECT_NEAR(unsnapped->displayList.commands()[0].vertices->topLeft.y, 3.3F, 0.00001F);
 }
 
+TEST_F(UIRenderDisplayListTest, GlyphSnapTracksEachAxisAcrossModesOriginsAndViewportChanges)
+{
+    using Snap = UI::UITextPixelSnap;
+    const auto glyph = [](u32 ordinal, Snap snap, UI::UILogicalPoint origin) {
+        auto entry = glyphEntry(ordinal, {10.25F, 20.25F, 4, 6}, {0, 0, 100, 100}, {0, 0, 4, 6}, 0);
+        entry.glyphRunOrigin = origin;
+        entry.glyphPixelSnap = snap;
+        return entry;
+    };
+    const std::array entries{
+        glyph(0, Snap::RunOrigin, {1.25F, 2.25F}),
+        glyph(1, Snap::Baseline,  {1.25F, 2.25F}),
+        glyph(2, Snap::None,      {1.25F, 2.25F}),
+        glyph(3, Snap::RunOrigin, {1.75F, 2.25F}),
+        glyph(4, Snap::RunOrigin, {1.75F, 2.75F}),
+        glyph(5, Snap::RunOrigin, {1.25F, 2.25F}),
+    };
+    auto builder = createBuilder({.commandCount = 6, .clipCount = 1, .batchCount = 1});
+    const auto verify = [&](Render::UIPixelRect viewport,
+                            const std::array<Render::UISubpixelPoint, 6>& expected) {
+        auto result = Integration::buildUIDisplayList(
+            builder, paintView(entries, {100, 100}), {.framebufferViewport = viewport});
+        ASSERT_TRUE(result.has_value()) << result.error().message;
+        const auto commands = result->displayList.commands();
+        ASSERT_EQ(commands.size(), expected.size());
+        for (usize i = 0; i < expected.size(); ++i)
+        {
+            ASSERT_TRUE(commands[i].vertices);
+            EXPECT_EQ(commands[i].vertices->topLeft, expected[i]) << i;
+        }
+    };
+    verify({0, 0, 100, 100}, {{{10, 20}, {10.25F, 20}, {10.25F, 20.25F},
+                               {10.5F, 20}, {10.5F, 20.5F}, {10, 20}}});
+    verify({1, 2, 200, 300}, {{{22, 63}, {21.5F, 63}, {21.5F, 62.75F},
+                               {22, 63}, {22, 62.5F}, {22, 63}}});
+}
+
 TEST_F(UIRenderDisplayListTest, TransientTransformMovesLinePivotAndGlyphOriginWithoutChangingSnapshot)
 {
     auto context = createContext(window);
