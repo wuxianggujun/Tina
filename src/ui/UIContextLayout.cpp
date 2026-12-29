@@ -2771,37 +2771,32 @@ void UIContext::Impl::buildCommittedLayout(std::pmr::vector<UICommittedLayoutEnt
             .paintOrdinal = static_cast<u32>(output.size()),
         });
     };
-    const UINodeId rootMenu = menuStorage.rootMenu();
+    const u32 rootMenu = Detail::linkActiveMenusForPaint(
+        menuStorage.activeMenu(), menuStorage.capacity(),
+        [this](UINodeId menu) noexcept { return menuStorage.parentMenu(menu); },
+        layoutScratchByIndex, layoutWorkByIndex);
     const auto belongsToActiveMenuChain = [&](u32 index) noexcept {
-        if (!rootMenu.hasValue())
+        if (rootMenu == InvalidNodeIndex)
         {
             return false;
         }
+        if (layoutWorkByIndex[index] != 0)
+        {
+            return true;
+        }
+        // A MenuItem is always a direct leaf of its owning menu.
         const NodeRecord* record = recordByIndex(index);
-        if (record == nullptr)
-        {
-            return false;
-        }
-        if (record->kind == BuiltinElementKind::Menu)
-        {
-            return menuStorage.isInActiveChain(idForIndex(index));
-        }
-        if (record->kind == BuiltinElementKind::MenuItem)
-        {
-            return menuStorage.isInActiveChain(
-                menuStorage.menuForItem(idForIndex(index)));
-        }
-        return false;
+        return record != nullptr && record->kind == BuiltinElementKind::MenuItem &&
+               layoutWorkByIndex[record->parentIndex] != 0;
     };
     // A submenu can precede its parent in tree order. Emit the active chain
     // after ordinary popups, from parent to child, before the tooltip layer.
     const auto appendActiveMenus = [&]() noexcept {
-        UINodeId activeChainMenu = rootMenu;
-        usize visited = 0;
-        while (activeChainMenu.hasValue() && visited++ < menuStorage.capacity())
+        for (u32 menu = rootMenu; menu != InvalidNodeIndex; menu = layoutScratchByIndex[menu].nextInPaintLayer)
         {
-            appendNode(activeChainMenu.index());
-            const NodeRecord* menuRecord = nodes.tryGet(activeChainMenu.storageId());
+            layoutWorkByIndex[menu] = 0;
+            appendNode(menu);
+            const NodeRecord* menuRecord = recordByIndex(menu);
             u32 childIndex = menuRecord != nullptr ? menuRecord->firstChildIndex : InvalidNodeIndex;
             // Menus own only leaf MenuItems, so this covers the entire subtree.
             while (childIndex != InvalidNodeIndex)
@@ -2814,7 +2809,6 @@ void UIContext::Impl::buildCommittedLayout(std::pmr::vector<UICommittedLayoutEnt
                 appendNode(childIndex);
                 childIndex = child->nextSiblingIndex;
             }
-            activeChainMenu = menuStorage.activeChildMenu(activeChainMenu);
         }
     };
     Detail::visitLayoutInPaintOrder(order,

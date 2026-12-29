@@ -288,15 +288,17 @@ root-scoped `UITreeUpdater` 与 phase-scoped `PrimaryWindowUITreeUpdater` 都提
 
 ### Menu / MenuItem 契约
 
-`makeMenuElement(config, layout)` 与 `makeMenuItemElement(text, config, layout)` 创建单层正式 Menu。Menu 是
+`makeMenuElement(config, layout)` 与 `makeMenuItemElement(text, config, layout)` 创建菜单和菜单项。Menu 是
 独立 `BuiltinElementKind::Menu`，不是 Dropdown Popup 的别名；两者只在 `UIContext` 协调层共享同一 Window
 最多一个 transient overlay 的规则，打开 Menu 会关闭 active Popup，打开 Popup 也会关闭 active Menu。
 `setMenuAnchor(menu, anchor)` 建立同 root 的显式双向关系，并拒绝 self、祖先/后代循环、跨 root、stale、
  Popup/Tooltip/Menu/MenuItem/DropdownItem/Modal 与虚拟 row 等不稳定 Anchor。一个 Anchor 至多关联一个 Menu。
 
-Menu 强制 Overlay、Ignore hit、Contain focus scope，只接受 direct `MenuItem` child。Item 不能拥有 child，
-`UIMenuItemKind::{Command,Check,Radio,Separator}` 分别表达普通命令、可切换项、按 `radioGroup` 互斥项和
-非交互分隔线；Check/Radio checked state 只存在于 `UIMenuStateStorage`，不占用通用 Toggle slot。
+Menu 强制 Overlay、Ignore hit、Contain focus scope，只接受直接子节点 `MenuItem`。菜单项是叶节点，
+`UIMenuItemKind::{Command,Check,Radio,Separator,Submenu}` 分别表示普通命令、可切换项、按 `radioGroup`
+互斥的选项、非交互分隔线和子菜单入口。用 `setMenuItemSubmenu(item, submenu)` 关联同一根下独立创建的菜单。
+子菜单只允许一个父菜单项，不能同时绑定普通 Anchor，关联时会拒绝环。
+Check/Radio checked state 只存在于 `UIMenuStateStorage`，不占用通用 Toggle slot。
 Menu surface 的空白区域和 outside Pointer Down 由 transient barrier 消费，防止同一按键 click-through；active
 Menu chain 的几何还会遮挡下层 Pointer Move/hover/tooltip，disabled Item 与 Separator 不可激活但仍不会让下层控件
 获得 hover。Item 仍是 Targetable，Menu 不捕获 Pointer。wheel、文本输入、Anchor/Menu disable、Hidden/Collapsed、destroy
@@ -311,11 +313,11 @@ Keyboard Up/Down/Home/End/Escape 与 Gamepad D-pad Up/Down/East 通过同一 `UI
 handled Down 的匹配 Up 由固定容量 latch 消费；Menu 命令先于 Dropdown、TabView 和通用空间焦点。
 Pointer、Keyboard/Gamepad Accept 与 accessibility Invoke/Toggle 共用 MenuItem 默认激活路径。Menu/MenuItem
 发布对应 semantics role；Command 无 TogglePattern，Check/Radio 发布 checked state 与 TogglePattern，
-Separator 排除 semantics。当前不提供 MenuBar、submenu 或第二套 popup/runtime/update loop。
+Separator 排除 semantics。当前不提供 MenuBar。
 
 root-scoped `UITreeUpdater` 与 Runtime facade 均提供
 `setMenuAnchor/clearMenuAnchor/menuAnchor/setMenuOpen/isMenuOpen/menuMetrics/setMenuItemChecked/`
-`isMenuItemChecked/routeMenuCommand`。
+`isMenuItemChecked/routeMenuCommand` 和 `setMenuItemSubmenu/clearMenuItemSubmenu/menuItemSubmenu/menuParentItem`。
 
 ### SplitView / Splitter 契约
 
@@ -504,7 +506,9 @@ preorder 中一次传播，publication 不再为每个节点重复回溯祖先�
 chrome 画在 scrim 之上却又完全不可点击 —— 看起来像渲染 bug，且没有任何断言或诊断。
 
 活动菜单和所属菜单项单独排序。普通弹层写入后，先写父菜单及其菜单项，再写子菜单及其菜单项，最后写入
-Tooltip 层。即使先创建了子菜单，父菜单仍排在它前面。
+Tooltip 层。即使先创建了子菜单，父菜单仍排在它前面。布局快照排序从活动叶菜单向上走一次，每级只查询
+一次父菜单。活动菜单借用已完成排列的工作字节作标记，用同层链接指向下一级。菜单项直接读取结构父节点
+的标记。写入各级菜单时立即清掉标记，后续命中或绘制提交失败也不会影响重试。
 
 `layoutOrdinal` 保持纯 preorder，与 `paintOrdinal` 解耦 —— Layout Debugger 的子树排除依赖 preorder 区间性质。
 

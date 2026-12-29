@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <span>
 
@@ -105,7 +106,7 @@ struct LayoutScratchState final {
     UILayoutConstraints contentConstraints{};
     UILayoutConstraints measureConstraints{};
     u32 layoutOrdinal = 0;
-    // Only meaningful between two deferred entries in the current snapshot.
+    // Used by either a deferred layer or the active menu chain for this build.
     u32 nextInPaintLayer = 0;
     // Prepare inputs remain stable after Arrange. The corresponding working
     // fields above are intentionally updated to final geometry during Arrange.
@@ -122,6 +123,32 @@ struct LayoutScratchState final {
     float resolvedTextMinContentWidth = 0.0F;
     float resolvedTextMaxContentWidth = 0.0F;
 };
+
+// Walk the validated menu relationships once, from leaf to root. An active
+// menu never enters the ordinary popup FIFO, so its link can point at its
+// active child instead. Arrange retired the work bytes; emission clears the
+// borrowed marks before any later snapshot can fail or paint can reuse them.
+template <typename ParentMenu>
+[[nodiscard]] u32 linkActiveMenusForPaint(UINodeId menu, usize capacity, ParentMenu parentMenu,
+                                          std::span<LayoutScratchState> scratch, std::span<u8> marks) noexcept
+{
+    u32 head = UINodeId{}.index();
+    for (usize visited = 0; menu.hasValue() && visited < capacity; ++visited)
+    {
+        const u32 index = menu.index();
+        if (marks[index] != 0)
+        {
+            break; // Never turn a repeated parent into a cyclic emission list.
+        }
+        assert(scratch[index].paintLayer == UIPaintLayer::Popup);
+        marks[index] = 1;
+        scratch[index].nextInPaintLayer = head;
+        head = index;
+        menu = parentMenu(menu);
+    }
+    assert(!menu.hasValue());
+    return head;
+}
 
 // Classify each live slot once. Ordinary content can be emitted immediately.
 // The other layers use the existing node scratch as stable FIFO links. Only

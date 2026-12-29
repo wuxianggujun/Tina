@@ -1,6 +1,7 @@
 #include "UILayoutTestSupport.hpp"
 
 #include "detail/UILayoutOrderScratch.hpp"
+#include "detail/UILayoutPrimitives.hpp"
 
 #include <array>
 #include <vector>
@@ -300,6 +301,179 @@ TEST_F(UILayoutTest, LayeredSnapshotsKeepMenuChainOrderAcrossRootsAndFailedHitPu
     ASSERT_TRUE(context->publication().commitLayout(viewport));
     checkOrder({*sub, *leaf, *menu, *item, *popup, *option});
     EXPECT_EQ(resource.allocationCount(), allocations);
+}
+
+TEST_F(UILayoutTest, ActiveMenuPaintLinksReadEachParentOnceAndReplaceStaleTails)
+{
+    constexpr usize depth = 64;
+    auto context = makeContext({.nodeCapacity = depth + 1, .rootCapacity = 1});
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    std::array<UI::UINodeId, depth> menus{};
+    std::array<UI::UINodeId, depth + 1> parents{};
+    std::array<u8, depth + 1> marks{};
+    std::vector<UI::Detail::LayoutScratchState> scratch(depth + 1);
+    for (usize i = 0; i < depth; ++i)
+    {
+        auto menu = updater.createElement(root.rootNodeId(), UI::makeMenuElement());
+        ASSERT_TRUE(menu);
+        menus[i] = *menu;
+        if (i != 0)
+        {
+            parents[menu->index()] = menus[i - 1];
+        }
+        scratch[menu->index()].paintLayer = UI::Detail::UIPaintLayer::Popup;
+        scratch[menu->index()].nextInPaintLayer = menu->index();
+    }
+
+    const auto check = [&](usize openCount) {
+        std::array<usize, depth + 1> reads{};
+        const auto parent = [&](UI::UINodeId node) {
+            ++reads[node.index()];
+            return parents[node.index()];
+        };
+        const auto leaf = openCount != 0 ? menus[openCount - 1] : UI::UINodeId{};
+        u32 current = UI::Detail::linkActiveMenusForPaint(leaf, depth, parent, scratch, marks);
+        for (usize i = 0; i < depth; ++i)
+        {
+            const u32 index = menus[i].index();
+            EXPECT_EQ(reads[index], i < openCount ? 1U : 0U);
+            EXPECT_EQ(marks[index], i < openCount ? 1U : 0U);
+            if (i < openCount)
+            {
+                ASSERT_EQ(current, index);
+                marks[index] = 0;
+                current = scratch[index].nextInPaintLayer;
+            }
+        }
+        EXPECT_EQ(current, UI::UINodeId{}.index());
+    };
+    check(depth);
+    check(5);
+    check(1);
+    check(0);
+}
+
+TEST_F(UILayoutTest, ActiveMenuPaintOrderFollowsBranchChangesAndReusedSlots)
+{
+    constexpr usize depth = 12;
+    constexpr usize capacity = 2 * depth + 4;
+    constexpr UI::UILogicalSize viewport{1600, 240};
+    ObservingMemoryResource resource;
+    auto context = makeContext({.nodeCapacity = capacity, .rootCapacity = 1,
+                                .paintSnapshotCapacity = capacity * 16}, resource);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto anchor = updater.createElement(root.rootNodeId(), UI::makeButtonElement("Open", fixedSize(80, 24)));
+    ASSERT_TRUE(anchor);
+    const auto menuElement = UI::makeMenuElement({}, fixedSize(90, 64));
+    const auto branchItem = UI::makeMenuItemElement("More", {.kind = UI::UIMenuItemKind::Submenu}, fixedSize(80, 24));
+    std::array<UI::UINodeId, depth> menus{}, items{};
+    // Author the deepest menu first so ordinary popup order is the reverse
+    // of the live chain. The root menu has a second, independent branch.
+    for (usize remaining = depth; remaining > 0; --remaining)
+    {
+        const usize i = remaining - 1;
+        const auto menu = updater.createElement(root.rootNodeId(), menuElement);
+        ASSERT_TRUE(menu);
+        const auto item = updater.createElement(*menu, i + 1 == depth
+            ? UI::makeMenuItemElement("Leaf", {}, fixedSize(80, 24)) : branchItem);
+        ASSERT_TRUE(item);
+        menus[i] = *menu;
+        items[i] = *item;
+        if (i + 1 < depth)
+        {
+            ASSERT_TRUE(updater.setMenuItemSubmenu(items[i], menus[i + 1]));
+        }
+    }
+    const auto otherItem = updater.createElement(menus.front(), branchItem);
+    const auto other = updater.createElement(root.rootNodeId(), menuElement);
+    ASSERT_TRUE(otherItem && other);
+    UI::UINodeId alternate = *other;
+    ASSERT_TRUE(updater.setMenuAnchor(menus.front(), *anchor));
+    ASSERT_TRUE(updater.setMenuItemSubmenu(*otherItem, alternate));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const auto allocations = resource.allocationCount();
+
+    const auto check = [&](usize openCount, bool alternateOpen) {
+        const auto layout = context->publication().committedLayout().entries();
+        const auto hit = context->publication().committedHit().entries();
+        ASSERT_EQ(layout.size(), capacity);
+        usize ordinal = 0;
+        usize visible = 0;
+        const auto expectNode = [&](UI::UINodeId node, bool shown) {
+            ASSERT_LT(ordinal, layout.size());
+            EXPECT_EQ(layout[ordinal].node, node) << ordinal;
+            EXPECT_EQ(layout[ordinal].paintOrdinal, ordinal);
+            EXPECT_EQ(layout[ordinal].effectiveVisibility == UI::UIVisibility::Visible, shown);
+            if (shown)
+            {
+                ASSERT_LT(visible, hit.size());
+                EXPECT_EQ(hit[visible].node, node);
+                EXPECT_EQ(hit[visible].paintOrdinal, ordinal);
+                ++visible;
+            }
+            ++ordinal;
+        };
+        const auto expectMenu = [&](usize i, bool shown) {
+            expectNode(menus[i], shown);
+            expectNode(items[i], shown);
+            if (i == 0)
+            {
+                expectNode(*otherItem, shown);
+            }
+        };
+        expectNode(root.rootNodeId(), true);
+        expectNode(*anchor, true);
+        for (usize i = depth; i > openCount; --i)
+        {
+            expectMenu(i - 1, false);
+        }
+        if (!alternateOpen)
+        {
+            expectNode(alternate, false);
+        }
+        for (usize i = 0; i < openCount; ++i)
+        {
+            expectMenu(i, true);
+        }
+        if (alternateOpen)
+        {
+            expectNode(alternate, true);
+        }
+        EXPECT_EQ(ordinal, capacity);
+        EXPECT_EQ(visible, hit.size());
+        EXPECT_EQ(resource.allocationCount(), allocations);
+    };
+    check(0, false);
+    for (usize i = 0; i < depth; ++i)
+    {
+        ASSERT_TRUE(updater.setMenuOpen(menus[i], true));
+        ASSERT_TRUE(context->publication().commitLayout(viewport));
+        check(i + 1, false);
+    }
+    ASSERT_TRUE(updater.setMenuOpen(alternate, true));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    check(1, true);
+
+    // With all slots occupied, replacing the active leaf must reuse its index.
+    ASSERT_TRUE(updater.destroy(alternate));
+    const auto replacement = updater.createElement(root.rootNodeId(), menuElement);
+    ASSERT_TRUE(replacement);
+    ASSERT_EQ(replacement->index(), alternate.index());
+    ASSERT_NE(*replacement, alternate);
+    alternate = *replacement;
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    check(1, false);
+    ASSERT_TRUE(updater.setMenuItemSubmenu(*otherItem, alternate));
+    ASSERT_TRUE(updater.setMenuOpen(alternate, true));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    check(1, true);
+    ASSERT_TRUE(updater.setMenuOpen(menus.front(), false));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    check(0, false);
 }
 
 TEST_F(UILayoutTest, LayoutOrderRestoresOnlyTheLongestBorrowedPrefix)
