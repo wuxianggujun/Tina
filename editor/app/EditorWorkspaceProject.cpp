@@ -1528,10 +1528,12 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     pendingInspectorNavigation_.reset();
     hierarchyRefreshPending_ = true;
     autosaveEpoch_ = {};
-    autosaveRecords_ = {};
     pendingAutosaveRestoreKey_.reset();
-    documentSessions_.workspaceSession(WorkspaceMode::World2D).autosaveRestoreChecked = false;
-    documentSessions_.workspaceSession(WorkspaceMode::World3D).autosaveRestoreChecked = false;
+    for (const auto mode : {WorkspaceMode::World2D, WorkspaceMode::World3D}) {
+        auto& session = documentSessions_.workspaceSession(mode);
+        session.autosaveRestoreChecked = false;
+        session.autosaveLastWrite = {};
+    }
     queueAutosaveRestoreScan();
     rememberRecentProject(activeProjectWorkspace_->projectRootUtf8());
     sourceImportUnits_ = std::move(resolvedCatalog->sourceImportUnits);

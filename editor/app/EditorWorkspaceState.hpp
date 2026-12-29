@@ -3411,6 +3411,7 @@ struct WorkspaceSessionState final {
         Tina::AssetFormat::TargetPlatform::WindowsX64;
     bool loadedFromPath = false;
     bool autosaveRestoreChecked = false;
+    Tina::Core::MonotonicTimePoint autosaveLastWrite{};
 
     [[nodiscard]] bool hasDocumentPath() const noexcept
     {
@@ -6496,12 +6497,6 @@ class EditorWorkspaceState final : public Tina::IGameState {
     bool autosaveRestoreDialogVisible_ = false;
     Tina::Core::SteadyMonotonicClock autosaveClock_{};
     Tina::Core::MonotonicTimePoint autosaveEpoch_{};
-    struct DocumentAutosaveRecord final {
-        Tina::Editor::EditorDocumentKey key{};
-        Tina::Core::MonotonicTimePoint lastWrite{};
-        bool occupied = false;
-    };
-    std::array<DocumentAutosaveRecord, DocumentTabSlots + 2U> autosaveRecords_{};
     std::optional<SceneDeleteConfirmation> pendingSceneDeleteConfirmation_{};
     bool pendingSceneDeleteDialogFocus_ = false;
     std::optional<SceneAddRequest> pendingSceneAddRequest_{};

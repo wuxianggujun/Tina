@@ -118,29 +118,19 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
         physicalDirectory = std::move(resolved);
         return true;
     };
-    const auto consider = [&](Tina::Editor::EditorDocumentKey key,
-                              std::span<const std::byte> bytes) {
-        if (bytes.empty()) return;
-        DocumentAutosaveRecord* slot = nullptr;
-        DocumentAutosaveRecord* empty = nullptr;
-        for (auto& record : autosaveRecords_) {
-            if (record.occupied && record.key == key) {
-                slot = &record;
-                break;
-            }
-            if (empty == nullptr && !record.occupied) {
-                empty = &record;
-            }
-        }
-        if (slot == nullptr && empty == nullptr) return;
+    const auto consider = [&](Tina::Editor::EditorDocumentKey key, auto documentBytes) {
+        auto* session = findDocumentSession(key);
+        if (session == nullptr) return;
+        const auto lastWrite = session->autosaveLastWrite;
         const auto elapsed = Tina::Core::durationBetween(
-            slot != nullptr ? slot->lastWrite : autosaveEpoch_, now);
+            lastWrite != Tina::Core::MonotonicTimePoint{} ? lastWrite : autosaveEpoch_, now);
         if (elapsed.count() + 0.001 < intervalSeconds) {
             return;
         }
-        const auto* session = findDocumentSession(key);
-        if (session == nullptr ||
-            (session->savedBaseline.captured && baselineBytesMatch(session->savedBaseline.primaryBytes, bytes))) return;
+        const std::span<const std::byte> bytes = documentBytes();
+        if (bytes.empty() ||
+            (session->savedBaseline.captured &&
+             baselineBytesMatch(session->savedBaseline.primaryBytes, bytes))) return;
         const std::string stem = autosaveStem(key);
         if (stem.empty() || !prepareDirectory()) return;
         const auto path = directory / stem;
@@ -160,15 +150,30 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
             authoringFeedback_ += status.error().message;
             return;
         }
-        *(slot != nullptr ? slot : empty) = {.key = key, .lastWrite = now, .occupied = true};
+        session->autosaveLastWrite = now;
     };
 
-    consider({.kind = Tina::Editor::EditorDocumentKind::World2D},
-             workspaceSessionDocumentBytes(WorkspaceMode::World2D));
-    consider({.kind = Tina::Editor::EditorDocumentKind::World3D},
-             workspaceSessionDocumentBytes(WorkspaceMode::World3D));
-    if (fx2DDocumentOwnerKey_.assetId) {
-        consider(fx2DDocumentOwnerKey_, fx2DDocument_.payloadBytes());
+    using Tina::Editor::EditorDocumentKind;
+    consider({.kind = EditorDocumentKind::World2D}, [&] {
+        return workspaceSessionDocumentBytes(WorkspaceMode::World2D);
+    });
+    consider({.kind = EditorDocumentKind::World3D}, [&] {
+        return workspaceSessionDocumentBytes(WorkspaceMode::World3D);
+    });
+    for (Tina::Core::usize index = 0; index < documentTabs_.tabCount(); ++index) {
+        const auto* tab = documentTabs_.tab(index);
+        if (tab == nullptr || tab->key.kind != EditorDocumentKind::Fx2D || !tab->key.assetId) {
+            continue;
+        }
+        const auto key = tab->key;
+        consider(key, [this, key]() -> std::span<const std::byte> {
+            if (key == fx2DDocumentOwnerKey_) return fx2DDocument_.payloadBytes();
+            const auto* suspended = findSuspendedAuthoringDocument(key);
+            const auto* document = suspended
+                ? std::get_if<Tina::Editor::Fx2DAuthoringDocument>(&suspended->document)
+                : nullptr;
+            return document ? document->payloadBytes() : std::span<const std::byte>{};
+        });
     }
 }
 
@@ -185,10 +190,8 @@ auto EditorWorkspaceState::clearDocumentAutosave(
     const auto path = editorAutosaveDirectory(*activeProjectWorkspace_) / stem;
     std::error_code removeError;
     (void)std::filesystem::remove(path, removeError);
-    for (auto& record : autosaveRecords_) {
-        if (record.key == key) {
-            record = {};
-        }
+    if (auto* session = findDocumentSession(key)) {
+        session->autosaveLastWrite = {};
     }
 }
 
