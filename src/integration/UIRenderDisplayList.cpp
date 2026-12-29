@@ -63,6 +63,18 @@ struct TransientTransformRange final {
     bool valid = false;
 };
 
+struct LayoutDebugOutlines final {
+    const UI::UILayoutDebugEntry* selected = nullptr;
+    const UI::UILayoutDebugEntry* excludedRoot = nullptr;
+    u64 excludedEnd = (std::numeric_limits<u64>::max)();
+
+    [[nodiscard]] bool excludes(const UI::UILayoutDebugEntry& entry) const noexcept
+    {
+        return excludedRoot != nullptr && entry.preorder >= excludedRoot->preorder &&
+               entry.preorder < excludedEnd;
+    }
+};
+
 [[nodiscard]] bool validLogicalCornerRadii(
     const UI::UILogicalCornerRadii& radii) noexcept
 {
@@ -969,9 +981,11 @@ struct ProjectedQuad final {
 [[nodiscard]] Core::Status validateLayoutDebugOverlay(
     UI::UICommittedPaintView paintView,
     const UIRenderLayoutDebugOverlay& overlay,
-    TransientTransformRange& transformRange)
+    TransientTransformRange& transformRange,
+    LayoutDebugOutlines& outlines)
 {
     transformRange = {};
+    outlines = {};
     const bool hasTransientTransform =
         overlay.options.transientTransformRoot.hasValue();
     if (!std::isfinite(overlay.options.transientTransformOffset.x) ||
@@ -1013,45 +1027,69 @@ struct ProjectedQuad final {
         return invalidInput(
             "UI layout debug entries require valid node identities and finite non-negative geometry");
     };
-    const auto root = hasTransientTransform
-        ? std::ranges::find(entries, overlay.options.transientTransformRoot, &UI::UILayoutDebugEntry::node)
-        : entries.end();
-    if (root == entries.end())
+    const auto findRoot = [entries](UI::UINodeId node) -> const UI::UILayoutDebugEntry* {
+        if (!node.hasValue())
+        {
+            return nullptr;
+        }
+        const auto it = std::ranges::find(entries, node, &UI::UILayoutDebugEntry::node);
+        return it == entries.end() ? nullptr : &*it;
+    };
+    const auto* root = findRoot(overlay.options.transientTransformRoot);
+    const auto* excluded = overlay.options.excludedSubtreeRoot == overlay.options.transientTransformRoot
+        ? root : findRoot(overlay.options.excludedSubtreeRoot);
+    outlines.excludedRoot = excluded;
+    if (root == nullptr && excluded == nullptr && !overlay.options.selectedNode.hasValue())
     {
-        // Keep the ordinary overlay's validation loop independent of drag state.
         if (!std::ranges::all_of(entries, validEntry))
         {
             return invalidGeometry();
         }
-        if (hasTransientTransform)
+    }
+    else
+    {
+        // A sibling ending either subtree can precede its root in borrowed storage.
+        // Resolve both ranges and the selection while validating the entire view.
+        for (const UI::UILayoutDebugEntry& entry : entries)
+        {
+            if (!validEntry(entry))
+            {
+                return invalidGeometry();
+            }
+            if (entry.node == overlay.options.selectedNode)
+            {
+                outlines.selected = &entry;
+            }
+            if (excluded != nullptr && entry.preorder > excluded->preorder && entry.depth <= excluded->depth)
+            {
+                outlines.excludedEnd = (std::min)(outlines.excludedEnd, static_cast<u64>(entry.preorder));
+            }
+            if (root == nullptr)
+            {
+                continue;
+            }
+            if (!transformRange.hasViewportClip && entry.depth == 0U)
+            {
+                // All top-level roots share the fixed window clip.
+                transformRange.viewportClip = entry.effectiveClip;
+                transformRange.hasViewportClip = true;
+            }
+            if (entry.preorder > root->preorder && entry.depth <= root->depth)
+            {
+                transformRange.end = (std::min)(transformRange.end, entry.preorder);
+            }
+        }
+    }
+    if (hasTransientTransform)
+    {
+        if (root == nullptr)
         {
             return invalidInput(
                 "The UI layout debug transient transform root must exist in the committed snapshot");
         }
-        return Core::success();
+        transformRange.begin = root->preorder;
+        transformRange.valid = true;
     }
-
-    // Resolve the range during geometry validation. A borrowed snapshot need
-    // not be stored in preorder, so consider entries on both sides of root.
-    for (const UI::UILayoutDebugEntry& entry : entries)
-    {
-        if (!validEntry(entry))
-        {
-            return invalidGeometry();
-        }
-        if (!transformRange.hasViewportClip && entry.depth == 0U)
-        {
-            // All top-level roots share the fixed window clip.
-            transformRange.viewportClip = entry.effectiveClip;
-            transformRange.hasViewportClip = true;
-        }
-        if (entry.preorder > root->preorder && entry.depth <= root->depth)
-        {
-            transformRange.end = (std::min)(transformRange.end, entry.preorder);
-        }
-    }
-    transformRange.begin = root->preorder;
-    transformRange.valid = true;
     return Core::success();
 }
 
@@ -1059,6 +1097,7 @@ struct ProjectedQuad final {
     Render::UIDisplayListBuilder& builder,
     const PixelProjection& projection,
     const UIRenderLayoutDebugOverlay& overlay,
+    const LayoutDebugOutlines& outlines,
     const UI::UICommittedPaintView& paintView,
     UIRenderDisplayListBuildStatistics& statistics)
 {
@@ -1071,33 +1110,7 @@ struct ProjectedQuad final {
     // entries. Widen before adding so an exhausted ordinal cannot wrap to zero.
     const auto paint = paintView.entries();
     u64 nextPaintOrdinal = paint.empty() ? 0 : static_cast<u64>(paint.back().paintOrdinal) + 1U;
-    const auto entries = overlay.snapshot.entries();
-    const UI::UILayoutDebugEntry* selected = nullptr;
-    const UI::UILayoutDebugEntry* excludedRoot = nullptr;
-    u32 excludedEndPreorder = (std::numeric_limits<u32>::max)();
-    // Resolve the two optional identities and the excluded subtree range in a
-    // single snapshot pass. The previous implementation scanned the complete
-    // snapshot once for the root and again for the range before doing the real
-    // overlay pass; in Selected mode that was pure diagnostic overhead.
-    for (const UI::UILayoutDebugEntry& entry : entries)
-    {
-        if (overlay.options.selectedNode.hasValue() &&
-            entry.node == overlay.options.selectedNode)
-        {
-            selected = &entry;
-        }
-        if (overlay.options.excludedSubtreeRoot.hasValue() &&
-            entry.node == overlay.options.excludedSubtreeRoot)
-        {
-            excludedRoot = &entry;
-            continue;
-        }
-        if (excludedRoot != nullptr && entry.preorder > excludedRoot->preorder &&
-            entry.depth <= excludedRoot->depth)
-        {
-            excludedEndPreorder = (std::min)(excludedEndPreorder, entry.preorder);
-        }
-    }
+    const auto* excludedRoot = outlines.excludedRoot;
     // Keep every outline out of the excluded window's screen area. Subtree
     // exclusion alone only suppresses that subtree's own outlines; other nodes
     // would still draw across it because overlay quads are unclipped.
@@ -1117,27 +1130,11 @@ struct ProjectedQuad final {
             exclusionArea = *projectedExclusion;
         }
     }
-    if (!overlay.options.showAllVisibleBounds)
+    if (overlay.options.showAllVisibleBounds)
     {
-        if (selected == nullptr ||
-            (excludedRoot != nullptr && selected->preorder >= excludedRoot->preorder &&
-             selected->preorder < excludedEndPreorder))
+        for (const UI::UILayoutDebugEntry& entry : overlay.snapshot.entries())
         {
-            return Core::success();
-        }
-    }
-    else
-    {
-        for (const UI::UILayoutDebugEntry& entry : entries)
-        {
-            if (excludedRoot != nullptr && entry.preorder >= excludedRoot->preorder &&
-                entry.preorder < excludedEndPreorder)
-            {
-                // Snapshot preorder/depth makes subtree exclusion frame-local and
-                // avoids retaining a second tree traversal or parent map here.
-                continue;
-            }
-            if (entry.effectiveVisibility != UI::UIVisibility::Visible)
+            if (outlines.excludes(entry) || entry.effectiveVisibility != UI::UIVisibility::Visible)
             {
                 continue;
             }
@@ -1152,7 +1149,8 @@ struct ProjectedQuad final {
             }
         }
     }
-    if (selected == nullptr)
+    const auto* selected = outlines.selected;
+    if (selected == nullptr || outlines.excludes(*selected))
     {
         return Core::success();
     }
@@ -1210,8 +1208,9 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         return Core::failure(std::move(framebufferStatus.error()));
     }
     TransientTransformRange transformRange;
+    LayoutDebugOutlines outlines;
     Core::Status layoutDebugStatus = validateLayoutDebugOverlay(
-        paintView, layoutDebugOverlay, transformRange);
+        paintView, layoutDebugOverlay, transformRange, outlines);
     if (!layoutDebugStatus)
     {
         return Core::failure(std::move(layoutDebugStatus.error()));
@@ -1476,7 +1475,7 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
     }
 
     Core::Status debugStatus = appendLayoutDebugOverlay(
-        builder, *projection, layoutDebugOverlay, paintView, statistics);
+        builder, *projection, layoutDebugOverlay, outlines, paintView, statistics);
     if (!debugStatus)
     {
         return Core::failure(std::move(debugStatus.error()));

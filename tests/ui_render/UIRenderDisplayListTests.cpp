@@ -1473,6 +1473,56 @@ TEST_F(UIRenderDisplayListTest, LayoutDebugOrdinalsFollowSourceEvenWhenTheLastIm
     EXPECT_EQ(overlayOnly->displayList.commands().front().paintOrdinal, 0U);
 }
 
+TEST_F(UIRenderDisplayListTest, LayoutDebugExclusionUsesPreorderForBoundsAndSelection)
+{
+    auto context = UI::UIContext::Create(window, {.nodeCapacity = 4, .rootCapacity = 1});
+    ASSERT_TRUE(context.has_value());
+    auto root = createRoot(**context);
+    ASSERT_TRUE(root);
+    auto author = (*context)->authoring().rootBuilder();
+    auto panel = author.createElement(root.rootNodeId(), UI::makePanelElement());
+    ASSERT_TRUE(panel.has_value());
+    auto child = author.createElement(*panel, UI::makePanelElement());
+    auto sibling = author.createElement(root.rootNodeId(), UI::makePanelElement());
+    ASSERT_TRUE(child.has_value());
+    ASSERT_TRUE(sibling.has_value());
+
+    constexpr UI::UILogicalSize viewport{100, 100};
+    // The sibling ends the panel's subtree but comes first in storage. The
+    // child extends outside the panel, so a screen cutout alone cannot hide it.
+    std::array layout{
+        UI::UILayoutDebugEntry{.node = root.rootNodeId()},
+        UI::UILayoutDebugEntry{.node = *sibling, .depth = 1, .preorder = 3, .worldRect = {60, 10, 10, 10}},
+        UI::UILayoutDebugEntry{.node = *panel, .depth = 1, .preorder = 1, .worldRect = {10, 10, 10, 10}},
+        UI::UILayoutDebugEntry{.node = *child, .depth = 2, .preorder = 2, .worldRect = {30, 10, 10, 10}}};
+    const std::array<UI::UICommittedPaintEntry, 0> paint{};
+    auto builder = createBuilder({.commandCount = 16, .clipCount = 0, .batchCount = 16});
+    const auto build = [&](UI::UINodeId selected, bool showAll) {
+        return Integration::buildUIDisplayList(
+            builder, paintView(paint, viewport), {.framebufferViewport = {0, 0, 100, 100}}, {},
+            {.options = {.enabled = true, .showAllVisibleBounds = showAll,
+                         .selectedNode = selected, .excludedSubtreeRoot = *panel},
+             .snapshot = {layout, 1, 1, viewport}});
+    };
+    for (const bool showAll : {false, true})
+    {
+        SCOPED_TRACE(showAll);
+        auto hidden = build(*child, showAll);
+        ASSERT_TRUE(hidden.has_value()) << hidden.error().message;
+        EXPECT_EQ(hidden->statistics.layoutDebugSelectedEntryCount, 0U);
+        EXPECT_EQ(hidden->displayList.commands().size(), showAll ? 4U : 0U);
+        for (const auto& command : hidden->displayList.commands())
+        {
+            EXPECT_GE(command.bounds.x, 60);
+        }
+
+        auto visible = build(*sibling, showAll);
+        ASSERT_TRUE(visible.has_value()) << visible.error().message;
+        EXPECT_EQ(visible->statistics.layoutDebugSelectedEntryCount, 1U);
+        EXPECT_EQ(visible->displayList.commands().size(), showAll ? 8U : 4U);
+    }
+}
+
 TEST_F(UIRenderDisplayListTest, LayoutDebugOverlaySkipsExcludedWindowArea)
 {
     auto contextResult = UI::UIContext::Create(

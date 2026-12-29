@@ -94,8 +94,9 @@ effective clip/content placement、visibility、hit policy、behavior、style ro
 启用时非空 node 必须属于同一 Context 且仍存活，禁用状态允许保留 stale handle 以便调用方先清空或重配。
 启用但 Context 未配置诊断容量会返回 `CapacityExceeded`。
 
-拖动时，每次构建 DisplayList 只查找一次 `transientTransformRoot`。渲染桥在校验整份快照的几何数据时，
-按前序编号和深度确定子树范围，记录固定的窗口裁剪区域。绘制直接使用本次校验结果，切换拖动目标无需重新提交布局。
+渲染桥校验快照时按前序编号和深度确定排除与拖动的子树范围，不依赖节点在快照中的存放顺序。
+`excludedSubtreeRoot` 及其后代不绘制边界或选中高亮，即使后代超出父面板或开启了 `showAllVisibleBounds`。
+拖动与排除指向同一节点时只查找一次根节点。拖动保留固定的窗口裁剪区域，切换目标无需重新提交布局。
 
 这仍是同一套 UI ABI 和同一个固定容量事务 owner，不新增第二套 UI。大体量私有实现按 Tree、Layout、Paint、
 Semantics、Input、Controls、Collections、Overlays、Style、Motion 与 Text 等职责拆到独立 translation unit；
