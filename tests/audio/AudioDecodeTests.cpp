@@ -3,6 +3,7 @@
 #include <tina/audio/AudioEngine.hpp>
 #include <tina/audio/AudioErrors.hpp>
 
+#include "../../src/audio/decode/PcmDecode.hpp"
 #include "support/AudioFixtures.hpp"
 #include <gtest/gtest.h>
 
@@ -124,6 +125,23 @@ TEST_P(AudioSourceDecodeTest, EnforcesInputAndDecodedByteBudgets)
     EXPECT_EQ(outputLimit.error().code, AudioErrorCode::DecodeLimitExceeded);
     auto exactLimit = decodeAudioMemory(source, {.maxDecodedBytes = 4800 * 2 * sizeof(float)});
     ASSERT_TRUE(exactLimit) << exactLimit.error().message;
+}
+
+TEST(AudioDecodeTest, PcmBlockErrorStopsBeforeTheTailAndKeepsTheCallerError)
+{
+    constexpr Core::usize frames = 2 * 4096 + 1;
+    const auto source = Tests::makePcmWav(std::vector<float>(frames, 0.25F));
+    Core::usize calls = 0;
+    auto result = Detail::decodePcmBlocks(source, {.maxDecodedBytes = frames * sizeof(float)},
+        [&](std::span<const float> block, Core::usize capacity) -> Core::Status {
+            EXPECT_EQ(capacity, frames);
+            EXPECT_EQ(block.size(), 4096U);
+            if (++calls == 2) return Core::failure(AudioErrorCode::EngineClosed, "stop decoding");
+            return Core::success();
+        });
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, AudioErrorCode::EngineClosed);
+    EXPECT_EQ(calls, 2U);
 }
 
 TEST_P(AudioSourceDecodeTest, ConvertsToMonoAndResamples)

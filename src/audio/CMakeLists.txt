@@ -14,6 +14,7 @@ tina_add_runtime_module(tina_audio
     AudioEngine.cpp
     EncodedPcmStreamer.cpp
     decode/AudioDecode.cpp
+    decode/PcmDecode.hpp
     encode/OpusOggEncode.cpp
     decode/OggValidation.cpp
     decode/OggValidation.hpp

@@ -3,6 +3,7 @@
 
 #include <tina/asset_format/AssetFormatErrors.hpp>
 
+#include "AudioClipPayloadWriter.hpp"
 #include "AudioClipVerification.hpp"
 
 #include <algorithm>
@@ -113,7 +114,53 @@ void writeU32(std::vector<std::byte>& bytes, usize offset, u32 value)
     return Core::success();
 }
 
+[[nodiscard]] Core::Result<u32> memoryPcmBytes(u16 channels, u32 frameCount)
+{
+    u32 sampleCount = 0;
+    u32 pcmBytes = 0;
+    if (!checkedMultiply(frameCount, channels, sampleCount))
+    {
+        return Core::failure(AssetFormatErrorCode::ArithmeticOverflow, "audio clip sample count overflow");
+    }
+    if (!checkedMultiply(sampleCount, static_cast<u32>(sizeof(float)), pcmBytes))
+    {
+        return Core::failure(AssetFormatErrorCode::ArithmeticOverflow, "audio clip pcm byte size overflow");
+    }
+    if (static_cast<u64>(pcmBytes) > AudioClipWire::MaxMemoryPcmBytes)
+    {
+        return Core::failure(AssetFormatErrorCode::InvalidLayout,
+                             "MemoryPcm audio clip exceeds the 16 MiB decoded budget");
+    }
+    return pcmBytes;
+}
+
+void writeClipHeader(std::vector<std::byte>& bytes, const AudioClipPayloadDesc& desc)
+{
+    writeU16(bytes, 0U, AudioClipWire::SchemaVersion);
+    writeU16(bytes, 2U, desc.channels);
+    writeU32(bytes, 4U, desc.sampleRate);
+    writeU32(bytes, 8U, desc.frameCount);
+    writeU16(bytes, 12U, static_cast<u16>(desc.storage));
+    writeU16(bytes, 14U, static_cast<u16>(desc.codec));
+    writeU32(bytes, 16U, static_cast<u32>(desc.encoded.size()));
+    writeU32(bytes, 20U, 0U);
+}
+
 } // namespace
+
+Core::Status Detail::finishDecodedPcmPayload(std::vector<std::byte>& bytes, u16 channels,
+                                            u32 sampleRate, u32 frameCount)
+{
+    if (auto status = validateClipGeometry(channels, sampleRate, frameCount); !status) return status;
+    auto pcmBytes = memoryPcmBytes(channels, frameCount);
+    if (!pcmBytes) return Core::failure(std::move(pcmBytes.error()));
+    if (bytes.size() != AudioClipWire::HeaderBytes + *pcmBytes)
+    {
+        return Core::failure(AssetFormatErrorCode::InvalidLayout, "audio clip payload size mismatch");
+    }
+    writeClipHeader(bytes, {.channels = channels, .sampleRate = sampleRate, .frameCount = frameCount});
+    return Core::success();
+}
 
 Core::Result<std::vector<std::byte>> writeAudioClipPayloadBytes(const AudioClipPayloadDesc& desc)
 {
@@ -131,24 +178,13 @@ Core::Result<std::vector<std::byte>> writeAudioClipPayloadBytes(const AudioClipP
         return Core::failure(status.error());
     }
 
-    u32 sampleCount = 0;
-    u32 pcmBytes = 0;
+    u32 payloadBytes = encodedBytes;
     if (desc.storage == AudioClipStorage::MemoryPcm)
     {
-        if (!checkedMultiply(desc.frameCount, desc.channels, sampleCount))
-        {
-            return Core::failure(AssetFormatErrorCode::ArithmeticOverflow, "audio clip sample count overflow");
-        }
-        if (!checkedMultiply(sampleCount, static_cast<u32>(sizeof(float)), pcmBytes))
-        {
-            return Core::failure(AssetFormatErrorCode::ArithmeticOverflow, "audio clip pcm byte size overflow");
-        }
-        if (static_cast<u64>(pcmBytes) > AudioClipWire::MaxMemoryPcmBytes)
-        {
-            return Core::failure(AssetFormatErrorCode::InvalidLayout,
-                                 "MemoryPcm audio clip exceeds the 16 MiB decoded budget");
-        }
-        if (desc.interleavedPcm.size() != sampleCount || !desc.encoded.empty())
+        auto pcmBytes = memoryPcmBytes(desc.channels, desc.frameCount);
+        if (!pcmBytes) return Core::failure(std::move(pcmBytes.error()));
+        payloadBytes = *pcmBytes;
+        if (desc.interleavedPcm.size() != payloadBytes / sizeof(float) || !desc.encoded.empty())
         {
             return Core::failure(AssetFormatErrorCode::InvalidLayout, "audio clip pcm buffer size mismatch");
         }
@@ -167,18 +203,10 @@ Core::Result<std::vector<std::byte>> writeAudioClipPayloadBytes(const AudioClipP
                              "EncodedStream audio clip requires encoded bytes and no PCM");
     }
 
-    const u32 payloadBytes = desc.storage == AudioClipStorage::MemoryPcm ? pcmBytes : encodedBytes;
     try
     {
         std::vector<std::byte> bytes(AudioClipWire::HeaderBytes + payloadBytes, std::byte{0});
-        writeU16(bytes, 0U, AudioClipWire::SchemaVersion);
-        writeU16(bytes, 2U, desc.channels);
-        writeU32(bytes, 4U, desc.sampleRate);
-        writeU32(bytes, 8U, desc.frameCount);
-        writeU16(bytes, 12U, static_cast<u16>(desc.storage));
-        writeU16(bytes, 14U, static_cast<u16>(desc.codec));
-        writeU32(bytes, 16U, encodedBytes);
-        writeU32(bytes, 20U, 0U);
+        writeClipHeader(bytes, desc);
         if (payloadBytes != 0)
         {
             const void* source = desc.storage == AudioClipStorage::MemoryPcm
@@ -235,22 +263,9 @@ Core::Result<AudioClipPayloadView> Detail::parseAudioClipPayload(
 
     if (view.storage == AudioClipStorage::MemoryPcm)
     {
-        u32 sampleCount = 0;
-        if (!checkedMultiply(view.frameCount, view.channels, sampleCount))
-        {
-            return Core::failure(AssetFormatErrorCode::ArithmeticOverflow, "audio clip sample count overflow");
-        }
-        u32 pcmBytes = 0;
-        if (!checkedMultiply(sampleCount, static_cast<u32>(sizeof(float)), pcmBytes))
-        {
-            return Core::failure(AssetFormatErrorCode::ArithmeticOverflow, "audio clip pcm byte size overflow");
-        }
-        if (static_cast<u64>(pcmBytes) > AudioClipWire::MaxMemoryPcmBytes)
-        {
-            return Core::failure(AssetFormatErrorCode::InvalidLayout,
-                                 "MemoryPcm audio clip exceeds the 16 MiB decoded budget");
-        }
-        if (payload.size() != AudioClipWire::HeaderBytes + pcmBytes)
+        auto pcmBytes = memoryPcmBytes(view.channels, view.frameCount);
+        if (!pcmBytes) return Core::failure(std::move(pcmBytes.error()));
+        if (payload.size() != AudioClipWire::HeaderBytes + *pcmBytes)
         {
             return Core::failure(AssetFormatErrorCode::InvalidLayout, "audio clip payload size mismatch");
         }
@@ -261,7 +276,7 @@ Core::Result<AudioClipPayloadView> Detail::parseAudioClipPayload(
             return Core::failure(AssetFormatErrorCode::InvalidLayout, "audio clip pcm alignment invalid");
         }
         const auto* samples = reinterpret_cast<const float*>(payload.data() + AudioClipWire::HeaderBytes);
-        view.interleavedPcm = std::span<const float>{samples, sampleCount};
+        view.interleavedPcm = std::span<const float>{samples, *pcmBytes / sizeof(float)};
         auto remaining = view.interleavedPcm;
         while (!remaining.empty())
         {

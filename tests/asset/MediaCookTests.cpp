@@ -10,6 +10,7 @@
 #include <tina/audio/AudioClipView.hpp>
 #include <tina/audio/AudioDecode.hpp>
 #include <tina/audio/AudioEngine.hpp>
+#include <tina/audio/AudioErrors.hpp>
 #include <tina/asset_format/AudioClipPayload.hpp>
 #include <tina/asset_format/Texture2DPayload.hpp>
 #include <tina/core/hash/ContentHashDigest.hpp>
@@ -705,6 +706,14 @@ TEST_F(MediaCookTests, EveryAudioCodecUsesTheSameRecipeAndDirectCookerWithUtf8Pa
             path, AssetFormat::TargetPlatform::WindowsX64, captureConfig());
         ASSERT_TRUE(direct) << direct.error().message;
         ASSERT_EQ(direct->request.assets.size(), 1U);
+        auto pcm = Audio::decodeAudioMemory(encoded);
+        ASSERT_TRUE(pcm) << pcm.error().message;
+        auto reference = AssetFormat::writeAudioClipPayloadBytes({
+            .channels = static_cast<Core::u16>(pcm->channels()), .sampleRate = pcm->sampleRate(),
+            .frameCount = static_cast<Core::u32>(pcm->frameCount()), .interleavedPcm = pcm->interleavedPcm(),
+        });
+        ASSERT_TRUE(reference) << reference.error().message;
+        EXPECT_EQ(direct->request.assets.front().payload, *reference);
         const auto recipe = "platform WindowsX64\naudioclip 12345678901234567890123456789012 file " +
                             toUtf8(relative) + "\n";
         const auto recipePath = writeSource("music.recipe", std::as_bytes(std::span{recipe.data(), recipe.size()}));
@@ -723,6 +732,34 @@ TEST_F(MediaCookTests, EveryAudioCodecUsesTheSameRecipeAndDirectCookerWithUtf8Pa
         EXPECT_EQ(payload->sampleRate, 48000U);
         EXPECT_EQ(payload->frameCount, 4800U);
     }
+}
+
+TEST_F(MediaCookTests, MemoryPcmRejectsANonFiniteTailWithoutCachingEarlierBlocksAndCanRetry)
+{
+    cacheRootUtf8();
+    const auto directory = root_ / "derived";
+    ASSERT_TRUE(std::filesystem::create_directory(directory));
+    const auto cache = toUtf8(directory);
+    auto config = captureConfig();
+    config.derivedCacheRootUtf8 = cache;
+    constexpr auto platform = AssetFormat::TargetPlatform::WindowsX64;
+    std::vector<float> samples(4097, 0.25F);
+    samples.back() = std::numeric_limits<float>::quiet_NaN();
+    const auto path = writeSource("audio/tail.wav", Tests::makePcmWav(samples, 1, 32, true));
+    auto failed = cookAudioFileToCatalogSourceResult(path, platform, config);
+    ASSERT_FALSE(failed);
+    EXPECT_EQ(failed.error().code, Audio::AudioErrorCode::DecodeFailed);
+    EXPECT_TRUE(std::filesystem::is_empty(directory));
+
+    samples.back() = -0.5F;
+    ASSERT_EQ(writeSource("audio/tail.wav", Tests::makePcmWav(samples, 1, 32, true)), path);
+    auto retry = cookAudioFileToCatalogSourceResult(path, platform, config);
+    ASSERT_TRUE(retry) << retry.error().message;
+    ASSERT_EQ(retry->request.assets.size(), 1U);
+    auto view = AssetFormat::parseAudioClipPayload(retry->request.assets.front().payload);
+    ASSERT_TRUE(view) << view.error().message;
+    EXPECT_TRUE(std::ranges::equal(view->interleavedPcm, samples));
+    EXPECT_FALSE(std::filesystem::is_empty(directory));
 }
 
 TEST_F(MediaCookTests, CancelledStreamCookLeavesCacheEmptyAndRecipeRetryMatchesDirect)

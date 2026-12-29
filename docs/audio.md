@@ -42,7 +42,8 @@ WAV（整数/float PCM）、FLAC、MP3、Ogg Vorbis、Ogg Opus 是基础 SDK 能
 `clipView()` 借用 owner 内存，开始播放后必须保活至 terminal completion 被 pump（见下文）。
 
 - 默认上限：encoded **64 MiB**、PCM **256 MiB**；按声明帧数预检并在分块解码时持续检查，不发布部分输出。
-- Cooker 的 PCM 预算另减 Cooked/AudioClip header 字节，保证完整文件可由默认 256 MiB reader 读取。
+- 文件导入的 `MemoryPcm` 限额为 **16 MiB**，只计算样本。Cooker 与 `decodeAudioMemory()` 共用分块解码和长度检查。
+  Cooker 将已检查的样本直接追加到 AudioClip 载荷，确认实际帧数和字节数后再填写 24 字节的头部。
 - 默认保留 mono/stereo 和采样率；surround 按 codec channel map 下混为 stereo。可显式指定输出 mono/stereo，
   及 1000–192000 Hz 采样率；Opus 原生输出为 48000 Hz。
 - Ogg 校验 page CRC、序号、packet continuation、单 logical stream 与 EOS；截断/损坏返回 `DecodeFailed`，

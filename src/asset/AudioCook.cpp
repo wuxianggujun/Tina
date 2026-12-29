@@ -1,6 +1,8 @@
 #include "AudioCook.hpp"
 
 #include "SourceImportCook.hpp"
+#include "asset_format/AudioClipPayloadWriter.hpp"
+#include "audio/decode/PcmDecode.hpp"
 #include "audio/encode/OpusOggEncode.hpp"
 
 #include <tina/asset/AssetErrors.hpp>
@@ -123,23 +125,34 @@ Core::Result<std::vector<std::byte>> cookAudioClipPayload(
         Audio::AudioDecodeConfig config;
         config.maxDecodedBytes = (std::min)(
             Audio::AudioDecodeConfig{}.maxDecodedBytes, AssetFormat::AudioClipWire::MaxMemoryPcmBytes);
-        auto decoded = Audio::decodeAudioMemory(encoded, config);
+        // AudioDecoder::readPcm validates each block. Keep those exact bytes and
+        // commit the header only after the decoder confirms the final length.
+        std::vector<std::byte> payload;
+        auto decoded = Audio::Detail::decodePcmBlocks(encoded, config,
+            [&](std::span<const float> samples, Core::usize capacity) -> Core::Status {
+                if (auto status = checkStopped(cancellation); !status) return status;
+                payload.reserve(AssetFormat::AudioClipWire::HeaderBytes + capacity * sizeof(float));
+                if (payload.empty()) payload.resize(AssetFormat::AudioClipWire::HeaderBytes);
+                const auto bytes = std::as_bytes(samples);
+                payload.insert(payload.end(), bytes.data(), bytes.data() + bytes.size());
+                return Core::success();
+            });
         if (!decoded)
         {
             return Core::failure(std::move(decoded.error()).withContext("cookAudioClipPayload", "decodeSource"));
         }
-        if (decoded->frameCount() > AssetFormat::AudioClipWire::MaxFrameCount)
+        if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
+        if (decoded->frameCount > AssetFormat::AudioClipWire::MaxFrameCount)
         {
             return Core::failure(AssetErrorCode::InvalidCatalogConfig, "Audio source exceeds the cooked frame limit");
         }
-        return AssetFormat::writeAudioClipPayloadBytes({
-            .channels = static_cast<Core::u16>(decoded->channels()),
-            .sampleRate = decoded->sampleRate(),
-            .frameCount = static_cast<Core::u32>(decoded->frameCount()),
-            .storage = AssetFormat::AudioClipStorage::MemoryPcm,
-            .codec = AssetFormat::AudioClipCodec::PcmF32,
-            .interleavedPcm = decoded->interleavedPcm(),
-        });
+        if (auto status = AssetFormat::Detail::finishDecodedPcmPayload(payload,
+                static_cast<Core::u16>(decoded->channels), decoded->sampleRate,
+                static_cast<Core::u32>(decoded->frameCount)); !status)
+        {
+            return Core::failure(std::move(status.error()));
+        }
+        return payload;
     }
     if (storage != AssetFormat::AudioClipStorage::EncodedStream)
     {

@@ -1,6 +1,7 @@
 #include <tina/audio/AudioDecode.hpp>
 
 #include "OggValidation.hpp"
+#include "PcmDecode.hpp"
 #include "libopus/miniaudio_libopus.h"
 #include "libvorbis/miniaudio_libvorbis.h"
 
@@ -286,8 +287,26 @@ bool isSupportedAudioSourceExtension(std::string_view extension) noexcept
 
 Core::Result<DecodedPcmBuffer> decodeAudioMemory(std::span<const std::byte> encoded,
                                                 AudioDecodeConfig config) noexcept
+{
+    std::vector<float> pcm;
+    auto info = Detail::decodePcmBlocks(encoded, config,
+        [&pcm](std::span<const float> samples, Core::usize capacity) {
+            pcm.reserve(capacity);
+            pcm.insert(pcm.end(), samples.data(), samples.data() + samples.size());
+            return Core::success();
+        });
+    if (!info) { return Core::failure(std::move(info.error())); }
+    return DecodedPcmBuffer{std::move(pcm), info->channels, info->sampleRate};
+}
+
+Core::Result<Detail::DecodedPcmInfo> Detail::decodePcmBlocks(
+    std::span<const std::byte> encoded, AudioDecodeConfig config, PcmBlockSink append) noexcept
 try
 {
+    if (!append)
+    {
+        return Core::failure(AudioErrorCode::InvalidConfiguration, "PCM decode requires a block sink");
+    }
     auto decoder = AudioDecoder::open(encoded, config);
     if (!decoder) { return Core::failure(std::move(decoder.error())); }
     const Core::usize channels = decoder->channels();
@@ -301,8 +320,8 @@ try
         return Core::failure(AudioErrorCode::DecodeLimitExceeded, "Decoded PCM exceeds the byte budget");
     }
 
-    std::vector<float> pcm;
-    if (expectedFrames != 0) { pcm.reserve(static_cast<Core::usize>(expectedFrames) * channels); }
+    Core::usize sampleCount = 0;
+    Core::usize capacity = static_cast<Core::usize>(expectedFrames) * channels;
     std::array<float, DecodeBlockFrames * AudioPcmStreamMaxChannels> block{};
     for (;;)
     {
@@ -310,24 +329,28 @@ try
         if (!frames) { return Core::failure(std::move(frames.error())); }
         if (*frames == 0) { break; }
         const Core::usize samplesRead = static_cast<Core::usize>(*frames) * channels;
-        if (samplesRead > maxSamples - pcm.size())
+        if (samplesRead > maxSamples - sampleCount)
         {
             return Core::failure(AudioErrorCode::DecodeLimitExceeded, "Decoded PCM exceeds the byte budget");
         }
-        const auto required = pcm.size() + samplesRead;
-        if (required > pcm.capacity())
+        sampleCount += samplesRead;
+        if (sampleCount > capacity)
         {
-            const auto growth = pcm.capacity() > maxSamples / 2 ? maxSamples : pcm.capacity() * 2;
-            pcm.reserve((std::max)(required, growth));
+            const auto growth = capacity > maxSamples / 2 ? maxSamples : capacity * 2;
+            capacity = (std::max)(sampleCount, growth);
         }
-        pcm.insert(pcm.end(), block.begin(), block.begin() + static_cast<Tina::Core::isize>(samplesRead));
+        if (auto status = append(std::span<const float>{block}.first(samplesRead), capacity); !status)
+        {
+            return Core::failure(std::move(status.error()));
+        }
         if (*frames < DecodeBlockFrames) { break; }
     }
-    if (pcm.empty() || (expectedFrames != 0 && pcm.size() / channels != expectedFrames))
+    const auto frameCount = sampleCount / channels;
+    if (sampleCount == 0 || (expectedFrames != 0 && frameCount != expectedFrames))
     {
         return Core::failure(AudioErrorCode::DecodeFailed, "Audio stream is empty or has an incomplete PCM frame count");
     }
-    return DecodedPcmBuffer{std::move(pcm), decoder->channels(), decoder->sampleRate()};
+    return DecodedPcmInfo{decoder->channels(), decoder->sampleRate(), frameCount};
 }
 catch (const std::bad_alloc&)
 {
