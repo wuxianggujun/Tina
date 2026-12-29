@@ -311,10 +311,11 @@ TEST_F(UIMenuTest, AnchorRelationsRejectCyclesCrossRootStaleAndIncompatibleNodes
 TEST_F(UIMenuTest, SwappingAnchorsKeepsQueriesAndSecondaryInvocationInSync)
 {
     constexpr UI::UILogicalSize viewport{320, 180};
-    auto context = createContext();
+    auto context = createContext({.componentStates = {.menuCapacity = 2}});
     ASSERT_NE(context, nullptr);
     auto root = createRoot(*context);
     auto updater = createUpdater(*context, root);
+    const auto allocations = context->statistics().pmrAllocationCount;
     const MenuPair left = createPair(updater, root.rootNodeId(), {}, overlay(10, 10, 50, 20));
     const MenuPair right = createPair(updater, root.rootNodeId(), {}, overlay(220, 10, 50, 20));
     ASSERT_TRUE(context->publication().commitLayout(viewport));
@@ -351,6 +352,54 @@ TEST_F(UIMenuTest, SwappingAnchorsKeepsQueriesAndSecondaryInvocationInSync)
     };
     invoke({25, 20}, right.menu);
     invoke({240, 20}, left.menu);
+    EXPECT_EQ(context->statistics().pmrAllocationCount, allocations);
+}
+
+TEST_F(UIMenuTest, AnchorIndexSurvivesFullCapacityRelinkAndStaleRelease)
+{
+    auto context = createContext();
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto parent = root.rootNodeId();
+    const MenuPair first = createPair(updater, parent);
+    const MenuPair second = createPair(updater, parent);
+    auto spare = updater.createElement(parent, UI::makeButtonElement("Spare"));
+    ASSERT_TRUE(spare);
+
+    // Use real node IDs to exercise delayed releases below the updater's
+    // generation checks. Insert in reverse order to move the first link.
+    UI::Detail::UIMenuStateStorage storage(2, 0, *std::pmr::get_default_resource());
+    ASSERT_TRUE(storage.initializeMenu(second.menu, {}));
+    storage.linkAnchorValidated(second.menu, second.anchor);
+    ASSERT_TRUE(storage.initializeMenu(first.menu, {}));
+    storage.linkAnchorValidated(first.menu, first.anchor);
+    storage.linkAnchorValidated(first.menu, *spare);
+    EXPECT_FALSE(storage.menuForAnchor(first.anchor));
+    EXPECT_FALSE(storage.releaseNode(first.anchor));
+    EXPECT_EQ(storage.menuForAnchor(*spare), first.menu);
+    EXPECT_EQ(storage.menuForAnchor(second.anchor), second.menu);
+
+    ASSERT_TRUE(storage.releaseNode(*spare));
+    ASSERT_TRUE(updater.destroy(*spare));
+    const auto reused = updater.createElement(parent, UI::makeButtonElement("Reused"));
+    ASSERT_TRUE(reused);
+    ASSERT_EQ(reused->index(), spare->index());
+    ASSERT_NE(*reused, *spare);
+    storage.linkAnchorValidated(first.menu, *reused);
+    storage.openValidated(first.menu, nullptr);
+    EXPECT_FALSE(storage.menuForAnchor(*spare));
+    EXPECT_FALSE(storage.releaseNode(*spare));
+    EXPECT_EQ(storage.activeMenu(), first.menu);
+    EXPECT_EQ(storage.menuForAnchor(*reused), first.menu);
+    EXPECT_EQ(storage.anchorForMenu(first.menu), *reused);
+
+    storage.resetNode(reused->index());
+    EXPECT_FALSE(storage.activeMenu());
+    EXPECT_FALSE(storage.anchorForMenu(first.menu));
+    EXPECT_FALSE(storage.menuForAnchor(*reused));
+    ASSERT_TRUE(storage.releaseNode(second.menu));
+    EXPECT_FALSE(storage.menuForAnchor(second.anchor));
 }
 
 TEST_F(UIMenuTest, ReanchoringAndDetachingRestoreFocusBeforeDroppingTheOldAnchor)

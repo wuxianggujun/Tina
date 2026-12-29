@@ -121,7 +121,6 @@ class UIMenuStateStorage final {
     [[nodiscard]] UINodeId anchorForMenu(UINodeId menu) const noexcept;
     void linkAnchorValidated(UINodeId menu, UINodeId anchor) noexcept;
     [[nodiscard]] UINodeId unlinkMenu(UINodeId menu) noexcept;
-    [[nodiscard]] UINodeId unlinkAnchor(UINodeId anchor) noexcept;
 
     [[nodiscard]] bool hasSubmenuRelationship(UINodeId item,
                                                UINodeId submenu) const noexcept;
@@ -152,9 +151,15 @@ class UIMenuStateStorage final {
     [[nodiscard]] UIMenuMetrics committedMetrics(UINodeId menu) const noexcept;
 
   private:
+    struct AnchorLink final {
+        UINodeId node{};
+        UINodeId menu{};
+    };
+
     void clearInvocationAnchorRect(UINodeId menu) noexcept;
     UIBoundedNodeStateTable<MenuState> menus_;
     UIBoundedNodeStateTable<MenuItemState> items_;
+    UIBoundedNodeStateTable<AnchorLink> anchors_;
     UINodeId activeMenu_{};
 };
 

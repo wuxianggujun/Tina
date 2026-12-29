@@ -294,7 +294,9 @@ root-scoped `UITreeUpdater` 与 phase-scoped `PrimaryWindowUITreeUpdater` 都提
 `setMenuAnchor(menu, anchor)` 建立同 root 的显式双向关系，并拒绝 self、祖先/后代循环、跨 root、stale、
  Popup/Tooltip/Menu/MenuItem/DropdownItem/Modal 与虚拟 row 等不稳定 Anchor。一个 Anchor 至多关联一个 Menu。
 绑定时检查锚点归属，换绑时先解除旧关系。按菜单查询普通锚点时，按完整菜单 ID 在有序状态表中查找一次，
-再校验节点存活和所属根。右键调用等从锚点反查菜单的操作仍需扫描菜单表。
+再校验节点存活和所属根。右键调用时，每个候选锚点按完整节点 ID 在有序反向索引中二分查找，
+无需扫描菜单表。索引按 `menuCapacity` 预留，每项保存锚点和菜单两个 ID。换绑先释放旧索引项，
+满容量时仍可换绑。销毁任一端都会解除双向关系，过期 ID 不会清除同槽位的新关系。
 
 Menu 强制 Overlay、Ignore hit、Contain focus scope，只接受直接子节点 `MenuItem`。菜单项是叶节点，
 `UIMenuItemKind::{Command,Check,Radio,Separator,Submenu}` 分别表示普通命令、可切换项、按 `radioGroup`
