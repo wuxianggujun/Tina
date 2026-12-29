@@ -117,12 +117,13 @@ struct UIFocusNavigationScore final {
     return candidate.paintOrdinal < current.paintOrdinal;
 }
 
-template <typename CandidatePredicate>
+template <typename SnapshotPredicate, typename CandidatePredicate>
 [[nodiscard]] u32 findFocusNavigationCandidate(std::span<const UICommittedHitEntry> entries, u32 currentEntryIndex,
                                                UIFocusNavigationDirection direction,
+                                               SnapshotPredicate&& allowsFocus,
                                                CandidatePredicate&& isCandidate) noexcept
 {
-    if (currentEntryIndex >= entries.size() || !isCandidate(currentEntryIndex))
+    if (currentEntryIndex >= entries.size() || !allowsFocus(currentEntryIndex) || !isCandidate(currentEntryIndex))
     {
         return InvalidUIHitEntryIndex;
     }
@@ -131,7 +132,7 @@ template <typename CandidatePredicate>
 
     for (u32 entryIndex = 0; entryIndex < entries.size(); ++entryIndex)
     {
-        if (entryIndex == currentEntryIndex || !isCandidate(entryIndex))
+        if (entryIndex == currentEntryIndex || !allowsFocus(entryIndex))
         {
             continue;
         }
@@ -141,7 +142,10 @@ template <typename CandidatePredicate>
         {
             continue;
         }
-        if (bestEntryIndex == InvalidUIHitEntryIndex || isBetterFocusNavigationScore(candidateScore, bestScore))
+        // Only a better score can justify a scope walk and live node lookup.
+        // An ineligible entry must never set the threshold for later entries.
+        if ((bestEntryIndex == InvalidUIHitEntryIndex || isBetterFocusNavigationScore(candidateScore, bestScore)) &&
+            isCandidate(entryIndex))
         {
             bestEntryIndex = entryIndex;
             bestScore = candidateScore;

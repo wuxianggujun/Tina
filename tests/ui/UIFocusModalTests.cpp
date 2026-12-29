@@ -503,6 +503,45 @@ TEST_F(UIFocusModalTest, ExplicitFocusRejectsUncommittedHiddenDisabledAndModalOu
     EXPECT_EQ(context->input().activeFocusScope(), modal);
 }
 
+TEST_F(UIFocusModalTest, RejectedLayoutKeepsSpatialNavigationOnPublishedFocusAndGeometry)
+{
+    auto context = createContext(window, UI::UIContextCapacityConfig{
+                                             .nodeCapacity = 8,
+                                             .rootCapacity = 1,
+                                             .dirtyQueueCapacity = 8,
+                                             .paintSnapshotCapacity = 1,
+                                             .routePathCapacity = 8,
+                                             .buttonActionCapacity = 4,
+                                         });
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto spacer = createPanel(updater, root.rootNodeId());
+    const auto right = createButton(updater, root.rootNodeId());
+    const auto origin = createButton(updater, root.rootNodeId());
+    auto style = overlay(150.0F, 0.0F, 20.0F, 20.0F);
+    expectOk(updater.setLayoutStyle(spacer, style));
+    expectOk(updater.setLayoutStyle(right, overlay(80.0F, 0.0F, 40.0F, 40.0F)));
+    expectOk(updater.setLayoutStyle(origin, overlay(0.0F, 0.0F, 40.0F, 40.0F)));
+    expectOk(context->publication().commitLayout({.width = 200.0F, .height = 100.0F}));
+    expectOk(context->input().requestFocus(origin));
+
+    // The candidate index for origin now points to right in the published buffer.
+    style.visibility = UI::UIVisibility::Hidden;
+    expectOk(updater.setLayoutStyle(spacer, style));
+    expectOk(updater.setBoxPaint(right, solidFill()));
+    expectOk(updater.setBoxPaint(origin, solidFill()));
+    const auto failed = context->publication().commitLayout({.width = 200.0F, .height = 100.0F});
+    ASSERT_FALSE(failed.has_value());
+    ASSERT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
+    ASSERT_EQ(context->input().defaultActionFocus(), origin);
+    const auto step = context->input().routeFocusNavigation(UI::UIFocusNavigationDirection::Right);
+    ASSERT_TRUE(step.has_value());
+    EXPECT_TRUE(step->moved);
+    EXPECT_EQ(step->focus, right);
+    EXPECT_EQ(context->input().defaultActionFocus(), right);
+}
+
 TEST_F(UIFocusModalTest, FailedPaintCommitDoesNotPublishModalFocusOrCapture)
 {
     auto context = createContext(window, UI::UIContextCapacityConfig{

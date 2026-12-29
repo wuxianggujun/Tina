@@ -170,6 +170,34 @@ TEST_F(UIFocusNavigationTest, PrefersAlignedCandidateAndSkipsDisabledControl)
     EXPECT_EQ(right->focus, aligned);
 }
 
+TEST_F(UIFocusNavigationTest, BetterDisabledScoreDoesNotMaskLaterEligibleTargetsOrPaintOrderTies)
+{
+    const auto origin = addButton(root.rootNodeId(), 0.0F, 10.0F);
+    const auto far = addButton(root.rootNodeId(), 190.0F, 10.0F);
+    const auto nearest = addButton(root.rootNodeId(), 50.0F, 10.0F);
+    const auto first = addButton(root.rootNodeId(), 110.0F, 10.0F);
+    const auto second = addButton(root.rootNodeId(), 110.0F, 10.0F);
+    ASSERT_TRUE(far.hasValue());
+    commit();
+    expectOk(updater.setEnabled(nearest, false));
+
+    const auto expectRight = [&](UI::UINodeId target) {
+        expectOk(context->input().requestFocus(origin));
+        const auto right = context->input().routeFocusNavigation(UI::UIFocusNavigationDirection::Right);
+        ASSERT_TRUE(right.has_value());
+        EXPECT_TRUE(right->moved);
+        EXPECT_EQ(right->focus, target);
+        const auto release = context->input().routeFocusNavigation(UI::UIFocusNavigationDirection::Right, false);
+        ASSERT_TRUE(release.has_value());
+        EXPECT_TRUE(release->consumed);
+    };
+    expectRight(first);
+    expectOk(updater.setEnabled(first, false));
+    expectRight(second);
+    expectOk(updater.setEnabled(nearest, true));
+    expectRight(nearest);
+}
+
 TEST_F(UIFocusNavigationTest, SliderParticipatesInSpatialNavigation)
 {
     const UI::UINodeId origin = addButton(root.rootNodeId(), 10.0F, 10.0F);

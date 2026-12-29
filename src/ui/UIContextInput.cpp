@@ -2708,24 +2708,26 @@ UIContext::Impl::routeFocusNavigation(UIFocusNavigationDirection direction, bool
 
     const auto& entries = committedHitBuffers[publishedHitBufferIndex];
     u32 scopeEntryIndex = committedActiveModalEntryIndex;
-    const u32 currentFocusEntryIndex = findHitEntryIndex(currentFocus, entries);
+    const u32 currentFocusEntryIndex = findHitEntryIndex(currentFocus, entries, hitEntryIndexByNodeIndex);
     if (currentFocusEntryIndex < entries.size() &&
         entries[currentFocusEntryIndex].focusScopeEntryIndex < entries.size())
     {
         scopeEntryIndex = entries[currentFocusEntryIndex].focusScopeEntryIndex;
     }
-    const auto isCandidate = [&](u32 entryIndex) noexcept {
-        const UICommittedHitEntry& entry = entries[entryIndex];
-        const NodeRecord* record = nodes.tryGet(entry.node.storageId());
-        return contains(entry.node) && isNodeEnabled(entry.node) &&
-               record != nullptr && !isCompositeFocusItem(record->kind) &&
-               entry.policy == UIPointerHitPolicy::Targetable &&
-               hasBehavior(entry.behaviors, UIElementBehavior::Focusable) &&
-               hitEntryAllowedByModal(entry, committedActiveModalEntryIndex) &&
-               hitEntryIsWithinScope(entryIndex, scopeEntryIndex, entries);
+    const auto allowsFocus = [&](u32 index) noexcept {
+        return Detail::hitEntryAllowsKeyboardFocus(index, entries, committedActiveModalEntryIndex);
+    };
+    const auto isCandidate = [&](u32 index) noexcept {
+        const UINodeId node = entries[index].node;
+        if (!hitEntryIsWithinScope(index, scopeEntryIndex, entries) || !isNodeEnabled(node))
+        {
+            return false;
+        }
+        const NodeRecord* record = nodes.tryGet(node.storageId());
+        return record != nullptr && !isCompositeFocusItem(record->kind);
     };
     const u32 nextEntryIndex =
-        findFocusNavigationCandidate(entries, currentFocusEntryIndex, direction, isCandidate);
+        findFocusNavigationCandidate(entries, currentFocusEntryIndex, direction, allowsFocus, isCandidate);
     if (nextEntryIndex == InvalidUIHitEntryIndex)
     {
         return UIDefaultFocusStepResult{

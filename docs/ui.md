@@ -749,8 +749,9 @@ Down/Up 之间变化不会泄漏半个 transition。read-only 或边界值目标
 最后绘制的 committed visible Modal 是 active Modal，屏蔽下层 hit/Tab 并消费 backdrop 输入；嵌套 Modal
 逐层保存/恢复 focus，跨 root Modal 释放后也恢复原 root 的有效焦点。commit 的 Modal/focus/capture
 变化与 paint/semantics 一起事务发布，失败提交不发送 `PointerCancel`、不释放旧 capture。空间方向导航
-沿用相同 committed Modal/Contain scope；disabled、非 Targetable 与复合控件内部 Dropdown/List/Tree item
-不会成为通用候选。Dropdown、ListView、TreeView 与 TextEdit 始终优先执行各自的方向命令。
+沿用已发布的 Modal 和 Contain 范围，优先选择与当前控件沿移动方向对齐的目标，几何评分相同时按绘制顺序选择。
+只有评分可能胜出的目标才检查焦点范围和实时状态。禁用、不可命中及 Dropdown/List/Tree 的内部项不会成为
+通用候选。Dropdown、ListView、TreeView 与 TextEdit 始终优先执行各自的方向命令。
 
 ### 状态反馈与 Motion
 
