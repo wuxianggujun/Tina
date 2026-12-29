@@ -4,6 +4,8 @@
 #include <tina/asset_format/AssetFormatErrors.hpp>
 #include <tina/core/text/Utf8.hpp>
 
+#include "MeshVerification.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -12,6 +14,7 @@
 #include <new>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace Tina::AssetFormat {
 namespace {
@@ -348,9 +351,7 @@ struct LayoutOffsets final {
     return Core::success();
 }
 
-// Copied from StaticMeshPayload::validateVertices: the vertex block is the same record,
-// so it must reject the same content.
-[[nodiscard]] Core::Status validateVertices(std::span<const float> vertices) noexcept
+[[nodiscard]] Core::Status validateFiniteVertices(std::span<const float> vertices) noexcept
 {
     for (const float value : vertices)
     {
@@ -359,6 +360,11 @@ struct LayoutOffsets final {
             return Core::failure(AssetFormatErrorCode::InvalidLayout, "skinned mesh vertices must be finite");
         }
     }
+    return Core::success();
+}
+
+[[nodiscard]] Core::Status validateTangents(std::span<const float> vertices) noexcept
+{
     for (usize base = 0; base < vertices.size(); base += SkinnedMeshWire::FloatsPerVertex)
     {
         const float lengthSquared = vertices[base + 6U] * vertices[base + 6U] +
@@ -388,6 +394,33 @@ struct LayoutOffsets final {
         }
     }
     return Core::success();
+}
+
+[[nodiscard]] Core::Status validateMeshData(const LayoutCounts& counts, std::span<const float> vertices,
+                                            std::span<const u16> jointIndices, std::span<const u16> jointWeights,
+                                            std::span<const u32> indices, Core::Detail::HashCheckpoint* checkpoint)
+{
+    // Preserve the whole-stream error order even if a later block has a non-finite component.
+    constexpr usize stride = SkinnedMeshWire::FloatsPerVertex;
+    if (auto status = Detail::validateMeshBlocks<stride>(vertices, checkpoint, "meshVertices", validateFiniteVertices);
+        !status) return status;
+    if (auto status = Detail::validateMeshBlocks<stride>(vertices, checkpoint, "meshTangents", validateTangents);
+        !status) return status;
+
+    // Each vertex also needs pairwise influence checks. Limit work by vertex count and slice
+    // both arrays together so normalization, ordering and uniqueness always see all four slots.
+    constexpr usize verticesPerBlock = 4096U;
+    auto checkInfluences = [&](usize first, usize count) {
+        constexpr usize slots = SkinnedMeshWire::InfluencesPerVertex;
+        return validateInfluences(jointIndices.subspan(first * slots, count * slots),
+                                  jointWeights.subspan(first * slots, count * slots),
+                                  static_cast<u32>(count), counts.jointCount);
+    };
+    if (auto status = Detail::validateMeshRanges<verticesPerBlock>(counts.vertexCount, checkpoint,
+                                                                   "meshInfluences", checkInfluences);
+        !status) return status;
+    return Detail::validateMeshBlocks<1>(indices, checkpoint, "meshIndices",
+                                         [&](auto block) { return validateIndices(block, counts.vertexCount); });
 }
 
 [[nodiscard]] Core::Status validateSubmesh(u32 firstIndex, u32 indexCount, u32 reserved,
@@ -577,19 +610,10 @@ Core::Result<std::vector<std::byte>> writeSkinnedMeshPayloadBytes(const SkinnedM
             return Core::failure(status.error());
         }
     }
-    if (Core::Status status = validateVertices(desc.vertices); !status)
-    {
-        return Core::failure(status.error());
-    }
-    if (Core::Status status =
-            validateInfluences(desc.jointIndices, desc.jointWeights, counts.vertexCount, counts.jointCount);
+    if (auto status = validateMeshData(counts, desc.vertices, desc.jointIndices, desc.jointWeights, desc.indices, nullptr);
         !status)
     {
-        return Core::failure(status.error());
-    }
-    if (Core::Status status = validateIndices(desc.indices, counts.vertexCount); !status)
-    {
-        return Core::failure(status.error());
+        return Core::failure(std::move(status.error()));
     }
 
     try
@@ -705,6 +729,12 @@ Core::Result<std::vector<std::byte>> writeSkinnedMeshPayloadBytes(const SkinnedM
 
 Core::Result<SkinnedMeshPayloadView> parseSkinnedMeshPayload(std::span<const std::byte> payload)
 {
+    return Detail::parseSkinnedMeshPayload(payload, nullptr);
+}
+
+Core::Result<SkinnedMeshPayloadView> Detail::parseSkinnedMeshPayload(
+    std::span<const std::byte> payload, Core::Detail::HashCheckpoint* checkpoint)
+{
     if (payload.size() < SkinnedMeshWire::HeaderBytes)
     {
         return Core::failure(AssetFormatErrorCode::InvalidLayout, "skinned mesh payload too short");
@@ -766,12 +796,13 @@ Core::Result<SkinnedMeshPayloadView> parseSkinnedMeshPayload(std::span<const std
         return Core::failure(status.error());
     }
 
-    auto offsets = validateLayout(LayoutCounts{
+    const LayoutCounts counts{
         .jointCount = view.jointCount,
         .submeshCount = view.submeshCount,
         .vertexCount = view.vertexCount,
         .indexCount = view.indexCount,
-    });
+    };
+    auto offsets = validateLayout(counts);
     if (!offsets)
     {
         return Core::failure(offsets.error());
@@ -892,10 +923,6 @@ Core::Result<SkinnedMeshPayloadView> parseSkinnedMeshPayload(std::span<const std
     view.vertices = std::span<const float>{
         reinterpret_cast<const float*>(payload.data() + vertexOffset),
         static_cast<usize>(view.vertexCount) * SkinnedMeshWire::FloatsPerVertex};
-    if (Core::Status status = validateVertices(view.vertices); !status)
-    {
-        return Core::failure(status.error());
-    }
 
     const usize influenceCount =
         static_cast<usize>(view.vertexCount) * SkinnedMeshWire::InfluencesPerVertex;
@@ -905,18 +932,13 @@ Core::Result<SkinnedMeshPayloadView> parseSkinnedMeshPayload(std::span<const std
     view.jointWeights = std::span<const u16>{
         reinterpret_cast<const u16*>(payload.data() + static_cast<usize>(offsets->jointWeightOffset)),
         influenceCount};
-    if (Core::Status status =
-            validateInfluences(view.jointIndices, view.jointWeights, view.vertexCount, view.jointCount);
-        !status)
-    {
-        return Core::failure(status.error());
-    }
 
     view.indices = std::span<const u32>{
         reinterpret_cast<const u32*>(payload.data() + static_cast<usize>(offsets->indexOffset)), view.indexCount};
-    if (Core::Status status = validateIndices(view.indices, view.vertexCount); !status)
+    if (auto status = validateMeshData(counts, view.vertices, view.jointIndices, view.jointWeights, view.indices, checkpoint);
+        !status)
     {
-        return Core::failure(status.error());
+        return Core::failure(std::move(status.error()));
     }
     return view;
 }

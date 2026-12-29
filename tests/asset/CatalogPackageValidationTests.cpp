@@ -9,6 +9,7 @@
 #include <tina/asset_format/AudioClipPayload.hpp>
 #include <tina/asset_format/LocalizationTablePayload.hpp>
 #include <tina/asset_format/ShaderPayload.hpp>
+#include <tina/asset_format/SkinnedMeshPayload.hpp>
 #include <tina/asset_format/StaticMeshPayload.hpp>
 #include <tina/asset_format/TileMapChunkPayload.hpp>
 #include <tina/core/hash/ContentHashDigest.hpp>
@@ -25,7 +26,9 @@
 #include <filesystem>
 #include <fstream>
 #include <memory_resource>
+#include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -464,7 +467,24 @@ TEST(CatalogPackageValidationTests, CancelledAudioOpenStopsBeforeInvalidTailAndR
 constexpr Core::u32 MeshVertexCount = Core::Detail::HashChunkBytes / AssetFormat::StaticMeshWire::BytesPerVertex + 1U;
 constexpr Core::u32 MeshIndexCount = (Core::Detail::HashChunkBytes / sizeof(Core::u32) / 3U + 1U) * 3U;
 
-Core::Result<Bytes> makeMultiBlockMesh(Core::AssetId id, std::string_view invalidPhase = {})
+enum class MeshFault { None, NonFinite, Handedness, Joint, Weight, Index };
+
+struct MeshScan final {
+    std::string_view phase;
+    Core::usize blocks;
+    MeshFault fault;
+};
+
+constexpr MeshScan VertexScan{"meshVertices", 2U, MeshFault::NonFinite};
+constexpr MeshScan TangentScan{"meshTangents", 2U, MeshFault::Handedness};
+constexpr auto InfluenceBlocks = (MeshVertexCount + 4095U) / 4096U;
+constexpr MeshScan WeightScan{"meshInfluences", InfluenceBlocks, MeshFault::Weight};
+constexpr MeshScan JointScan{"meshInfluences", InfluenceBlocks, MeshFault::Joint};
+constexpr MeshScan IndexScan{"meshIndices", 2U, MeshFault::Index};
+constexpr std::array StaticScans{VertexScan, TangentScan, IndexScan};
+constexpr std::array SkinnedScans{VertexScan, TangentScan, WeightScan, IndexScan};
+
+Core::Result<Bytes> makeMultiBlockMesh(Core::AssetId id, AssetFormat::AssetKind kind, MeshFault fault = MeshFault::None)
 {
     constexpr auto stride = AssetFormat::StaticMeshWire::FloatsPerVertex;
     std::vector<float> vertices(MeshVertexCount * stride);
@@ -476,27 +496,53 @@ Core::Result<Bytes> makeMultiBlockMesh(Core::AssetId id, std::string_view invali
     std::vector<Core::u32> indices(MeshIndexCount);
     indices.back() = MeshVertexCount - 1U;
     const std::array submeshes{AssetFormat::StaticMeshSubmeshDesc{.indexCount = MeshIndexCount}};
-    auto payload = AssetFormat::writeStaticMeshPayloadBytes({
-        .submeshes = submeshes, .vertices = vertices, .indices = indices});
+    const bool skinned = kind == AssetFormat::AssetKind::SkinnedMesh;
+    constexpr auto slots = AssetFormat::SkinnedMeshWire::InfluencesPerVertex;
+    constexpr auto entries = MeshVertexCount * slots;
+    auto makePayload = [&] {
+        if (!skinned) return AssetFormat::writeStaticMeshPayloadBytes({
+            .submeshes = submeshes, .vertices = vertices, .indices = indices});
+
+        const std::array<AssetFormat::SkinnedMeshJointDesc, 2> joints{};
+        const std::array<float, 32> inverseBind{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+                                               1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        std::vector<Core::u16> jointIndices(entries), weights(entries);
+        for (Core::usize i = 0; i < entries; i += slots) weights[i] = AssetFormat::SkinnedMeshWire::WeightScale;
+        // Only the last vertex uses both joints. Offsetting just one array must fail validation.
+        jointIndices[entries - slots + 1U] = 1U;
+        weights[entries - slots] = 40000U;
+        weights[entries - slots + 1U] = 25535U;
+        return AssetFormat::writeSkinnedMeshPayloadBytes({.joints = joints, .inverseBindMatrices = inverseBind,
+            .submeshes = submeshes, .vertices = vertices, .jointIndices = jointIndices,
+            .jointWeights = weights, .indices = indices});
+    };
+    auto payload = makePayload();
     if (!payload) return Core::failure(std::move(payload.error()));
 
     // Corrupt the typed data before computing either digest.
-    const auto vertexEnd = payload->size() - indices.size() * sizeof(Core::u32);
-    if (invalidPhase == "meshVertices") putU32(*payload, vertexEnd - sizeof(float), 0x7FC0'0000U);
-    if (invalidPhase == "meshTangents") putU32(*payload, vertexEnd - 3U * sizeof(float), 0U);
-    if (invalidPhase == "meshIndices") putU32(*payload, payload->size() - sizeof(Core::u32), MeshVertexCount);
-    return AssetFormat::writeCookedAssetBytes({.assetKind = AssetFormat::AssetKind::StaticMesh,
-        .assetTypeVersion = AssetFormat::StaticMeshWire::SchemaVersion, .assetId = id, .payload = *payload});
+    const auto indexStart = payload->size() - indices.size() * sizeof(Core::u32);
+    const auto influenceBytes = skinned ? entries * sizeof(Core::u16) : 0U;
+    const auto vertexEnd = indexStart - 2U * influenceBytes;
+    if (fault == MeshFault::NonFinite) putU32(*payload, vertexEnd - sizeof(float), 0x7FC0'0000U);
+    if (fault == MeshFault::Handedness) putU32(*payload, vertexEnd - 3U * sizeof(float), 0U);
+    if (fault == MeshFault::Joint) putU16(*payload, indexStart - influenceBytes - sizeof(Core::u16), 2U);
+    if (fault == MeshFault::Weight) putU16(*payload, indexStart - sizeof(Core::u16), 1U);
+    if (fault == MeshFault::Index) putU32(*payload, payload->size() - sizeof(Core::u32), MeshVertexCount);
+    const auto version = skinned ? AssetFormat::SkinnedMeshWire::SchemaVersion : AssetFormat::StaticMeshWire::SchemaVersion;
+    return AssetFormat::writeCookedAssetBytes({.assetKind = kind, .assetTypeVersion = version,
+                                               .assetId = id, .payload = *payload});
 }
 
-TEST(CatalogPackageValidationTests, InterruptedStaticMeshScansRequireFullTypedRetryOnSameMapping)
+void expectInterruptedMeshRetry(AssetFormat::AssetKind kind, std::span<const MeshScan> stages)
 {
     TrackingMemoryResource memory;
     const auto id = TestSupport::assetId(1U);
-    auto mesh = makeMultiBlockMesh(id);
+    const bool skinned = kind == AssetFormat::AssetKind::SkinnedMesh;
+    auto mesh = makeMultiBlockMesh(id, kind);
     ASSERT_TRUE(mesh);
-    const auto package = TestSupport::writeCookedPackage("tina_cancelled_catalog_mesh",
-        {{.assetId = id, .assetKind = AssetFormat::AssetKind::StaticMesh, .cookedBytes = std::move(*mesh)}});
+    const auto package = TestSupport::writeCookedPackage(
+        skinned ? "tina_cancelled_catalog_skin" : "tina_cancelled_catalog_mesh",
+        {{.assetId = id, .assetKind = kind, .cookedBytes = std::move(*mesh)}});
     const auto root = toUtf8(package.root);
     {
         auto catalog = openCatalogPackage(root, {.manifest = {.catalog = {.memoryResource = &memory}}});
@@ -505,21 +551,23 @@ TEST(CatalogPackageValidationTests, InterruptedStaticMeshScansRequireFullTypedRe
         auto system = AssetSystem::Create({.memoryResource = &memory, .requireTypedPayloads = true});
         ASSERT_TRUE(system);
         CatalogPackageValidationConfig config{.file = {.memoryResource = &memory}, .verifyTypedPayload = true};
-        for (const std::string_view stopAt : {"meshVertices", "meshTangents", "meshIndices"})
+        std::vector<std::string> expected(3U, "cookedHash");
+        for (const auto& stage : stages)
         {
-            SCOPED_TRACE(stopAt);
+            SCOPED_TRACE(stage.phase);
+            expected.insert(expected.end(), stage.blocks, std::string(stage.phase));
             Core::CancellationSignal signal;
             auto check = Detail::importValidationCheckpoint(Core::CancellationToken{signal});
             Core::usize chunks = 0;
             auto stopped = Detail::CatalogPackageValidator::validate(*catalog, config, [&](std::string_view phase) {
-                if (phase == stopAt && ++chunks == 2U) signal.requestCancellation();
+                if (phase == stage.phase && ++chunks == 2U) signal.requestCancellation();
                 return check(phase);
             });
             ASSERT_FALSE(stopped);
             EXPECT_EQ(stopped.error().code, AssetErrorCode::SourceImportCancelled);
             ASSERT_FALSE(stopped.error().context.empty());
-            EXPECT_EQ(stopped.error().context.front().detail, stopAt);
-            EXPECT_EQ(stopped.error().context.back().detail, "typedStaticMesh");
+            EXPECT_EQ(stopped.error().context.front().detail, stage.phase);
+            EXPECT_EQ(stopped.error().context.back().detail, skinned ? "typedSkinnedMesh" : "typedStaticMesh");
             EXPECT_FALSE(system->bindCatalog(root, std::move(*catalog)));
             ASSERT_TRUE(*catalog);
         }
@@ -529,11 +577,10 @@ TEST(CatalogPackageValidationTests, InterruptedStaticMeshScansRequireFullTypedRe
             if (phase == "cookedHash" || phase.starts_with("mesh")) scans.emplace_back(phase);
             return Core::success();
         }));
-        EXPECT_EQ(scans, (std::vector<std::string>{"cookedHash", "cookedHash", "cookedHash",
-            "meshVertices", "meshVertices", "meshTangents", "meshTangents", "meshIndices", "meshIndices"}));
+        EXPECT_EQ(scans, expected);
         const auto after = catalog->packageReader().statistics();
         EXPECT_EQ(after.payloadValidationPasses, before.payloadValidationPasses + 1U);
-        EXPECT_EQ(after.payloadValidationCacheHits, before.payloadValidationCacheHits + 3U);
+        EXPECT_EQ(after.payloadValidationCacheHits, before.payloadValidationCacheHits + stages.size());
         EXPECT_EQ(after.payloadValidationFailures, before.payloadValidationFailures);
         EXPECT_TRUE(system->bindCatalog(root, std::move(*catalog)));
     }
@@ -541,43 +588,78 @@ TEST(CatalogPackageValidationTests, InterruptedStaticMeshScansRequireFullTypedRe
     EXPECT_EQ(memory.outstandingAllocations(), 0U);
 }
 
-TEST(CatalogPackageValidationTests, CancelledStaticMeshOpenStopsBeforeInvalidTailsAndRetryRejectsThem)
+TEST(CatalogPackageValidationTests, InterruptedStaticMeshScansRequireFullTypedRetryOnSameMapping)
+{
+    expectInterruptedMeshRetry(AssetFormat::AssetKind::StaticMesh, StaticScans);
+}
+
+TEST(CatalogPackageValidationTests, InterruptedSkinnedMeshScansRequireFullTypedRetryOnSameMapping)
+{
+    expectInterruptedMeshRetry(AssetFormat::AssetKind::SkinnedMesh, SkinnedScans);
+}
+
+void expectCancelledMeshOpen(AssetFormat::AssetKind kind, std::span<const MeshScan> cases)
 {
     TrackingMemoryResource memory;
     const auto id = TestSupport::assetId(1U);
+    const bool skinned = kind == AssetFormat::AssetKind::SkinnedMesh;
     CatalogPackageOpenConfig config{.manifest = {.catalog = {.memoryResource = &memory}},
         .objectValidation = CatalogObjectValidation::OnOpen, .validation = {.verifyTypedPayload = true}};
-    for (const std::string_view stopAt : {"meshVertices", "meshTangents", "meshIndices"})
+    for (const auto& stage : cases)
     {
-        SCOPED_TRACE(stopAt);
-        auto mesh = makeMultiBlockMesh(id, stopAt);
+        SCOPED_TRACE(stage.phase);
+        SCOPED_TRACE(static_cast<int>(stage.fault));
+        auto mesh = makeMultiBlockMesh(id, kind, stage.fault);
         ASSERT_TRUE(mesh);
-        const auto package = TestSupport::writeCookedPackage("tina_cancelled_mesh_open",
-            {{.assetId = id, .assetKind = AssetFormat::AssetKind::StaticMesh, .cookedBytes = std::move(*mesh)}});
+        const auto package = TestSupport::writeCookedPackage(
+            skinned ? "tina_cancelled_skin_open" : "tina_cancelled_mesh_open",
+            {{.assetId = id, .assetKind = kind, .cookedBytes = std::move(*mesh)}});
         const auto root = toUtf8(package.root);
         Core::CancellationSignal signal;
         auto check = Detail::importValidationCheckpoint(Core::CancellationToken{signal});
         Core::usize chunks = 0;
         auto stopped = Detail::CatalogPackageValidator::open(root, config, [&](std::string_view phase) {
-            if (phase == stopAt && ++chunks == 2U) signal.requestCancellation();
+            if (phase == stage.phase && ++chunks == stage.blocks) signal.requestCancellation();
             return check(phase);
         });
         ASSERT_FALSE(stopped);
         EXPECT_EQ(stopped.error().code, AssetErrorCode::SourceImportCancelled);
+        ASSERT_FALSE(stopped.error().context.empty());
+        EXPECT_EQ(stopped.error().context.front().detail, stage.phase);
         chunks = 0;
         auto retry = Detail::CatalogPackageValidator::open(root, config, [&](std::string_view phase) {
-            if (phase == stopAt) ++chunks;
+            if (phase == stage.phase) ++chunks;
             return Core::success();
         });
         ASSERT_FALSE(retry);
-        EXPECT_EQ(chunks, 2U);
+        EXPECT_EQ(chunks, stage.blocks);
         EXPECT_EQ(retry.error().code, AssetFormat::AssetFormatErrorCode::InvalidLayout);
-        EXPECT_TRUE(std::ranges::any_of(retry.error().context, [](const auto& context) {
-            return context.operation == "validateCatalogPackage" && context.detail == "typedStaticMesh";
+        if (stage.fault == MeshFault::Joint)
+        {
+            EXPECT_EQ(retry.error().message, "skinned mesh joint index out of range");
+        }
+        if (stage.fault == MeshFault::Weight)
+        {
+            EXPECT_EQ(retry.error().message, "skinned mesh vertex weights must sum to 65535");
+        }
+        EXPECT_TRUE(std::ranges::any_of(retry.error().context, [skinned](const auto& context) {
+            return context.operation == "validateCatalogPackage" &&
+                   context.detail == (skinned ? "typedSkinnedMesh" : "typedStaticMesh");
         }));
         TestSupport::removePackage(package);
         EXPECT_EQ(memory.outstandingAllocations(), 0U);
     }
+}
+
+TEST(CatalogPackageValidationTests, CancelledStaticMeshOpenStopsBeforeInvalidTailsAndRetryRejectsThem)
+{
+    expectCancelledMeshOpen(AssetFormat::AssetKind::StaticMesh, StaticScans);
+}
+
+TEST(CatalogPackageValidationTests, CancelledSkinnedMeshOpenStopsBeforeInvalidTailsAndRetryRejectsThem)
+{
+    constexpr std::array cases{VertexScan, TangentScan, JointScan, WeightScan, IndexScan};
+    expectCancelledMeshOpen(AssetFormat::AssetKind::SkinnedMesh, cases);
 }
 
 TEST(CatalogPackageValidationTests, CancelledEmptyBaselineDoesNotUpgradeContentValidation)

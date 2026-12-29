@@ -3,7 +3,7 @@
 #include "CatalogPackageValidator.hpp"
 #include "CookedAssetLoader.hpp"
 #include "CookedAudioClipView.hpp"
-#include "CookedStaticMeshView.hpp"
+#include "CookedMeshView.hpp"
 #include "SourceImportCook.hpp"
 
 #include <tina/asset/AssetErrors.hpp>
@@ -224,7 +224,7 @@ Core::Status Detail::CatalogPackageValidator::validate(CatalogSnapshot& catalog,
                     }
                 } else if (entry->assetKind == AssetFormat::AssetKind::SkinnedMesh)
                 {
-                    auto typed = parseSkinnedMeshFromCooked(*asset);
+                    auto typed = Detail::parseSkinnedMeshFromCooked(*asset, &checkpoint);
                     if (!typed)
                     {
                         return Core::failure(withEntryContext(std::move(typed.error()), *entry, "typedSkinnedMesh"));

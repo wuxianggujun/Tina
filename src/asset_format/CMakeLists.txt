@@ -45,10 +45,10 @@ tina_add_runtime_module(tina_asset_format
     SpritePayload.cpp
     ShaderPayload.cpp
     SourceImportMetadataFormat.cpp
+    MeshVerification.hpp
     SkinnedMeshPayload.cpp
     SkeletonSignature.cpp
     StaticMeshPayload.cpp
-    StaticMeshVerification.hpp
     Texture2DPayload.cpp
     Texture2DPayloadWriter.hpp
     TilesetPayload.cpp
