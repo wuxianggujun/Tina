@@ -1933,10 +1933,9 @@ auto EditorWorkspaceState::refreshProjectCatalog() -> Tina::Core::Status{
         return Tina::Core::success();
     }
 
-    auto candidateTabs = prepareProjectSwitchDocumentTabs();
-    if (!candidateTabs) {
-        if (isFatalSourceImportError(candidateTabs.error())) {
-            return Tina::Core::failure(std::move(candidateTabs.error()));
+    const auto reportTabFailure = [this](Tina::Core::Error error) -> Tina::Core::Status {
+        if (isFatalSourceImportError(error)) {
+            return Tina::Core::failure(std::move(error));
         }
         if (catalogRefreshPublished_) {
             catalogRefreshPending_ = true;
@@ -1944,9 +1943,41 @@ auto EditorWorkspaceState::refreshProjectCatalog() -> Tina::Core::Status{
             return Tina::Core::success();
         }
         return reportAuthoringFailure(
-            "Catalog refresh blocked; previous Catalog preserved: ",
-            candidateTabs.error());
+            "Catalog refresh blocked; previous Catalog preserved: ", error);
+    };
+    auto dirty = hasDirtyCatalogDocument();
+    if (!dirty) return reportTabFailure(std::move(dirty.error()));
+    if (*dirty) {
+        return reportTabFailure(Tina::Core::Error{
+            Tina::Editor::EditorErrorCode::DirtyDocumentRequiresConfirmation,
+            "Save or discard modified Catalog documents before refreshing the Catalog"});
     }
+
+    const auto reportReloadFailure = [this](Tina::Core::Error error) -> Tina::Core::Status {
+        if (error.code == Tina::Asset::AssetErrorCode::CatalogReloadBusy) {
+            catalogRefreshPending_ = true;
+            authoringFeedback_ = std::move(error.message);
+            return Tina::Core::success();
+        }
+        if (isFatalSourceImportError(error)) return Tina::Core::failure(std::move(error));
+        return reportAuthoringFailure("Catalog refresh failed; previous Catalog preserved: ", error);
+    };
+    if (!catalogRefreshPublished_) {
+        if (previewAssetBindingsHaveActiveFrameBorrows()) {
+            return reportReloadFailure(Tina::Core::Error{Tina::Asset::AssetErrorCode::CatalogReloadBusy,
+                "Waiting for the previous preview frame to finish"});
+        }
+        if (assetResources_.system->retirement().liveCount() != 0U) {
+            return reportReloadFailure(Tina::Core::Error{Tina::Asset::AssetErrorCode::CatalogReloadBusy,
+                "Catalog refresh is waiting for GPU resources to retire"});
+        }
+        if (auto stopped = stopAudioPreview(); !stopped) {
+            return reportReloadFailure(std::move(stopped.error()));
+        }
+    }
+    // Build the replacement tabs only when the refresh can attempt publication.
+    auto candidateTabs = stageCleanDocumentTabs();
+    if (!candidateTabs) return reportTabFailure(std::move(candidateTabs.error()));
 
     const Tina::Editor::ProjectAssetTypeFilter previousFilter =
         projectAssets_.typeFilter();
@@ -1955,15 +1986,8 @@ auto EditorWorkspaceState::refreshProjectCatalog() -> Tina::Core::Status{
     previousSelection = projectAssets_.selectedAssetId();
 
     if (!catalogRefreshPublished_) {
-        if (auto reload = reloadWorkspaceCatalog(assetResources_.catalogRootUtf8); !reload) {
-            if (reload.error().code == Tina::Asset::AssetErrorCode::CatalogReloadBusy) {
-                catalogRefreshPending_ = true;
-                authoringFeedback_ = reload.error().message;
-                return Tina::Core::success();
-            }
-            if (isFatalSourceImportError(reload.error())) return reload;
-            return reportAuthoringFailure(
-                "Catalog refresh failed; previous Catalog preserved: ", reload.error());
+        if (auto reload = applyCatalogSnapshot(assetResources_.catalogRootUtf8, nullptr); !reload) {
+            return reportReloadFailure(std::move(reload.error()));
         }
         catalogRefreshPublished_ = true;
     }
