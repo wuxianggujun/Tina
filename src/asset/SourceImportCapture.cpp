@@ -122,7 +122,8 @@ namespace {
 [[nodiscard]] Core::Result<Core::u32> captureSource(
     SourceImportCandidate& candidate, const SourceImportCaptureConfig& config,
     std::string_view sourceUtf8Path, AssetFormat::SourceImportReadExtent readExtent,
-    std::span<const std::byte> consumedBytes, Core::ContentHash digest)
+    std::span<const std::byte> consumedBytes, Core::ContentHash digest,
+    Core::Detail::HashCheckpoint* checkpoint = nullptr)
 {
     if (config.maxSources == 0 || config.maxSources > AssetFormat::SourceImportWire::MaxSources)
     {
@@ -142,10 +143,15 @@ namespace {
     }
     if (!digest.hasValue())
     {
-        auto computed = Core::digestContentHashV1(consumedBytes);
+        auto computed = Core::Detail::digestContentHashCheckedV1(consumedBytes, checkpoint, "hash");
         if (!computed)
         {
             return Core::failure(std::move(computed.error()).withContext("captureSourceImportBytes", "digest"));
+        }
+        if (checkpoint && *checkpoint)
+        {
+            if (auto status = (*checkpoint)("hashComplete"); !status)
+                return Core::failure(std::move(status.error()).withContext("captureSourceImportBytes", "digest"));
         }
         digest = *computed;
     }
@@ -209,6 +215,15 @@ Core::Result<Core::u32> Detail::captureMediaSnapshot(
 {
     return captureSource(candidate, config, sourceUtf8Path, AssetFormat::SourceImportReadExtent::WholeFile,
                          snapshot.bytes, snapshot.contentHash);
+}
+
+Core::Result<Core::u32> Detail::captureRecipeSource(
+    SourceImportCandidate& candidate, const SourceImportCaptureConfig& config,
+    std::string_view sourceUtf8Path, std::span<const std::byte> bytes,
+    Core::Detail::HashCheckpoint& checkpoint)
+{
+    return captureSource(candidate, config, sourceUtf8Path, AssetFormat::SourceImportReadExtent::WholeFile,
+                         bytes, {}, &checkpoint);
 }
 
 Core::Result<AssetFormat::SourceImportUnitId>

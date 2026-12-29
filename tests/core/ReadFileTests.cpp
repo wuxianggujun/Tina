@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory_resource>
@@ -164,6 +165,41 @@ TEST(ReadFileTests, BothOwnersApplyTheSameLimitsAndPathChecks)
     check("\xff", 4, CoreErrorCode::InvalidArgument);
     check(".", 4, CoreErrorCode::InvalidArgument);
     check(std::string(file.utf8Path()) + ".missing", 4, CoreErrorCode::NotFound);
+}
+
+TEST(ReadFileTests, CheckedReadDiscardsPartialAndCompletedBuffersOnFailure)
+{
+    std::string contents(2U * Detail::ReadFileChunkBytes + 1U, 'x');
+    contents[Detail::ReadFileChunkBytes - 1U] = '\0';
+    contents[Detail::ReadFileChunkBytes] = 'y';
+    contents.back() = 'z';
+    TempFile file(contents);
+
+    for (const std::string_view stop : {"reserve", "read", "readComplete", "none"})
+    {
+        SCOPED_TRACE(stop);
+        usize reads = 0;
+        Detail::ReadFileCheckpoint checkpoint = [&](std::string_view phase) -> Status {
+            if (phase == "read") ++reads;
+            if (phase == stop && (phase != "read" || reads == 2U))
+                return failure(CoreErrorCode::Internal, "stop reading");
+            return success();
+        };
+        auto result = Detail::readFileBytes(file.utf8Path(), contents.size(), &checkpoint);
+        if (stop == "none")
+        {
+            ASSERT_TRUE(result);
+            ASSERT_EQ(result->size(), contents.size());
+            EXPECT_EQ(std::memcmp(result->data(), contents.data(), contents.size()), 0);
+        }
+        else
+        {
+            ASSERT_FALSE(result);
+            EXPECT_EQ(result.error().code, CoreErrorCode::Internal);
+            EXPECT_EQ(result.error().message, "stop reading");
+        }
+        EXPECT_EQ(reads, stop == "reserve" ? 0U : stop == "read" ? 2U : 3U);
+    }
 }
 
 } // namespace

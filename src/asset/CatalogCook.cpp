@@ -121,6 +121,7 @@ struct RecipeSourceCaptureContext final {
     SourceImportCandidate& candidate;
     const SourceImportCaptureConfig& config;
     Core::CancellationToken cancellation;
+    Core::Detail::ReadFileCheckpoint& checkpoint;
 };
 
 constexpr Core::u64 MaxRecipeFileBytes = 16ULL * 1024ULL * 1024ULL;
@@ -139,10 +140,8 @@ constexpr Core::u64 MaxRecipeFileBytes = 16ULL * 1024ULL * 1024ULL;
     {
         return Core::success();
     }
-    auto sourceIndex = captureSourceImportBytes(capture->candidate, capture->config,
-                                                sourceUtf8Path,
-                                                AssetFormat::SourceImportReadExtent::WholeFile,
-                                                consumedBytes);
+    auto sourceIndex = Detail::captureRecipeSource(capture->candidate, capture->config, sourceUtf8Path,
+                                                   consumedBytes, capture->checkpoint);
     if (!sourceIndex)
     {
         return Core::failure(std::move(sourceIndex.error()).withContext(
@@ -1042,7 +1041,8 @@ parseAudioClipInline(const std::vector<std::string>& tokens,
             return Core::failure(std::move(validated.error()).withContext(
                 "parseAudioClipInline", "validateAudioPath"));
         }
-        auto bytes = Core::Detail::readFileBytes(*path, Detail::MaxAudioSourceFileBytes);
+        auto bytes = Core::Detail::readFileBytes(*path, Detail::MaxAudioSourceFileBytes,
+                                                 sourceCapture ? &sourceCapture->checkpoint : nullptr);
         if (!bytes)
         {
             return Core::failure(std::move(bytes.error()).withContext("parseAudioClipInline", "readAudio"));
@@ -1979,6 +1979,7 @@ parseCatalogCookRecipeInternal(std::string_view recipeText,
 {
     CatalogCookRequest request{};
     std::vector<PendingRecipeTexture> pendingTextures;
+    auto* const checkpoint = sourceCapture ? &sourceCapture->checkpoint : nullptr;
 
     // Multi-line builders for tileset/tilemap.
     enum class MultiState : Core::u8 { None, Tileset, TileMap };
@@ -2529,7 +2530,7 @@ parseCatalogCookRecipeInternal(std::string_view recipeText,
             const auto readCaptured = [&](std::string_view path) -> Core::Result<std::vector<std::byte>> {
                 if (auto status = validateRecipeSourcePath(sourceCapture ? &sourceCapture->config : nullptr, path); !status)
                     return Core::failure(status.error());
-                auto bytes = Core::Detail::readFileBytes(path, 64ULL * 1024ULL * 1024ULL);
+                auto bytes = Core::Detail::readFileBytes(path, 64ULL * 1024ULL * 1024ULL, checkpoint);
                 if (!bytes) return bytes;
                 if (auto status = captureRecipeDependencyBytes(sourceCapture, path, *bytes); !status) return Core::failure(status.error());
                 return bytes;
@@ -2658,7 +2659,7 @@ parseCatalogCookRecipeInternal(std::string_view recipeText,
                 return Core::failure(std::move(validated.error()).withContext(
                     "parseCatalogCookRecipe", "validateLocalizationPath"));
             }
-            auto stringsBytes = Core::Detail::readFileBytes(*stringsPath);
+            auto stringsBytes = Core::Detail::readFileBytes(*stringsPath, Core::MaxReadFileBytes, checkpoint);
             if (!stringsBytes)
             {
                 return Core::failure(std::move(stringsBytes.error()).withContext(
@@ -3133,7 +3134,7 @@ parseCatalogCookRecipeInternal(std::string_view recipeText,
                 return Core::failure(std::move(validated.error()).withContext(
                     "parseCatalogCookRecipe", "validatePrefab2DPath"));
             }
-            auto payloadBytes = Core::Detail::readFileBytes(*payloadPath);
+            auto payloadBytes = Core::Detail::readFileBytes(*payloadPath, Core::MaxReadFileBytes, checkpoint);
             if (!payloadBytes)
             {
                 return Core::failure(std::move(payloadBytes.error()).withContext(
@@ -3199,7 +3200,7 @@ parseCatalogCookRecipeInternal(std::string_view recipeText,
         }
         const auto maxBytes = kind == AssetFormat::AssetKind::Shader
             ? AssetFormat::ShaderWire::MaxPayloadBytes : Core::MaxReadFileBytes;
-        auto payload = Core::Detail::readFileBytes(*payloadPath, maxBytes);
+        auto payload = Core::Detail::readFileBytes(*payloadPath, maxBytes, checkpoint);
         if (!payload)
         {
             return Core::failure(std::move(payload.error()).withContext("parseCatalogCookRecipe", "readPayload"));
@@ -3325,7 +3326,13 @@ Core::Result<CatalogCookSourceResult> Detail::loadCatalogCookRecipeFileInternal(
         return Core::failure(std::move(validated.error()).withContext(
             "loadCatalogCookRecipeFileInternal", "validateRecipePath"));
     }
-    auto bytes = Core::Detail::readFileBytes(recipeUtf8Path, MaxRecipeFileBytes);
+    Core::Detail::ReadFileCheckpoint checkpoint = [cancellation](std::string_view phase) -> Core::Status {
+        if (auto stopped = checkStopped(cancellation); !stopped)
+            return Core::failure(std::move(stopped.error()).withContext("recipeSource", phase));
+        return Core::success();
+    };
+    auto bytes = Core::Detail::readFileBytes(recipeUtf8Path, MaxRecipeFileBytes,
+                                             captureConfig ? &checkpoint : nullptr);
     if (!bytes)
     {
         return Core::failure(std::move(bytes.error()).withContext(
@@ -3337,16 +3344,14 @@ Core::Result<CatalogCookSourceResult> Detail::loadCatalogCookRecipeFileInternal(
     std::optional<RecipeSourceCaptureContext> sourceCapture;
     if (captureConfig != nullptr)
     {
-        auto captured = captureSourceImportBytes(sourceImports, *captureConfig, recipeUtf8Path,
-                                                 AssetFormat::SourceImportReadExtent::WholeFile,
-                                                 *bytes);
+        auto captured = captureRecipeSource(sourceImports, *captureConfig, recipeUtf8Path, *bytes, checkpoint);
         if (!captured)
         {
             return Core::failure(std::move(captured.error()).withContext(
                 "loadCatalogCookRecipeFileInternal", "captureRecipe"));
         }
         primarySourceIndex = *captured;
-        sourceCapture.emplace(RecipeSourceCaptureContext{sourceImports, *captureConfig, cancellation});
+        sourceCapture.emplace(RecipeSourceCaptureContext{sourceImports, *captureConfig, cancellation, checkpoint});
     }
 
     try

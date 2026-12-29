@@ -6,6 +6,7 @@
 
 #include <tina/core/text/Utf8.hpp>
 
+#include <algorithm>
 #include <cerrno>
 #include <filesystem>
 #include <fstream>
@@ -101,8 +102,13 @@ struct FileToRead final {
 
 template <class Allocator>
 [[nodiscard]] Result<std::vector<std::byte, Allocator>> readFileImpl(
-    std::string_view utf8Path, u64 maxBytes, const Allocator& allocator)
+    std::string_view utf8Path, u64 maxBytes, const Allocator& allocator,
+    Detail::ReadFileCheckpoint* checkpoint = nullptr)
 {
+    if (checkpoint)
+    {
+        if (auto status = (*checkpoint)("inspect"); !status) return failure(std::move(status.error()));
+    }
     auto file = inspectFile(utf8Path, maxBytes);
     if (!file)
     {
@@ -112,7 +118,13 @@ template <class Allocator>
     const auto byteCount = file->byteCount;
     try
     {
-        std::vector<std::byte, Allocator> bytes(byteCount, allocator);
+        std::vector<std::byte, Allocator> bytes(checkpoint ? 0U : byteCount, allocator);
+        if (checkpoint)
+        {
+            if (auto status = (*checkpoint)("reserve"); !status) return failure(std::move(status.error()));
+            bytes.reserve(byteCount);
+            if (auto status = (*checkpoint)("open"); !status) return failure(std::move(status.error()));
+        }
         if (byteCount == 0U)
         {
             return bytes;
@@ -125,10 +137,27 @@ template <class Allocator>
             error.setNativeCode(static_cast<i64>(errno));
             return failure(std::move(error));
         }
-        input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(byteCount));
-        if (!input || static_cast<usize>(input.gcount()) != byteCount)
+        usize offset = 0;
+        while (offset < byteCount)
         {
-            return failure(CoreErrorCode::Io, "failed to read complete file contents");
+            const auto count = checkpoint ? (std::min)(byteCount - offset, Detail::ReadFileChunkBytes) : byteCount;
+            if (checkpoint)
+            {
+                // Initialize only the next chunk, even when the full capacity is already reserved.
+                if (auto status = (*checkpoint)("initialize"); !status) return failure(std::move(status.error()));
+                bytes.resize(offset + count);
+                if (auto status = (*checkpoint)("read"); !status) return failure(std::move(status.error()));
+            }
+            input.read(reinterpret_cast<char*>(bytes.data() + offset), static_cast<std::streamsize>(count));
+            if (!input || static_cast<usize>(input.gcount()) != count)
+            {
+                return failure(CoreErrorCode::Io, "failed to read complete file contents");
+            }
+            offset += count;
+        }
+        if (checkpoint)
+        {
+            if (auto status = (*checkpoint)("readComplete"); !status) return failure(std::move(status.error()));
         }
         return bytes;
     } catch (const std::bad_alloc&)
@@ -149,9 +178,11 @@ Result<std::pmr::vector<std::byte>> readFile(std::string_view utf8Path, ReadFile
                         std::pmr::polymorphic_allocator<std::byte>{config.memoryResource});
 }
 
-Result<std::vector<std::byte>> Detail::readFileBytes(std::string_view utf8Path, u64 maxBytes)
+Result<std::vector<std::byte>> Detail::readFileBytes(std::string_view utf8Path, u64 maxBytes,
+                                                    ReadFileCheckpoint* checkpoint)
 {
-    return readFileImpl(utf8Path, maxBytes, std::allocator<std::byte>{});
+    return readFileImpl(utf8Path, maxBytes, std::allocator<std::byte>{},
+                        checkpoint && *checkpoint ? checkpoint : nullptr);
 }
 
 } // namespace Tina::Core

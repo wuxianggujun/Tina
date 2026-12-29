@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../core/hash/ContentHashStream.hpp"
+
 #include <tina/asset/AssetErrors.hpp>
 #include <tina/asset/CatalogCook.hpp>
 #include <tina/asset/MediaCook.hpp>
@@ -37,6 +39,12 @@ namespace Tina::Asset::Detail {
 [[nodiscard]] Core::Result<Core::u32> captureMediaSnapshot(
     SourceImportCandidate& candidate, const SourceImportCaptureConfig& config,
     std::string_view sourceUtf8Path, const GltfDetail::MediaFileSnapshot& snapshot);
+
+// The recipe parser retains the input until its whole-file digest is complete.
+[[nodiscard]] Core::Result<Core::u32> captureRecipeSource(
+    SourceImportCandidate& candidate, const SourceImportCaptureConfig& config,
+    std::string_view sourceUtf8Path, std::span<const std::byte> bytes,
+    Core::Detail::HashCheckpoint& checkpoint);
 
 [[nodiscard]] Core::Result<CatalogCookSourceResult> cookTextureSource(
     std::string_view imageUtf8Path, AssetFormat::TargetPlatform targetPlatform,

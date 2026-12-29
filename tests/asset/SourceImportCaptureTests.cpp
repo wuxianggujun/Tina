@@ -4,6 +4,8 @@
 #include <tina/core/io/ReadFile.hpp>
 #include <tina/core/io/WriteFile.hpp>
 
+#include "../../src/asset/SourceImportCook.hpp"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -14,6 +16,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace Tina::Asset {
 namespace {
@@ -120,6 +123,64 @@ TEST(SourceImportCaptureTests, DeduplicatesOnlyIdenticalSourceObservations)
         candidate, config, sourcePath, AssetFormat::SourceImportReadExtent::WholeFile, ShortBytes);
     ASSERT_FALSE(byteCountMismatch.has_value());
     EXPECT_EQ(candidate.sources.size(), 1U);
+}
+
+TEST(SourceImportCaptureTests, CancelledRecipeStopsBeforeOpeningMissingInput)
+{
+    const auto root = std::filesystem::temp_directory_path() / "tina_cancelled_recipe";
+    const auto rootText = toUtf8(root);
+    const auto path = toUtf8(root / "missing.recipe");
+    const SourceImportCaptureConfig config{.sourceRootUtf8 = rootText};
+    Core::CancellationSignal signal;
+    signal.requestCancellation();
+    const auto stopped = Detail::loadCatalogCookRecipeFileInternal(path, &config, Core::CancellationToken{signal});
+    ASSERT_FALSE(stopped);
+    EXPECT_EQ(stopped.error().code, AssetErrorCode::SourceImportCancelled);
+    const auto retry = loadCatalogCookRecipeSourceFile(path, config);
+    ASSERT_FALSE(retry);
+    EXPECT_EQ(retry.error().code, Core::CoreErrorCode::NotFound);
+}
+
+TEST(SourceImportCaptureTests, RecipeHashCancellationLeavesCandidateUnchangedAndAllowsRetry)
+{
+    const auto root = std::filesystem::temp_directory_path() / "tina_recipe_hash";
+    const auto rootText = toUtf8(root);
+    const auto path = toUtf8(root / "data.bin");
+    const SourceImportCaptureConfig config{.sourceRootUtf8 = rootText};
+    SourceImportCandidate candidate{};
+    const auto empty = captureSourceImportBytes(candidate, config, toUtf8(root / "empty.bin"),
+                                                AssetFormat::SourceImportReadExtent::WholeFile, {});
+    ASSERT_TRUE(empty);
+    std::vector<std::byte> bytes(2U * Core::Detail::HashChunkBytes + 1U, std::byte{0x1a});
+    bytes.back() = std::byte{0xff};
+    for (const std::string_view stop : {"hash", "hashComplete", "none"})
+    {
+        SCOPED_TRACE(stop);
+        Core::usize chunks = 0;
+        Core::Detail::HashCheckpoint checkpoint = [&](std::string_view phase) -> Core::Status {
+            if (phase == "hash") ++chunks;
+            if (phase == stop && chunks >= 2U)
+                return Core::failure(AssetErrorCode::SourceImportCancelled, "cancel recipe capture");
+            return Core::success();
+        };
+        auto result = Detail::captureRecipeSource(candidate, config, path, bytes, checkpoint);
+        EXPECT_EQ(chunks, stop == "hash" ? 2U : 3U);
+        if (stop != "none")
+        {
+            ASSERT_FALSE(result);
+            EXPECT_EQ(result.error().code, AssetErrorCode::SourceImportCancelled);
+            ASSERT_EQ(candidate.sources.size(), 1U);
+            EXPECT_EQ(candidate.sources.front().path, "empty.bin");
+            continue;
+        }
+        ASSERT_TRUE(result);
+        ASSERT_EQ(candidate.sources.size(), 2U);
+        EXPECT_EQ(*result, 1U);
+        const auto expected = Core::digestContentHashV1(bytes);
+        ASSERT_TRUE(expected);
+        EXPECT_EQ(candidate.sources.back().contentHash, *expected);
+        EXPECT_EQ(candidate.sources.back().fileBytes, bytes.size());
+    }
 }
 
 #if defined(_WIN32)
