@@ -7,11 +7,15 @@
 #include "AudioClipVerification.hpp"
 
 #include <algorithm>
-#include <cmath>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <utility>
+
+#if defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC))
+#include <emmintrin.h>
+#endif
 
 namespace Tina::AssetFormat {
 namespace {
@@ -134,6 +138,50 @@ void writeU32(std::vector<std::byte>& bytes, usize offset, u32 value)
     return pcmBytes;
 }
 
+[[nodiscard]] bool allPcmSamplesFinite(std::span<const float> pcm) noexcept
+{
+    // In IEEE binary32 only NaNs and infinities have all exponent bits set.
+    static_assert(sizeof(float) == sizeof(u32) && std::numeric_limits<float>::is_iec559);
+    constexpr u32 exponent = 0x7F80'0000U;
+    const auto* sample = pcm.data();
+    auto count = pcm.size();
+#if defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC))
+    // PCM after the 24-byte header may be unaligned for SSE2. Read only complete groups.
+    const auto mask = _mm_set1_epi32(exponent);
+    for (; count >= 4; count -= 4, sample += 4)
+    {
+        const auto bits = _mm_castps_si128(_mm_loadu_ps(sample));
+        const auto nonFinite = _mm_cmpeq_epi32(_mm_and_si128(bits, mask), mask);
+        if (_mm_movemask_epi8(nonFinite) != 0) return false;
+    }
+#endif
+    for (; count != 0; --count, ++sample)
+    {
+        if ((std::bit_cast<u32>(*sample) & exponent) == exponent) return false;
+    }
+    return true;
+}
+
+[[nodiscard]] Core::Status validatePcmSamples(std::span<const float> samples,
+                                             Core::Detail::HashCheckpoint* checkpoint = nullptr)
+{
+    while (!samples.empty())
+    {
+        auto count = samples.size();
+        if (checkpoint && *checkpoint)
+        {
+            if (auto status = (*checkpoint)("pcm"); !status) return status;
+            count = (std::min)(count, Core::Detail::HashChunkBytes / sizeof(float));
+        }
+        if (!allPcmSamplesFinite(samples.first(count)))
+        {
+            return Core::failure(AssetFormatErrorCode::InvalidLayout, "audio clip PCM samples must be finite");
+        }
+        samples = samples.subspan(count);
+    }
+    return Core::success();
+}
+
 void writeClipHeader(std::vector<std::byte>& bytes, const AudioClipPayloadDesc& desc)
 {
     writeU16(bytes, 0U, AudioClipWire::SchemaVersion);
@@ -188,14 +236,8 @@ Core::Result<std::vector<std::byte>> writeAudioClipPayloadBytes(const AudioClipP
         {
             return Core::failure(AssetFormatErrorCode::InvalidLayout, "audio clip pcm buffer size mismatch");
         }
-        for (const float sample : desc.interleavedPcm)
-        {
-            if (!std::isfinite(sample))
-            {
-                return Core::failure(AssetFormatErrorCode::InvalidLayout,
-                                     "audio clip PCM samples must be finite");
-            }
-        }
+        if (auto status = validatePcmSamples(desc.interleavedPcm); !status)
+            return Core::failure(std::move(status.error()));
     }
     else if (!desc.interleavedPcm.empty() || desc.encoded.empty() || desc.encoded.data() == nullptr)
     {
@@ -277,25 +319,8 @@ Core::Result<AudioClipPayloadView> Detail::parseAudioClipPayload(
         }
         const auto* samples = reinterpret_cast<const float*>(payload.data() + AudioClipWire::HeaderBytes);
         view.interleavedPcm = std::span<const float>{samples, *pcmBytes / sizeof(float)};
-        auto remaining = view.interleavedPcm;
-        while (!remaining.empty())
-        {
-            auto count = remaining.size();
-            if (checkpoint && *checkpoint)
-            {
-                if (auto status = (*checkpoint)("pcm"); !status) return Core::failure(std::move(status.error()));
-                count = (std::min)(count, Core::Detail::HashChunkBytes / sizeof(float));
-            }
-            for (const float sample : remaining.first(count))
-            {
-                if (!std::isfinite(sample))
-                {
-                    return Core::failure(AssetFormatErrorCode::InvalidLayout,
-                                         "audio clip PCM samples must be finite");
-                }
-            }
-            remaining = remaining.subspan(count);
-        }
+        if (auto status = validatePcmSamples(view.interleavedPcm, checkpoint); !status)
+            return Core::failure(std::move(status.error()));
         return view;
     }
 

@@ -8,7 +8,9 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <bit>
 #include <cstddef>
+#include <cstring>
 #include <span>
 #include <vector>
 
@@ -63,6 +65,55 @@ TEST(AudioClipPayloadTests, StereoRoundTrip)
     EXPECT_EQ(view->channels, 2U);
     EXPECT_EQ(view->frameCount, 3U);
     EXPECT_EQ(view->interleavedPcm.size(), 6U);
+}
+
+TEST(AudioClipPayloadTests, PreservesFinitePcmBitPatternsIncludingSubnormalsAndSignedZero)
+{
+    constexpr std::array<Core::u32, 15> bits{
+        0x00000000U, 0x80000000U, 0x00000001U, 0x80000001U,
+        0x007FFFFFU, 0x807FFFFFU, 0x00800000U, 0x80800000U,
+        0x7F7FFFFFU, 0xFF7FFFFFU, 0x3F800000U, 0xBF800000U,
+        0x7F7FFFFFU, 0xFF7FFFFFU, 0x80000001U};
+    const auto pcm = std::bit_cast<std::array<float, bits.size()>>(bits);
+    auto written = writeAudioClipPayloadBytes({
+        .frameCount = static_cast<Core::u32>(pcm.size()), .interleavedPcm = pcm});
+    ASSERT_TRUE(written);
+    auto view = parseAudioClipPayload(*written);
+    ASSERT_TRUE(view);
+    ASSERT_EQ(view->interleavedPcm.size(), pcm.size());
+    for (Core::usize i = 0; i < bits.size(); ++i)
+    {
+        EXPECT_EQ(std::bit_cast<Core::u32>(view->interleavedPcm[i]), bits[i]);
+    }
+}
+
+TEST(AudioClipPayloadTests, RejectsInfinityAndNaNInEveryPcmLaneAndTailOnWriteAndRead)
+{
+    // Two complete groups and a three-sample tail, with only float alignment.
+    alignas(16) std::array<float, 12> storage{};
+    auto pcm = std::span{storage}.subspan(1);
+    const AudioClipPayloadDesc desc{.frameCount = static_cast<Core::u32>(pcm.size()), .interleavedPcm = pcm};
+    const auto valid = writeAudioClipPayloadBytes(desc);
+    ASSERT_TRUE(valid);
+    for (const Core::u32 bits : {0x7F800000U, 0xFF800000U, 0x7FC00000U, 0xFFC00000U, 0x7F800001U, 0xFF800001U})
+    {
+        SCOPED_TRACE(bits);
+        for (Core::usize i = 0; i < pcm.size(); ++i)
+        {
+            SCOPED_TRACE(i);
+            pcm[i] = std::bit_cast<float>(bits);
+            auto written = writeAudioClipPayloadBytes(desc);
+            ASSERT_FALSE(written);
+            EXPECT_EQ(written.error().code, AssetFormatErrorCode::InvalidLayout);
+            pcm[i] = 0.0F;
+
+            auto bytes = *valid;
+            std::memcpy(bytes.data() + AudioClipWire::HeaderBytes + i * sizeof(float), &bits, sizeof(bits));
+            auto view = parseAudioClipPayload(bytes);
+            ASSERT_FALSE(view);
+            EXPECT_EQ(view.error().code, AssetFormatErrorCode::InvalidLayout);
+        }
+    }
 }
 
 TEST(AudioClipPayloadTests, RejectsSizeMismatchAndInvalidGeometry)
