@@ -883,7 +883,12 @@ UIContext::Impl::tooltipMetrics(UINodeId tooltip) const
 
 void UIContext::Impl::addActiveMenuBranchDirtyReservationCandidates(UINodeId menu)
 {
-    for (const UINodeId current : menuMutationBranch(menu))
+    addMenuBranchDirtyReservationCandidates(menuMutationBranch(menu));
+}
+
+void UIContext::Impl::addMenuBranchDirtyReservationCandidates(std::span<const UINodeId> branch)
+{
+    for (const UINodeId current : branch)
     {
         addRouteLayoutDirtyReservationCandidates(current);
         addRouteLayoutDirtyReservationCandidates(menuPlacementAnchor(current));
@@ -904,23 +909,18 @@ void UIContext::Impl::addActiveMenuBranchDirtyReservationCandidates(UINodeId men
     return std::find(branch.begin(), branch.end(), target) != branch.end();
 }
 
-[[nodiscard]] UINodeId UIContext::Impl::firstActiveMenuBranchAffectedBy(
-    UINodeId node, bool includeDescendants) noexcept
+[[nodiscard]] std::span<const UINodeId> UIContext::Impl::activeMenuBranchAffectedBySubtree(
+    UINodeId node) noexcept
 {
-    if (!contains(node))
+    assert(contains(node));
+    // Several levels can share a subtree. Keep the suffix at the highest match.
+    const auto path = Detail::activeMenuPath(menuStorage, menuBranchScratch);
+    for (usize i = 0; i < path.size(); ++i)
     {
-        return {};
-    }
-    const auto affects = [&](UINodeId endpoint) noexcept {
-        return includeDescendants ? isNodeWithinSubtree(node, endpoint) : node == endpoint;
-    };
-    // A subtree can contain several menu levels. Return the highest match
-    // by value before dirty reservation reuses the same path buffer.
-    for (const UINodeId current : Detail::activeMenuPath(menuStorage, menuBranchScratch))
-    {
-        if (affects(current) || affects(menuPlacementAnchor(current)))
+        if (isNodeWithinSubtree(node, path[i]) ||
+            isNodeWithinSubtree(node, menuPlacementAnchor(path[i])))
         {
-            return current;
+            return path.subspan(i);
         }
     }
     return {};
@@ -1181,6 +1181,36 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
     return Core::success();
 }
 
+void UIContext::Impl::restoreMenuFocus(UINodeId nextFocus) noexcept
+{
+    defaultActionPressState.clearAll();
+    clearAllPointerArms();
+    resetImeCompositionState();
+    textInputFocus = {};
+    defaultActionFocusButton = nextFocus;
+}
+
+void UIContext::Impl::closeDirtyMenuBranch(std::span<const UINodeId> branch) noexcept
+{
+    assert(!branch.empty());
+    const UINodeId menu = branch.front();
+    const UINodeId parent = menuStorage.parentMenu(menu);
+    const bool restoreFocus = isFocusWithinMenuBranch(branch);
+    menuStorage.closeBranchValidated(branch, parent);
+    transientOverlayDismissPointerBarrierActive = false;
+    menuCommandPressLatch.clear();
+    if (restoreFocus)
+    {
+        UINodeId nextFocus = parent.hasValue() ? UINodeId{} : focusRestoreByNodeIndex[menu.index()];
+        if (!isNodeEnabled(nextFocus))
+        {
+            const UINodeId anchor = menuPlacementAnchor(menu);
+            nextFocus = isNodeEnabled(anchor) ? anchor : UINodeId{};
+        }
+        restoreMenuFocus(nextFocus);
+    }
+}
+
 [[nodiscard]] Core::Status UIContext::Impl::setMenuOpenState(
     UINodeId menu, bool open,
     const UILogicalPoint* invocationPoint)
@@ -1191,11 +1221,38 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
         return Core::failure(menuResult.error());
     }
     const UINodeId anchor = menuPlacementAnchor(menu);
-    const UINodeId parentItem = menuStorage.parentItemForMenu(menu);
+    if (!anchor.hasValue())
+    {
+        return fail(UIErrorCode::InvalidParent,
+                    "UI Menu requires a live Anchor or parent MenuItem before it can open");
+    }
+    const bool menuWasOpen = menuStorage.isOpen(menu);
+    if (!open)
+    {
+        if (!menuWasOpen)
+        {
+            return Core::success();
+        }
+        const auto branch = Detail::activeMenuPath(menuStorage, menuBranchScratch, menu);
+        if (Core::Status dirty = markMenuMutationLayoutDirty({}, branch); !dirty)
+        {
+            return dirty;
+        }
+        closeDirtyMenuBranch(branch);
+        return Core::success();
+    }
+
     const UINodeId parentMenu = menuStorage.parentMenu(menu);
-    const bool submenu = parentItem.hasValue();
-    const bool useInvocationAnchor =
-        open && !submenu && invocationPoint != nullptr;
+    const bool submenu = parentMenu.hasValue();
+    if (!isNodeEnabled(menu) || !isNodeEnabled(anchor) ||
+        !isAuthoredTooltipNodeVisible(menu) || !isAuthoredTooltipNodeVisible(anchor) ||
+        (submenu && !menuStorage.isOpen(parentMenu)) ||
+        (activeModalNode.hasValue() && !isNodeWithinSubtree(activeModalNode, anchor)))
+    {
+        return fail(UIErrorCode::InvalidControlValue,
+                    "UI Menu and Anchor must be enabled, visible, and inside the active Modal scope");
+    }
+    const bool useInvocationAnchor = !submenu && invocationPoint != nullptr;
     const UILogicalRect requestedInvocationAnchor =
         useInvocationAnchor
             ? UILogicalRect{
@@ -1209,35 +1266,17 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
                   menuStorage.invocationAnchorRect(menu) ==
                       requestedInvocationAnchor
             : !menuStorage.hasInvocationAnchorRect(menu);
-    const bool menuWasOpen = menuStorage.isOpen(menu);
-    if (!anchor.hasValue())
-    {
-        return fail(UIErrorCode::InvalidParent,
-                    "UI Menu requires a live Anchor or parent MenuItem before it can open");
-    }
-    if (open && (!isNodeEnabled(menu) || !isNodeEnabled(anchor) ||
-                 !isAuthoredTooltipNodeVisible(menu) ||
-                 !isAuthoredTooltipNodeVisible(anchor) ||
-                 (submenu && !menuStorage.isOpen(parentMenu)) ||
-                 (activeModalNode.hasValue() &&
-                  !isNodeWithinSubtree(activeModalNode, anchor))))
-    {
-        return fail(UIErrorCode::InvalidControlValue,
-                    "UI Menu and Anchor must be enabled, visible, and inside the active Modal scope");
-    }
-    if (open == menuWasOpen && invocationAnchorMatches)
+    if (menuWasOpen && invocationAnchorMatches)
     {
         return Core::success();
     }
 
-    const UINodeId previousPopup = open ? activePopup() : UINodeId{};
+    const UINodeId previousPopup = activePopup();
     const UINodeId previousDropdown = dropdownForPopup(previousPopup);
     // Repositioning an open root retains it. Otherwise keep the parent, if any.
     // No replacement branch or callback may reuse the scratch before close.
-    const UINodeId retained = open && menuWasOpen ? menu : parentMenu;
-    const auto closingBranch = open
-        ? Detail::activeMenuDescendants(menuStorage, retained, menuBranchScratch)
-        : Detail::activeMenuPath(menuStorage, menuBranchScratch, menu);
+    const UINodeId retained = menuWasOpen ? menu : parentMenu;
+    const auto closingBranch = Detail::activeMenuDescendants(menuStorage, retained, menuBranchScratch);
     if (Core::Status dirty = markMenuMutationLayoutDirty(
             {menu, anchor, previousPopup, previousDropdown},
             closingBranch);
@@ -1251,39 +1290,25 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
         (previousPopup.hasValue() &&
          isNodeWithinSubtree(previousPopup, defaultActionFocusButton));
     menuStorage.closeBranchValidated(closingBranch, retained);
-    if (open)
+    if (!menuWasOpen)
     {
-        if (!menuWasOpen)
-        {
-            // Items in a replaced Menu or Popup disappear at the next publication.
-            focusRestoreByNodeIndex[menu.index()] =
-                focusWasInClosingOverlay ? anchor : defaultActionFocusButton;
-        }
-        menuStorage.openValidated(menu, useInvocationAnchor ? &requestedInvocationAnchor : nullptr);
-        if (previousPopup.hasValue())
-        {
-            popupStatesByNodeIndex[previousPopup.index()].open = false;
-            activePopupNode = {};
-            dropdownCommandPressLatch.clear();
-        }
+        // Items in a replaced Menu or Popup disappear at the next publication.
+        focusRestoreByNodeIndex[menu.index()] =
+            focusWasInClosingOverlay ? anchor : defaultActionFocusButton;
+    }
+    menuStorage.openValidated(menu, useInvocationAnchor ? &requestedInvocationAnchor : nullptr);
+    if (previousPopup.hasValue())
+    {
+        popupStatesByNodeIndex[previousPopup.index()].open = false;
+        activePopupNode = {};
+        dropdownCommandPressLatch.clear();
     }
     transientOverlayDismissPointerBarrierActive = false;
     menuCommandPressLatch.clear();
 
     if (focusWasInClosingOverlay)
     {
-        UINodeId nextFocus = open ? anchor
-                                  : submenu ? parentItem
-                                            : focusRestoreByNodeIndex[menu.index()];
-        if (!nextFocus.hasValue() || !contains(nextFocus) || !isNodeEnabled(nextFocus))
-        {
-            nextFocus = isNodeEnabled(anchor) ? anchor : UINodeId{};
-        }
-        defaultActionPressState.clearAll();
-        clearAllPointerArms();
-        resetImeCompositionState();
-        textInputFocus = {};
-        defaultActionFocusButton = nextFocus;
+        restoreMenuFocus(anchor);
     }
     return Core::success();
 }

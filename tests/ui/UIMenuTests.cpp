@@ -1252,6 +1252,24 @@ TEST_F(UIMenuTest, NodeInvalidationClosesHighestAffectedSubmenuOnlyAfterDirtyRes
     ASSERT_TRUE(updater.setLayoutStyle(*panel, panelStyle));
     ASSERT_TRUE(commit());
     ASSERT_NO_FATAL_FAILURE(openBranch());
+
+    // A one-menu suffix dirties only that menu, its entry, the middle menu,
+    // the common panel and the tree root. Both ancestor menus stay open.
+    ASSERT_TRUE(updater.setEnabled(*last, false));
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, 5U);
+    EXPECT_EQ(context->input().activeMenu(), *middle);
+    EXPECT_EQ(context->input().defaultActionFocus(), *second);
+    EXPECT_FALSE(updater.isMenuOpen(*last).value());
+    EXPECT_TRUE(updater.menuMetrics(*last).value().open);
+    ASSERT_TRUE(commit());
+    EXPECT_TRUE(updater.menuMetrics(pair.menu).value().open);
+    EXPECT_TRUE(updater.menuMetrics(*middle).value().open);
+    EXPECT_FALSE(updater.menuMetrics(*last).value().open);
+    EXPECT_EQ(context->input().defaultActionFocus(), *second);
+
+    ASSERT_TRUE(updater.setEnabled(*last, true));
+    ASSERT_TRUE(commit());
+    ASSERT_NO_FATAL_FAILURE(openBranch());
     ASSERT_TRUE(updater.setEnabled(*first, false));
     EXPECT_EQ(context->statistics().dirtyQueuePendingCount, budget);
     EXPECT_EQ(context->input().activeMenu(), pair.menu);

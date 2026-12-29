@@ -2226,12 +2226,19 @@ struct UIContext::Impl final {
 
     void addActiveMenuBranchDirtyReservationCandidates(UINodeId menu);
 
+    void addMenuBranchDirtyReservationCandidates(std::span<const UINodeId> branch);
+
 
     [[nodiscard]] bool isFocusWithinMenuBranch(std::span<const UINodeId> branch) const noexcept;
 
 
-    [[nodiscard]] UINodeId firstActiveMenuBranchAffectedBy(
-        UINodeId node, bool includeDescendants) noexcept;
+    // Borrows menuBranchScratch through dirty staging and close. Consume the
+    // branch before another path lookup, a relink or a pointer callback.
+    [[nodiscard]] std::span<const UINodeId> activeMenuBranchAffectedBySubtree(UINodeId node) noexcept;
+
+    void closeDirtyMenuBranch(std::span<const UINodeId> branch) noexcept;
+
+    void restoreMenuFocus(UINodeId nextFocus) noexcept;
 
 
     [[nodiscard]] std::pair<UINodeId, UINodeId>

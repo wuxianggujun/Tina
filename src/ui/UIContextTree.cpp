@@ -2617,16 +2617,15 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
     const bool hardDismissBarrier =
         nodeRecord->kind == BuiltinElementKind::Modal ||
         normalizedStyle->visibility != UIVisibility::Visible;
-    const UINodeId menuToClose =
-        hardDismissBarrier
-            ? nodeRecord->kind == BuiltinElementKind::Modal
-                  ? menuStorage.rootMenu()
-                  : firstActiveMenuBranchAffectedBy(node, true)
-            : UINodeId{};
-    const bool closeActiveMenu = menuToClose.hasValue();
-    const Core::Status dirtyStatus = closeActiveMenu
-                                         ? markMenuMutationLayoutDirty(
-                                               {node}, menuMutationBranch(menuToClose))
+    std::span<const UINodeId> closingMenus;
+    if (hardDismissBarrier)
+    {
+        closingMenus = nodeRecord->kind == BuiltinElementKind::Modal
+                           ? Detail::activeMenuPath(menuStorage, menuBranchScratch)
+                           : activeMenuBranchAffectedBySubtree(node);
+    }
+    const Core::Status dirtyStatus = !closingMenus.empty()
+                                         ? markMenuMutationLayoutDirty({node}, closingMenus)
                                          : markStylePropertyDirty(
                                                node, UIStylePropertyKind::LayoutStyle);
     if (!dirtyStatus)
@@ -2634,12 +2633,9 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
         return dirtyStatus;
     }
     currentStyle = *normalizedStyle;
-    if (closeActiveMenu)
+    if (!closingMenus.empty())
     {
-        if (Core::Status closed = setMenuOpenState(menuToClose, false); !closed)
-        {
-            return closed;
-        }
+        closeDirtyMenuBranch(closingMenus);
     }
     if (hardDismissBarrier)
     {
@@ -2755,7 +2751,7 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
     }
 
     UINodeId popupToClose{};
-    UINodeId menuToClose{};
+    std::span<const UINodeId> closingMenus;
     if (!enabled)
     {
         if ((*nodeResult)->kind == BuiltinElementKind::Dropdown)
@@ -2770,7 +2766,7 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
         {
             popupToClose = node;
         }
-        menuToClose = firstActiveMenuBranchAffectedBy(node, true);
+        closingMenus = activeMenuBranchAffectedBySubtree(node);
     }
 
     // Dirty capacity is reserved before interaction state changes so a
@@ -2782,10 +2778,7 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
         addRouteLayoutDirtyReservationCandidates(popupToClose);
         addRouteLayoutDirtyReservationCandidates(dropdownForPopup(popupToClose));
     }
-    if (menuToClose.hasValue())
-    {
-        addActiveMenuBranchDirtyReservationCandidates(menuToClose);
-    }
+    addMenuBranchDirtyReservationCandidates(closingMenus);
     if (Core::Status reservation = reserveRouteDirtyQueueSlots(); !reservation)
     {
         releaseRouteDirtyQueueReservations();
@@ -2803,12 +2796,13 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
             return closed;
         }
     }
-    if (menuToClose.hasValue())
+    if (!closingMenus.empty())
     {
-        if (Core::Status closed = setMenuOpenState(menuToClose, false); !closed)
+        if (Core::Status dirty = markMenuMutationLayoutDirty({}, closingMenus); !dirty)
         {
-            return closed;
+            return dirty;
         }
+        closeDirtyMenuBranch(closingMenus);
     }
     if (!enabled && isAnyPointerCapturedInSubtree(node))
     {
