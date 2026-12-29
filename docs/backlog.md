@@ -84,7 +84,7 @@ CLI/Asset/bgfx/Null/Runtime/SDK 接线与双材质消费者已落地；材质实
 
 | ID | 状态 | 优先级 | 已实现 | 剩余验收 | 证据 |
 | --- | --- | --- | --- | --- | --- |
-| EDITOR-AUTOSAVE-CATALOG-SCENES | InProgress | P2 | E9 为 Catalog 2D Prefab 和 3D 场景增加按 AssetId 隔离的自动保存与首次打开恢复 | Windows 增量编译，两个同类标签及基础场景的备份隔离、后台写入、恢复与保存后清理 | [E9 验收步骤](editor-feature-plan.md#e9-自动保存与恢复p2) |
+| EDITOR-AUTOSAVE-CATALOG-SCENES | InProgress | P2 | E9 为 Catalog 2D Prefab 和 3D 场景增加按 AssetId 隔离的自动保存与首次打开恢复 | 两个同类标签及基础场景的备份隔离、后台写入、恢复与保存后清理 | `e6f3f1d2` Windows Debug 增量编译通过，见 [E9 构建记录和验收步骤](editor-feature-plan.md#e9-自动保存与恢复p2) |
 | PHYSICS-001 | InProgress | P1 | 可选 Jolt Physics3D、Box/Sphere/Capsule、Character/contact/shape cast、floating origin 与 Gameplay3D Scene bridge 已有源码 | 当前基线的 installed consumer、跨平台、3D 产品/Editor Play-Stop 与性能；[ADR 0050](adr/0050-jolt-physics3d-floating-origin.md) 细化决策待审阅 | 保留 Build + **Unit 15/15**（2026-09-12）历史记录；[Physics3D](physics3d.md)。桥不是零实现，本次只做静态核对，不追加运行结论 |
 | RUNTIME-STARTUP-TEARDOWN-001 | Done | P1 | Host 持有候选，失败先取消/join；超时保留 Stopping 而非析构 | startup/transition candidate、State 捕获和依赖顺序回归；原始错误跨重试保留 | 658/658 + 最终 12/12 定向回归，见 [Runtime](runtime.md) |
 | SCENE-LOAD-ROLLBACK-001 | InProgress | P1 | index 返回失败或 gameplay bytes 分配失败时反向清理新实体 | 失败注入验证原有实体不受影响；不要求恢复 generation/revision，不宣称任意异常均被转换 | Build：tina_scene；失败注入测试待补 |

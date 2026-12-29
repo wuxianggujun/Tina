@@ -219,7 +219,9 @@ Tileset 缺失时 palette 显示 EmptyState 且 Paint 禁用。
 
 ### E9 自动保存与恢复（P2）
 
-**状态**：基础场景去重已在 Windows Debug 编译验证（`26a0da12`，`tina_editor_desktop`）。Catalog 场景自动保存已接线，待增量编译和人工交互验收。不新增测试。
+**状态**：基础场景去重（`26a0da12`）和 Catalog 场景自动保存（`e6f3f1d2`）均已完成 Windows Debug 编译。
+Catalog 这次增量构建的目标为 `tina_editor_desktop`，退出码为 0，产物 `TinaEditor.exe` 生成于
+2026-12-30 07:47:50（UTC+8）。未启动编辑器或运行自动测试、smoke，下面的真实交互仍待验收。
 
 **已落地范围**：
 
