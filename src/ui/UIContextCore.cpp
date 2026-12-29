@@ -1535,7 +1535,7 @@ template <typename VisitLayoutNodes>
 
 [[nodiscard]] Core::Status UIContext::Impl::markMenuMutationLayoutDirty(
     std::initializer_list<UINodeId> nodesToDirty,
-    std::initializer_list<UINodeId> activeBranchRoots)
+    std::span<const UINodeId> branch, UINodeId replacement)
 {
     return markDirtyBatch([&](const auto& stageLayout) {
         const auto stageLive = [&](UINodeId node) {
@@ -1548,13 +1548,17 @@ template <typename VisitLayoutNodes>
         {
             stageLive(node);
         }
-        for (const UINodeId root : activeBranchRoots)
-        {
-            for (const UINodeId menu : Detail::menuMutationBranch(menuStorage, root, menuBranchScratch))
+        const auto stageBranch = [&](std::span<const UINodeId> menus) {
+            for (const UINodeId menu : menus)
             {
                 stageLive(menu);
                 stageLive(menuPlacementAnchor(menu));
             }
+        };
+        stageBranch(branch);
+        if (replacement.hasValue())
+        {
+            stageBranch(menuMutationBranch(replacement));
         }
     }, {});
 }

@@ -845,6 +845,10 @@ TEST_F(UIMenuTest, MenuAndPopupShareOneTransientOverlaySlot)
     auto dropdown = updater.createElement(
         root.rootNodeId(), UI::makeDropdownElement("Dropdown", overlay(130, 10, 70, 24)));
     ASSERT_TRUE(first.menu.hasValue() && second.menu.hasValue() && dropdown);
+    const auto item = UI::makeMenuItemElement("Open", {}, fixedSize(70, 24));
+    const auto firstItem = updater.createElement(first.menu, item);
+    const auto secondItem = updater.createElement(second.menu, item);
+    ASSERT_TRUE(firstItem && secondItem);
     auto popup = updater.createElement(*dropdown, UI::makePopupElement(fixedSize(70, 40)));
     ASSERT_TRUE(popup.has_value()) << popup.error().message;
     auto popupItem = updater.createElement(*popup, UI::makeDropdownItemElement("Popup item"));
@@ -856,17 +860,115 @@ TEST_F(UIMenuTest, MenuAndPopupShareOneTransientOverlaySlot)
 
     assertOk(updater.setMenuOpen(first.menu, true));
     EXPECT_EQ(context->input().activeMenu(), first.menu);
+    ASSERT_TRUE(context->publication().commitLayout({240, 140}));
+    ASSERT_TRUE(context->input().requestFocus(*firstItem));
     assertOk(updater.setMenuOpen(second.menu, true));
     EXPECT_FALSE(updater.isMenuOpen(first.menu).value());
     EXPECT_TRUE(updater.isMenuOpen(second.menu).value());
     EXPECT_EQ(context->input().activeMenu(), second.menu);
+    EXPECT_EQ(context->input().defaultActionFocus(), second.anchor);
+    ASSERT_TRUE(context->publication().commitLayout({240, 140}));
+    ASSERT_TRUE(context->input().requestFocus(*secondItem));
+    ASSERT_TRUE(updater.setMenuOpen(second.menu, false));
+    ASSERT_TRUE(context->publication().commitLayout({240, 140}));
+    EXPECT_EQ(context->input().defaultActionFocus(), second.anchor);
 
+    ASSERT_TRUE(updater.setMenuOpen(second.menu, true));
     assertOk(updater.setPopupOpen(*popup, true));
     EXPECT_FALSE(context->input().activeMenu().hasValue());
     EXPECT_EQ(context->input().activePopup(), *popup);
     assertOk(updater.setMenuOpen(first.menu, true));
     EXPECT_FALSE(context->input().activePopup().hasValue());
     EXPECT_EQ(context->input().activeMenu(), first.menu);
+}
+
+TEST_F(UIMenuTest, OnlyFocusInsideTheClosingBranchMovesOnSubmenuAndPopupChanges)
+{
+    // Three menu/anchor pairs, the Dropdown and its Popup, and the tree root.
+    constexpr usize budget = 9;
+    auto context = createContext({.nodeCapacity = 20, .rootCapacity = 1, .dirtyQueueCapacity = budget,
+                                  .componentStates = {.menuCapacity = 4}});
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto commit = [&] { return context->publication().commitLayout({640, 240}); };
+    const auto pair = createPair(updater, root.rootNodeId());
+    const auto dropdown = updater.createElement(
+        root.rootNodeId(), UI::makeDropdownElement("Options", overlay(480, 10, 100, 24)));
+    ASSERT_TRUE(dropdown);
+    const auto popup = updater.createElement(*dropdown, UI::makePopupElement(fixedSize(100, 60)));
+    ASSERT_TRUE(popup);
+    const auto option = updater.createElement(*popup, UI::makeDropdownItemElement("Option", fixedSize(90, 24)));
+    ASSERT_TRUE(option);
+    ASSERT_TRUE(commit());
+
+    // All the menus are siblings in the retained tree.
+    const auto submenu = UI::makeMenuElement({.placement = UI::UIMenuPlacement::Right}, fixedSize(100, 60));
+    const auto entry = UI::makeMenuItemElement(
+        "More", {.kind = UI::UIMenuItemKind::Submenu}, fixedSize(90, 24));
+    const auto first = updater.createElement(pair.menu, entry);
+    const auto other = updater.createElement(pair.menu, entry);
+    const auto middle = updater.createElement(root.rootNodeId(), submenu);
+    const auto last = updater.createElement(root.rootNodeId(), submenu);
+    const auto sibling = updater.createElement(root.rootNodeId(), submenu);
+    ASSERT_TRUE(first && other && middle && last && sibling);
+    const auto second = updater.createElement(*middle, entry);
+    const auto leaf = updater.createElement(*last, UI::makeMenuItemElement("Leaf", {}, fixedSize(90, 24)));
+    ASSERT_TRUE(second && leaf);
+    ASSERT_TRUE(updater.setMenuItemSubmenu(*first, *middle));
+    ASSERT_TRUE(updater.setMenuItemSubmenu(*second, *last));
+    ASSERT_TRUE(updater.setMenuItemSubmenu(*other, *sibling));
+    ASSERT_TRUE(commit());
+    const auto allocations = context->statistics().pmrAllocationCount;
+    const auto focusLeaf = [&] {
+        for (const auto menu : {*middle, *last})
+        {
+            ASSERT_TRUE(updater.setMenuOpen(menu, true));
+            ASSERT_TRUE(commit());
+        }
+        ASSERT_TRUE(context->input().requestFocus(*leaf));
+        ASSERT_TRUE(commit());
+    };
+    ASSERT_TRUE(updater.setMenuOpen(pair.menu, true));
+    ASSERT_TRUE(commit());
+    ASSERT_NO_FATAL_FAILURE(focusLeaf());
+    ASSERT_TRUE(updater.setMenuOpen(*middle, false));
+    EXPECT_EQ(context->input().activeMenu(), pair.menu);
+    EXPECT_EQ(context->input().defaultActionFocus(), *first);
+    ASSERT_TRUE(commit());
+
+    ASSERT_NO_FATAL_FAILURE(focusLeaf());
+    ASSERT_TRUE(updater.setMenuOpen(*sibling, true));
+    EXPECT_EQ(context->input().activeMenu(), *sibling);
+    EXPECT_EQ(context->input().defaultActionFocus(), *other);
+    ASSERT_TRUE(commit());
+    ASSERT_TRUE(context->input().requestFocus(*first));
+    ASSERT_TRUE(updater.setMenuOpen(*sibling, false));
+    EXPECT_EQ(context->input().defaultActionFocus(), *first);
+    ASSERT_TRUE(commit());
+
+    ASSERT_NO_FATAL_FAILURE(focusLeaf());
+    ASSERT_TRUE(updater.setBoxPaint(*sibling, UI::makeSolidBox(UI::rgb(0x123456))));
+    const auto rejected = updater.setPopupOpen(*popup, true);
+    ASSERT_FALSE(rejected);
+    EXPECT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, 1U);
+    EXPECT_EQ(context->input().activeMenu(), *last);
+    EXPECT_FALSE(context->input().activePopup().hasValue());
+    EXPECT_EQ(context->input().defaultActionFocus(), *leaf);
+    ASSERT_TRUE(commit());
+
+    ASSERT_TRUE(updater.setPopupOpen(*popup, true));
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, budget);
+    EXPECT_FALSE(context->input().activeMenu().hasValue());
+    EXPECT_EQ(context->input().defaultActionFocus(), *dropdown);
+    ASSERT_TRUE(commit());
+    EXPECT_EQ(context->input().defaultActionFocus(), *dropdown);
+    ASSERT_TRUE(context->input().requestFocus(*option));
+    ASSERT_TRUE(updater.setPopupOpen(*popup, false));
+    ASSERT_TRUE(commit());
+    EXPECT_EQ(context->input().defaultActionFocus(), *dropdown);
+    EXPECT_EQ(context->statistics().pmrAllocationCount, allocations);
 }
 
 TEST_F(UIMenuTest, InputVisibilityDisableDestroyAndModalChangesDismiss)

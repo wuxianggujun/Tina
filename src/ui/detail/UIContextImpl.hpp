@@ -2056,7 +2056,7 @@ struct UIContext::Impl final {
     [[nodiscard]] Core::Result<NodeRecord*> resolveDialog(UINodeId dialog);
 
 
-    void closeActiveMenuForDialogNoFail(UINodeId menu) noexcept;
+    void closeActiveMenuForDialogNoFail(std::span<const UINodeId> branch) noexcept;
 
 
     [[nodiscard]] Core::Status setDialogOpenState(UINodeId dialog, bool open);
@@ -2212,16 +2212,23 @@ struct UIContext::Impl final {
         UINodeId menu, UINodeId anchor) const noexcept;
 
 
+    // Borrowed until the next menu path lookup. A relink stages the old branch
+    // before reusing this buffer for the replacement.
+    [[nodiscard]] std::span<const UINodeId> menuMutationBranch(UINodeId menu) noexcept
+    {
+        return Detail::menuMutationBranch(menuStorage, menu, menuBranchScratch);
+    }
+
+
     [[nodiscard]] Core::Status markMenuMutationLayoutDirty(
         std::initializer_list<UINodeId> nodesToDirty,
-        std::initializer_list<UINodeId> activeBranchRoots = {});
+        std::span<const UINodeId> branch, UINodeId replacement = {});
 
 
     void addActiveMenuBranchDirtyReservationCandidates(UINodeId menu);
 
 
-    [[nodiscard]] bool isNodeWithinActiveMenuBranch(
-        UINodeId menu, UINodeId node) const noexcept;
+    [[nodiscard]] bool isFocusWithinMenuBranch(std::span<const UINodeId> branch) const noexcept;
 
 
     [[nodiscard]] UINodeId firstActiveMenuBranchAffectedBy(

@@ -2626,7 +2626,7 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
     const bool closeActiveMenu = menuToClose.hasValue();
     const Core::Status dirtyStatus = closeActiveMenu
                                          ? markMenuMutationLayoutDirty(
-                                               {node}, {menuToClose})
+                                               {node}, menuMutationBranch(menuToClose))
                                          : markStylePropertyDirty(
                                                node, UIStylePropertyKind::LayoutStyle);
     if (!dirtyStatus)

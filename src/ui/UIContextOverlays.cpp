@@ -50,15 +50,15 @@ namespace Tina::UI {
     return *nodeResult;
 }
 
-void UIContext::Impl::closeActiveMenuForDialogNoFail(UINodeId menu) noexcept
+void UIContext::Impl::closeActiveMenuForDialogNoFail(std::span<const UINodeId> branch) noexcept
 {
-    if (!menu.hasValue())
+    if (branch.empty())
     {
         return;
     }
+    const UINodeId menu = branch.front();
     const UINodeId anchor = menuPlacementAnchor(menu);
-    const bool focusWasInMenu =
-        isNodeWithinActiveMenuBranch(menu, defaultActionFocusButton);
+    const bool focusWasInMenu = isFocusWithinMenuBranch(branch);
     UINodeId nextFocus = focusRestoreByNodeIndex[menu.index()];
     static_cast<void>(menuStorage.close(menu));
     menuCommandPressLatch.clear();
@@ -98,10 +98,10 @@ void UIContext::Impl::closeActiveMenuForDialogNoFail(UINodeId menu) noexcept
                     "Only one registered UI Dialog may be open per Window");
     }
 
-    const UINodeId menuToClose = menuStorage.rootMenu();
+    const auto closingBranch = Detail::activeMenuPath(menuStorage, menuBranchScratch);
     const Core::Status dirty =
-        menuToClose.hasValue()
-            ? markMenuMutationLayoutDirty({dialog}, {menuToClose})
+        !closingBranch.empty()
+            ? markMenuMutationLayoutDirty({dialog}, closingBranch)
             : markStylePropertyDirty(dialog,
                                      UIStylePropertyKind::LayoutStyle);
     if (!dirty)
@@ -116,7 +116,7 @@ void UIContext::Impl::closeActiveMenuForDialogNoFail(UINodeId menu) noexcept
     {
         static_cast<void>(dialogStorage.dismiss(dialog));
     }
-    closeActiveMenuForDialogNoFail(menuToClose);
+    closeActiveMenuForDialogNoFail(closingBranch);
     hardDismissAllTooltipsNoFail(true);
     return Core::success();
 }
@@ -871,27 +871,25 @@ UIContext::Impl::tooltipMetrics(UINodeId tooltip) const
 
 void UIContext::Impl::addActiveMenuBranchDirtyReservationCandidates(UINodeId menu)
 {
-    for (const UINodeId current : Detail::menuMutationBranch(menuStorage, menu, menuBranchScratch))
+    for (const UINodeId current : menuMutationBranch(menu))
     {
         addRouteLayoutDirtyReservationCandidates(current);
         addRouteLayoutDirtyReservationCandidates(menuPlacementAnchor(current));
     }
 }
 
-[[nodiscard]] bool UIContext::Impl::isNodeWithinActiveMenuBranch(
-    UINodeId menu, UINodeId node) const noexcept
+[[nodiscard]] bool UIContext::Impl::isFocusWithinMenuBranch(
+    std::span<const UINodeId> branch) const noexcept
 {
-    UINodeId current = menu;
-    usize visited = 0;
-    while (current.hasValue() && visited++ < menuStorage.capacity())
+    if (branch.empty() || !contains(defaultActionFocusButton))
     {
-        if (isNodeWithinSubtree(current, node))
-        {
-            return true;
-        }
-        current = menuStorage.activeChildMenu(current);
+        return false;
     }
-    return false;
+    // MenuItems are direct leaves. Independent submenus need not be tree
+    // descendants, so match the owner against the exact branch just staged.
+    const UINodeId owner = menuStorage.menuForItem(defaultActionFocusButton);
+    const UINodeId target = owner.hasValue() ? owner : defaultActionFocusButton;
+    return std::find(branch.begin(), branch.end(), target) != branch.end();
 }
 
 [[nodiscard]] UINodeId UIContext::Impl::firstActiveMenuBranchAffectedBy(
@@ -1043,7 +1041,7 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
         return Core::success();
     }
     if (Core::Status dirty = markMenuMutationLayoutDirty(
-            {menu, anchor}, {menu});
+            {menu, anchor}, menuMutationBranch(menu));
         !dirty)
     {
         return dirty;
@@ -1067,7 +1065,7 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
         return Core::success();
     }
     if (Core::Status dirty = markMenuMutationLayoutDirty(
-            {menu}, {menu});
+            {menu}, menuMutationBranch(menu));
         !dirty)
     {
         return dirty;
@@ -1151,7 +1149,7 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
     }
     if (Core::Status dirty = markMenuMutationLayoutDirty(
             {item, submenu, previousSubmenu},
-            {previousSubmenu, submenu});
+            menuMutationBranch(previousSubmenu), submenu);
         !dirty)
     {
         return dirty;
@@ -1175,7 +1173,7 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
         return Core::success();
     }
     if (Core::Status dirty = markMenuMutationLayoutDirty(
-            {item, submenu}, {submenu});
+            {item, submenu}, menuMutationBranch(submenu));
         !dirty)
     {
         return dirty;
@@ -1261,25 +1259,26 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
     }
     const UINodeId previousPopup = open ? activePopup() : UINodeId{};
     const UINodeId previousDropdown = dropdownForPopup(previousPopup);
+    const auto closingBranch = menuMutationBranch(branchToClose);
     if (Core::Status dirty = markMenuMutationLayoutDirty(
             {menu, anchor, previousPopup, previousDropdown},
-            {branchToClose});
+            closingBranch);
         !dirty)
     {
         return dirty;
     }
 
+    const bool focusWasInMenu = isFocusWithinMenuBranch(closingBranch);
     const bool focusWasInClosingOverlay =
-        (branchToClose.hasValue() &&
-         isNodeWithinActiveMenuBranch(branchToClose,
-                                      defaultActionFocusButton)) ||
+        focusWasInMenu ||
         (previousPopup.hasValue() &&
          isNodeWithinSubtree(previousPopup, defaultActionFocusButton));
     if (open)
     {
         if (!menuWasOpen)
         {
-            focusRestoreByNodeIndex[menu.index()] = defaultActionFocusButton;
+            // A replaced menu's item will disappear at the next publication.
+            focusRestoreByNodeIndex[menu.index()] = focusWasInMenu ? anchor : defaultActionFocusButton;
         }
         if (submenu)
         {

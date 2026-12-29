@@ -230,7 +230,7 @@ TEST_F(UIDialogTest, OpeningDialogDismissesWindowTransientOverlays)
     const UI::UIDialogParts dialog = buildDialog(updater, root.rootNodeId());
 
     auto menuAnchor = updater.createElement(
-        root.rootNodeId(), UI::makeButtonElement("Menu"));
+        root.rootNodeId(), UI::makeButtonElement("Menu", fixedSize(100, 24)));
     auto menu = updater.createElement(
         root.rootNodeId(),
         UI::makeMenuElement({}, fixedSize(120.0F, 80.0F)));
@@ -246,22 +246,36 @@ TEST_F(UIDialogTest, OpeningDialogDismissesWindowTransientOverlays)
     ASSERT_TRUE(menu.has_value()) << menu.error().message;
     ASSERT_TRUE(tooltipAnchor.has_value()) << tooltipAnchor.error().message;
     ASSERT_TRUE(tooltip.has_value()) << tooltip.error().message;
+    const auto entry = updater.createElement(*menu, UI::makeMenuItemElement(
+        "More", {.kind = UI::UIMenuItemKind::Submenu}, fixedSize(100, 24)));
+    const auto submenu = updater.createElement(root.rootNodeId(), UI::makeMenuElement({}, fixedSize(120, 80)));
+    ASSERT_TRUE(entry && submenu);
+    const auto leaf = updater.createElement(*submenu, UI::makeMenuItemElement("Leaf", {}, fixedSize(100, 24)));
+    ASSERT_TRUE(leaf);
+    assertOk(updater.setMenuItemSubmenu(*entry, *submenu));
     assertOk(updater.setMenuAnchor(*menu, *menuAnchor));
     assertOk(updater.setTooltipAnchor(*tooltip, *tooltipAnchor));
     assertOk(context->publication().commitLayout({.width = 640.0F, .height = 360.0F}));
 
+    assertOk(context->input().requestFocus(*menuAnchor));
     assertOk(updater.setMenuOpen(*menu, true));
     assertOk(context->publication().commitLayout({.width = 640.0F, .height = 360.0F}));
     EXPECT_TRUE(updater.isMenuOpen(*menu).value());
+    assertOk(updater.setMenuOpen(*submenu, true));
+    assertOk(context->publication().commitLayout({640, 360}));
+    assertOk(context->input().requestFocus(*leaf));
 
     assertOk(updater.openDialog(dialog.modal));
     EXPECT_TRUE(updater.isDialogOpen(dialog.modal).value());
     EXPECT_FALSE(updater.isMenuOpen(*menu).value());
+    EXPECT_FALSE(updater.isMenuOpen(*submenu).value());
+    EXPECT_EQ(context->input().defaultActionFocus(), *menuAnchor);
     assertOk(context->publication().commitLayout({.width = 640.0F, .height = 360.0F}));
     EXPECT_EQ(context->input().activeModal(), dialog.modal);
 
     assertOk(updater.dismissDialog(dialog.modal));
     assertOk(context->publication().commitLayout({.width = 640.0F, .height = 360.0F}));
+    EXPECT_EQ(context->input().defaultActionFocus(), *menuAnchor);
     assertOk(updater.showTooltip(*tooltip));
     assertOk(context->publication().commitLayout({.width = 640.0F, .height = 360.0F}));
     EXPECT_TRUE(updater.isTooltipOpen(*tooltip).value());

@@ -520,8 +520,8 @@ namespace Tina::UI {
 
     UINodeId previousPopup{};
     UINodeId previousDropdown{};
-    const UINodeId previousMenu = open ? menuStorage.rootMenu() : UINodeId{};
-    const UINodeId previousMenuAnchor = menuPlacementAnchor(previousMenu);
+    const auto closingMenus = open ? Detail::activeMenuPath(menuStorage, menuBranchScratch)
+                                   : std::span<const UINodeId>{};
     if (open && activePopupNode.hasValue() && activePopupNode != popup && contains(activePopupNode) &&
         activePopupNode.index() < popupStatesByNodeIndex.size() &&
         popupStatesByNodeIndex[activePopupNode.index()].open)
@@ -530,9 +530,7 @@ namespace Tina::UI {
         previousDropdown = dropdownForPopup(previousPopup);
     }
     if (Core::Status dirty = markMenuMutationLayoutDirty(
-            {popup, dropdown, previousPopup, previousDropdown,
-             previousMenu, previousMenuAnchor},
-            {previousMenu});
+            {popup, dropdown, previousPopup, previousDropdown}, closingMenus);
         !dirty)
     {
         return dirty;
@@ -542,19 +540,19 @@ namespace Tina::UI {
     {
         popupStatesByNodeIndex[previousPopup.index()].open = false;
     }
-    const bool focusWasInClosingPopup =
+    const bool focusWasInMenu = isFocusWithinMenuBranch(closingMenus);
+    const bool focusWasInClosingOverlay =
         (!open && isNodeWithinSubtree(popup, defaultActionFocusButton)) ||
         (previousPopup.hasValue() && isNodeWithinSubtree(previousPopup, defaultActionFocusButton)) ||
-        (previousMenu.hasValue() &&
-         isNodeWithinSubtree(previousMenu, defaultActionFocusButton));
+        focusWasInMenu;
     if (open)
     {
-        focusRestoreByNodeIndex[popup.index()] = defaultActionFocusButton;
+        focusRestoreByNodeIndex[popup.index()] = focusWasInMenu ? dropdown : defaultActionFocusButton;
         popupState.open = true;
         activePopupNode = popup;
-        if (previousMenu.hasValue())
+        if (!closingMenus.empty())
         {
-            static_cast<void>(menuStorage.close(previousMenu));
+            static_cast<void>(menuStorage.close(closingMenus.front()));
             menuCommandPressLatch.clear();
         }
     } else
@@ -569,7 +567,7 @@ namespace Tina::UI {
     dropdownCommandPressLatch.clear();
     menuCommandPressLatch.clear();
 
-    if (focusWasInClosingPopup)
+    if (focusWasInClosingOverlay)
     {
         UINodeId nextFocus = open ? dropdown : focusRestoreByNodeIndex[popup.index()];
         if (!nextFocus.hasValue() || !contains(nextFocus) || !isNodeEnabled(nextFocus))
