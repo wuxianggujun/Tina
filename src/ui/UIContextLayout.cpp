@@ -220,7 +220,6 @@ void UIContext::Impl::prepareLayoutState(UILogicalSize viewportSize, const std::
             // Preorder is stable for all passes until the structure changes.
             // Owners can look up a private row before it is itself arranged.
             scratch.layoutOrdinal = static_cast<u32>(ordinal);
-            scratch.paintOrdinal = scratch.layoutOrdinal;
         }
         if (record->parentIndex == InvalidNodeIndex)
         {
@@ -2756,10 +2755,9 @@ UICommittedContentPlacement UIContext::Impl::splitCollectionImage(
 }
 
 void UIContext::Impl::buildCommittedLayout(std::pmr::vector<UICommittedLayoutEntry>& output,
-                          const std::pmr::vector<u32>& order) const noexcept
+                                           const std::pmr::vector<u32>& order) noexcept
 {
     output.clear();
-    u32 paintOrdinal = 0;
     const auto appendNode = [&](u32 index) noexcept {
         const LayoutScratchState& scratch = layoutScratchByIndex[index];
         output.push_back(UICommittedLayoutEntry{
@@ -2770,11 +2768,15 @@ void UIContext::Impl::buildCommittedLayout(std::pmr::vector<UICommittedLayoutEnt
             .contentPlacement = contentPlacementFor(index),
             .effectiveVisibility = scratch.effectiveVisibility,
             .layoutOrdinal = scratch.layoutOrdinal,
-            .paintOrdinal = paintOrdinal,
+            .paintOrdinal = static_cast<u32>(output.size()),
         });
-        ++paintOrdinal;
     };
+    const UINodeId rootMenu = menuStorage.rootMenu();
     const auto belongsToActiveMenuChain = [&](u32 index) noexcept {
+        if (!rootMenu.hasValue())
+        {
+            return false;
+        }
         const NodeRecord* record = recordByIndex(index);
         if (record == nullptr)
         {
@@ -2791,53 +2793,34 @@ void UIContext::Impl::buildCommittedLayout(std::pmr::vector<UICommittedLayoutEnt
         }
         return false;
     };
-    const auto appendPass = [&](Detail::UIPaintLayer layer,
-                                bool deferActiveMenus = false) noexcept {
-        for (const u32 index : order)
+    // A submenu can precede its parent in tree order. Emit the active chain
+    // after ordinary popups, from parent to child, before the tooltip layer.
+    const auto appendActiveMenus = [&]() noexcept {
+        UINodeId activeChainMenu = rootMenu;
+        usize visited = 0;
+        while (activeChainMenu.hasValue() && visited++ < menuStorage.capacity())
         {
-            if (layoutScratchByIndex[index].paintLayer != layer ||
-                (deferActiveMenus && belongsToActiveMenuChain(index)))
+            appendNode(activeChainMenu.index());
+            const NodeRecord* menuRecord = nodes.tryGet(activeChainMenu.storageId());
+            u32 childIndex = menuRecord != nullptr ? menuRecord->firstChildIndex : InvalidNodeIndex;
+            // Menus own only leaf MenuItems, so this covers the entire subtree.
+            while (childIndex != InvalidNodeIndex)
             {
-                continue;
+                const NodeRecord* child = recordByIndex(childIndex);
+                if (child == nullptr)
+                {
+                    break;
+                }
+                appendNode(childIndex);
+                childIndex = child->nextSiblingIndex;
             }
-            appendNode(index);
+            activeChainMenu = menuStorage.activeChildMenu(activeChainMenu);
         }
     };
-    // Ascending layer, tree preorder within each. The active menu chain is an
-    // intra-layer ordering concern: a flat layer cannot express "parent menu
-    // before its submenu", so those nodes are deferred out of the Popup pass and
-    // walked in chain order right after it.
-    appendPass(Detail::UIPaintLayer::Content);
-    appendPass(Detail::UIPaintLayer::Modal);
-    appendPass(Detail::UIPaintLayer::Popup, true);
-
-    UINodeId activeChainMenu = menuStorage.rootMenu();
-    usize visited = 0;
-    while (activeChainMenu.hasValue() &&
-           visited++ < menuStorage.capacity())
-    {
-        appendNode(activeChainMenu.index());
-        const NodeRecord* menuRecord =
-            nodes.tryGet(activeChainMenu.storageId());
-        u32 childIndex = menuRecord != nullptr
-                             ? menuRecord->firstChildIndex
-                             : InvalidNodeIndex;
-        while (childIndex != InvalidNodeIndex)
-        {
-            const NodeRecord* child = recordByIndex(childIndex);
-            if (child == nullptr)
-            {
-                break;
-            }
-            // The tree contract restricts Menu children to MenuItem and forbids
-            // MenuItem children, so this one-level walk covers the whole chain.
-            // Relaxing either rule would emit a non-MenuItem child twice.
-            appendNode(childIndex);
-            childIndex = child->nextSiblingIndex;
-        }
-        activeChainMenu = menuStorage.activeChildMenu(activeChainMenu);
-    }
-    appendPass(Detail::UIPaintLayer::Tooltip);
+    Detail::visitLayoutInPaintOrder(order,
+        [this](u32 index) noexcept -> LayoutScratchState& { return layoutScratchByIndex[index]; },
+        appendNode, belongsToActiveMenuChain, appendActiveMenus);
+    assert(output.size() == order.size());
 }
 
 namespace {

@@ -213,6 +213,95 @@ TEST_F(UILayoutTest, IncrementalArrangeRetiresWorkAcrossFailedPaintOnlyCommitsAn
     }
 }
 
+TEST_F(UILayoutTest, LayeredSnapshotsKeepMenuChainOrderAcrossRootsAndFailedHitPublication)
+{
+    constexpr UI::UILogicalSize viewport{320.0F, 240.0F};
+    ObservingMemoryResource resource;
+    auto context = makeContext({.nodeCapacity = 12, .rootCapacity = 2,
+                                .hitSnapshotCapacity = 8, .paintSnapshotCapacity = 128}, resource);
+    ASSERT_NE(context, nullptr);
+    auto firstRoot = createRoot(*context);
+    auto secondRoot = createRoot(*context);
+    ASSERT_TRUE(firstRoot && secondRoot);
+    auto first = createUpdater(*context, firstRoot);
+    auto second = createUpdater(*context, secondRoot);
+    const auto modal = first.createElement(firstRoot.rootNodeId(), UI::makeModalElement(fixedSize(300, 200)));
+    ASSERT_TRUE(modal);
+    // Author the tooltip and submenu before their anchors. The active submenu
+    // must follow its parent even though the ordinary popup is in a later root.
+    const auto tip = first.createElement(*modal, UI::makeTooltipElement("Help"));
+    const auto sub = first.createElement(*modal, UI::makeMenuElement({}, fixedSize(90, 40)));
+    ASSERT_TRUE(tip && sub);
+    const auto leaf = first.createElement(*sub, UI::makeMenuItemElement("Leaf", {}, fixedSize(80, 24)));
+    const auto anchor = first.createElement(*modal, UI::makeButtonElement("Open", fixedSize(80, 24)));
+    const auto menu = first.createElement(*modal, UI::makeMenuElement({}, fixedSize(90, 40)));
+    ASSERT_TRUE(leaf && anchor && menu);
+    const auto item = first.createElement(*menu, UI::makeMenuItemElement(
+        "More", {.kind = UI::UIMenuItemKind::Submenu}, fixedSize(80, 24)));
+    ASSERT_TRUE(item);
+    ASSERT_TRUE(first.setTooltipAnchor(*tip, *anchor));
+    ASSERT_TRUE(first.setMenuAnchor(*menu, *anchor));
+    ASSERT_TRUE(first.setMenuItemSubmenu(*item, *sub));
+    const auto dropdown = second.createElement(secondRoot.rootNodeId(), UI::makeDropdownElement("Other"));
+    ASSERT_TRUE(dropdown);
+    const auto popup = second.createElement(*dropdown, UI::makePopupElement(fixedSize(80, 40)));
+    ASSERT_TRUE(popup);
+    const auto option = second.createElement(*popup, UI::makeDropdownItemElement("Option"));
+    ASSERT_TRUE(option);
+
+    const auto checkOrder = [&](std::array<UI::UINodeId, 6> popups) {
+        const std::array expected{firstRoot.rootNodeId(), secondRoot.rootNodeId(), *dropdown, *modal, *anchor,
+                                  popups[0], popups[1], popups[2], popups[3], popups[4], popups[5], *tip};
+        const auto structure = context->publication().committedStructure().entries();
+        const auto layout = context->publication().committedLayout().entries();
+        const auto hit = context->publication().committedHit();
+        ASSERT_EQ(layout.size(), expected.size());
+        ASSERT_EQ(structure.size(), expected.size());
+        EXPECT_EQ(hit.activeModalNode(), *modal);
+        usize visible = 0;
+        for (usize i = 0; i < expected.size(); ++i)
+        {
+            EXPECT_EQ(layout[i].node, expected[i]) << i;
+            EXPECT_EQ(layout[i].paintOrdinal, i);
+            ASSERT_LT(layout[i].layoutOrdinal, structure.size());
+            EXPECT_EQ(structure[layout[i].layoutOrdinal].node, expected[i]) << i;
+            if (layout[i].effectiveVisibility == UI::UIVisibility::Visible)
+            {
+                ASSERT_LT(visible, hit.size());
+                EXPECT_EQ(hit.entries()[visible].node, expected[i]);
+                EXPECT_EQ(hit.entries()[visible].paintOrdinal, i);
+                ++visible;
+            }
+        }
+        EXPECT_EQ(visible, hit.size());
+    };
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const auto allocations = resource.allocationCount();
+    checkOrder({*sub, *leaf, *menu, *item, *popup, *option});
+    ASSERT_TRUE(first.setMenuOpen(*menu, true));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    checkOrder({*sub, *leaf, *popup, *option, *menu, *item});
+    const auto revision = context->publication().committedLayout().layoutRevision();
+
+    // Opening the second menu raises the visible count from seven to nine.
+    ASSERT_TRUE(first.setMenuOpen(*sub, true));
+    const auto rejected = context->publication().commitLayout(viewport);
+    ASSERT_FALSE(rejected);
+    EXPECT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(context->publication().committedLayout().layoutRevision(), revision);
+    checkOrder({*sub, *leaf, *popup, *option, *menu, *item});
+    UI::UILayoutStyle hidden{};
+    hidden.visibility = UI::UIVisibility::Hidden;
+    ASSERT_TRUE(second.setLayoutStyle(*dropdown, hidden));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    ASSERT_EQ(context->publication().committedHit().size(), 8U);
+    checkOrder({*popup, *option, *menu, *item, *sub, *leaf});
+    ASSERT_TRUE(first.setMenuOpen(*menu, false));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    checkOrder({*sub, *leaf, *menu, *item, *popup, *option});
+    EXPECT_EQ(resource.allocationCount(), allocations);
+}
+
 TEST_F(UILayoutTest, LayoutOrderRestoresOnlyTheLongestBorrowedPrefix)
 {
     constexpr usize count = 64;

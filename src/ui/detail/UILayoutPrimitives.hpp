@@ -4,10 +4,12 @@
 
 #include <tina/ui/UIContent.hpp>
 #include <tina/ui/UILayout.hpp>
+#include <tina/ui/UINodeId.hpp>
 #include <tina/ui/UIPopup.hpp>
 #include <tina/ui/UIText.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <span>
 
@@ -103,7 +105,8 @@ struct LayoutScratchState final {
     UILayoutConstraints contentConstraints{};
     UILayoutConstraints measureConstraints{};
     u32 layoutOrdinal = 0;
-    u32 paintOrdinal = 0;
+    // Only meaningful between two deferred entries in the current snapshot.
+    u32 nextInPaintLayer = 0;
     // Prepare inputs remain stable after Arrange. The corresponding working
     // fields above are intentionally updated to final geometry during Arrange.
     LayoutPreparedInputs preparedInputs{};
@@ -119,6 +122,59 @@ struct LayoutScratchState final {
     float resolvedTextMinContentWidth = 0.0F;
     float resolvedTextMaxContentWidth = 0.0F;
 };
+
+// Classify each live slot once. Ordinary content can be emitted immediately.
+// The other layers use the existing node scratch as stable FIFO links. Only
+// follow links up to this build's tail, even when reusing scratch after a retry.
+template <typename ScratchAt, typename AppendNode, typename IsActiveMenu, typename AppendActiveMenus>
+void visitLayoutInPaintOrder(std::span<const u32> order, ScratchAt scratchAt, AppendNode appendNode,
+                             IsActiveMenu isActiveMenu, AppendActiveMenus appendActiveMenus) noexcept
+{
+    struct Chain final {
+        u32 first;
+        u32 last;
+    };
+    constexpr u32 empty = UINodeId{}.index();
+    std::array<Chain, UIPaintLayerCount> layers;
+    layers.fill({empty, empty});
+    for (const u32 index : order)
+    {
+        const UIPaintLayer layer = scratchAt(index).paintLayer;
+        if (layer == UIPaintLayer::Content)
+        {
+            appendNode(index);
+            continue;
+        }
+        if (layer == UIPaintLayer::Popup && isActiveMenu(index))
+        {
+            continue;
+        }
+        auto& chain = layers[static_cast<usize>(layer)];
+        if (chain.last == empty)
+        {
+            chain.first = index;
+        } else
+        {
+            scratchAt(chain.last).nextInPaintLayer = index;
+        }
+        chain.last = index;
+    }
+    const auto emit = [&](UIPaintLayer layer) noexcept {
+        const auto& chain = layers[static_cast<usize>(layer)];
+        for (u32 index = chain.first; index != empty; index = scratchAt(index).nextInPaintLayer)
+        {
+            appendNode(index);
+            if (index == chain.last)
+            {
+                break;
+            }
+        }
+    };
+    emit(UIPaintLayer::Modal);
+    emit(UIPaintLayer::Popup);
+    appendActiveMenus();
+    emit(UIPaintLayer::Tooltip);
+}
 
 inline constexpr u8 LayoutWorkMeasure = 1U << 0U;
 inline constexpr u8 LayoutWorkArrange = 1U << 1U;

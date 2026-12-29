@@ -76,6 +76,55 @@ TEST(UILayoutPrimitivesTest, PaintLayerOrdersContentBelowModalPopupAndTooltip)
     EXPECT_EQ(UI::Detail::combinePaintLayer(Layer::Tooltip, Layer::Popup), Layer::Tooltip);
 }
 
+TEST(UILayoutPrimitivesTests, PaintOrderScansPreorderOnceAndFollowsOnlyCurrentLayerLinks)
+{
+    using Layer = UI::Detail::UIPaintLayer;
+    constexpr u32 count = 4096;
+    std::vector<UI::Detail::LayoutScratchState> scratch(count);
+    std::vector<u32> order(count);
+    for (u32 i = 0; i < count; ++i)
+    {
+        order[i] = count - 1U - i;
+    }
+    std::vector<u32> emitted;
+    emitted.reserve(count);
+    usize accesses = 0;
+    usize menuChecks = 0;
+    const auto visit = [&](std::span<const u32> preorder) {
+        emitted.clear();
+        accesses = menuChecks = 0;
+        UI::Detail::visitLayoutInPaintOrder(preorder,
+            [&](u32 index) -> auto& { ++accesses; return scratch[index]; },
+            [&](u32 index) { emitted.push_back(index); },
+            [&](u32) { ++menuChecks; return false; }, [] {});
+    };
+    visit({});
+    EXPECT_EQ(accesses, 0U);
+    EXPECT_TRUE(emitted.empty());
+    visit(order);
+    EXPECT_EQ(accesses, count);
+    EXPECT_EQ(menuChecks, 0U);
+    EXPECT_EQ(emitted, order);
+
+    // Widely separated elevated entries must not trigger scans of the gaps.
+    scratch[4095].paintLayer = scratch[0].paintLayer = Layer::Tooltip;
+    scratch[4094].paintLayer = scratch[1].paintLayer = Layer::Popup;
+    scratch[4093].paintLayer = scratch[2].paintLayer = Layer::Modal;
+    visit(order);
+    EXPECT_EQ(accesses, count + 6U); // One write and one read per link.
+    EXPECT_EQ(menuChecks, 2U);
+    std::vector<u32> expected(order.begin() + 3, order.end() - 3);
+    expected.insert(expected.end(), {4093, 2, 4094, 1, 4095, 0});
+    EXPECT_EQ(emitted, expected);
+
+    // The old heads become singletons. Their stale links now point at holes.
+    const std::array sparse{4095U, 4094U, 4093U, 4U};
+    visit(sparse);
+    EXPECT_EQ(accesses, sparse.size());
+    EXPECT_EQ(menuChecks, 1U);
+    EXPECT_EQ(emitted, (std::vector<u32>{4, 4093, 4094, 4095}));
+}
+
 TEST(UILayoutPrimitivesTests, ResolvesAndClampsAxisSpecificOuterSizes)
 {
     UI::UILayoutStyle style{};

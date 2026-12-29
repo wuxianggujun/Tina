@@ -488,9 +488,13 @@ preorder 中一次传播，publication 不再为每个节点重复回溯祖先�
 按节点类型写入滚动偏移、控件几何与虚拟行绑定。VirtualGridView 和 DataGrid 仍由各自的视图发布已实例化的条目。
 提交失败保留旧几何与绑定，重试成功才把经过范围限制的滚动偏移写回。仅有绘制变化时跳过这一步。
 
-绘制层级为 `UIPaintLayer`：`Content < Modal < Popup < Tooltip`，发射顺序是先按 layer 升序、layer 内按
-tree preorder。节点 layer 为 `max(parentLayer, ownLayer)`，只有 `Modal` / `Popup` / `Menu`（与 Popup 同层）
-/ `Tooltip` 四种 kind 会提升自己及其子树。
+绘制层级依次为 `Content < Modal < Popup < Tooltip`。节点的 `UIPaintLayer` 取 `max(parentLayer, ownLayer)`，
+只有 Modal、Popup、Menu（与 Popup 同层）和 Tooltip 会提升自己及其子树。
+
+构建布局快照时只扫描一次结构前序。普通内容直接写入快照，其他层借用每个节点已有的布局暂存字段，
+按前序串起同层节点。每次构建单独记录各层首尾，走到本次末项即停止，避免沿用上次提交的链接。
+空层无需扫描，折叠节点仍保留布局条目。只有普通内容的页面每个节点只检查一次绘制层，原来要检查四次。
+完整快照仍需写入所有布局条目。
 
 **没有 per-node z-index，这是刻意的**：hit 与 semantics 快照都靠回查"已发射条目"解析祖先，前者在祖先缺失时
 硬失败，后者会静默读到零值 scratch 而损坏 a11y 父子关系。因此提升只能整棵子树移动，子节点永远不能越过自己的
@@ -499,8 +503,8 @@ tree preorder。节点 layer 为 `max(parentLayer, ownLayer)`，只有 `Modal` /
 `Modal` 是真实 layer 而非普通流，因为模态性是由 hit 快照强制的：在此之前把 Modal 写在兄弟节点之前，会让
 chrome 画在 scrim 之上却又完全不可点击 —— 看起来像渲染 bug，且没有任何断言或诊断。
 
-活动 menu 链是 **layer 内**的排序问题（父菜单要在其子菜单之前），扁平 layer 表达不了，所以这些节点被从
-Popup pass 中延后，紧随其后按链序单独遍历。
+活动菜单和所属菜单项单独排序。普通弹层写入后，先写父菜单及其菜单项，再写子菜单及其菜单项，最后写入
+Tooltip 层。即使先创建了子菜单，父菜单仍排在它前面。
 
 `layoutOrdinal` 保持纯 preorder，与 `paintOrdinal` 解耦 —— Layout Debugger 的子树排除依赖 preorder 区间性质。
 

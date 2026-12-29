@@ -537,7 +537,7 @@ struct UIContext::Impl final {
 
 
     void buildCommittedLayout(std::pmr::vector<UICommittedLayoutEntry>& output,
-                          const std::pmr::vector<u32>& order) const noexcept;
+                              const std::pmr::vector<u32>& order) noexcept;
 
     void buildCommittedLayoutDebug(std::pmr::vector<UILayoutDebugEntry>& output,
                                    std::span<const UICommittedLayoutEntry> layoutEntries) const noexcept;
