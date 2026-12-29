@@ -1156,7 +1156,9 @@ commit 但不显示。
 `buildUIDisplayList()`，拥有一次完整的 builder transaction：`beginFrame()` 失败时调用方已开启的
 transaction 保持不变，一旦 `beginFrame()` 成功，任何校验、转换或容量失败都会把这次 build 整体回滚。
 `UIRenderViewportMapping` 故意不携带 content-scale 状态 —— logical 与 framebuffer 两个 extent 本身就是
-权威的缩放对。图片解析走调用方拥有并复用的固定 scratch `UIRenderImageResolutionCacheEntry`，
+权威的缩放对。图片解析使用调用方提供的固定工作区 `UIRenderImageResolutionCacheEntry`。
+没有图片或视口为空时不写工作区。有图片时，构建器只重置所用范围内的槽位状态，查询也限于该范围。工作区可跨帧复用，
+其中的旧纹理引用不能作为解析结果读取。请从返回的 `displayList` 读取本帧绘制命令。
 `UIRenderDisplayListBuildStatistics` 把 missing resolver、unavailable、extent mismatch 三种跳过分别计数，
 所以贴图没出来时能区分是哪一种。layout debug overlay 只追加 Render command，绝不向 retained 结构、
 hit testing 或 semantics 插入节点。返回的 `displayList` view 借用 builder 的固定存储并遵守它的单缓冲失效

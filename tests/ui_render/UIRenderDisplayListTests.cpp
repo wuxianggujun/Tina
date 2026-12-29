@@ -1066,6 +1066,122 @@ TEST_F(UIRenderDisplayListTest, ResolvesAndDeduplicatesImageResourcesWithExactUv
     EXPECT_EQ(result->displayList.batches().front().commandCount, 2U);
 }
 
+TEST_F(UIRenderDisplayListTest, ImageScratchSkipsInactiveFramesAndResetsOnlyTheActivePrefixAfterRollback)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto owner = createRoot(*context);
+    ASSERT_TRUE(owner);
+    const auto root = owner.rootNodeId();
+    const auto asset = imageAsset();
+    constexpr UI::UILogicalRect rect{0, 0, 100, 100};
+    constexpr Integration::UIRenderViewportMapping mapping{{0, 0, 100, 100}};
+    const std::array solid{solidEntry(1, rect, rect)};
+    const std::array image{imageEntry(1, root, asset)};
+    const std::array repeated{imageEntry(1, root, asset), imageEntry(2, root, asset)};
+    auto builder = createBuilder({.commandCount = 1, .clipCount = 0, .batchCount = 1});
+    Render::RenderFramePacket packet;
+    ASSERT_TRUE(packet.beginFrame(1).has_value());
+    ImageResolverState state{.root = root, .texture = internTexture(packet, 81)};
+    state.initializeResolver();
+    std::array<Integration::UIRenderImageResolutionCacheEntry, 8> cache{};
+    using State = Integration::UIRenderImageResolutionState;
+    cache.fill({.root = root, .asset = asset, .resourceOrdinal = 99, .state = State::Unavailable});
+    Integration::UIRenderImageBuildContext images{
+        .resourceSink = &packet.resourceSink(),
+        .resolverLookup = {.userData = &state, .find = &findImageResolver},
+        .cache = cache,
+    };
+
+    auto plain = Integration::buildUIDisplayList(builder, paintView(solid, {100, 100}), mapping, images);
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(plain->statistics.submittedSolidQuadCount, 1U);
+    auto suspended = Integration::buildUIDisplayList(builder, paintView(image, {100, 100}), {}, images);
+    ASSERT_TRUE(suspended.has_value());
+    EXPECT_TRUE(suspended->displayList.empty());
+    EXPECT_EQ(state.callCount, 0U);
+    for (const auto& slot : cache)
+    {
+        EXPECT_EQ(slot.state, State::Unavailable);
+        EXPECT_EQ(slot.resourceOrdinal, 99U);
+    }
+
+    // A second command overflows the builder after the first lookup succeeded.
+    auto failed = Integration::buildUIDisplayList(builder, paintView(repeated, {100, 100}), mapping, images);
+    ASSERT_FALSE(failed.has_value());
+    EXPECT_EQ(failed.error().code, Render::RenderErrorCode::DisplayListCapacityExceeded);
+    EXPECT_TRUE(builder.publishedView().empty());
+    EXPECT_EQ(state.callCount, 1U);
+    EXPECT_EQ(cache[4].state, State::Unavailable);
+
+    Render::RenderFramePacket nextPacket;
+    ASSERT_TRUE(nextPacket.beginFrame(2).has_value());
+    images.resourceSink = &nextPacket.resourceSink();
+    state.texture = internTexture(nextPacket, 82);
+    auto retry = Integration::buildUIDisplayList(builder, paintView(image, {100, 100}), mapping, images);
+    ASSERT_TRUE(retry.has_value());
+    ASSERT_EQ(retry->displayList.commands().size(), 1U);
+    EXPECT_EQ(retry->displayList.commands().front().texture, state.texture);
+    EXPECT_EQ(retry->displayList.commands().front().resourceOrdinal, 0U);
+    EXPECT_EQ(state.callCount, 2U);
+    EXPECT_EQ(images.cache.size(), cache.size());
+
+    // Growing the prefix again must not revive either packet's texture.
+    state.available = false;
+    auto unavailable = Integration::buildUIDisplayList(builder, paintView(repeated, {100, 100}), mapping, images);
+    ASSERT_TRUE(unavailable.has_value());
+    EXPECT_TRUE(unavailable->displayList.empty());
+    EXPECT_EQ(unavailable->statistics.skippedImageUnavailableCount, 1U);
+    EXPECT_EQ(state.callCount, 3U);
+}
+
+TEST_F(UIRenderDisplayListTest, FullImageScratchFindsCollidingKeysAndRejectsAnExtraKey)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto owner = createRoot(*context);
+    ASSERT_TRUE(owner);
+    const auto root = owner.rootNodeId();
+    Render::RenderFramePacket packet;
+    ASSERT_TRUE(packet.beginFrame(1).has_value());
+    ImageResolverState state{.root = root, .texture = internTexture(packet, 83)};
+    state.initializeResolver();
+    std::array<Integration::UIRenderImageResolutionCacheEntry, 2> cache{};
+    auto builder = createBuilder({.commandCount = 4, .clipCount = 0, .batchCount = 4});
+    // Equal low bits collide in the two-slot table. Exercise both starting slots.
+    for (const int lowBit : {0, 1})
+    {
+        const auto asset = [lowBit](u8 index) {
+            auto bytes = imageAsset().bytes();
+            bytes.back() = static_cast<std::byte>(index * 2 + lowBit);
+            return *Core::AssetId::fromBytes(bytes);
+        };
+        std::array entries{imageEntry(1, root, asset(0)), imageEntry(2, root, asset(1)),
+                           imageEntry(3, root, asset(0)), imageEntry(4, root, asset(1))};
+        const auto build = [&] {
+            return Integration::buildUIDisplayList(
+                builder, paintView(entries, {100, 100}), {.framebufferViewport = {0, 0, 100, 100}},
+                {.resourceSink = &packet.resourceSink(),
+                 .resolverLookup = {.userData = &state, .find = &findImageResolver},
+                 .cache = cache});
+        };
+        state.callCount = 0;
+        auto full = build();
+        ASSERT_TRUE(full.has_value());
+        EXPECT_EQ(state.callCount, 2U);
+        ASSERT_EQ(full->displayList.commands().size(), 4U);
+        EXPECT_EQ(full->displayList.commands()[2].resourceOrdinal, 0U);
+        EXPECT_EQ(full->displayList.commands()[3].resourceOrdinal, 1U);
+
+        entries.back() = imageEntry(4, root, asset(2));
+        auto overflow = build();
+        ASSERT_FALSE(overflow.has_value());
+        EXPECT_EQ(overflow.error().code, Core::CoreErrorCode::CapacityExceeded);
+        EXPECT_EQ(state.callCount, 4U);
+        EXPECT_TRUE(builder.publishedView().empty());
+    }
+}
+
 TEST_F(UIRenderDisplayListTest, RepeatedImageLookupTracksRootAssetExtentAndBuildLifetime)
 {
     auto context = UI::UIContext::Create(window, {.nodeCapacity = 4, .rootCapacity = 2});

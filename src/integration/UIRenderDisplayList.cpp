@@ -186,8 +186,9 @@ struct LayoutDebugOutlines final {
            validIntrinsicSize && validSampling && validProjection;
 }
 
-[[nodiscard]] Core::Status validatePaintView(UI::UICommittedPaintView paintView)
+[[nodiscard]] Core::Status validatePaintView(UI::UICommittedPaintView paintView, usize& imageCount)
 {
+    imageCount = 0;
     const UI::UILogicalSize viewport = paintView.viewportSize();
     if (!std::isfinite(viewport.width) || !std::isfinite(viewport.height) ||
         viewport.width < 0.0F || viewport.height < 0.0F)
@@ -238,10 +239,14 @@ struct LayoutDebugOutlines final {
             return invalidInput(
                 "Committed UI ellipse geometry and stroke width must be finite, non-negative, and exclusive to SolidEllipse paint");
         }
-        if (entry.kind == UI::UICommittedPaintKind::Image && !validImagePaint(entry))
+        if (entry.kind == UI::UICommittedPaintKind::Image)
         {
-            return invalidInput(
-                "Committed UI image paint requires valid root, source geometry, intrinsic size, sampling, and bounds projection");
+            if (!validImagePaint(entry))
+            {
+                return invalidInput(
+                    "Committed UI image paint requires valid root, source geometry, intrinsic size, sampling, and bounds projection");
+            }
+            ++imageCount;
         }
     }
     return Core::success();
@@ -718,11 +723,11 @@ struct ProjectedQuad final {
                              "UI image resolution cache capacity has been exhausted");
     }
 
-    const usize start = static_cast<usize>(imageCacheHash(entry.root, entry.imageSource.texture) % context.cache.size());
+    usize slot = static_cast<usize>(imageCacheHash(entry.root, entry.imageSource.texture) % context.cache.size());
     UIRenderImageResolutionCacheEntry* cacheEntry = nullptr;
     for (usize probe = 0; probe < context.cache.size(); ++probe)
     {
-        UIRenderImageResolutionCacheEntry& candidate = context.cache[(start + probe) % context.cache.size()];
+        UIRenderImageResolutionCacheEntry& candidate = context.cache[slot];
         if (candidate.state == UIRenderImageResolutionState::Empty)
         {
             cacheEntry = &candidate;
@@ -735,6 +740,10 @@ struct ProjectedQuad final {
         {
             cacheEntry = &candidate;
             break;
+        }
+        if (++slot == context.cache.size())
+        {
+            slot = 0;
         }
     }
     if (cacheEntry == nullptr)
@@ -1196,7 +1205,8 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
     auto rollback = Core::makeScopeExit(
         [&builder]() noexcept { builder.rollback(); });
 
-    Core::Status paintStatus = validatePaintView(paintView);
+    usize imageCount = 0;
+    Core::Status paintStatus = validatePaintView(paintView, imageCount);
     if (!paintStatus)
     {
         return Core::failure(std::move(paintStatus.error()));
@@ -1220,11 +1230,6 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         .sourcePaintEntryCount = paintView.size(),
         .sourceLayoutDebugEntryCount = layoutDebugOverlay.snapshot.size(),
     };
-    for (UIRenderImageResolutionCacheEntry& entry : imageContext.cache)
-    {
-        entry = {};
-    }
-    u32 nextImageResourceOrdinal = 0;
     const UI::UILogicalSize logicalViewport = paintView.viewportSize();
     if (logicalViewport.width == 0.0F || logicalViewport.height == 0.0F ||
         mapping.framebufferViewport.empty())
@@ -1247,6 +1252,18 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         return Core::failure(std::move(projection.error()));
     }
 
+    // Each image contributes at most one key. Keep the load at or below 50%
+    // when capacity permits, and probe only slots reset for this build.
+    if (imageCount <= imageContext.cache.size() / 2)
+    {
+        imageContext.cache = imageContext.cache.first(imageCount * 2);
+    }
+    for (UIRenderImageResolutionCacheEntry& entry : imageContext.cache)
+    {
+        // Probes check state before keys, and only Ready exposes a resolution.
+        entry.state = UIRenderImageResolutionState::Empty;
+    }
+    u32 nextImageResourceOrdinal = 0;
     std::optional<UI::UILogicalRect> previousClip;
     Render::UIPixelRect projectedClip{};
     // Fixed cache slots stay put until this build ends. NineSlice patches can

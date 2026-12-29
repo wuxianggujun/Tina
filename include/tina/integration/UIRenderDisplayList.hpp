@@ -58,7 +58,8 @@ struct UIRenderImageResolverLookup final {
 struct UIRenderImageBuildContext final {
     Render::FrameResourceSink* resourceSink = nullptr;
     UIRenderImageResolverLookup resolverLookup{};
-    // Open-addressed fixed scratch. The caller owns and reuses this storage.
+    // Caller-owned scratch. Only slot states in the active prefix are reset.
+    // Contents are not published results and may include stale frame references.
     std::span<UIRenderImageResolutionCacheEntry> cache{};
 };
 
