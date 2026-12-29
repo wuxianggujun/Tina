@@ -1975,6 +1975,34 @@ Windows 大小写、无效 UTF-8 和内嵌 NUL。旧版在两种选择顺序和�
 复用原库和对象文件，仅对该目标重试 `/p:LinkIncremental=false /p:BuildProjectReferences=false` 后成功。
 未变更项目的默认链接设置，首错根因尚未确认。
 
+#### Recipe 输入缓冲区的峰值内存
+
+2026-12-29，Windows x64、MSVC Debug。针对下节中 Recipe 导入 WAV 的额外内存，单独用 `Core::readFile`
+读取同一份 8,388,652 字节的文件。Debug CRT 记录到默认 `unsynchronized_pool_resource` 向上游申请了
+83,886,151 字节，换成 `new_delete_resource()` 后为 8,388,652 字节。两者均在解码前测量，分配大小与标准库实现有关。
+
+把同一个测量程序的目标文件分别链接 `f0988825` 和新版 `Tina.lib`。各次在新进程中将主线程固定到同一逻辑处理器，
+交替安排两版的先后顺序。下表取进程工作集峰值减去调用前工作集的中位数。完整导入包括写包、回读验证和提交状态。
+
+| Recipe 操作 | 对数 | 原工作集增量 | 新工作集增量 | 降幅 |
+| --- | ---: | ---: | ---: | ---: |
+| 8 MiB + 44 字节的 WAV，完整导入 | 5 | 97.418 MiB | 25.363 MiB | 74.0% |
+| 8 MiB − 8 字节的 WAV，完整导入 | 3 | 57.422 MiB | 25.367 MiB | 55.8% |
+| 8 MiB + 44 字节的 WAV，仅加载并烘焙 | 3 | 97.055 MiB | 25.027 MiB | 74.2% |
+| 16 MiB 的 Recipe，仅探测目标平台 | 3 | 176.559 MiB | 16.473 MiB | 90.7% |
+| 16 MiB 的 Recipe，完整导入 | 3 | 177.730 MiB | 17.484 MiB | 90.2% |
+| 直接引用 16 MiB + 24 字节的 AudioClip 载荷，完整导入 | 3 | 177.121 MiB | 33.082 MiB | 81.3% |
+
+WAV 为 48 kHz 双声道 PCM16，分别含 2,097,152 和 2,097,139 帧。16 MiB 的 Recipe 用注释和空格填充，引用 `tone.wav`。
+另各测一对小文件的内存和流式音频导入。共 22 对，16 对包、16 对来源状态、3 对独立载荷逐字节一致。
+交叉重开 32 次均为 `CleanReuse`，文件内容及修改时间不变。第一行完整导入耗时中位数从 433.35 ms 变为 453.62 ms，
+各次变化方向不一致。以上内存结果仅适用于本次 Debug 测量。
+
+主文件超出 16 MiB 一字节时，平台探测和完整加载都在大块分配前返回 `CapacityExceeded`。双声道 PCM 超限一帧时返回
+`DecodeLimitExceeded`。新版解码中取消返回 `SourceImportCancelled`，未写出候选文件，在原目录重试后包和来源状态与基线一致。
+直接运行 `tina_asset_tests` 和 `tina_editor_app_tests --gtest_filter=EditorSourceImport*.*`，分别通过 491 和 32 项。
+新增用例覆盖空文件、CRLF、末行无换行及平台名中嵌入 NUL。
+
 #### MemoryPcm 分块导入与取消
 
 2026-12-29 在 Windows x64、MSVC Debug 上，将同一个测量程序的目标文件分别链接 `193283b0` 和分块导入版的 `Tina.lib`。

@@ -1333,6 +1333,38 @@ TEST(CatalogCookTests, ReadsRecipeTargetWithoutOpeningReferencedPayloads)
     std::filesystem::remove_all(dir, error);
 }
 
+TEST(CatalogCookTests, RecipeReadersUseTheExactFileLengthForTheLastLine)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "tina_catalog_recipe_length";
+    const auto path = toUtf8(dir / "pack.recipe");
+    std::string recipe = "  # comment\r\n\ttexture2d 12345678901234567890123456789012 1 1 123456FF\r\n"
+                         "  platform LinuxX64";
+    const auto writeRecipe = [&] {
+        return Core::writeFile(path, std::as_bytes(std::span(recipe.data(), recipe.size())));
+    };
+    ASSERT_TRUE(writeRecipe());
+    auto target = loadCatalogCookRecipeTargetPlatform(path);
+    auto request = loadCatalogCookRecipeFile(path);
+    ASSERT_TRUE(target) << target.error().message;
+    ASSERT_TRUE(request) << request.error().message;
+    EXPECT_EQ(*target, AssetFormat::TargetPlatform::LinuxX64);
+    EXPECT_EQ(request->targetPlatform, *target);
+    ASSERT_EQ(request->assets.size(), 1U);
+
+    // A C-string read would silently accept the valid prefix of this platform name.
+    recipe.push_back('\0');
+    recipe += "extra";
+    ASSERT_TRUE(writeRecipe());
+    EXPECT_FALSE(loadCatalogCookRecipeTargetPlatform(path));
+    EXPECT_FALSE(loadCatalogCookRecipeFile(path));
+
+    recipe.clear();
+    ASSERT_TRUE(writeRecipe());
+    EXPECT_FALSE(loadCatalogCookRecipeTargetPlatform(path));
+    EXPECT_FALSE(loadCatalogCookRecipeFile(path));
+    removeDirectory(dir);
+}
+
 TEST(CatalogCookSourceTests, CapturesRecipeSharedGenericPayloadAndWavWithoutDuplicateSources)
 {
     const auto root = std::filesystem::temp_directory_path() / "tina_catalog_recipe_sources";

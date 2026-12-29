@@ -123,6 +123,22 @@ struct RecipeSourceCaptureContext final {
     Core::CancellationToken cancellation;
 };
 
+constexpr Core::u64 MaxRecipeFileBytes = 16ULL * 1024ULL * 1024ULL;
+
+[[nodiscard]] Core::Result<std::pmr::vector<std::byte>>
+readRecipeInput(std::string_view path, Core::u64 maxBytes = Core::MaxReadFileBytes)
+{
+    // Each whole-file buffer is sized once. A pool can allocate several rounded-up
+    // blocks for a single large input and retain them across unrelated dependencies.
+    return Core::readFile(path, {.maxBytes = maxBytes, .memoryResource = std::pmr::new_delete_resource()});
+}
+
+[[nodiscard]] std::string_view recipeTextView(std::span<const std::byte> bytes) noexcept
+{
+    if (bytes.empty()) return {};
+    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+}
+
 [[nodiscard]] Core::Status captureRecipeDependencyBytes(const RecipeSourceCaptureContext* capture,
                                                         std::string_view sourceUtf8Path,
                                                         std::span<const std::byte> consumedBytes)
@@ -394,7 +410,7 @@ struct RecipeSourceCaptureContext final {
     return false;
 }
 
-[[nodiscard]] std::string trim(std::string_view text)
+[[nodiscard]] std::string_view trim(std::string_view text) noexcept
 {
     while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())))
     {
@@ -404,7 +420,7 @@ struct RecipeSourceCaptureContext final {
     {
         text.remove_suffix(1);
     }
-    return std::string(text);
+    return text;
 }
 
 // Parsed `key=value` strings file, owning its bytes because LocalizationTableEntryDesc holds views.
@@ -1034,9 +1050,7 @@ parseAudioClipInline(const std::vector<std::string>& tokens,
             return Core::failure(std::move(validated.error()).withContext(
                 "parseAudioClipInline", "validateAudioPath"));
         }
-        std::pmr::unsynchronized_pool_resource audioMemory;
-        auto bytes = Core::readFile(
-            *path, Core::ReadFileConfig{.maxBytes = Detail::MaxAudioSourceFileBytes, .memoryResource = &audioMemory});
+        auto bytes = readRecipeInput(*path, Detail::MaxAudioSourceFileBytes);
         if (!bytes)
         {
             return Core::failure(std::move(bytes.error()).withContext("parseAudioClipInline", "readAudio"));
@@ -1972,7 +1986,6 @@ parseCatalogCookRecipeInternal(std::string_view recipeText,
                                const RecipeSourceCaptureContext* sourceCapture)
 {
     CatalogCookRequest request{};
-    std::pmr::unsynchronized_pool_resource memory;
     std::vector<PendingRecipeTexture> pendingTextures;
 
     // Multi-line builders for tileset/tilemap.
@@ -2524,7 +2537,7 @@ parseCatalogCookRecipeInternal(std::string_view recipeText,
             const auto readCaptured = [&](std::string_view path) -> Core::Result<std::vector<std::byte>> {
                 if (auto status = validateRecipeSourcePath(sourceCapture ? &sourceCapture->config : nullptr, path); !status)
                     return Core::failure(status.error());
-                auto bytes = Core::readFile(path, Core::ReadFileConfig{.maxBytes = 64ULL * 1024ULL * 1024ULL, .memoryResource = &memory});
+                auto bytes = readRecipeInput(path, 64ULL * 1024ULL * 1024ULL);
                 if (!bytes) return Core::failure(bytes.error());
                 if (auto status = captureRecipeDependencyBytes(sourceCapture, path, *bytes); !status) return Core::failure(status.error());
                 return std::vector<std::byte>{bytes->begin(), bytes->end()};
@@ -2653,7 +2666,7 @@ parseCatalogCookRecipeInternal(std::string_view recipeText,
                 return Core::failure(std::move(validated.error()).withContext(
                     "parseCatalogCookRecipe", "validateLocalizationPath"));
             }
-            auto stringsBytes = Core::readFile(*stringsPath, Core::ReadFileConfig{.memoryResource = &memory});
+            auto stringsBytes = readRecipeInput(*stringsPath);
             if (!stringsBytes)
             {
                 return Core::failure(std::move(stringsBytes.error()).withContext(
@@ -2665,8 +2678,7 @@ parseCatalogCookRecipeInternal(std::string_view recipeText,
                 return Core::failure(std::move(captured.error()).withContext(
                     "parseCatalogCookRecipe", "captureLocalizationStrings"));
             }
-            auto entries = parseLocalizationStringsFile(
-                std::string_view{reinterpret_cast<const char*>(stringsBytes->data()), stringsBytes->size()});
+            auto entries = parseLocalizationStringsFile(recipeTextView(*stringsBytes));
             if (!entries)
             {
                 return Core::failure(std::move(entries.error()));
@@ -3129,7 +3141,7 @@ parseCatalogCookRecipeInternal(std::string_view recipeText,
                 return Core::failure(std::move(validated.error()).withContext(
                     "parseCatalogCookRecipe", "validatePrefab2DPath"));
             }
-            auto payloadBytes = Core::readFile(*payloadPath, Core::ReadFileConfig{.memoryResource = &memory});
+            auto payloadBytes = readRecipeInput(*payloadPath);
             if (!payloadBytes)
             {
                 return Core::failure(std::move(payloadBytes.error()).withContext(
@@ -3193,12 +3205,9 @@ parseCatalogCookRecipeInternal(std::string_view recipeText,
             return Core::failure(std::move(validated.error()).withContext(
                 "parseCatalogCookRecipe", "validatePayloadPath"));
         }
-        Core::ReadFileConfig readConfig{.memoryResource = &memory};
-        if (kind == AssetFormat::AssetKind::Shader)
-        {
-            readConfig.maxBytes = AssetFormat::ShaderWire::MaxPayloadBytes;
-        }
-        auto payload = Core::readFile(*payloadPath, readConfig);
+        const auto maxBytes = kind == AssetFormat::AssetKind::Shader
+            ? AssetFormat::ShaderWire::MaxPayloadBytes : Core::MaxReadFileBytes;
+        auto payload = readRecipeInput(*payloadPath, maxBytes);
         if (!payload)
         {
             return Core::failure(std::move(payload.error()).withContext("parseCatalogCookRecipe", "readPayload"));
@@ -3324,9 +3333,7 @@ Core::Result<CatalogCookSourceResult> Detail::loadCatalogCookRecipeFileInternal(
         return Core::failure(std::move(validated.error()).withContext(
             "loadCatalogCookRecipeFileInternal", "validateRecipePath"));
     }
-    std::pmr::unsynchronized_pool_resource memory;
-    auto bytes = Core::readFile(recipeUtf8Path, Core::ReadFileConfig{.maxBytes = 16ULL * 1024ULL * 1024ULL,
-                                                                     .memoryResource = &memory});
+    auto bytes = readRecipeInput(recipeUtf8Path, MaxRecipeFileBytes);
     if (!bytes)
     {
         return Core::failure(std::move(bytes.error()).withContext(
@@ -3352,12 +3359,6 @@ Core::Result<CatalogCookSourceResult> Detail::loadCatalogCookRecipeFileInternal(
 
     try
     {
-        std::string text;
-        text.resize(bytes->size());
-        for (Tina::Core::usize index = 0; index < bytes->size(); ++index)
-        {
-            text[index] = static_cast<char>(std::to_integer<unsigned char>((*bytes)[index]));
-        }
         const auto path = Core::Detail::pathFromUtf8Bytes(recipeUtf8Path);
         const auto base = path.parent_path();
         std::string baseUtf8 = ".";
@@ -3367,7 +3368,7 @@ Core::Result<CatalogCookSourceResult> Detail::loadCatalogCookRecipeFileInternal(
             baseUtf8.assign(generic.begin(), generic.end());
         }
         auto request = parseCatalogCookRecipeInternal(
-            text, baseUtf8, sourceCapture ? &*sourceCapture : nullptr);
+            recipeTextView(*bytes), baseUtf8, sourceCapture ? &*sourceCapture : nullptr);
         if (!request)
         {
             return Core::failure(std::move(request.error()).withContext(
@@ -3415,11 +3416,7 @@ Core::Result<CatalogCookRequest> loadCatalogCookRecipeFile(std::string_view reci
 Core::Result<AssetFormat::TargetPlatform>
 loadCatalogCookRecipeTargetPlatform(std::string_view recipeUtf8Path)
 {
-    std::pmr::unsynchronized_pool_resource memory;
-    auto bytes = Core::readFile(
-        recipeUtf8Path,
-        Core::ReadFileConfig{.maxBytes = 16ULL * 1024ULL * 1024ULL,
-                             .memoryResource = &memory});
+    auto bytes = readRecipeInput(recipeUtf8Path, MaxRecipeFileBytes);
     if (!bytes)
     {
         return Core::failure(std::move(bytes.error()).withContext(
@@ -3427,11 +3424,7 @@ loadCatalogCookRecipeTargetPlatform(std::string_view recipeUtf8Path)
     }
     try
     {
-        std::string text(bytes->size(), '\0');
-        std::transform(bytes->begin(), bytes->end(), text.begin(), [](const std::byte value) {
-            return static_cast<char>(std::to_integer<unsigned char>(value));
-        });
-        auto platform = parseCatalogCookRecipeTargetPlatformInternal(text);
+        auto platform = parseCatalogCookRecipeTargetPlatformInternal(recipeTextView(*bytes));
         if (!platform)
         {
             return Core::failure(std::move(platform.error()).withContext(
