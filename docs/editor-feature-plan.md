@@ -224,11 +224,13 @@ settings 写入失败只出 Snackbar warning，不影响 authoring。
 **已落地范围**：
 
 - Settings 增加 `autosave`（默认开）与 `autosaveMinutes`（默认 5，范围 1–60）；缺省键用默认值，不 bump settings schema。
-- 已打开项目时，owner thread 空闲帧把 dirty 的 World2D snapshot、World3D Prefab payload 与已打开 Fx2D payload 原子写入 `<project>/.tina/cache/autosave/<stem>`。失败只写 Output，不打断 authoring。`--auto-demo` 与 Play 期间不写。
-- 成功 Save 或 Dirty-close Discard 删除对应条目。
-- Project Open / 启动发现比目标文件更新（或文档尚无路径）的 autosave 时弹出 Restore/Discard。Restore 把 bytes load 进 document 并保持 dirty；Discard 删除备份。TileMap 目录包与 SpriteAnimation cooked 文件本切片不做。
+- 已打开项目时，编辑器在空闲帧把已修改的基础 World2D、基础 World3D 和当前载入的 Fx2D 原子备份到 `<project>/.tina/cache/autosave/<stem>`。基础场景切到后台时仍使用自身快照。只有到达备份间隔且文档有修改时才检查备份目录。失败会记录到 Output，编辑可继续。`--auto-demo` 与 Play 期间不写。
+- 成功保存或在关闭时放弃修改会删除对应备份。保存或关闭 Catalog 场景不会清理基础场景的备份。
+- 打开项目时发现比目标文件更新的备份，或目标文档尚未保存过，会弹出 Restore/Discard。等待确认时暂停自动写入。Restore 按文档键恢复目标标签，保留未保存状态。Discard 删除备份。TileMap 目录包与 SpriteAnimation cooked 文件目前不支持自动保存。
 
 **剩余范围**：TileMap/SpriteAnimation autosave、可配置 Preferences UI、把间隔接到 Preferences。
+
+**人工验收**：修改基础 World2D 或 World3D，切到同类 Catalog 场景并等到自动保存。保存 Catalog 场景后，基础场景的备份仍应存在。重新打开项目并恢复该备份后，检查基础场景含有自己的修改，恢复的标签保持未保存状态，Catalog 场景内容不变。
 
 ### E10 Audio 预览与 AudioSource 节点（P2）
 

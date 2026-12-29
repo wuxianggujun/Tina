@@ -6501,7 +6501,6 @@ class EditorWorkspaceState final : public Tina::IGameState {
         Tina::Editor::EditorDocumentKey key{};
         Tina::Core::MonotonicTimePoint lastWrite{};
         bool occupied = false;
-        bool written = false;
     };
     std::array<DocumentAutosaveRecord, DocumentTabSlots + 2U> autosaveRecords_{};
     std::optional<SceneDeleteConfirmation> pendingSceneDeleteConfirmation_{};

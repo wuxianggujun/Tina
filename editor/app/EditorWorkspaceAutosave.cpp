@@ -4,6 +4,7 @@
 #include <tina/core/io/WriteFile.hpp>
 
 #include <array>
+#include <type_traits>
 
 namespace Tina::EditorApp::WorkspaceInternal {
 namespace {
@@ -17,9 +18,9 @@ namespace {
 {
     switch (key.kind) {
     case Tina::Editor::EditorDocumentKind::World2D:
-        return "world2d";
+        return key.assetId ? std::string{} : "world2d";
     case Tina::Editor::EditorDocumentKind::World3D:
-        return "world3d";
+        return key.assetId ? std::string{} : "world3d";
     case Tina::Editor::EditorDocumentKind::SpriteAnimation2D:
         if (!key.assetId) {
             return {};
@@ -72,7 +73,7 @@ auto EditorWorkspaceState::autosaveIdleFrameAvailable() const noexcept -> bool
         pendingSceneAddRequest_.has_value() ||
         pendingSceneDeleteConfirmation_.has_value() ||
         pendingProjectAssetRemoveConfirmation_.has_value() ||
-        spriteAssetPickerVisible_ || autosaveRestoreDialogVisible_) {
+        spriteAssetPickerVisible_ || pendingAutosaveRestoreKey_ || autosaveRestoreDialogVisible_) {
         return false;
     }
     return sourceImportState() ==
@@ -90,40 +91,37 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
     }
     const double intervalSeconds =
         static_cast<double>(editorSettings_.autosaveMinutes) * 60.0;
-    const auto directory = editorAutosaveDirectory(*activeProjectWorkspace_);
-    std::error_code canonicalError;
-    const auto projectRoot = std::filesystem::u8path(
-        activeProjectWorkspace_->projectRootUtf8().begin(),
-        activeProjectWorkspace_->projectRootUtf8().end());
-    const auto physicalProject =
-        std::filesystem::weakly_canonical(projectRoot, canonicalError);
-    if (canonicalError) {
-        authoringFeedback_ = "Autosave failed: project root could not be resolved";
-        return;
-    }
-    std::error_code createError;
-    (void)std::filesystem::create_directories(directory, createError);
-    if (createError) {
-        authoringFeedback_ = "Autosave failed: cache directory could not be created";
-        return;
-    }
-    const auto physicalDirectory =
-        std::filesystem::weakly_canonical(directory, canonicalError);
-    if (canonicalError ||
-        !pathIsSameOrDescendant(physicalDirectory, physicalProject)) {
-        authoringFeedback_ = "Autosave failed: cache path escaped the project root";
-        return;
-    }
-
-    const auto consider = [&](Tina::Editor::EditorDocumentKey key, bool dirty,
+    std::filesystem::path directory;
+    std::filesystem::path physicalDirectory;
+    bool directoryChecked = false;
+    // Resolve the cache once, and only when a modified document is due.
+    const auto prepareDirectory = [&]() {
+        if (std::exchange(directoryChecked, true)) return !physicalDirectory.empty();
+        std::error_code error;
+        const auto projectRoot =
+            Tina::Core::Detail::pathFromUtf8Bytes(activeProjectWorkspace_->projectRootUtf8());
+        const auto physicalProject = std::filesystem::weakly_canonical(projectRoot, error);
+        if (error) {
+            authoringFeedback_ = "Autosave failed: project root could not be resolved";
+            return false;
+        }
+        directory = editorAutosaveDirectory(*activeProjectWorkspace_);
+        (void)std::filesystem::create_directories(directory, error);
+        if (error) {
+            authoringFeedback_ = "Autosave failed: cache directory could not be created";
+            return false;
+        }
+        auto resolved = std::filesystem::weakly_canonical(directory, error);
+        if (error || !pathIsSameOrDescendant(resolved, physicalProject)) {
+            authoringFeedback_ = "Autosave failed: cache path escaped the project root";
+            return false;
+        }
+        physicalDirectory = std::move(resolved);
+        return true;
+    };
+    const auto consider = [&](Tina::Editor::EditorDocumentKey key,
                               std::span<const std::byte> bytes) {
-        if (!dirty || bytes.empty()) {
-            return;
-        }
-        const std::string stem = autosaveStem(key);
-        if (stem.empty()) {
-            return;
-        }
+        if (bytes.empty()) return;
         DocumentAutosaveRecord* slot = nullptr;
         DocumentAutosaveRecord* empty = nullptr;
         for (auto& record : autosaveRecords_) {
@@ -135,21 +133,19 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
                 empty = &record;
             }
         }
-        if (slot == nullptr) {
-            if (empty == nullptr) {
-                return;
-            }
-            empty->key = key;
-            empty->occupied = true;
-            slot = empty;
-        }
-        const auto elapsed = slot->written
-                                 ? Tina::Core::durationBetween(slot->lastWrite, now)
-                                 : Tina::Core::durationBetween(autosaveEpoch_, now);
+        if (slot == nullptr && empty == nullptr) return;
+        const auto elapsed = Tina::Core::durationBetween(
+            slot != nullptr ? slot->lastWrite : autosaveEpoch_, now);
         if (elapsed.count() + 0.001 < intervalSeconds) {
             return;
         }
+        const auto* session = findDocumentSession(key);
+        if (session == nullptr ||
+            (session->savedBaseline.captured && baselineBytesMatch(session->savedBaseline.primaryBytes, bytes))) return;
+        const std::string stem = autosaveStem(key);
+        if (stem.empty() || !prepareDirectory()) return;
         const auto path = directory / stem;
+        std::error_code canonicalError;
         const auto physicalPath =
             std::filesystem::weakly_canonical(path, canonicalError);
         if (canonicalError ||
@@ -165,20 +161,15 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
             authoringFeedback_ += status.error().message;
             return;
         }
-        slot->written = true;
-        slot->lastWrite = now;
+        *(slot != nullptr ? slot : empty) = {.key = key, .lastWrite = now, .occupied = true};
     };
 
     consider({.kind = Tina::Editor::EditorDocumentKind::World2D},
-             isDocumentDirty(WorkspaceMode::World2D), document_.snapshotBytes());
+             workspaceSessionDocumentBytes(WorkspaceMode::World2D));
     consider({.kind = Tina::Editor::EditorDocumentKind::World3D},
-             isDocumentDirty(WorkspaceMode::World3D), document3D_.payloadBytes());
+             workspaceSessionDocumentBytes(WorkspaceMode::World3D));
     if (fx2DDocumentOwnerKey_.assetId) {
-        const auto* session = findDocumentSession(fx2DDocumentOwnerKey_);
-        consider(fx2DDocumentOwnerKey_,
-                 session != nullptr &&
-                     !savedBaselineMatches(session->savedBaseline, fx2DDocument_),
-                 fx2DDocument_.payloadBytes());
+        consider(fx2DDocumentOwnerKey_, fx2DDocument_.payloadBytes());
     }
 }
 
@@ -302,7 +293,12 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         return hideAutosaveRestoreModal(tree);
     }
     const auto key = *pendingAutosaveRestoreKey_;
+    const auto tabIndex = documentTabs_.find(key);
     const std::string stem = autosaveStem(key);
+    if (!tabIndex || stem.empty()) {
+        authoringFeedback_ = "Autosave restore skipped: document tab is no longer open";
+        return hideAutosaveRestoreModal(tree);
+    }
     const auto path = editorAutosaveDirectory(*activeProjectWorkspace_) / stem;
     auto bytes = Tina::Core::readFile(
         pathToUtf8(path), Tina::Core::ReadFileConfig{.maxBytes = autosaveMaximumBytes(),
@@ -312,29 +308,56 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         authoringFeedback_ += bytes.error().message;
         return hideAutosaveRestoreModal(tree);
     }
+    const auto resolveDocument = [&](auto& resident, Tina::Editor::EditorDocumentKey owner) {
+        if (owner == key) return &resident;
+        auto* suspended = findSuspendedAuthoringDocument(key);
+        using Document = std::remove_reference_t<decltype(resident)>;
+        return suspended ? std::get_if<Document>(&suspended->document) : nullptr;
+    };
+    const auto missingDocument = [] {
+        return Tina::Core::failure(Tina::Editor::EditorErrorCode::DocumentTabNotFound,
+                                   "Autosave target has no matching authoring document");
+    };
     Tina::Core::Status loaded = Tina::Core::success();
+    bool refreshPreview = false;
     switch (key.kind) {
-    case Tina::Editor::EditorDocumentKind::World2D:
-        loaded = document_.loadSnapshot(*bytes);
+    case Tina::Editor::EditorDocumentKind::World2D: {
+        auto* target = resolveDocument(document_, world2DDocumentOwnerKey_);
+        if (target) loaded = target->loadSnapshot(*bytes);
+        else loaded = missingDocument();
+        refreshPreview = target == &document_ && workspaceMode_ == WorkspaceMode::World2D;
         break;
-    case Tina::Editor::EditorDocumentKind::World3D:
-        loaded = document3D_.loadPayload(*bytes);
+    }
+    case Tina::Editor::EditorDocumentKind::World3D: {
+        auto* target = resolveDocument(document3D_, world3DDocumentOwnerKey_);
+        if (target) loaded = target->loadPayload(*bytes);
+        else loaded = missingDocument();
+        refreshPreview = target == &document3D_ && workspaceMode_ == WorkspaceMode::World3D;
         break;
+    }
     case Tina::Editor::EditorDocumentKind::Fx2D: {
+        auto* target = resolveDocument(fx2DDocument_, fx2DDocumentOwnerKey_);
+        if (!target) {
+            loaded = missingDocument();
+            break;
+        }
         auto parsed = Tina::AssetFormat::parseFx2DPayloadBytes(*bytes);
         if (!parsed) {
             loaded = Tina::Core::failure(std::move(parsed.error()));
             break;
         }
         auto restored = Tina::Editor::Fx2DAuthoringDocument::Create(
-            *parsed, fx2DDocument_.config());
+            *parsed, target->config());
         if (!restored) {
             loaded = Tina::Core::failure(std::move(restored.error()));
             break;
         }
-        fx2DDocument_ = std::move(*restored);
-        fxPreview_.reset();
-        fxPreviewRevision_ = 0;
+        *target = std::move(*restored);
+        if (target == &fx2DDocument_) {
+            fxPreview_.reset();
+            fxPreviewRevision_ = 0;
+            refreshPreview = fxEditingContext();
+        }
         break;
     }
     default:
@@ -348,6 +371,7 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         authoringFeedback_ += loaded.error().message;
         return hideAutosaveRestoreModal(tree);
     }
+    if (auto status = documentTabs_.setDirty(*tabIndex, true); !status) return status;
     if (autosavePromptedCount_ < autosavePromptedKeys_.size()) {
         autosavePromptedKeys_[autosavePromptedCount_++] = key;
     }
@@ -356,8 +380,12 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         return status;
     }
     queueAutosaveRestoreScan();
-    if (auto preview = validateRuntimePreview(); !preview) {
-        authoringFeedback_ += " | Preview rebuild pending";
+    if (refreshPreview) {
+        if (auto preview = validateRuntimePreview(); !preview) {
+            previewAssetBindingsRefreshPending_ = true;
+            authoringFeedback_ += " | Preview rebuild pending";
+        }
+        hierarchyRefreshPending_ = true;
     }
     return refreshAuthoringUi(tree);
 }
