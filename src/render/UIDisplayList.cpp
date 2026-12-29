@@ -104,6 +104,37 @@ namespace {
     return true;
 }
 
+// The clip block stores the published rectangle array followed by private
+// bucket heads and links. Both use one-based IDs, with zero ending a chain.
+struct ClipLink {
+    u32 head;
+    u32 next;
+};
+static_assert(alignof(UIPixelRect) >= alignof(ClipLink));
+inline constexpr u32 ClipIndexThreshold = 32;
+
+[[nodiscard]] constexpr u64 clipStorageBytes(UIDisplayListCapacity capacity) noexcept
+{
+    // Each distinct clip needs at least one command and one batch.
+    const u32 limit = (std::min)({capacity.clipCount, capacity.commandCount, capacity.batchCount});
+    return static_cast<u64>(capacity.clipCount) * sizeof(UIPixelRect) +
+           (limit < ClipIndexThreshold ? 0 : static_cast<u64>(limit) * sizeof(ClipLink));
+}
+
+[[nodiscard]] ClipLink* clipLinks(UIPixelRect* clips, u32 capacity) noexcept
+{
+    return reinterpret_cast<ClipLink*>(clips + capacity);
+}
+
+[[nodiscard]] u32 clipBucket(const UIPixelRect& clip, u32 count) noexcept
+{
+    // Take the high bits so regularly spaced rows/columns spread across
+    // bit_floor(count) buckets even for power-of-two cell sizes.
+    const u32 hash = static_cast<u32>(clip.x) * 0x9e3779b1U + static_cast<u32>(clip.y) * 0x85ebca77U +
+                     clip.width * 0xc2b2ae3dU + clip.height * 0x27d4eb2fU;
+    return hash >> (std::countl_zero(count) + 1);
+}
+
 inline constexpr u64 Fnv1aOffsetBasis = 14695981039346656037ULL;
 inline constexpr u64 Fnv1aPrime = 1099511628211ULL;
 
@@ -151,7 +182,7 @@ Core::Result<UIDisplayListBuilder> UIDisplayListBuilder::Create(UIDisplayListCap
         return static_cast<usize>(count) <= (std::numeric_limits<usize>::max)() / elementSize;
     };
     if (!allocationSizeIsValid(capacity.commandCount, sizeof(UIDrawCommand)) ||
-        !allocationSizeIsValid(capacity.clipCount, sizeof(UIPixelRect)) ||
+        clipStorageBytes(capacity) > (std::numeric_limits<usize>::max)() ||
         !allocationSizeIsValid(capacity.batchCount, sizeof(UIDrawBatch)))
     {
         return Core::failure(RenderErrorCode::InvalidDisplayListCapacity,
@@ -168,7 +199,7 @@ Core::Result<UIDisplayListBuilder> UIDisplayListBuilder::Create(UIDisplayListCap
         if (capacity.clipCount != 0)
         {
             clips = static_cast<UIPixelRect*>(
-                storage.allocate(sizeof(UIPixelRect) * capacity.clipCount, alignof(UIPixelRect)));
+                storage.allocate(static_cast<usize>(clipStorageBytes(capacity)), alignof(UIPixelRect)));
         }
         batches = static_cast<UIDrawBatch*>(
             storage.allocate(sizeof(UIDrawBatch) * capacity.batchCount, alignof(UIDrawBatch)));
@@ -180,7 +211,7 @@ Core::Result<UIDisplayListBuilder> UIDisplayListBuilder::Create(UIDisplayListCap
         }
         if (clips != nullptr)
         {
-            storage.deallocate(clips, sizeof(UIPixelRect) * capacity.clipCount, alignof(UIPixelRect));
+            storage.deallocate(clips, static_cast<usize>(clipStorageBytes(capacity)), alignof(UIPixelRect));
         }
         if (commands != nullptr)
         {
@@ -328,8 +359,7 @@ Core::Status UIDisplayListBuilder::addSolidQuad(const UISolidQuadInput& input)
 
     if (needsClip)
     {
-        std::construct_at(&m_clips[m_clipCount], *input.effectiveClip);
-        ++m_clipCount;
+        appendClip(*input.effectiveClip);
     }
 
     const u32 commandIndex = m_commandCount;
@@ -449,8 +479,7 @@ Core::Status UIDisplayListBuilder::addSolidEllipse(const UISolidEllipseInput& in
 
     if (needsClip)
     {
-        std::construct_at(&m_clips[m_clipCount], *input.effectiveClip);
-        ++m_clipCount;
+        appendClip(*input.effectiveClip);
     }
 
     const u32 commandIndex = m_commandCount;
@@ -578,8 +607,7 @@ Core::Status UIDisplayListBuilder::addGlyphQuad(const UIGlyphQuadInput& input)
 
     if (needsClip)
     {
-        std::construct_at(&m_clips[m_clipCount], *input.effectiveClip);
-        ++m_clipCount;
+        appendClip(*input.effectiveClip);
     }
 
     const u32 commandIndex = m_commandCount;
@@ -704,8 +732,7 @@ Core::Status UIDisplayListBuilder::addImageQuad(const UIImageQuadInput& input)
     }
     if (needsClip)
     {
-        std::construct_at(&m_clips[m_clipCount], *input.effectiveClip);
-        ++m_clipCount;
+        appendClip(*input.effectiveClip);
     }
 
     const u32 commandIndex = m_commandCount;
@@ -889,6 +916,20 @@ UIClipId UIDisplayListBuilder::findClip(const UIPixelRect& clip) const noexcept
             return previous;
         }
     }
+    if (m_clipCount >= ClipIndexThreshold)
+    {
+        const ClipLink* const links = clipLinks(m_clips, m_capacity.clipCount);
+        u32 id = links[clipBucket(clip, m_clipCount)].head;
+        while (id != 0)
+        {
+            if (m_clips[id - 1U] == clip)
+            {
+                return UIClipId{id};
+            }
+            id = links[id - 1U].next;
+        }
+        return {};
+    }
     const UIPixelRect* const begin = m_clips;
     const UIPixelRect* const end = begin + m_clipCount;
     const UIPixelRect* const found = std::find(begin, end, clip);
@@ -897,6 +938,32 @@ UIClipId UIDisplayListBuilder::findClip(const UIPixelRect& clip) const noexcept
         return {};
     }
     return UIClipId{static_cast<u32>(found - begin) + 1U};
+}
+
+void UIDisplayListBuilder::appendClip(const UIPixelRect& clip) noexcept
+{
+    std::construct_at(&m_clips[m_clipCount], clip);
+    ++m_clipCount;
+    if (m_clipCount < ClipIndexThreshold)
+    {
+        return;
+    }
+
+    // Rebuild only when the active bucket count doubles. The first rebuild
+    // also discards all previous-frame links, including after rollback.
+    ClipLink* const links = clipLinks(m_clips, m_capacity.clipCount);
+    u32 first = m_clipCount - 1U;
+    if (std::has_single_bit(m_clipCount))
+    {
+        std::fill_n(links, m_clipCount, ClipLink{});
+        first = 0;
+    }
+    for (u32 i = first; i < m_clipCount; ++i)
+    {
+        u32& head = links[clipBucket(m_clips[i], m_clipCount)].head;
+        links[i].next = head;
+        head = i + 1U;
+    }
 }
 
 bool UIDisplayListBuilder::hasCapacityFor(bool needsClip, bool needsBatch) const noexcept
@@ -946,7 +1013,7 @@ void UIDisplayListBuilder::releaseStorage() noexcept
     }
     if (m_clips != nullptr)
     {
-        m_storage->deallocate(m_clips, sizeof(UIPixelRect) * m_capacity.clipCount, alignof(UIPixelRect));
+        m_storage->deallocate(m_clips, static_cast<usize>(clipStorageBytes(m_capacity)), alignof(UIPixelRect));
     }
     if (m_commands != nullptr)
     {

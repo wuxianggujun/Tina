@@ -354,6 +354,7 @@ class UIDisplayListBuilder final {
     [[nodiscard]] static u64 calculatePaintOrderChecksum(std::span<const UIDrawCommand> commands,
                                                          std::span<const UIPixelRect> clips) noexcept;
     [[nodiscard]] UIClipId findClip(const UIPixelRect& clip) const noexcept;
+    void appendClip(const UIPixelRect& clip) noexcept;
     [[nodiscard]] bool hasCapacityFor(bool needsClip, bool needsBatch) const noexcept;
     void clearCandidate() noexcept;
     void releaseStorage() noexcept;

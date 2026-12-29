@@ -658,6 +658,11 @@ ImageQuad 携带 normalized UV、premultiplied tint、packet-local Texture2D ref
 PremultipliedAlpha 与 Additive 也会改变校验值。四角 radius、exact vertices 与 ellipse stroke
 同样计入校验，backend 验证其有限性、凸性、bounds 覆盖与最大半径/描边宽度。
 
+使用自定义 PMR 内存池时，给 `UIDisplayListBuilder::Create()` 的裁剪索引预留空间。
+令 `N = min(commandCount, clipCount, batchCount)`。当前实现中，N 小于 32 时无需额外空间，
+否则裁剪存储块增加 `8 × N` 字节，主窗口默认容量下每个 builder 增加 32 KiB。
+索引按帧内实际出现的不同矩形数建立，绘制时无需再次分配，裁剪 ID 始终按首次出现顺序分配。
+
 ## UI
 
 手绘字体由 `createBitmapTextRasterizer(shared_ptr<const Text::BitmapFontAtlas>, capacity, resource)`
