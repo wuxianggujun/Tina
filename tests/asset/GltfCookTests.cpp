@@ -779,7 +779,7 @@ TEST(GltfCookTests, VersionedDefaultIdsUseCanonicalLocatorAndAvoidLegacyCollisio
             << "output index " << index;
     }
     ASSERT_EQ(original->sourceImports.units.size(), 1U);
-    EXPECT_EQ(original->sourceImports.units.front().importerVersion, 3U);
+    EXPECT_EQ(original->sourceImports.units.front().importerVersion, 4U);
 
     auto transposedLeft = cookWithRoot(root / "ab.gltf", root);
     auto transposedRight = cookWithRoot(root / "ba.gltf", root);
@@ -2093,6 +2093,73 @@ TEST(GltfCookTests, CooksMultipleMeshesToDistinctAssets)
     std::filesystem::remove_all(dir, ec);
 }
 
+TEST(GltfCookTests, UsesDefaultSceneForPrefab)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_default_scene";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+    const auto gltfPath = dir / "scene.gltf";
+
+    constexpr std::string_view originalScenes = R"("scenes": [{"nodes": [0, 1]}],)";
+    struct SceneCase {
+        std::string_view sceneFields;
+        float expectedPositionX;
+        bool hasMesh;
+    };
+    constexpr SceneCase cases[]{
+        {R"("scenes": [{"nodes": [0]}, {"nodes": [1]}], "scene": 1,)", 2.0F, true},
+        {R"("scenes": [{"nodes": [0]}, {"nodes": [1]}],)", 0.0F, true},
+        {R"("scenes": [{"nodes": [0, 1]}, {}], "scene": 1,)", 0.0F, false},
+    };
+    for (const auto& sceneCase : cases)
+    {
+        SCOPED_TRACE(sceneCase.sceneFields);
+        auto json = twoMeshGltfJson();
+        const auto pos = json.find(originalScenes);
+        ASSERT_NE(pos, std::string::npos);
+        json.replace(pos, originalScenes.size(), sceneCase.sceneFields);
+        {
+            std::ofstream out(gltfPath, std::ios::binary | std::ios::trunc);
+            out << json;
+            ASSERT_TRUE(out.good());
+        }
+
+        const auto request = cookGltfFileToCatalogRequest(gltfPath.string(), AssetFormat::TargetPlatform::WindowsX64);
+        ASSERT_TRUE(request.has_value()) << (request ? "" : request.error().message);
+        ASSERT_EQ(request->assets.size(), 5U);
+        const auto prefabAsset = std::ranges::find_if(request->assets, [](const auto& asset) {
+            return asset.assetKind == AssetFormat::AssetKind::Prefab;
+        });
+        ASSERT_NE(prefabAsset, request->assets.end());
+        std::vector<AssetFormat::PrefabNodeView> nodes;
+        const auto prefab = AssetFormat::parsePrefabPayload(prefabAsset->payload, nodes);
+        ASSERT_TRUE(prefab.has_value()) << (prefab ? "" : prefab.error().message);
+        ASSERT_EQ(prefab->nodes.size(), 1U);
+        const auto& node = prefab->nodes.front();
+        EXPECT_EQ(node.parentIndex, -1);
+        EXPECT_FLOAT_EQ(node.positionX, sceneCase.expectedPositionX);
+        EXPECT_EQ(node.hasMesh, sceneCase.hasMesh);
+        EXPECT_EQ(node.hasMaterial, sceneCase.hasMesh);
+        if (sceneCase.hasMesh)
+        {
+            EXPECT_EQ(node.nodeKind, AssetFormat::PrefabNodeKind::Mesh3D);
+            ASSERT_EQ(prefabAsset->dependencies.size(), 2U);
+            EXPECT_TRUE(std::ranges::any_of(prefabAsset->dependencies, [&](const auto& dep) {
+                return dep.assetId == node.meshId && dep.expectedKind == AssetFormat::AssetKind::StaticMesh;
+            }));
+            EXPECT_TRUE(std::ranges::any_of(prefabAsset->dependencies, [&](const auto& dep) {
+                return dep.assetId == node.materialId && dep.expectedKind == AssetFormat::AssetKind::Material;
+            }));
+        } else
+        {
+            EXPECT_EQ(node.nodeKind, AssetFormat::PrefabNodeKind::Node3D);
+            EXPECT_TRUE(prefabAsset->dependencies.empty());
+        }
+    }
+    std::filesystem::remove_all(dir, ec);
+}
+
 // 1x1 red PNG (public domain fixture).
 [[nodiscard]] std::vector<unsigned char> tinyRedPngBytes()
 {
@@ -2374,7 +2441,7 @@ TEST(GltfCookTests, CapturesPrimaryExternalBufferPrefixAndExternalImage)
 
     const auto& unit = cooked->sourceImports.units[0];
     EXPECT_EQ(unit.importerKind, SourceImporterKind::Gltf);
-    EXPECT_EQ(unit.importerVersion, 3U);
+    EXPECT_EQ(unit.importerVersion, 4U);
     ASSERT_EQ(unit.inputs.size(), 3U);
     Tina::Core::usize primaryInputCount = 0;
     for (const auto& input : unit.inputs)

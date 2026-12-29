@@ -178,7 +178,9 @@ resolver，把 live handle intern 为当前 packet 的 `Mesh3DGeometry`/`Mesh3DM
 
 ## Prefab 与资源解析
 
-Cooker 为每个 glTF mesh 建立 StaticMesh 或 SkinnedMesh 和 Material，并让 Prefab node 通过 AssetId 引用它们；
+Cooker 为每个 glTF mesh 建立 StaticMesh 或 SkinnedMesh 和 Material，并让 Prefab node 通过 AssetId 引用它们。
+Prefab 采用源文件 `scene` 指定的默认场景。未指定时采用第一个场景，未定义场景时遍历无父节点。
+所选场景为空时，Prefab 只有一个无网格和材质引用的 `Node3D` 根节点。其他场景的网格和材质仍可作为独立资源导入。
 SkinnedMesh 的 skeleton/inverse bind 已内嵌在 mesh payload，AnimationClip3D 是独立 Cooked asset。
 产品 skin witness 已在 Scene 侧以 `SkinnedMeshRenderer3D` + `Animator3D` 绑定：Animator 复制 wire 数据并在
 owner thread 无分配地计算 local/global pose 与 `globalPose * inverseBind` palette，extraction 同步复制到

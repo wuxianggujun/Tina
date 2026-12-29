@@ -185,7 +185,7 @@ TEST(SourceImportProbeTests, CurrentCookersInvalidateOlderRecipeGltfAndAudioImpo
             : makeCatalogRecipeSourceImportProbeDesc(rootUtf8, toUtf8(sourceRoot / sourceName),
                                                      AssetFormat::TargetPlatform::WindowsX64);
         ASSERT_TRUE(desc) << desc.error().message;
-        EXPECT_EQ(desc->expected.importerVersion, gltf ? 3U : 6U);
+        EXPECT_EQ(desc->expected.importerVersion, gltf ? 4U : 6U);
         auto oldContract = desc->expected;
         --oldContract.importerVersion;
         const std::vector sources{

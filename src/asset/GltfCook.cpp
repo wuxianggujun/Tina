@@ -1874,9 +1874,15 @@ namespace {
     pendingNodes.reserve(data->nodes_count);
     if (data->scenes_count > 0)
     {
-        for (cgltf_size i = data->scenes[0].nodes_count; i > 0; --i)
+        const cgltf_scene& scene = data->scene != nullptr ? *data->scene : data->scenes[0];
+        for (cgltf_size i = scene.nodes_count; i > 0; --i)
         {
-            pendingNodes.push_back(PendingNode{.node = data->scenes[0].nodes[i - 1U]});
+            pendingNodes.push_back(PendingNode{.node = scene.nodes[i - 1U]});
+        }
+        if (pendingNodes.empty())
+        {
+            // The Prefab wire format requires a node even for an empty glTF scene.
+            prefabNodes.push_back(AssetFormat::PrefabNodeDesc{.stableNodeId = 1U});
         }
     }
     else
