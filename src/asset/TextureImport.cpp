@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <memory>
 
 namespace Tina::Asset::Detail {
 namespace {
@@ -128,17 +129,23 @@ void encodeBlock(const Texture2DLevelDesc& level, Core::u32 left, Core::u32 top,
     }
 }
 
-[[nodiscard]] Core::Status compressBc3Level(const Texture2DLevelDesc& level,
-                                            std::vector<std::byte>& blocks,
+[[nodiscard]] Core::Status compressBc3Level(Texture2DLevelDesc& level,
+                                            std::unique_ptr<std::byte[]>& blocks,
                                             Core::CancellationToken cancellation)
 {
     if (auto status = checkStopped(cancellation); !status) return status;
-    blocks.resize(texture2DLevelByteSize(Texture2DPixelFormat::Bc3Rgba, level.width, level.height));
-    auto* out = blocks.data();
+    const auto size = texture2DLevelByteSize(Texture2DPixelFormat::Bc3Rgba, level.width, level.height);
+    if (size == 0) return Core::failure(AssetErrorCode::InvalidCatalogConfig, "invalid BC3 level extent");
+    // encodeBlock writes all 16 bytes, including for fully transparent blocks.
+    // Publish the span only after every row has been encoded.
+    auto encoded = std::make_unique_for_overwrite<std::byte[]>(size);
+    auto* out = encoded.get();
     for (Core::u32 y = 0; y < level.height; y += 4) {
         if (auto status = checkStopped(cancellation); !status) return status;
         for (Core::u32 x = 0; x < level.width; x += 4, out += 16) encodeBlock(level, x, y, out);
     }
+    blocks = std::move(encoded);
+    level.bytes = {blocks.get(), size};
     return Core::success();
 }
 } // namespace
@@ -165,11 +172,10 @@ Core::Result<std::vector<std::byte>> encodeImportedTexture(
             return Core::failure(std::move(levelCount.error()).withContext("encodeImportedTexture", "buildMipChain"));
         count = *levelCount;
     }
-    std::array<std::vector<std::byte>, Texture2DWire::MaxLevelCount> blocks;
+    std::array<std::unique_ptr<std::byte[]>, Texture2DWire::MaxLevelCount> blocks;
     for (Core::usize i = 0; i < count; ++i) {
         if (auto status = compressBc3Level(descs[i], blocks[i], cancellation); !status)
             return Core::failure(std::move(status.error()).withContext("encodeImportedTexture", "compressBc3"));
-        descs[i].bytes = blocks[i];
     }
     // Every descriptor now borrows compressed blocks. Drop the RGBA8 tail
     // before the payload writer allocates the final contiguous buffer.
