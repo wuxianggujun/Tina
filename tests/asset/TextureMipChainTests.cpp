@@ -289,6 +289,23 @@ TEST(TextureMipChainTests, Bc3ImportMatchesIndependentCompressionOfEveryOwnedLev
     }
 }
 
+TEST(TextureMipChainTests, Bc3ImportDisablesMipFilteringForOnePixel)
+{
+    const auto pixels = solidRgba8(1, 1, 12, 70, 201, 127);
+    Asset::TextureImportSettings settings{.mipmaps = true, .compression = Asset::TextureImportCompression::Bc3};
+    auto payload = Asset::Detail::encodeImportedTexture(1, 1, pixels, settings, {});
+    ASSERT_TRUE(payload) << payload.error().message;
+    auto view = AssetFormat::parseTexture2DPayload(*payload);
+    ASSERT_TRUE(view) << view.error().message;
+    EXPECT_EQ(view->levelCount, 1U);
+    EXPECT_EQ(view->sampler.mipFilter, AssetFormat::Texture2DMipFilterMode::None);
+
+    settings.mipmaps = false;
+    auto single = Asset::Detail::encodeImportedTexture(1, 1, pixels, settings, {});
+    ASSERT_TRUE(single) << single.error().message;
+    EXPECT_EQ(*payload, *single);
+}
+
 // A solid colour must survive downsampling exactly. Averaging gamma-encoded bytes
 // directly would pull a mid-grey toward black, which is the classic darkening mip.
 TEST(TextureMipChainTests, SrgbDownsamplePreservesASolidMidGrey)

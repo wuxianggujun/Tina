@@ -130,36 +130,59 @@ void encodeBlock(const Texture2DLevelDesc& level, Core::u32 left, Core::u32 top,
 }
 
 [[nodiscard]] Core::Result<std::vector<std::byte>> writeBc3TexturePayload(
-    std::span<const Texture2DLevelDesc> levels, Texture2DColorSpace colorSpace,
-    Texture2DSamplerDesc sampler, Core::CancellationToken cancellation)
+    Texture2DLevelDesc base, Texture2DColorSpace colorSpace,
+    Texture2DSamplerDesc sampler, TextureCheckpoint& checkpoint)
 {
-    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
-
+    const auto compressionFailure = [](Core::Error error) {
+        return Core::failure(std::move(error).withContext("encodeImportedTexture", "compressBc3"));
+    };
     TextureLevels layout{};
-    for (Core::usize i = 0; i < levels.size(); ++i) {
-        const auto& level = levels[i];
-        if (const auto size = texture2DLevelByteSize(Texture2DPixelFormat::Rgba8Unorm, level.width, level.height);
-            size == 0 || level.bytes.size() != size) {
-            return Core::failure(AssetErrorCode::InvalidCatalogConfig, "invalid BC3 source level");
-        }
-        layout[i] = {level.width, level.height, {}};
+    layout[0] = {base.width, base.height, {}};
+    Core::usize count = 1U;
+    if (sampler.mipFilter != Texture2DMipFilterMode::None) {
+        auto levelCount = describeRgba8MipLevels(base, colorSpace, layout);
+        if (!levelCount)
+            return Core::failure(std::move(levelCount.error()).withContext("encodeImportedTexture", "buildMipChain"));
+        if (auto status = checkpoint("textureAllocate"); !status)
+            return Core::failure(std::move(status.error()).withContext("encodeImportedTexture", "buildMipChain"));
+        count = *levelCount;
+        layout[0].bytes = {};
+    } else {
+        if (auto status = checkpoint("textureBase"); !status) return compressionFailure(std::move(status.error()));
+        const auto size = texture2DLevelByteSize(Texture2DPixelFormat::Rgba8Unorm, base.width, base.height);
+        if (size == 0 || base.bytes.size() != size)
+            return compressionFailure(Core::Error{AssetErrorCode::InvalidCatalogConfig, "invalid BC3 source level"});
     }
+    if (count == 1U) sampler.mipFilter = Texture2DMipFilterMode::None;
+    if (auto status = checkpoint("textureReserve"); !status) return compressionFailure(std::move(status.error()));
     auto payload = AssetFormat::Detail::beginTexture2DPayload({
         .pixelFormat = Texture2DPixelFormat::Bc3Rgba, .colorSpace = colorSpace, .sampler = sampler,
-        .levels = std::span{layout}.first(levels.size()),
+        .levels = std::span{layout}.first(count),
     }, AssetFormat::Detail::TextureLevelSource::GenerateAllLevels);
-    if (!payload) return payload;
+    if (!payload) return compressionFailure(std::move(payload.error()));
 
     // Keep temporary compressed data bounded. encodeBlock fills every byte of
     // a block, and the reserved payload is unpublished until every block is done.
     constexpr Core::u32 BlockBytes = 16U;
     constexpr Core::u32 BlocksPerBatch = 1024U;
     std::array<std::byte, BlockBytes * BlocksPerBatch> blocks;
-    for (const auto& level : levels) {
+    // Each pass reads the previous uncompressed level and writes into a different
+    // buffer. The buffers alternate roles so smaller levels reuse their capacity.
+    std::vector<std::byte> mipBuffers[2];
+    auto level = base;
+    for (Core::usize index = 0; index < count; ++index) {
+        if (index != 0) {
+            const auto& next = layout[index];
+            auto& output = mipBuffers[(index - 1U) % 2U];
+            if (auto status = buildNextRgba8MipLevel(level, next.width, next.height, colorSpace, output,
+                                                     &checkpoint); !status)
+                return Core::failure(std::move(status.error()).withContext("encodeImportedTexture", "buildMipChain"));
+            level = {next.width, next.height, output};
+        }
         for (Core::u32 y = 0; y < level.height; y += 4) {
             for (Core::u32 x = 0; x < level.width;) {
-                if (auto status = checkStopped(cancellation); !status)
-                    return Core::failure(std::move(status.error()));
+                if (auto status = checkpoint("compressBc3"); !status)
+                    return compressionFailure(std::move(status.error()));
                 const auto endX = (std::min)(static_cast<Core::u32>(level.width), x + 4U * BlocksPerBatch);
                 auto* out = blocks.data();
                 for (; x < endX; x += 4, out += BlockBytes) encodeBlock(level, x, y, out);
@@ -167,7 +190,7 @@ void encodeBlock(const Texture2DLevelDesc& level, Core::u32 left, Core::u32 top,
             }
         }
     }
-    if (auto status = checkStopped(cancellation); !status) return Core::failure(std::move(status.error()));
+    if (auto status = checkpoint("textureComplete"); !status) return compressionFailure(std::move(status.error()));
     return payload;
 }
 } // namespace
@@ -183,22 +206,7 @@ Core::Result<std::vector<std::byte>> encodeImportedTexture(
     if (settings.compression != TextureImportCompression::Bc3)
         return writeRgba8TexturePayload({width, height, pixels}, settings.colorSpace, sampler, &checkpoint);
 
-    TextureLevels descs{};
-    std::vector<std::byte> mipBytes;
-    descs[0] = {width, height, pixels};
-    Core::usize count = 1U;
-    if (settings.mipmaps) {
-        auto levelCount = buildRgba8MipLevels(descs[0], settings.colorSpace, MipBaseStorage::Borrow,
-                                              mipBytes, descs, &checkpoint);
-        if (!levelCount)
-            return Core::failure(std::move(levelCount.error()).withContext("encodeImportedTexture", "buildMipChain"));
-        count = *levelCount;
-    }
-    if (count == 1U) sampler.mipFilter = Texture2DMipFilterMode::None;
-    auto payload = writeBc3TexturePayload(std::span{descs}.first(count), settings.colorSpace, sampler, cancellation);
-    if (!payload)
-        return Core::failure(std::move(payload.error()).withContext("encodeImportedTexture", "compressBc3"));
-    return payload;
+    return writeBc3TexturePayload({width, height, pixels}, settings.colorSpace, sampler, checkpoint);
 }
 
 Core::Status appendSheetCells(CatalogCookRequest& request, Core::AssetId texture, TextureImportSettings settings)

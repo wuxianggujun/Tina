@@ -608,6 +608,11 @@ TEST_F(MediaCookTests, TextureEncoderStopsBeforeMipGenerationOrDirectBc3Compress
         ASSERT_FALSE(result.error().context.empty());
         EXPECT_EQ(result.error().context.back().detail, mipmaps ? "buildMipChain" : "compressBc3");
     }
+
+    const TextureImportSettings direct{.mipmaps = false, .compression = TextureImportCompression::Bc3};
+    auto result = Detail::encodeImportedTexture(4, 4, {}, direct, Core::CancellationToken{stop});
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, AssetErrorCode::SourceImportCancelled);
 }
 
 TEST_F(MediaCookTests, DistinctImagePathsNeverShareAnAssetId)

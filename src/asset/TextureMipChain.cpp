@@ -81,8 +81,8 @@ struct AxisWindow final {
     return AxisWindow{.start = start, .count = (isLast && sourceIsOdd) ? 3U : 2U};
 }
 
-// Both callers reserve the complete chain before borrowing any pixels from
-// output. Growing at the end keeps the source and all prior levels valid.
+// Callers reserve enough space before appending. An in-place chain borrows
+// earlier levels from output, so appending must keep their addresses stable.
 [[nodiscard]] Core::Status appendDownsampledRgba8(
     std::span<const std::byte> source, Core::u16 sourceWidth, Core::u16 sourceHeight,
     std::vector<std::byte>& output, Core::u16 destinationWidth, Core::u16 destinationHeight,
@@ -320,6 +320,34 @@ Core::Result<Core::u8> Detail::buildRgba8MipLevels(
         return Core::failure(std::move(status.error()));
     }
     return layout->count;
+}
+
+Core::Result<Core::u8> Detail::describeRgba8MipLevels(
+    AssetFormat::Texture2DLevelDesc base, AssetFormat::Texture2DColorSpace colorSpace, TextureLevels& levels)
+{
+    auto layout = describeMipChain(base, colorSpace, levels);
+    if (!layout) return Core::failure(std::move(layout.error()));
+    return layout->count;
+}
+
+Core::Status Detail::buildNextRgba8MipLevel(
+    AssetFormat::Texture2DLevelDesc source, Core::u16 width, Core::u16 height,
+    AssetFormat::Texture2DColorSpace colorSpace, std::vector<std::byte>& output, TextureCheckpoint* checkpoint)
+{
+    if (auto status = checkTexture(checkpoint, "textureAllocate"); !status) return status;
+    try
+    {
+        output.clear();
+        output.reserve(byteSize({width, height, {}}));
+        return appendDownsampledRgba8(source.bytes, source.width, source.height, output,
+                                     width, height, colorSpace == AssetFormat::Texture2DColorSpace::Srgb,
+                                     checkpoint);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return Core::failure(AssetErrorCode::AllocationFailed,
+                             "next texture mip level allocation failed");
+    }
 }
 
 Core::Result<std::vector<std::byte>> Detail::writeRgba8TexturePayload(

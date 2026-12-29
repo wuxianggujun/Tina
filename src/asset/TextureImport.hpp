@@ -22,6 +22,14 @@ enum class Rgba8Alpha { Preserve, Opaque };
     AssetFormat::Texture2DLevelDesc base, AssetFormat::Texture2DColorSpace colorSpace,
     MipBaseStorage baseStorage, std::vector<std::byte>& storage, TextureLevels& levels,
     TextureCheckpoint* checkpoint);
+// Describe the complete chain without allocating pixel storage.
+[[nodiscard]] Core::Result<Core::u8> describeRgba8MipLevels(
+    AssetFormat::Texture2DLevelDesc base, AssetFormat::Texture2DColorSpace colorSpace, TextureLevels& levels);
+// The destination extents come from the validated layout. Source must not alias output.
+[[nodiscard]] Core::Status buildNextRgba8MipLevel(
+    AssetFormat::Texture2DLevelDesc source, Core::u16 width, Core::u16 height,
+    AssetFormat::Texture2DColorSpace colorSpace,
+    std::vector<std::byte>& output, TextureCheckpoint* checkpoint);
 // A mip filter requests a complete chain. A 1x1 base always disables the filter.
 // Opaque replaces coverage in the output base and its mips, never in the caller's pixels.
 [[nodiscard]] Core::Result<std::vector<std::byte>> writeRgba8TexturePayload(
