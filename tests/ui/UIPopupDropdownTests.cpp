@@ -503,6 +503,45 @@ TEST_F(UIPopupDropdownTest, AcceptArrowEscapeAndTabExitShareOneStateMachine)
     EXPECT_TRUE(context->input().routeDropdownCommand(UI::UIDropdownCommand::ExitNext, false)->consumed);
 }
 
+TEST_F(UIPopupDropdownTest, ReplacingPopupRestoresTheNewDropdownOnlyForFocusInsideTheOldPopup)
+{
+    const auto first = createDropdownTree(updater, root.rootNodeId());
+    const auto second = createDropdownTree(updater, root.rootNodeId());
+    ASSERT_TRUE(first.after.hasValue() && second.after.hasValue());
+    const auto commit = [&] { return context->publication().commitLayout({320, 280}); };
+    ASSERT_TRUE(commit());
+    const auto allocations = context->statistics().pmrAllocationCount;
+
+    const auto replaceAndDismiss = [&](UI::UINodeId expectedFocus) {
+        ASSERT_TRUE(updater.setDropdownOpen(second.dropdown, true));
+        EXPECT_FALSE(updater.isPopupOpen(first.popup).value());
+        EXPECT_EQ(context->input().activePopup(), second.popup);
+        EXPECT_EQ(context->input().defaultActionFocus(), expectedFocus);
+        ASSERT_TRUE(commit());
+        EXPECT_EQ(context->input().defaultActionFocus(), expectedFocus);
+
+        const auto next = context->input().routeDropdownCommand(UI::UIDropdownCommand::NextItem, true);
+        ASSERT_TRUE(next && next->focus == second.firstItem);
+        const auto dismissed = context->input().routeDropdownCommand(UI::UIDropdownCommand::Dismiss, true);
+        ASSERT_TRUE(dismissed && dismissed->changed);
+        EXPECT_EQ(dismissed->focus, expectedFocus);
+        EXPECT_FALSE(context->input().activePopup().hasValue());
+        ASSERT_TRUE(commit());
+        EXPECT_EQ(context->input().defaultActionFocus(), expectedFocus);
+    };
+
+    ASSERT_TRUE(updater.setDropdownOpen(first.dropdown, true));
+    ASSERT_TRUE(commit());
+    ASSERT_TRUE(context->input().requestFocus(first.secondItem));
+    ASSERT_NO_FATAL_FAILURE(replaceAndDismiss(second.dropdown));
+
+    ASSERT_TRUE(context->input().requestFocus(first.before));
+    ASSERT_TRUE(updater.setDropdownOpen(first.dropdown, true));
+    ASSERT_TRUE(commit());
+    ASSERT_NO_FATAL_FAILURE(replaceAndDismiss(first.before));
+    EXPECT_EQ(context->statistics().pmrAllocationCount, allocations);
+}
+
 TEST_F(UIPopupDropdownTest, DisableAndDestroyClosePopupAndCleanSelection)
 {
     const DropdownTree tree = createDropdownTree(updater, root.rootNodeId());

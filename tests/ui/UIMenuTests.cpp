@@ -834,7 +834,9 @@ TEST_F(UIMenuTest, ActiveMenuPointerReadsEachParentOnceAndValidatesCommittedHitI
 
 TEST_F(UIMenuTest, MenuAndPopupShareOneTransientOverlaySlot)
 {
-    auto context = createContext();
+    // Two overlays, their anchors and their common root.
+    constexpr usize budget = 5;
+    auto context = createContext({.dirtyQueueCapacity = budget});
     ASSERT_NE(context, nullptr);
     auto root = createRoot(*context);
     auto updater = createUpdater(*context, root);
@@ -851,7 +853,7 @@ TEST_F(UIMenuTest, MenuAndPopupShareOneTransientOverlaySlot)
     ASSERT_TRUE(firstItem && secondItem);
     auto popup = updater.createElement(*dropdown, UI::makePopupElement(fixedSize(70, 40)));
     ASSERT_TRUE(popup.has_value()) << popup.error().message;
-    auto popupItem = updater.createElement(*popup, UI::makeDropdownItemElement("Popup item"));
+    auto popupItem = updater.createElement(*popup, UI::makeDropdownItemElement("Popup item", fixedSize(70, 24)));
     ASSERT_TRUE(popupItem.has_value()) << popupItem.error().message;
     Core::Status rejected = updater.setMenuAnchor(first.menu, *popupItem);
     ASSERT_FALSE(rejected.has_value());
@@ -862,6 +864,7 @@ TEST_F(UIMenuTest, MenuAndPopupShareOneTransientOverlaySlot)
     EXPECT_EQ(context->input().activeMenu(), first.menu);
     ASSERT_TRUE(context->publication().commitLayout({240, 140}));
     ASSERT_TRUE(context->input().requestFocus(*firstItem));
+    ASSERT_TRUE(context->publication().commitLayout({240, 140}));
     assertOk(updater.setMenuOpen(second.menu, true));
     EXPECT_FALSE(updater.isMenuOpen(first.menu).value());
     EXPECT_TRUE(updater.isMenuOpen(second.menu).value());
@@ -877,9 +880,33 @@ TEST_F(UIMenuTest, MenuAndPopupShareOneTransientOverlaySlot)
     assertOk(updater.setPopupOpen(*popup, true));
     EXPECT_FALSE(context->input().activeMenu().hasValue());
     EXPECT_EQ(context->input().activePopup(), *popup);
-    assertOk(updater.setMenuOpen(first.menu, true));
+    ASSERT_TRUE(context->publication().commitLayout({240, 140}));
+    ASSERT_TRUE(context->input().requestFocus(*popupItem));
+
+    // Pending focus paint leaves too few slots for the replacement.
+    const auto pending = context->statistics().dirtyQueuePendingCount;
+    const auto blocked = updater.setMenuOpen(first.menu, true);
+    ASSERT_FALSE(blocked);
+    EXPECT_EQ(blocked.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, pending);
+    EXPECT_EQ(context->input().activePopup(), *popup);
+    EXPECT_FALSE(context->input().activeMenu().hasValue());
+    EXPECT_EQ(context->input().defaultActionFocus(), *popupItem);
+    ASSERT_TRUE(context->publication().commitLayout({240, 140}));
+
+    ASSERT_TRUE(updater.setMenuOpen(first.menu, true));
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, budget);
     EXPECT_FALSE(context->input().activePopup().hasValue());
     EXPECT_EQ(context->input().activeMenu(), first.menu);
+    EXPECT_EQ(context->input().defaultActionFocus(), first.anchor);
+    ASSERT_TRUE(context->publication().commitLayout({240, 140}));
+    EXPECT_EQ(context->input().defaultActionFocus(), first.anchor);
+    ASSERT_TRUE(context->input().requestFocus(*firstItem));
+    const auto dismissed = updater.routeMenuCommand(first.menu, UI::UIMenuCommand::Dismiss);
+    ASSERT_TRUE(dismissed && dismissed->dismissed);
+    EXPECT_EQ(dismissed->focus, first.anchor);
+    ASSERT_TRUE(context->publication().commitLayout({240, 140}));
+    EXPECT_EQ(context->input().defaultActionFocus(), first.anchor);
 }
 
 TEST_F(UIMenuTest, OnlyFocusInsideTheClosingBranchMovesOnSubmenuAndPopupChanges)

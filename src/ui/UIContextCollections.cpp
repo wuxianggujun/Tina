@@ -540,14 +540,14 @@ namespace Tina::UI {
     {
         popupStatesByNodeIndex[previousPopup.index()].open = false;
     }
-    const bool focusWasInMenu = isFocusWithinMenuBranch(closingMenus);
     const bool focusWasInClosingOverlay =
         (!open && isNodeWithinSubtree(popup, defaultActionFocusButton)) ||
         (previousPopup.hasValue() && isNodeWithinSubtree(previousPopup, defaultActionFocusButton)) ||
-        focusWasInMenu;
+        isFocusWithinMenuBranch(closingMenus);
     if (open)
     {
-        focusRestoreByNodeIndex[popup.index()] = focusWasInMenu ? dropdown : defaultActionFocusButton;
+        focusRestoreByNodeIndex[popup.index()] =
+            focusWasInClosingOverlay ? dropdown : defaultActionFocusButton;
         popupState.open = true;
         activePopupNode = popup;
         if (!closingMenus.empty())

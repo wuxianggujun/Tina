@@ -1268,17 +1268,17 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
         return dirty;
     }
 
-    const bool focusWasInMenu = isFocusWithinMenuBranch(closingBranch);
     const bool focusWasInClosingOverlay =
-        focusWasInMenu ||
+        isFocusWithinMenuBranch(closingBranch) ||
         (previousPopup.hasValue() &&
          isNodeWithinSubtree(previousPopup, defaultActionFocusButton));
     if (open)
     {
         if (!menuWasOpen)
         {
-            // A replaced menu's item will disappear at the next publication.
-            focusRestoreByNodeIndex[menu.index()] = focusWasInMenu ? anchor : defaultActionFocusButton;
+            // Items in a replaced Menu or Popup disappear at the next publication.
+            focusRestoreByNodeIndex[menu.index()] =
+                focusWasInClosingOverlay ? anchor : defaultActionFocusButton;
         }
         if (submenu)
         {
