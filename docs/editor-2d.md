@@ -367,9 +367,9 @@ Move Up、Move Down、Move to Root、Copy、Paste、Save as Prefab2D、Place Pre
 viewport 画布右键使用同一套对象操作：位移小于 5 logical px 打开菜单，超过则视为拖动（3D orbit；2D 右键不平移）。命中节点时菜单为 Rename / Duplicate / Delete / Focus / Move to Root / Create Node Here；点在空白处则为 Create Node / Paste / Frame All。空白处 Paste 把子树放到场景根（parent 0）。
 `Ctrl+C` / `Ctrl+V` 复制/粘贴当前选择的子树（进程内 clipboard，stable ID 全部重派生，一次 Paste 一条 revision）；跨 2D/3D 工作区粘贴会拒绝。`Save as Prefab2D...` 把该子树写成 Catalog `Prefab2D` 资产（单根、空 gameplay、根 transform 归 identity），并用 `PrefabInstance2D` 替换原树；改资产后下一次 preview rebuild 更新全部实例。`Place Prefab2D Instance...` 把 Project Assets 当前选中的 Prefab2D 放到选择/右键目标下。Prefab2D 文档内禁止再放 PrefabInstance2D。CollisionShape2D 不能作 Prefab 根。Project Assets 的 `Locate Source` 在 Windows 上打开资源管理器并选中源文件。
 
-打开项目后，修改过的基础 World2D、基础 World3D、TileMap、Fx2D 和 SpriteAnimation 标签会按设置间隔（默认 5 分钟）原子备份到 `<project>/.tina/cache/autosave/`。后台标签也会备份。动画备份包含帧的 Sprite 引用、时长、播放模式和事件。TileMap 缓存包同时保存地图根、Tileset 引用和全部非空区块，发布一次即可替换整张地图的备份。打开项目时检查基础场景、固定地图和固定动画；首次打开 Catalog TileMap、Fx2D 或 SpriteAnimation 标签时按 AssetId 检查备份。发现可恢复的备份时提示 Restore/Discard。恢复后可继续编辑并手动保存，成功保存会清理对应备份。
+打开项目后，修改过的 World2D、World3D、TileMap、Fx2D 和 SpriteAnimation 标签会按设置间隔（默认 5 分钟）原子备份到 `<project>/.tina/cache/autosave/`。后台标签也会备份。Catalog 的 2D Prefab 和 3D 场景按 AssetId 分开保存原始编辑快照。动画备份包含帧的 Sprite 引用、时长、播放模式和事件。TileMap 缓存包同时保存地图根、Tileset 引用和全部非空区块，发布一次即可替换整张地图的备份。打开项目时检查基础场景、固定地图和固定动画。首次打开 Catalog 场景、TileMap、Fx2D 或 SpriteAnimation 标签时按 AssetId 检查备份。发现可恢复的备份时提示 Restore、Discard 或 Keep Backup。恢复后可继续编辑并手动保存，成功保存会清理对应备份。
 
-基础 World2D、基础 World3D、TileMap、SpriteAnimation 和 Fx2D 已备份或恢复的修订会复用现有备份。等待期间没有新修改时，编辑器不会再次烘焙或写盘。
+World2D、World3D、TileMap、SpriteAnimation 和 Fx2D 已备份或恢复的修订会复用现有备份。等待期间没有新修改时，编辑器不会再次烘焙或写盘。
 撤销或通过 History 回到保存基线时，编辑器会立即清理该文档在本次会话写入或恢复的备份，即使自动保存已关闭。恢复出的内容若与保存基线相同，标签保持干净，并清理这份重复备份。
 
 如果备份无法删除，恢复窗口的 Discard 会显示错误并保持打开。修复文件访问后可重试，也可用 Keep Backup 或 Escape

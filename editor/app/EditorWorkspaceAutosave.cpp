@@ -5,6 +5,7 @@
 #include <tina/core/io/ReadFile.hpp>
 #include <tina/core/io/WriteFile.hpp>
 
+#include <array>
 #include <type_traits>
 #include <utility>
 
@@ -18,39 +19,60 @@ namespace {
 
 [[nodiscard]] std::string autosaveStem(Tina::Editor::EditorDocumentKey key)
 {
+    const auto assetStem = [id = key.assetId](std::string_view prefix) -> std::string {
+        if (!id) return {};
+        const auto text = id.canonicalText();
+        std::string stem{prefix};
+        stem.append(text.data(), text.size());
+        return stem;
+    };
     switch (key.kind) {
     case Tina::Editor::EditorDocumentKind::World2D:
-        return key.assetId ? std::string{} : "world2d";
+        return key.assetId ? assetStem("world2d-") : "world2d";
     case Tina::Editor::EditorDocumentKind::World3D:
-        return key.assetId ? std::string{} : "world3d";
+        return key.assetId ? assetStem("world3d-") : "world3d";
     case Tina::Editor::EditorDocumentKind::SpriteAnimation2D:
-        if (!key.assetId) {
-            return {};
-        }
-        {
-            const auto text = key.assetId.canonicalText();
-            return std::string{"anim-"} + std::string{text.data(), text.size()};
-        }
+        return assetStem("anim-");
     case Tina::Editor::EditorDocumentKind::Fx2D:
-        if (!key.assetId) {
-            return {};
-        }
-        {
-            const auto text = key.assetId.canonicalText();
-            return std::string{"fx2d-"} + std::string{text.data(), text.size()};
-        }
+        return assetStem("fx2d-");
     case Tina::Editor::EditorDocumentKind::TileMap2D:
-        if (!key.assetId) {
-            return {};
-        }
-        {
-            const auto text = key.assetId.canonicalText();
-            return std::string{"tilemap-"} + std::string{text.data(), text.size()};
-        }
+        return assetStem("tilemap-");
     case Tina::Editor::EditorDocumentKind::AssetInspector:
     default:
         return {};
     }
+}
+
+[[nodiscard]] Tina::Core::Result<Tina::Core::PackageReader> openAutosavePackage(
+    const std::filesystem::path& path)
+{
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, error))) {
+        return Tina::Core::failure(Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
+                                  "Autosave package is no longer a regular file");
+    }
+    const auto size = std::filesystem::file_size(path, error);
+    if (error || size > autosaveMaximumBytes()) {
+        return Tina::Core::failure(Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
+                                  "Autosave package size could not be verified within the autosave limit");
+    }
+    return Tina::Core::PackageReader::Open(
+        pathToUtf8(path), {.maxMetadataBytes = autosaveMaximumBytes()});
+}
+
+[[nodiscard]] Tina::Core::Status writeCatalogSceneAutosave(
+    std::string_view path, std::string_view stem, std::span<const std::byte> bytes)
+{
+    using namespace Tina::Core::PackageWire;
+    const auto overhead = HeaderBytes + EntryBytes + stem.size() + DataAlignment - 1U;
+    if (bytes.size() > autosaveMaximumBytes() - overhead) {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::CapacityExceeded,
+                                  "Scene backup exceeds the autosave size limit");
+    }
+    // Store the original authoring snapshot under its document key. Recovery can
+    // reject a renamed package without cooking the scene or copying its payload.
+    const std::array entries{Tina::Core::PackageWriteEntry{.path = stem, .bytes = bytes}};
+    return Tina::Core::writePackageFile(path, entries, {.createParents = false});
 }
 
 [[nodiscard]] bool fileIsNewer(const std::filesystem::path& candidate,
@@ -105,16 +127,7 @@ try {
     const auto invalid = [](std::string_view message) {
         return Tina::Core::failure(Tina::Editor::EditorErrorCode::InvalidAuthoringOperation, message);
     };
-    std::error_code error;
-    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, error))) {
-        return invalid("TileMap backup is no longer a regular file");
-    }
-    const auto size = std::filesystem::file_size(path, error);
-    if (error || size > autosaveMaximumBytes()) {
-        return invalid("TileMap backup size could not be verified within the autosave limit");
-    }
-    auto package = Tina::Core::PackageReader::Open(
-        pathToUtf8(path), {.maxMetadataBytes = autosaveMaximumBytes()});
+    auto package = openAutosavePackage(path);
     if (!package) return Tina::Core::failure(std::move(package.error()));
 
     const auto readArtifact = [&](AssetKind kind, Tina::Core::AssetId id)
@@ -242,7 +255,7 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
             authoringFeedback_ = "Autosave failed: document key escaped the cache";
             return false;
         }
-        auto status = publish(pathToUtf8(path));
+        auto status = publish(pathToUtf8(path), stem);
         if (!status) {
             authoringFeedback_ = "Autosave failed: ";
             authoringFeedback_ += status.error().message;
@@ -252,7 +265,7 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
     };
     const auto writeBackup = [&](Tina::Editor::EditorDocumentKey key,
                                  std::span<const std::byte> bytes) {
-        return publishBackup(key, [&](std::string_view path) {
+        return publishBackup(key, [&](std::string_view path, std::string_view) {
             return Tina::Core::writeFile(
                 path, bytes, Tina::Core::WriteFileConfig{.atomicReplace = true, .createParents = true});
         });
@@ -313,7 +326,12 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
                 session.autosaveProcessedRevision = document->revision();
                 return BackupOutcome::Skipped;
             }
-            if (!writeBackup(key, bytes)) return BackupOutcome::Failed;
+            const bool written = key.assetId
+                ? publishBackup(key, [&](std::string_view path, std::string_view stem) {
+                      return writeCatalogSceneAutosave(path, stem, bytes);
+                  })
+                : writeBackup(key, bytes);
+            if (!written) return BackupOutcome::Failed;
             session.autosaveProcessedRevision = document->revision();
             return BackupOutcome::Written;
         });
@@ -328,7 +346,13 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
         const auto* tab = documentTabs_.tab(index);
         if (tab == nullptr || !tab->key.assetId) continue;
         const auto key = tab->key;
-        if (key.kind == EditorDocumentKind::Fx2D) {
+        if (key.kind == EditorDocumentKind::World2D) {
+            considerScene(key, document_, world2DDocumentOwnerKey_,
+                          &Tina::Editor::World2DAuthoringDocument::snapshotBytes);
+        } else if (key.kind == EditorDocumentKind::World3D) {
+            considerScene(key, document3D_, world3DDocumentOwnerKey_,
+                          &Tina::Editor::World3DAuthoringDocument::payloadBytes);
+        } else if (key.kind == EditorDocumentKind::Fx2D) {
             consider(key, [&](WorkspaceSessionState& session) {
                 const auto* document = resolveDocument(fx2DDocument_, fx2DDocumentOwnerKey_, key);
                 if (!document || session.autosaveProcessedRevision == document->revision()) {
@@ -360,7 +384,7 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
                     session.autosaveProcessedRevision = document->revision();
                     return BackupOutcome::Skipped;
                 }
-                if (!publishBackup(key, [&](std::string_view path) -> Tina::Core::Status {
+                if (!publishBackup(key, [&](std::string_view path, std::string_view) -> Tina::Core::Status {
                         if (document->tileMapId() != key.assetId) {
                             return Tina::Core::failure(
                                 Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
@@ -504,10 +528,7 @@ auto EditorWorkspaceState::queueAutosaveRestoreScan() noexcept -> void
     }
     for (Tina::Core::usize index = 0; index < documentTabs_.tabCount(); ++index) {
         const auto* tab = documentTabs_.tab(index);
-        if (tab && (tab->key.kind == EditorDocumentKind::Fx2D ||
-                    tab->key.kind == EditorDocumentKind::TileMap2D ||
-                    tab->key.kind == EditorDocumentKind::SpriteAnimation2D) &&
-            consider(tab->key)) {
+        if (tab && tab->key.assetId && consider(tab->key)) {
             return;
         }
     }
@@ -589,8 +610,31 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         return finishRestore();
     }
     const auto path = editorAutosaveDirectory(*activeProjectWorkspace_) / stem;
-    std::pmr::vector<std::byte> bytes{std::pmr::new_delete_resource()};
-    if (key.kind != Tina::Editor::EditorDocumentKind::TileMap2D) {
+    using Tina::Editor::EditorDocumentKind;
+    std::pmr::vector<std::byte> fileBytes{std::pmr::new_delete_resource()};
+    Tina::Core::PackageFileView sceneBackup;
+    std::span<const std::byte> bytes{};
+    if (key.assetId && (key.kind == EditorDocumentKind::World2D ||
+                        key.kind == EditorDocumentKind::World3D)) {
+        auto package = openAutosavePackage(path);
+        if (!package) {
+            authoringFeedback_ = "Autosave restore failed: ";
+            authoringFeedback_ += package.error().message;
+            return finishRestore();
+        }
+        if (package->fileCount() != 1U || !package->hasFile(stem)) {
+            authoringFeedback_ = "Autosave restore rejected: scene backup belongs to another document";
+            return finishRestore();
+        }
+        auto entry = package->viewFile(stem, autosaveMaximumBytes());
+        if (!entry) {
+            authoringFeedback_ = "Autosave restore failed: ";
+            authoringFeedback_ += entry.error().message;
+            return finishRestore();
+        }
+        sceneBackup = std::move(*entry);
+        bytes = sceneBackup.bytes();
+    } else if (key.kind != EditorDocumentKind::TileMap2D) {
         auto file = Tina::Core::readFile(
             pathToUtf8(path), Tina::Core::ReadFileConfig{.maxBytes = autosaveMaximumBytes(),
                                                         .memoryResource = std::pmr::new_delete_resource()});
@@ -599,7 +643,8 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
             authoringFeedback_ += file.error().message;
             return finishRestore();
         }
-        bytes = std::move(*file);
+        fileBytes = std::move(*file);
+        bytes = fileBytes;
     }
     const auto resolveDocument = [&](auto& resident, Tina::Editor::EditorDocumentKey owner) {
         if (owner == key) return &resident;
@@ -719,6 +764,9 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
             "Autosave restore is not available for this document kind");
         break;
     }
+    // Scene loaders own their result. Release the package mapping before cleanup.
+    bytes = {};
+    sceneBackup = {};
     if (!loaded) {
         authoringFeedback_ = "Autosave restore rejected: ";
         authoringFeedback_ += loaded.error().message;
@@ -743,7 +791,7 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         animationPreview_.resetAnimator();
         animationPreview_.clampSelection(static_cast<u32>(spriteAnimationDocument_.frameCount()));
         animationSelectedEventIndex_ = 0U;
-        counters_.animationCookPreviewBytes = bytes.size();
+        counters_.animationCookPreviewBytes = fileBytes.size();
         if (auto status = rebuildAnimationAnimator(); !status) {
             animationPreview_.resetAnimator();
             previewAssetBindingsRefreshPending_ = true;
