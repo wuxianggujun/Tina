@@ -36,14 +36,19 @@ Core::Status appendBatch(std::pmr::vector<UICommittedPaintEntry>& output,
     {
         return Core::failure(UIErrorCode::InvalidContextConfig, "Text rendering requires a glyph atlas");
     }
-    const usize visibleCount = static_cast<usize>(std::count_if(batch.glyphs.begin(), batch.glyphs.end(),
-        [&](const UITextGlyphRaster& glyph) {
-            const auto glyphColor = glyph.clusterByteBegin < tint.byteEnd && glyph.clusterByteEnd > tint.byteBegin ? tint.color : color;
-            return glyph.width != 0 && glyph.height != 0 && !glyphColor.isTransparent();
-        }));
-    if (visibleCount > output.capacity() - output.size())
+    // Each glyph emits at most one entry. Only a tight buffer needs an exact check before atlas writes.
+    const usize remaining = output.capacity() - output.size();
+    if (batch.glyphs.size() > remaining)
     {
-        return Core::failure(UIErrorCode::CapacityExceeded, "Shaped glyph paint capacity exhausted");
+        const usize visibleCount = static_cast<usize>(std::count_if(batch.glyphs.begin(), batch.glyphs.end(),
+            [&](const UITextGlyphRaster& glyph) {
+                const auto glyphColor = glyph.clusterByteBegin < tint.byteEnd && glyph.clusterByteEnd > tint.byteBegin ? tint.color : color;
+                return glyph.width != 0 && glyph.height != 0 && !glyphColor.isTransparent();
+            }));
+        if (visibleCount > remaining)
+        {
+            return Core::failure(UIErrorCode::CapacityExceeded, "Shaped glyph paint capacity exhausted");
+        }
     }
     for (const UITextGlyphRaster& glyph : batch.glyphs)
     {
