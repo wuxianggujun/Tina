@@ -461,6 +461,46 @@ TEST_F(UITreeViewTest, ProgrammaticSelectionPublishesSelectedAccessibleVirtualIt
     EXPECT_TRUE(UI::hasState(accessible->states, UI::UIAccessibilityState::Selected));
 }
 
+TEST_F(UITreeViewTest, ToggleSkipsRemovedAndDisabledKeysWhenRestoringIndexedPrimary)
+{
+    FlatTreeDataSource rows{.count = 100'000};
+    UI::UIMultiSelection keys;
+    auto source = rows.view();
+    source.multiSelection = &keys;
+    source.findVisibleIndex = [](const void* state, UI::UITreeViewItemKey key) noexcept -> std::optional<u64> {
+        ++static_cast<const FlatTreeDataSource*>(state)->lookupCount;
+        return key - 1;
+    };
+    auto context = createContext(window, ContextNodeCapacity);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto tree = updater.createElement(root.rootNodeId(),
+        UI::makeTreeViewElement({.materializedItemCapacity = 10})).value();
+    assertOk(updater.setTreeViewDataSource(tree, source));
+    const auto toggle = [&](u64 index) {
+        assertOk(updater.setTreeViewSelectedIndex(tree, index, UI::UISelectionMode::Toggle));
+    };
+    toggle(1);
+    toggle(99'999);
+    toggle(50'000);
+    EXPECT_EQ(rows.resolvedCount, 6u); // One updater lookup and one writer validation per insert.
+    EXPECT_EQ(rows.lookupCount, 0u);
+    rows.disabledIndex = 99'999;
+    toggle(50'000);
+    EXPECT_EQ(rows.lookupCount, 2u);
+    EXPECT_EQ(updater.treeViewSelection(tree)->logicalIndex, 1u);
+    EXPECT_EQ(keys.anchorKey(), 50'001u);
+    EXPECT_TRUE(keys.contains(100'000));
+    EXPECT_FALSE(keys.contains(50'001));
+    toggle(1);
+    EXPECT_FALSE(updater.treeViewSelection(tree)->hasValue());
+    rows.disabledIndex = 0;
+    toggle(99'999);
+    EXPECT_TRUE(keys.keys().empty());
+    EXPECT_FALSE(updater.treeViewSelection(tree)->hasValue());
+}
+
 TEST_F(UITreeViewTest, ReverseLookupValidatesShiftedSelectionWithoutScanningTheTree)
 {
     FlatTreeDataSource source{.count = 100'000, .keyBase = 40};

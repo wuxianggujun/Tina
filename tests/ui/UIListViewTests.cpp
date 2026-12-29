@@ -285,6 +285,50 @@ TEST_F(UIListViewTest, MultiSelectionUsesStableKeysAtomicRangesAndSinglePrimaryF
     EXPECT_EQ(updater.listViewSelection(list)->logicalIndex, 99'999u);
 }
 
+TEST_F(UIListViewTest, ToggleMaintainsSortedKeysAndPreservesFullSelectionOnOverflow)
+{
+    ObservingMemoryResource resource;
+    constexpr usize capacity = UI::UIMultiSelection::Capacity;
+    ListDataSource data{.count = capacity + 1, .keyBase = 1ULL << 34};
+    UI::UIMultiSelection keys;
+    auto source = data.view();
+    source.multiSelection = &keys;
+    auto context = createContext(window, ContextNodeCapacity, resource);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto list = updater.createElement(root.rootNodeId(),
+        UI::makeListViewElement({.materializedItemCapacity = 10}, fixedSize(240, 160))).value();
+    assertOk(updater.setListViewDataSource(list, source));
+    assertOk(context->publication().commitLayout({240, 160}));
+    const auto allocations = resource.allocationCount();
+    const auto toggle = [&](u64 index) {
+        return updater.setListViewSelectedIndex(list, index, UI::UISelectionMode::Toggle);
+    };
+    // Insert at both ends and in the middle of the live prefix.
+    for (usize i = 0; i < capacity; ++i)
+        ASSERT_TRUE(toggle(i % 2 == 0 ? capacity - 1 - i / 2 : i / 2));
+    const auto primary = updater.listViewSelection(list).value();
+    const auto overflow = toggle(capacity);
+    ASSERT_FALSE(overflow);
+    EXPECT_EQ(overflow.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(updater.listViewSelection(list).value(), primary);
+    EXPECT_EQ(keys.anchorKey(), primary.key);
+    ASSERT_EQ(keys.keys().size(), capacity);
+    for (usize i = 0; i < capacity; ++i) EXPECT_EQ(keys.keys()[i], data.keyBase + i + 1);
+
+    assertOk(toggle(0));
+    EXPECT_EQ(updater.listViewSelection(list).value(), primary);
+    EXPECT_FALSE(keys.contains(data.keyBase + 1));
+    assertOk(toggle(capacity));
+    ASSERT_EQ(keys.keys().size(), capacity);
+    EXPECT_EQ(keys.keys().back(), data.keyBase + capacity + 1);
+    assertOk(toggle(capacity));
+    EXPECT_EQ(updater.listViewSelection(list)->logicalIndex, capacity - 1);
+    EXPECT_EQ(keys.anchorKey(), data.keyBase + capacity + 1);
+    EXPECT_EQ(resource.allocationCount(), allocations);
+}
+
 TEST_F(UIListViewTest, VirtualizesOneHundredThousandItemsWithFixedNodePool)
 {
     constexpr u32 RowCapacity = 12;
