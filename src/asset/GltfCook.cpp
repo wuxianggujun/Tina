@@ -965,7 +965,6 @@ void freeCgltfMemory(void* user, void* pointer) noexcept
             }
             if (prim.targets_count != 0 || positions == nullptr || positions->type != cgltf_type_vec3 ||
                 positions->component_type != cgltf_component_type_r_32f || positions->count == 0 ||
-                positions->count > 65'535U ||
                 (normals != nullptr && (normals->type != cgltf_type_vec3 ||
                                         normals->count != positions->count)) ||
                 (texcoords != nullptr && (texcoords->type != cgltf_type_vec2 ||

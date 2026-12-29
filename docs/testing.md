@@ -901,7 +901,7 @@ out\build\windows-msvc-vnext-bgfx-product-2d\bin\Debug\tina_sample_2d.exe --fram
 - **extent 配置**：`ShadowMapExtentConfig` 为 startup-only，取值为 `[128,4096]` 内的2次幂，默认
   `1024/1024/512`（directional tile / spot / point face）；`EngineConfig` 在任何 factory 前校验，
   Null/bgfx 直接 factory 同样 fail closed，PCF texel size 只使用当前配置，无固定尺寸兼容分支。
-- **顶点格式**：StaticMesh v1 固定 P3N3T4UV2；glTF authored TANGENT 优先，缺 tangent 由私有 MikkTSpace
+- **顶点格式**：StaticMesh v3 固定 P3N3T4UV2 和 UInt32 三角索引。glTF authored TANGENT 优先，缺 tangent 由私有 MikkTSpace
   生成，缺 NORMAL/UV 显式失败；shader TBN 按 signed model scale 修正 handedness。
 - **着色**：Opaque3D 使用 Cook-Torrance GGX direct light + cooked EnvironmentMap split-sum IBL
   （diffuse irradiance、roughness specular LOD、BRDF LUT、intensity、world-Y rotation），并保留
@@ -2302,6 +2302,17 @@ binding 可验证。Opaque3D 已做
 baseColor/MR/normal 贴图 **采样**、authored/MikkTSpace vertex tangent、material factors、Cook-Torrance GGX、
 cooked EnvironmentMap split-sum IBL、World directional/point/spot lights 的逐帧 snapshot、固定4级联 CSM、
 固定单 SpotLight shadow 与固定单 PointLight 全向 shadow；三类 D16 extent 已支持 startup-only 配置。
+
+`GltfCookTests.PreservesU32IndicesAcrossThe16BitBoundary` 导入含 65,537 个顶点和原始切线的单图元，
+从 StaticMesh 载荷回读索引 0、65,535、65,536，并核对最后一个索引指向的顶点坐标。
+`RejectsU32MeshOverVertexBudgetBeforeBufferLoad` 只写 glTF 声明，顶点数设为 `MaxVertexCount + 1`，
+确认导入器在尝试读取外部缓冲区前就报告几何数据超限。
+
+2026-12-29 在 Windows x64、MSVC Debug 上，用同一份含 262,146 个顶点、786,438 个索引的单图元 glTF
+运行 `executeSourceImportPipeline()`。`1a563caf` 在属性预检处拒绝，新版生成网格、材质和预制体。重开得到 `CleanReuse`，
+源文件、包和导入状态的内容及修改时间不变。另实测单图元 GLB 的 1,048,576 个顶点和 3 个索引，最大索引为 1,048,575。
+蒙皮网格在索引 65,536 处的关节和权重正确。无索引图元和需生成切线的图元也通过回读与 Null 设备上传、释放检查。
+索引越界或两个图元合计超出顶点预算时，均未生成包或导入状态。以上检查未覆盖 GPU 实绘。
 
 `ASSET-SEC-001` 的定向门禁是 `GltfCookTests.*`：覆盖主/外部文件 64MiB 上限、短 buffer、strict UTF-8
 与 percent-decoded traversal、root 内和逃逸 symlink/junction、bufferView/accessor/count/overflow、PNG

@@ -654,6 +654,11 @@ Catalog stage/full validation 也核验依赖、尺寸、格式与总64 MiB像�
 metrics/atlas，UI 与 `BitmapText2D` 共用。Scene 与 UI 的消费及 JSON 例子见
 [位图字体](bitmap-fonts.md)。FreeType/MSDF 仍是另一种来源的现有 UI adapter，不解析手绘字模。
 
+glTF 和 GLB 的单个 `TRIANGLES` 图元可以超过 65,535 个顶点，无需为 16 位索引手动拆分模型。导入器在读取外部缓冲区前
+逐图元累加顶点数和索引数，每份文档的预算分别为 1,048,576 和 4,194,304。无索引图元按顶点数计入索引预算。
+每个图元的索引数须为 3 的正整数倍，每个索引须小于该图元的顶点数。
+MikkTSpace 拆分顶点后也要满足单个网格的顶点上限。
+
 StaticMesh v3 固定为 P3N3T4UV2 + UInt32 三角索引，不携带运行时 layout 分支；SkinnedMesh v4
 复用该布局并额外携带最多 256 joints、inverse bind、每顶点固定 4 influences（joint index/weight 均为 U16），以及每 joint 64B
 UTF-8 name 块（无条件存在，不由 header flag 选择）。两种 mesh 的 header 前 36 字节布局一致，

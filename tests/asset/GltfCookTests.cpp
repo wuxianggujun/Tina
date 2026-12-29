@@ -211,6 +211,33 @@ namespace {
 })json";
 }
 
+[[nodiscard]] std::string u32TriangleGltfJson(Core::u32 vertexCount)
+{
+    const auto count = std::to_string(vertexCount);
+    const auto vertexBytes = vertexCount * AssetFormat::StaticMeshWire::BytesPerVertex;
+    return R"json({
+  "asset": {"version": "2.0"},
+  "scenes": [{"nodes": [0]}],
+  "nodes": [{"mesh": 0}],
+  "meshes": [{"primitives": [{
+    "attributes": {"POSITION": 0, "NORMAL": 1, "TANGENT": 2, "TEXCOORD_0": 3}, "indices": 4
+  }]}],
+  "accessors": [
+    {"bufferView": 0, "byteOffset": 0,  "componentType": 5126, "count": )json" + count + R"json(, "type": "VEC3",
+     "min": [0,0,0], "max": [1,1,0]},
+    {"bufferView": 0, "byteOffset": 12, "componentType": 5126, "count": )json" + count + R"json(, "type": "VEC3"},
+    {"bufferView": 0, "byteOffset": 24, "componentType": 5126, "count": )json" + count + R"json(, "type": "VEC4"},
+    {"bufferView": 0, "byteOffset": 40, "componentType": 5126, "count": )json" + count + R"json(, "type": "VEC2"},
+    {"bufferView": 1, "componentType": 5125, "count": 3, "type": "SCALAR"}
+  ],
+  "bufferViews": [
+    {"buffer": 0, "byteStride": 48, "byteLength": )json" + std::to_string(vertexBytes) + R"json(},
+    {"buffer": 0, "byteOffset": )json" + std::to_string(vertexBytes) + R"json(, "byteLength": 12}
+  ],
+  "buffers": [{"byteLength": )json" + std::to_string(vertexBytes + 12U) + R"json(, "uri": "geometry.bin"}]
+})json";
+}
+
 [[nodiscard]] std::array<unsigned char, 104> externalTriangleBufferBytes()
 {
     std::array<unsigned char, 104> bytes{};
@@ -490,6 +517,57 @@ TEST(GltfCookTests, CooksMinimalTriangleToMeshMaterialPrefab)
 
     const auto catalogRoot = dir / "catalog";
     ASSERT_TRUE(cookAndPublishCatalogPackage(catalogRoot.string(), *request).has_value());
+}
+
+TEST(GltfCookTests, PreservesU32IndicesAcrossThe16BitBoundary)
+{
+    constexpr Core::u32 vertexCount = 65'537U;
+    constexpr std::array<Core::u32, 3> indices{0U, 65'535U, 65'536U};
+    using Vertex = std::array<float, AssetFormat::StaticMeshWire::FloatsPerVertex>;
+    std::vector<Vertex> vertices(vertexCount, Vertex{0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0});
+    vertices[indices[1]][0] = vertices[indices[1]][10] = 1.0F;
+    vertices[indices[2]][1] = vertices[indices[2]][11] = 1.0F;
+
+    const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_u32_indices";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "triangle.gltf";
+    writeTextFile(path, u32TriangleGltfJson(vertexCount));
+    {
+        std::ofstream output(dir / "geometry.bin", std::ios::binary);
+        output.write(reinterpret_cast<const char*>(vertices.data()), vertexCount * sizeof(Vertex));
+        output.write(reinterpret_cast<const char*>(indices.data()), sizeof(indices));
+        ASSERT_TRUE(output.good());
+    }
+    auto request = cookGltfFileToCatalogRequest(path.string(), AssetFormat::TargetPlatform::WindowsX64);
+    std::filesystem::remove(dir / "geometry.bin");
+    std::filesystem::remove(path);
+    std::filesystem::remove(dir);
+    ASSERT_TRUE(request) << request.error().message;
+    const auto mesh = std::ranges::find_if(request->assets, [](const auto& asset) {
+        return asset.assetKind == AssetFormat::AssetKind::StaticMesh;
+    });
+    ASSERT_NE(mesh, request->assets.end());
+    auto view = AssetFormat::parseStaticMeshPayload(mesh->payload);
+    ASSERT_TRUE(view) << view.error().message;
+    ASSERT_EQ(view->vertexCount, vertexCount);
+    EXPECT_EQ(view->indexType, AssetFormat::StaticMeshIndexType::U32);
+    ASSERT_TRUE(std::ranges::equal(view->indices, indices));
+    const auto lastVertex = view->indices.back() * AssetFormat::StaticMeshWire::FloatsPerVertex;
+    EXPECT_FLOAT_EQ(view->vertices[lastVertex + 1U], 1.0F);
+}
+
+TEST(GltfCookTests, RejectsU32MeshOverVertexBudgetBeforeBufferLoad)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_u32_vertex_budget";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "oversized.gltf";
+    writeTextFile(path, u32TriangleGltfJson(AssetFormat::StaticMeshWire::MaxVertexCount + 1U));
+    // No geometry.bin. Preflight must reject the declared vertex count before loading it.
+    auto request = cookGltfFileToCatalogRequest(path.string(), AssetFormat::TargetPlatform::WindowsX64);
+    std::filesystem::remove(path);
+    std::filesystem::remove(dir);
+    ASSERT_FALSE(request);
+    EXPECT_NE(request.error().message.find("vertex/index budget"), std::string::npos) << request.error().message;
 }
 
 TEST(GltfCookTests, VersionedDefaultIdsUseCanonicalLocatorAndAvoidLegacyCollisions)
