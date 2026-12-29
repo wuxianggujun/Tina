@@ -50,13 +50,16 @@ bool localDirectory(const fs::path& path, fs::file_status status) noexcept
 } // namespace
 
 struct EditorSourceWatch::Worker final {
+    enum class CandidateState { Unobserved, Observed, MissingReported };
+
     Snapshot accepted, candidate;
     Paths inputs, pendingAdditions;
     DirectoryChecks skippedDirectories;
     std::vector<fs::path> skippedInputs;
     std::string statePath;
     std::optional<EditorSourceFileStamp> initialStateStamp;
-    bool initialized{}, inputsChanged{}, staged{}, fullScan{}, recheckPending{};
+    CandidateState candidateState{CandidateState::Unobserved};
+    bool initialized{}, inputsChanged{}, fullScan{}, recheckPending{};
     std::optional<EditorSourceChanges> result;
     std::optional<Core::Error> error;
     std::mutex mutex;
@@ -130,7 +133,7 @@ struct EditorSourceWatch::Worker final {
         if (statePath.empty()) initialStateStamp = stamp;
         statePath.swap(nextStatePath);
         inputsChanged = true;
-        staged = false;
+        candidateState = CandidateState::Unobserved;
         return Core::success();
     }
 
@@ -182,14 +185,18 @@ struct EditorSourceWatch::Worker final {
         // Drop the old map left by acknowledge() here, off the workspace thread.
         if (initialized && !inputsChanged && !fullScan && !recheckPending && current == accepted) {
             candidate.clear();
-            staged = false;
+            candidateState = CandidateState::Unobserved;
             return Core::success();
         }
-        if (!staged || current != candidate) {
+        if (candidateState == CandidateState::Unobserved || current != candidate) {
             candidate.swap(current);
-            staged = true;
+            candidateState = CandidateState::Observed;
             return Core::success();
         }
+        // A missing-input snapshot cannot replace the last usable baseline.
+        // Avoid rebuilding its warning and delta while the directory is unchanged.
+        if (candidateState == CandidateState::MissingReported && !fullScan) return Core::success();
+
         EditorSourceChanges changes{.manual = fullScan};
         for (const auto& input : inputs) {
             if (!current.contains(input)) {
@@ -235,10 +242,11 @@ struct EditorSourceWatch::Worker final {
         if (!result->missing.empty()) {
             // A restore can put back the identical file, including its stamp.
             recheckPending = true;
+            candidateState = CandidateState::MissingReported;
             return;
         }
         accepted.swap(candidate);
-        staged = false;
+        candidateState = CandidateState::Unobserved;
         initialized = true;
         inputsChanged = false;
         recheckPending = false;
@@ -278,13 +286,14 @@ Core::Result<std::optional<EditorSourceChanges>> EditorSourceWatch::poll(
                             (!w.fullScan && (paused || !enabled || manual_));
     if (superseded) {
         // Keep discovered paths, but require fresh observations before delivery.
-        w.staged = false;
+        w.candidateState = Worker::CandidateState::Unobserved;
         next_ = {};
     }
     if (w.busy) {
         w.busy = false;
         if (!superseded && w.error) {
-            w.staged = false; // The retry needs two successful observations.
+            // The retry needs two successful observations.
+            w.candidateState = Worker::CandidateState::Unobserved;
             w.scanFailed = true;
             next_ = now + std::chrono::seconds{5};
             return Core::failure(std::move(*std::exchange(w.error, std::nullopt)));
