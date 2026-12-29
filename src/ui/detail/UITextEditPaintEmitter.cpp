@@ -128,6 +128,14 @@ catch (const std::length_error&)
     return Core::failure(UIErrorCode::CapacityExceeded, "TextEdit display exceeds addressable storage");
 }
 
+// Both intervals are half-open. A caret, an empty row or a selected LF alone
+// has no grapheme to highlight, even at a shared soft-wrap boundary.
+bool selectionIntersects(const UITextEditVisualLine& line, UITextSelection selection) noexcept
+{
+    const auto [begin, end] = std::minmax(selection.anchorCodepoint, selection.caretCodepoint);
+    return (std::max)(line.beginCodepoint, begin) < (std::min)(line.endCodepoint, end);
+}
+
 template<class Visitor>
 void selectionRanges(std::string_view lineText, const UITextEditVisualLine& line,
     UITextSelection selection, std::span<const UITextScalarMetrics> scalars, float fallback,
@@ -244,15 +252,15 @@ Core::Result<usize> UITextEditPaintEmitter::countEntries(
             if (!glyphCount) { return Core::failure(glyphCount.error()); }
             count += *glyphCount;
         }
-        std::span<const UITextScalarMetrics> scalars{};
-        if (hasRaster(state))
+        else if (state.preeditActive)
         {
-            if (state.textColor.isTransparent() && state.preeditActive)
+            // Composition collapses the display selection, but its tint can
+            // still produce visible glyphs over transparent committed text.
+            const usize beginByte = lineCursor.lineBeginByte;
+            if (hasRaster(state))
             {
                 auto batch = raster(lineState, text);
                 if (!batch) { return Core::failure(batch.error()); }
-                scalars = batch->scalars;
-                const usize beginByte = lineCursor.lineBeginByte;
                 for (const auto& glyph : batch->glyphs)
                 {
                     if (glyph.width != 0 && glyph.height != 0 &&
@@ -262,18 +270,18 @@ Core::Result<usize> UITextEditPaintEmitter::countEntries(
             }
             else
             {
-                auto run = shape(lineState, text);
-                if (!run) { return Core::failure(run.error()); }
-                scalars = run->scalars;
+                const usize tintBegin = (std::max)(beginByte, display.tint.byteBegin);
+                const usize tintEnd = (std::min)(beginByte + text.size(), display.tint.byteEnd);
+                if (tintBegin < tintEnd) { count += countDrawableTextCodepoints(display.text.substr(tintBegin, tintEnd - tintBegin)); }
             }
         }
-        else if (state.textColor.isTransparent() && state.preeditActive)
+        if (!selectionIntersects(line, display.selection)) { continue; }
+        std::span<const UITextScalarMetrics> scalars{};
+        if (hasRaster(state))
         {
-            const usize beginByte = lineCursor.lineBeginByte;
-            const usize endByte = beginByte + text.size();
-            const usize tintBegin = (std::max)(beginByte, display.tint.byteBegin);
-            const usize tintEnd = (std::min)(endByte, display.tint.byteEnd);
-            if (tintBegin < tintEnd) { count += countDrawableTextCodepoints(display.text.substr(tintBegin, tintEnd - tintBegin)); }
+            auto run = shape(lineState, text);
+            if (!run) { return Core::failure(run.error()); }
+            scalars = run->scalars;
         }
         selectionRanges(text, line, display.selection, scalars, state.style.logicalSize * state.style.advanceScale,
                         [&](float, float) { ++count; });
@@ -330,21 +338,25 @@ Core::Result<std::optional<UITextEditCaretGeometry>> UITextEditPaintEmitter::app
         auto lineState = state;
         lineState.style.direction = line.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
         const float y = startY + line.top - scroll;
+        const bool hasSelection = selectionIntersects(line, display.selection);
         std::span<const UITextScalarMetrics> scalars{};
-        if (hasRaster(state))
+        if ((hasSelection || index == selectedLine) && hasRaster(state))
         {
             auto batch = shape(lineState, text);
             if (!batch) { return Core::failure(batch.error()); }
             scalars = batch->scalars;
         }
-        bool exhausted = false;
-        selectionRanges(text, line, display.selection, scalars, fallback, [&](float left, float right) {
-            if (output.size() == output.capacity()) { exhausted = true; return; }
-            output.push_back(UICommittedPaintEntry{.node = layout.node,
-                .worldRect = {startX + left, y, right - left, height}, .effectiveClip = layout.effectiveClip,
-                .paintOrdinal = ordinal++, .solidFill = state.selectionColor, .kind = UICommittedPaintKind::SolidQuad});
-        });
-        if (exhausted) { return Core::failure(UIErrorCode::CapacityExceeded, "Text selection paint budget exhausted"); }
+        if (hasSelection)
+        {
+            bool exhausted = false;
+            selectionRanges(text, line, display.selection, scalars, fallback, [&](float left, float right) {
+                if (output.size() == output.capacity()) { exhausted = true; return; }
+                output.push_back(UICommittedPaintEntry{.node = layout.node,
+                    .worldRect = {startX + left, y, right - left, height}, .effectiveClip = layout.effectiveClip,
+                    .paintOrdinal = ordinal++, .solidFill = state.selectionColor, .kind = UICommittedPaintKind::SolidQuad});
+            });
+            if (exhausted) { return Core::failure(UIErrorCode::CapacityExceeded, "Text selection paint budget exhausted"); }
+        }
         if (index == selectedLine)
         {
             caret = UITextEditCaretGeometry{{startX + textEditCaretHorizontalPosition(display.caret - line.beginCodepoint, fallback, scalars),
