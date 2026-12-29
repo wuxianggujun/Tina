@@ -3061,6 +3061,13 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
                                         std::to_string(editorSettings_.autosaveMinutes)); !changed) {
             return changed;
         }
+        for (std::size_t index = 0; index < EditorSnapPreferences.size(); ++index) {
+            const auto& field = EditorSnapPreferences[index];
+            if (auto changed = tree.setText(preferencesSnapInputs_[index],
+                    std::format("{}", editorSettings_.snap.*(field.step))); !changed) {
+                return changed;
+            }
+        }
         if (auto changed = tree.setText(preferencesMessage_, {}); !changed) {
             return changed;
         }
@@ -3068,7 +3075,7 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
             return opened;
         }
         preferencesOpen_ = true;
-        pendingPreferencesFocus_ = true;
+        pendingPreferencesFocus_ = preferencesAutosaveMinutes_;
         return Tina::Core::success();
     case EditorCommand::ApplyPreferences: {
         auto enabled = tree.isChecked(preferencesAutosaveSwitch_);
@@ -3077,23 +3084,47 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
         if (!input) return Tina::Core::failure(std::move(input.error()));
         u32 minutes = 0;
         if (!parseEditorAutosaveMinutes(*input, minutes)) {
-            pendingPreferencesFocus_ = true;
+            pendingPreferencesFocus_ = preferencesAutosaveMinutes_;
             return tree.setText(preferencesMessage_, "Enter a whole number from 1 to 60 minutes.");
         }
-        if (*enabled != editorSettings_.autosaveEnabled || minutes != editorSettings_.autosaveMinutes) {
+        auto snap = editorSettings_.snap;
+        for (std::size_t index = 0; index < EditorSnapPreferences.size(); ++index) {
+            const auto& field = EditorSnapPreferences[index];
+            const auto node = preferencesSnapInputs_[index];
+            auto text = tree.text(node);
+            if (!text) return Tina::Core::failure(std::move(text.error()));
+            const auto step = field.parse(*text);
+            if (!step) {
+                pendingPreferencesFocus_ = node;
+                return tree.setText(preferencesMessage_, field.invalidMessage);
+            }
+            snap.*(field.step) = *step;
+        }
+        const bool snapChanged = snap != editorSettings_.snap;
+        if (snapChanged || *enabled != editorSettings_.autosaveEnabled || minutes != editorSettings_.autosaveMinutes) {
             if (sourceImportPathCheckPending()) {
                 return tree.setText(preferencesMessage_, "Wait for the import path check, then apply again.");
             }
             if (counters_.editorSettingsPathConflict) {
                 return tree.setText(preferencesMessage_, "The settings file is protected because an import uses its path.");
             }
+            // Validate the gizmo change without touching an active drag or the live state.
+            auto updatedGizmo = viewportTransformGizmo_;
+            if (snapChanged && updatedGizmo.setSnap(snap) !=
+                    Tina::Editor::EditorTransformGizmoOperation::Success) {
+                return tree.setText(preferencesMessage_, "Finish the active viewport drag, then apply again.");
+            }
             EditorSettings updated = editorSettings_;
             updated.autosaveEnabled = *enabled;
             updated.autosaveMinutes = minutes;
+            updated.snap = snap;
             if (auto saved = saveEditorSettings(updated); !saved) {
                 return tree.setText(preferencesMessage_, "Could not save Preferences. Check the settings directory and try again.");
             }
             editorSettings_ = std::move(updated);
+            if (snapChanged) {
+                viewportTransformGizmo_ = updatedGizmo;
+            }
         }
         [[fallthrough]];
     }
@@ -3102,7 +3133,7 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
             return dismissed;
         }
         preferencesOpen_ = false;
-        pendingPreferencesFocus_ = false;
+        pendingPreferencesFocus_ = {};
         return Tina::Core::success();
     case EditorCommand::ShowAbout:
         status = tree.openDialog(aboutDialog_.modal);

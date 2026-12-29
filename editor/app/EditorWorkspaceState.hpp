@@ -139,6 +139,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <format>
 #include <functional>
 #include <future>
 #include <iostream>
@@ -528,11 +529,38 @@ struct EditorSettings final {
     bool inspectorVisible = true;
     BottomPanelKind bottomPanel = BottomPanelKind::None;
     bool layoutDebuggerVisible = false;
-    bool snapEnabled = false;
+    Tina::Editor::EditorTransformGizmoSnap snap{};
     bool autosaveEnabled = true;
     u32 autosaveMinutes = 5;
     std::array<std::string, RecentProjectCapacity> recentProjects{};
     u32 recentProjectCount = 0;
+};
+
+struct EditorSnapPreference final {
+    std::string_view key;
+    std::string_view label;
+    std::string_view invalidMessage;
+    float Tina::Editor::EditorTransformGizmoSnap::*step;
+    float maximum = std::numeric_limits<float>::max();
+
+    [[nodiscard]] std::optional<float> parse(std::string_view text) const noexcept
+    {
+        const auto value = Tina::Core::parseStrictFloat(text);
+        if (!value || *value <= 0.0F || *value > maximum) {
+            return std::nullopt;
+        }
+        return value;
+    }
+};
+
+inline constexpr std::array EditorSnapPreferences{
+    EditorSnapPreference{"snapTranslation", "Move step (world units)",
+        "Enter a positive move step in world units.", &Tina::Editor::EditorTransformGizmoSnap::translationStep},
+    EditorSnapPreference{"snapRotationDegrees", "Rotate step (degrees)",
+        "Enter a rotation step greater than 0 and at most 360 degrees.",
+        &Tina::Editor::EditorTransformGizmoSnap::rotationStepDegrees, 360.0F},
+    EditorSnapPreference{"snapScale", "Scale step (factor increment)",
+        "Enter a positive scale increment.", &Tina::Editor::EditorTransformGizmoSnap::scaleStep},
 };
 
 [[nodiscard]] inline bool parseEditorAutosaveMinutes(std::string_view text, u32& minutes) noexcept
@@ -590,7 +618,12 @@ struct EditorSettings final {
         settings.bottomPanelFraction = std::clamp(parseFloat("bottom", settings.bottomPanelFraction), 0.2F, 0.95F);
         settings.leftDockVisible = value("leftVisible") != "0";
         settings.inspectorVisible = value("inspectorVisible") != "0";
-        settings.snapEnabled = value("snap") == "1";
+        settings.snap.enabled = value("snap") == "1";
+        for (const auto& field : EditorSnapPreferences) {
+            if (const auto step = field.parse(value(field.key))) {
+                settings.snap.*(field.step) = *step;
+            }
+        }
         const auto panel = value("bottomPanel");
         settings.bottomPanel = panel == "animation"
             ? BottomPanelKind::Animation
@@ -633,7 +666,7 @@ struct EditorSettings final {
             "\nleftVisible=" + std::to_string(settings.leftDockVisible ? 1 : 0) +
             "\ninspectorVisible=" + std::to_string(settings.inspectorVisible ? 1 : 0) +
             "\nlayoutDebugger=" + std::to_string(settings.layoutDebuggerVisible ? 1 : 0) +
-            "\nsnap=" + std::to_string(settings.snapEnabled ? 1 : 0) +
+            "\nsnap=" + std::to_string(settings.snap.enabled ? 1 : 0) +
             "\nautosave=" + std::to_string(settings.autosaveEnabled ? 1 : 0) +
             "\nautosaveMinutes=" + std::to_string(settings.autosaveMinutes) +
             "\nbottomPanel=" +
@@ -646,6 +679,9 @@ struct EditorSettings final {
                                         : settings.bottomPanel == BottomPanelKind::Performance
                                               ? "performance" : "none") +
             "\n";
+        for (const auto& field : EditorSnapPreferences) {
+            text += std::format("{}={}\n", field.key, settings.snap.*(field.step));
+        }
         for (u32 index = 0; index < settings.recentProjectCount && index < RecentProjectCapacity; ++index) {
             text += "recent" + std::to_string(index) + "=" + settings.recentProjects[index] + "\n";
         }
@@ -5972,6 +6008,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UIDialogParts preferencesDialog_{};
     UI::UINodeId preferencesAutosaveSwitch_{};
     UI::UINodeId preferencesAutosaveMinutes_{};
+    std::array<UI::UINodeId, EditorSnapPreferences.size()> preferencesSnapInputs_{};
     UI::UINodeId preferencesMessage_{};
     UI::UIDialogParts commandPaletteDialog_{};
     UI::UINodeId commandPaletteSearchInput_{};
@@ -6547,7 +6584,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     u32 sceneAddTemplateIndex_ = 0;
     bool pendingAboutDialogFocus_ = false;
     bool preferencesOpen_ = false;
-    bool pendingPreferencesFocus_ = false;
+    UI::UINodeId pendingPreferencesFocus_{};
     std::optional<ViewportToolMode> pendingViewportToolMode_{};
     std::optional<Tina::Editor::EditorMarqueeSelectionMode>
         pendingMarqueeSelectionMode_{};

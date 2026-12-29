@@ -264,7 +264,6 @@ auto EditorWorkspaceState::onExit(Tina::GameStateExitContext& context) noexcept 
     editorSettings_.inspectorVisible = inspectorVisible_;
     editorSettings_.bottomPanel = bottomPanel_;
     editorSettings_.layoutDebuggerVisible = layoutDebuggerVisible_;
-    editorSettings_.snapEnabled = viewportTransformGizmo_.snap().enabled;
     // Collect the protection flags before either exit write. An interrupted
     // check protects all unverified destinations and never starts a transaction.
     if (sourceImportPreflight_.valid()) {
@@ -1585,11 +1584,11 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
             return status;
         }
         pendingProjectAssetFolderDialogFocus_ = false;
-    } else if (pendingPreferencesFocus_) {
-        if (auto status = tree->requestFocus(preferencesAutosaveMinutes_); !status) {
+    } else if (pendingPreferencesFocus_.hasValue()) {
+        if (auto status = tree->requestFocus(pendingPreferencesFocus_); !status) {
             return status;
         }
-        pendingPreferencesFocus_ = false;
+        pendingPreferencesFocus_ = {};
     } else if (pendingAboutDialogFocus_) {
         if (auto status = tree->requestFocus(
                 aboutDialog_.actions[AboutCloseActionIndex]);
@@ -1930,6 +1929,7 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
                 Tina::Editor::EditorErrorCode::InvalidConfiguration,
                 "editor could not change transform gizmo snapping");
         }
+        editorSettings_.snap.enabled = snap.enabled;
         if (auto status = refreshViewportToolUi(*tree); !status) {
             return status;
         }

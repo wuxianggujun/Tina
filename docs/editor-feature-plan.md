@@ -16,7 +16,7 @@
   Tileset 缺失或没有 tile 时 Paint 保持禁用。未引入新的 Tileset schema，也未把 palette 选择写成 document revision。
 - **E2 设置载体**：Editor 私有 UTF-8 文本 settings，Windows 写 `%APPDATA%/TinaEditor/settings`，Linux 依次使用
   `XDG_CONFIG_HOME`、`$HOME/.config`；schema version=2、固定 10 条 Recent capacity、原子 sibling replace，读取失败回默认值。
-  当前持久化布局 fraction/可见性、底部面板、悬浮 Layout Debugger 可见性与 snap enabled。Preferences 已提供自动保存设置。snap 的 translation/rotation/scale 步长仍使用 gizmo 默认值，主题仍沿用现有 Dark/Compact 默认。
+  当前持久化布局比例与可见性、底部面板、Layout Debugger 可见性及视口吸附开关与步长。Preferences 可配置自动保存和三类吸附步长，主题仍沿用 Dark/Compact 默认。
 - **E3 Recent Projects**：成功 project Catalog switch（覆盖 New/Open/Temporary Save As 的统一提交点）记录 canonical project root，
   最近优先、同路径去重、最多 10 条；Start Center 使用固定行按钮，File 菜单提供 `Open Recent` 子菜单，失效路径会从列表移除并报告错误。
 
@@ -40,7 +40,7 @@ Project New/Open/live Catalog switch、Timeline 动画与 event marker、Output/
 | 场景节点无 Copy/Paste，只有 Duplicate；跨文档/跨会话复制不可用 | `EditorWorkspaceCommands.cpp` |
 | Locate Source 因“无平台 shell reveal adapter”显式禁用（clipboard 已落地，两条 Copy 命令已接通） | `EditorWorkspaceCommands.cpp` |
 | Recent Projects 已接入 versioned settings、统一 Catalog switch 提交点和 Start Center/File 菜单；仍待跨重启人工验收 | `EditorWorkspaceState.hpp` / `EditorWorkspaceUiBuild.cpp` |
-| Editor settings 已持久化布局、面板可见性、snap 开关和 Recent Projects，Preferences 可配置自动保存。主题和 snap 三类步长仍待接入 | `EditorWorkspaceState.hpp` / `EditorWorkspaceUiBuild.cpp` |
+| Editor settings 已持久化布局、面板可见性、snap 开关与步长和 Recent Projects。Preferences 可配置自动保存与 snap 步长，主题仍待接入 | `EditorWorkspaceState.hpp` / `EditorWorkspaceUiBuild.cpp` |
 | Node registry 已覆盖渲染/相机/灯光/遮挡、Physics、Audio、FX 类节点；Text authoring 入口仍缺失 | `world2DNodeTemplateRegistry()`；`EditorNodePropertyOperations` 已接入 Physics body/shape Inspector |
 | `Fx2DAuthoringDocument` 公共 API 已存在；EditorApp FX 面板源码已接线，待编译与人工交互验收 | [editor-2d.md](editor-2d.md) |
 | 2D 无 Prefab 工作流：不能从选择创建 Prefab，也不能在 World2D 内实例化 Prefab | Node registry / scene operations |
@@ -95,8 +95,7 @@ Tileset 缺失时 palette 显示 EmptyState 且 Paint 禁用。
 
 ### E2 编辑器设置与持久化（P0）
 
-**问题**：主题写死 `Dark/Compact`、snap 步长是编译期常量、SplitView 比例与面板可见性不跨会话保存、
-无 Recent Projects 载体。用户每次启动都从同一硬编码状态开始。
+**剩余功能**：主题目前固定为 `Dark/Compact`，Dark/Light 切换待接入。
 
 **提案范围**：
 
@@ -105,15 +104,16 @@ Tileset 缺失时 palette 显示 EmptyState 且 Paint 禁用。
 - 首批设置项：color scheme（Dark/Light，复用 `makeModernDesktopTheme()` 两档）、snap 三类步长
   （translation/rotation/scale）、Left Dock/Inspector/Bottom Panel 的 fraction 与可见性、
   Recent Projects 列表（E3）、自动保存开关与间隔（E9）。
-- `Edit > Preferences...` 已打开 `UIDialog` 设置面板，当前覆盖自动保存。后续接入主题时复用 TMD-07 的
+- `Edit > Preferences...` 已打开 `UIDialog` 设置面板，当前覆盖自动保存和三类吸附步长。后续接入主题时复用 TMD-07 的
   UI root 重建路径。
-- Viewport Snap toggle 的步长从 settings 读取；Inspector 不重复保存副本。
+- 2D 和 3D 视口共用一组步长。初次使用时，移动为 1 世界单位，旋转为 15 度，缩放为 0.1 的倍率增量。
+  移动和缩放接收严格的正数，旋转还须不超过 360 度。已有设置文件缺少步长时，各项使用原默认值，其余设置照常读取。
+- Apply 校验并原子保存全部更改，然后更新当前视口。保存失败时仍可在对话框里重试。视口 Snap 按钮控制是否吸附，修改步长不改变按钮状态。
 
 **边界**：settings 属于 Editor 私有，不进公共 `Tina::Editor` 头；不保存任何 document 内容；
 读取失败不得阻塞启动。
 
-**验收提示**：改主题/步长/布局后重启进程全部恢复；删除 settings 文件后回到当前默认值；
-settings 写入失败只出 Snackbar warning，不影响 authoring。
+**吸附验收**：将移动、旋转、缩放分别设置为 0.25、30、0.125。在 2D 和 3D 里分别开启 Snap，拖动对应 Gizmo 确认按新步长变化。关闭 Snap 后确认可以自由拖动，重新启用后仍使用新步长。重启后检查数值和吸附行为。分别尝试空值、0、负数、非数值、溢出与旋转 361 度，确认 Apply 会提示并将焦点移到错误字段。在隔离的不可写设置目录中重复 Apply，确认旧值和正在编辑的文档保持不变。用现有缺少步长键的 settings 启动时，检查原有布局、自动保存和最近项目仍被读取。
 
 ### E3 Recent Projects（P0）
 

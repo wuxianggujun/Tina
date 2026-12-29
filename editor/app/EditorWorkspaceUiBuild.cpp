@@ -5354,7 +5354,12 @@ auto EditorWorkspaceState::buildPreferencesDialogUi(
         return Tina::Core::failure(std::move(dialog.error()));
     }
     preferencesDialog_ = *dialog;
-    auto rowLayout = fillWidth(ui.productTheme.controls.textEditHeight);
+    const auto contentRow = [](float height) noexcept {
+        auto layout = fillWidth(height);
+        layout.flexItem.shrink = 0.0F;
+        return layout;
+    };
+    auto rowLayout = contentRow(ui.productTheme.controls.textEditHeight);
     rowLayout.flexContainer.direction = UI::UIFlexDirection::Row;
     rowLayout.flexContainer.alignItems = UI::UIAxisAlignment::Center;
     rowLayout.flexContainer.gap = UI::UILayoutGap::All(ui.productTheme.spacing.space3);
@@ -5377,15 +5382,33 @@ auto EditorWorkspaceState::buildPreferencesDialogUi(
         dialog->content,
         UI::UIFormFieldConfig{
             .label = "Interval in minutes (1–60)",
-            .layout = fillWidth(48.0F),
+            .layout = contentRow(48.0F),
             .textEditLayout = fillWidth(ui.productTheme.controls.textEditHeight),
         });
     if (!interval) {
         return Tina::Core::failure(std::move(interval.error()));
     }
     preferencesAutosaveMinutes_ = interval->textEdit;
+    if (auto label = ui.createLabel(dialog->content,
+            "Viewport steps apply when Snap is on.",
+            contentRow(ui.productTheme.controls.textEditHeight), ui.bodyText); !label) {
+        return Tina::Core::failure(std::move(label.error()));
+    }
+    for (std::size_t index = 0; index < EditorSnapPreferences.size(); ++index) {
+        auto field = ui.tree.buildFormField(
+            dialog->content,
+            UI::UIFormFieldConfig{
+                .label = EditorSnapPreferences[index].label,
+                .layout = contentRow(48.0F),
+                .textEditLayout = fillWidth(ui.productTheme.controls.textEditHeight),
+            });
+        if (!field) {
+            return Tina::Core::failure(std::move(field.error()));
+        }
+        preferencesSnapInputs_[index] = field->textEdit;
+    }
     return storeNode(
-        ui.createLabel(dialog->content, {}, fillWidth(42.0F), ui.bodyText),
+        ui.createLabel(dialog->content, {}, contentRow(42.0F), ui.bodyText),
         preferencesMessage_);
 }
 
@@ -6975,9 +6998,11 @@ auto EditorWorkspaceState::onEnter(Tina::GameStateEnterContext& context) -> Tina
     if (editorSettings_.bottomPanel != BottomPanelKind::None) {
         pendingBottomPanelOpen_ = editorSettings_.bottomPanel;
     }
-    auto initialSnap = viewportTransformGizmo_.snap();
-    initialSnap.enabled = editorSettings_.snapEnabled;
-    (void)viewportTransformGizmo_.setSnap(initialSnap);
+    if (viewportTransformGizmo_.setSnap(editorSettings_.snap) !=
+        Tina::Editor::EditorTransformGizmoOperation::Success) {
+        return Tina::Core::failure(Tina::Editor::EditorErrorCode::InvalidConfiguration,
+                                   "Editor could not initialize viewport snapping");
+    }
     auto fileDropSubscription = context.platformEventSubscriptions().subscribe(
         [this](const Tina::PlatformEventNotification& notification) {
             const auto* fileDrop = std::get_if<Tina::Platform::FileDropEvent>(
