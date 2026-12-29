@@ -209,7 +209,7 @@ Core::Result<Core::u32> captureSourceImportBytes(SourceImportCandidate& candidat
     return captureSource(candidate, config, sourceUtf8Path, readExtent, consumedBytes, {});
 }
 
-Core::Result<Core::u32> Detail::capturePrimarySnapshot(
+Core::Result<Core::u32> Detail::captureWholeFileSnapshot(
     SourceImportCandidate& candidate, const SourceImportCaptureConfig& config,
     std::string_view sourceUtf8Path, const GltfDetail::FileSnapshot& snapshot)
 {

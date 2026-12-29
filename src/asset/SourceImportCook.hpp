@@ -38,7 +38,7 @@ namespace Tina::Asset::Detail {
     std::span<const SourceImportUnitProbeDesc> descs, Core::CancellationToken cancellation);
 
 // Only for a complete, unmodified snapshot returned by readCapturedFileSnapshot.
-[[nodiscard]] Core::Result<Core::u32> capturePrimarySnapshot(
+[[nodiscard]] Core::Result<Core::u32> captureWholeFileSnapshot(
     SourceImportCandidate& candidate, const SourceImportCaptureConfig& config,
     std::string_view sourceUtf8Path, const GltfDetail::FileSnapshot& snapshot);
 

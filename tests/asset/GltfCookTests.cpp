@@ -2287,6 +2287,96 @@ TEST(GltfCookTests, CapturesPrimaryExternalBufferPrefixAndExternalImage)
     }
 }
 
+TEST(GltfCookTests, CancelsExternalImageChunksAndRetriesWithPngDataInLastChunk)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_cancel_image";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "scene.gltf";
+    const auto image = dir / "base color.png";
+    const auto root = dir.string();
+    const SourceImportCaptureConfig capture{.sourceRootUtf8 = root};
+    constexpr auto platform = AssetFormat::TargetPlatform::WindowsX64;
+    writeTextFile(path, externalImageTriangleGltfJson("base%20color.png"));
+    expectGltfCookCancellation(path, "imageOpen", 1);
+
+    // Insert a private PNG chunk after IHDR so that IDAT starts in the third read.
+    const auto original = twoByTwoPngBytes();
+    const auto idat = original.begin() + 33;
+    std::vector<unsigned char> png(original.begin(), idat);
+    png.insert(png.end(), {0, 0x20, 0, 0, 't', 'i', 'N', 'a'});
+    png.resize(png.size() + 2U * 1024U * 1024U, 0);
+    png.insert(png.end(), {0x0C, 0x95, 0x08, 0xBC}); // CRC32 of tiNa and 2 MiB of zeroes.
+    png.insert(png.end(), idat, original.end());
+    writeBinaryFile(image, png);
+    expectGltfCookCancellation(path, "imageReserve", 1);
+    for (const auto* phase : {"imageResize", "imageRead", "imageHash"})
+    {
+        expectGltfCookCancellation(path, phase, 2);
+        expectGltfCookCancellation(path, phase, 3);
+    }
+    expectGltfCookCancellation(path, "imageComplete", 1);
+
+    int reads = 0;
+    int hashes = 0;
+    auto retry = Detail::cookGltfSource(path.string(), platform, &capture, {}, [&](std::string_view phase) {
+        if (phase == "imageRead") ++reads;
+        if (phase == "imageHash") ++hashes;
+        return Core::success();
+    });
+    auto direct = Detail::cookGltfSource(path.string(), platform, nullptr, {}, [](std::string_view phase) {
+        EXPECT_NE(phase, "imageHash");
+        return Core::success();
+    });
+    std::filesystem::remove(image);
+    std::filesystem::remove(path);
+    std::filesystem::remove(dir);
+    ASSERT_TRUE(retry) << retry.error().message;
+    ASSERT_TRUE(direct) << direct.error().message;
+    EXPECT_EQ(reads, 3);
+    EXPECT_EQ(hashes, 3);
+    EXPECT_EQ(retry->request.assets.size(), 4U);
+    EXPECT_EQ(direct->request.assets.size(), 4U);
+    EXPECT_TRUE(direct->sourceImports.sources.empty());
+    ASSERT_EQ(retry->sourceImports.sources.size(), 2U);
+    const auto& source = retry->sourceImports.sources.back();
+    EXPECT_EQ(source.path, "base color.png");
+    EXPECT_EQ(source.readExtent, AssetFormat::SourceImportReadExtent::WholeFile);
+    EXPECT_EQ(source.fileBytes, png.size());
+    const auto digest = Core::digestContentHashV1(std::as_bytes(std::span{png}));
+    ASSERT_TRUE(digest);
+    EXPECT_EQ(source.contentHash, *digest);
+}
+
+TEST(GltfCookTests, ChecksExternalImageSizeBeforeReserveAndCancellationBeforeHeader)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_image_limits";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "scene.gltf";
+    const auto image = dir / "tex.png";
+    const auto root = dir.string();
+    const SourceImportCaptureConfig capture{.sourceRootUtf8 = root};
+    constexpr auto platform = AssetFormat::TargetPlatform::WindowsX64;
+    writeTextFile(path, externalImageTriangleGltfJson("tex.png"));
+    constexpr std::string_view invalidHeader = "invalid PNG";
+    writeTextFile(image, invalidHeader);
+    std::filesystem::resize_file(image, 64U * 1024U * 1024U + 1U);
+    auto oversized = Detail::cookGltfSource(path.string(), platform, &capture, {}, [](std::string_view phase) {
+        EXPECT_NE(phase, "imageReserve");
+        return Core::success();
+    });
+    std::filesystem::resize_file(image, invalidHeader.size());
+    expectGltfCookCancellation(path, "imageHeader", 1);
+    auto invalid = cookGltfFileToCatalogSourceResult(path.string(), platform, capture);
+    std::filesystem::remove(image);
+    std::filesystem::remove(path);
+    std::filesystem::remove(dir);
+    ASSERT_FALSE(oversized);
+    EXPECT_EQ(oversized.error().code, AssetErrorCode::InvalidCatalogConfig);
+    EXPECT_NE(oversized.error().message.find("size"), std::string::npos) << oversized.error().message;
+    ASSERT_FALSE(invalid);
+    EXPECT_NE(invalid.error().message.find("image header"), std::string::npos) << invalid.error().message;
+}
+
 TEST(GltfCookTests, CancelsPrimaryGlbChunksAndRetriesWithEmbeddedImageInLastChunk)
 {
     const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_cancel_glb";

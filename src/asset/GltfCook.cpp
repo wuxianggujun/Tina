@@ -1173,7 +1173,7 @@ void freeCgltfMemory(void* user, void* pointer) noexcept
 // Decode PNG/JPEG (or other stb_image formats) to RGBA8 for Texture2D cook.
 // Supports buffer-view embedded images and relative file URIs next to the glTF.
 struct GltfImageDecodeBudget final {
-    Tina::Core::u64 externalFileBytes = 0;
+    Tina::Core::u64 remainingExternalFileBytes = kMaxGltfTotalBufferBytes;
     Tina::Core::u64 decodedBytes = 0;
 };
 
@@ -1182,7 +1182,8 @@ struct GltfImageDecodeBudget final {
     const std::filesystem::path& gltfFilePath,
     std::vector<std::byte>& outRgba,
     GltfImageDecodeBudget& budget,
-    GltfSourceCaptureContext* capture)
+    GltfSourceCaptureContext* capture,
+    HashCheckpoint& checkpoint)
 {
     if (image == nullptr)
     {
@@ -1215,33 +1216,42 @@ struct GltfImageDecodeBudget final {
             return Core::failure(AssetErrorCode::InvalidCatalogConfig,
                                  "glTF data-URI images must be bufferView-backed for cook (use GLB or buffer views)");
         }
+        if (auto status = checkGltfCook(checkpoint, "imageOpen"); !status)
+            return Core::failure(std::move(status.error()));
         auto imagePath = resolveContainedGltfExternalPath(gltfFilePath, image->uri);
         if (!imagePath)
         {
             return Core::failure(std::move(imagePath.error()));
         }
-        const std::filesystem::path root = gltfFilePath.parent_path();
-        auto snapshot = GltfDetail::readFileSnapshot(*imagePath, &root, kMaxGltfExternalFileBytes);
-        if (!snapshot)
-        {
-            return Core::failure(std::move(snapshot.error()));
-        }
-        if (!checkedAdd(budget.externalFileBytes, snapshot->fileSize, budget.externalFileBytes) ||
-            budget.externalFileBytes > kMaxGltfTotalBufferBytes)
+        // Enforce both limits on the opened file before reserving, reading or hashing it.
+        if (budget.remainingExternalFileBytes == 0)
         {
             return Core::failure(AssetErrorCode::InvalidCatalogConfig,
                                  "glTF external image file budget exceeded");
         }
+        const auto limit = (std::min)(kMaxGltfExternalFileBytes, budget.remainingExternalFileBytes);
+        const std::filesystem::path root = gltfFilePath.parent_path();
+        auto snapshot = capture != nullptr
+            ? GltfDetail::readCapturedFileSnapshot(*imagePath, root, limit,
+                                                   GltfDetail::CapturedFileKind::ExternalImage, checkpoint)
+            : GltfDetail::readFileSnapshot(*imagePath, &root, limit);
+        if (!snapshot)
+        {
+            return Core::failure(std::move(snapshot.error()));
+        }
+        budget.remainingExternalFileBytes -= snapshot->fileSize;
         if (capture != nullptr)
         {
-            auto sourceIndex = captureSourceImportBytes(capture->candidate, capture->config,
-                pathToUtf8Bytes(*imagePath), AssetFormat::SourceImportReadExtent::WholeFile, snapshot->bytes);
+            auto sourceIndex = Detail::captureWholeFileSnapshot(
+                capture->candidate, capture->config, pathToUtf8Bytes(*imagePath), *snapshot);
             if (!sourceIndex)
             {
                 return Core::failure(std::move(sourceIndex.error())
                                          .withContext("decodeImageRgba8", "source capture"));
             }
         }
+        if (auto status = checkGltfCook(checkpoint, "imageHeader"); !status)
+            return Core::failure(std::move(status.error()));
         fileBytes = std::move(snapshot->bytes);
         encoded = reinterpret_cast<const stbi_uc*>(fileBytes.data());
         encodedSize = static_cast<int>(fileBytes.size());
@@ -1461,7 +1471,8 @@ namespace {
     }
     // cgltf borrows the GLB binary chunk. Keep the completed snapshot alive past dataOwner.
     auto source = activeCapture != nullptr
-        ? GltfDetail::readCapturedFileSnapshot(requestedPath, sourceRoot, kMaxGltfSourceFileBytes, checkpoint)
+        ? GltfDetail::readCapturedFileSnapshot(requestedPath, sourceRoot, kMaxGltfSourceFileBytes,
+                                               GltfDetail::CapturedFileKind::Primary, checkpoint)
         : GltfDetail::readFileSnapshot(requestedPath, nullptr, kMaxGltfSourceFileBytes);
     if (!source)
     {
@@ -1472,8 +1483,8 @@ namespace {
     const std::filesystem::path& gltfFilePath = source->finalPath;
     if (activeCapture != nullptr)
     {
-        auto sourceIndex = Detail::capturePrimarySnapshot(result.sourceImports, *captureConfig,
-                                                         gltfUtf8Path, *source);
+        auto sourceIndex = Detail::captureWholeFileSnapshot(result.sourceImports, *captureConfig,
+                                                           gltfUtf8Path, *source);
         if (!sourceIndex)
         {
             return Core::failure(std::move(sourceIndex.error())
@@ -1631,7 +1642,7 @@ namespace {
         {
             DecodedImage candidate{};
             auto dims = decodeImageRgba8(image, gltfFilePath, candidate.rgba, imageBudget,
-                                         activeCapture);
+                                         activeCapture, checkpoint);
             if (!dims)
             {
                 return Core::failure(std::move(dims.error()));

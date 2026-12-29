@@ -44,10 +44,12 @@ struct ExternalBufferSnapshot final {
     const std::filesystem::path* containmentRoot,
     Tina::Core::u64 maxFileBytes) noexcept;
 
-// Retain the complete primary source for parsing and hash each chunk as it arrives.
+enum class CapturedFileKind { Primary, ExternalImage };
+
+// Retain the whole file for parsing or decoding and hash each chunk as it arrives.
 [[nodiscard]] Core::Result<FileSnapshot> readCapturedFileSnapshot(
     const std::filesystem::path& requestedPath, const std::filesystem::path& containmentRoot,
-    Core::u64 maxFileBytes, Core::Detail::HashCheckpoint& checkpoint) noexcept;
+    Core::u64 maxFileBytes, CapturedFileKind kind, Core::Detail::HashCheckpoint& checkpoint) noexcept;
 
 // Once the opened file and prefix are validated, prepare receives the full file size
 // for budget accounting. The caller owns the returned storage even on read failure.

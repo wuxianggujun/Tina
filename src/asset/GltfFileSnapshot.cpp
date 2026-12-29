@@ -555,35 +555,36 @@ Core::Result<ExternalBufferSnapshot> readExternalBufferSnapshot(
 
 Core::Result<FileSnapshot> readCapturedFileSnapshot(
     const std::filesystem::path& requestedPath, const std::filesystem::path& containmentRoot,
-    Core::u64 maxFileBytes, Core::Detail::HashCheckpoint& checkpoint) noexcept
+    Core::u64 maxFileBytes, CapturedFileKind kind, Core::Detail::HashCheckpoint& checkpoint) noexcept
 {
+    const bool image = kind == CapturedFileKind::ExternalImage;
     const auto check = [&](std::string_view phase) {
         return checkpoint ? checkpoint(phase) : Core::success();
     };
     return readSnapshot<FileSnapshot>(requestedPath, &containmentRoot, maxFileBytes, 0,
         false, [&](FileSnapshot& result, Core::usize size, const auto& readExact) -> Core::Status {
-            if (auto status = check("primaryReserve"); !status)
+            if (auto status = check(image ? "imageReserve" : "primaryReserve"); !status)
                 return status;
             auto& bytes = result.bytes;
             bytes.reserve(size);
             auto digest = Core::Detail::digestContentHashStreamV1(size, SourceChunkBytes,
                 [&](Core::usize count) -> Core::Result<std::span<const std::byte>> {
-                    if (auto status = check("primaryResize"); !status)
+                    if (auto status = check(image ? "imageResize" : "primaryResize"); !status)
                         return Core::failure(std::move(status.error()));
                     bytes.resize(bytes.size() + count);
-                    if (auto status = check("primaryRead"); !status)
+                    if (auto status = check(image ? "imageRead" : "primaryRead"); !status)
                         return Core::failure(std::move(status.error()));
                     const auto chunk = std::span{bytes}.last(count);
                     if (auto status = readExact(chunk); !status)
                         return Core::failure(std::move(status.error()));
-                    if (auto status = check("primaryHash"); !status)
+                    if (auto status = check(image ? "imageHash" : "primaryHash"); !status)
                         return Core::failure(std::move(status.error()));
                     return std::span<const std::byte>{chunk};
                 });
             if (!digest)
                 return Core::failure(std::move(digest.error()));
             result.contentHash = *digest;
-            return check("primaryComplete");
+            return check(image ? "imageComplete" : "primaryComplete");
         });
 }
 
