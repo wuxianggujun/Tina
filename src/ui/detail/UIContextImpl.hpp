@@ -211,6 +211,7 @@ struct UIContext::Impl final {
     // the next layout, even on a paint-only failure.
     std::pmr::vector<u8> layoutWorkByIndex;
     Detail::UILayoutOrderScratch layoutOrderScratch;
+    std::pmr::vector<u32> committedLayoutIndexByNodeIndex;
     std::pmr::vector<u32> hitEntryIndexByNodeIndex;
     Detail::UIRoutedPointerListenerRegistry routedPointerListenerRegistry;
     std::pmr::vector<u32> routePathScratch;
@@ -2833,7 +2834,7 @@ struct UIContext::Impl final {
                                                   UIEdgeSpacing safeInsets) const;
 
 
-    void publishControlLayoutState(const std::pmr::vector<u32>& order) noexcept;
+    void publishControlLayoutState(std::span<const UICommittedLayoutEntry> entries) noexcept;
 
 
     [[nodiscard]] Core::Status commitLayout(UILogicalSize viewportSize,

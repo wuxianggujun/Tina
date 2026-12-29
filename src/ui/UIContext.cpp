@@ -102,6 +102,7 @@ UIContext::Impl::Impl(Platform::WindowId owner, UIContextCapacityConfig capaciti
       dirtyBatchByIndex(&allocationLedger->resource()),
       layoutScratchByIndex(&allocationLedger->resource()),
       layoutWorkByIndex(&allocationLedger->resource()), layoutOrderScratch(&allocationLedger->resource()),
+      committedLayoutIndexByNodeIndex(&allocationLedger->resource()),
       hitEntryIndexByNodeIndex(&allocationLedger->resource()),
       routedPointerListenerRegistry(capacities.nodeCapacity, capacities.routedPointerListenerCapacity,
                                     allocationLedger->resource()),
@@ -285,6 +286,7 @@ UIContext::Impl::Create(Platform::WindowId ownerWindow, NormalizedUIContextCapac
     impl->layoutScratchByIndex.resize(normalized.nodeCapacity);
     impl->layoutWorkByIndex.resize(normalized.nodeCapacity, 0);
     impl->layoutOrderScratch.reserve(normalized.nodeCapacity);
+    impl->committedLayoutIndexByNodeIndex.resize(normalized.nodeCapacity, InvalidNodeIndex);
     impl->hitEntryIndexByNodeIndex.resize(normalized.nodeCapacity, InvalidUIHitEntryIndex);
     impl->routePathScratch.reserve(normalized.routePathCapacity);
     impl->pointerCancelRoutePathScratch.reserve(normalized.routePathCapacity);

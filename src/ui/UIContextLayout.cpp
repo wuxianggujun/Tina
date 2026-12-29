@@ -1006,32 +1006,14 @@ void UIContext::Impl::arrangePopupChild(u32 popupIndex, UILogicalRect anchorRect
 [[nodiscard]] const UICommittedLayoutEntry*
 UIContext::Impl::committedLayoutEntryFor(UINodeId node) const noexcept
 {
-    if (!node.hasValue())
+    if (!node.hasValue() || node.index() >= committedLayoutIndexByNodeIndex.size())
     {
         return nullptr;
     }
     const auto& entries = committedLayoutBuffers[publishedLayoutBufferIndex];
-    // Hit skips hidden nodes, but preserves each visible node's layout buffer
-    // offset as paintOrdinal. A failed candidate can overwrite the hit hint.
-    if (node.index() < hitEntryIndexByNodeIndex.size())
-    {
-        const u32 hint = hitEntryIndexByNodeIndex[node.index()];
-        const auto& hits = committedHitBuffers[publishedHitBufferIndex];
-        if (hint < hits.size() && hits[hint].node == node)
-        {
-            const u32 ordinal = hits[hint].paintOrdinal;
-            if (ordinal < entries.size() && entries[ordinal].node == node)
-            {
-                return &entries[ordinal];
-            }
-        }
-    }
-    const auto found = std::find_if(
-        entries.begin(), entries.end(),
-        [node](const UICommittedLayoutEntry& entry) noexcept {
-            return entry.node == node;
-        });
-    return found != entries.end() ? &*found : nullptr;
+    // A reused slot can still point to the previous generation until commit.
+    const u32 ordinal = committedLayoutIndexByNodeIndex[node.index()];
+    return ordinal < entries.size() && entries[ordinal].node == node ? &entries[ordinal] : nullptr;
 }
 
 void UIContext::Impl::arrangeTooltipChild(u32 tooltipIndex, UILogicalRect parentWorldRect,

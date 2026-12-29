@@ -117,13 +117,15 @@ namespace {
     return Core::success();
 }
 
-void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& order) noexcept
+void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayoutEntry> entries) noexcept
 {
-    // All candidate builders have succeeded. Each kind publishes only its own
-    // state (including any materialized bindings), so one preorder walk suffices.
-    for (const u32 index : order)
+    // All builders succeeded. Publish offsets and per-control state in the
+    // same pass, including hidden nodes and deferred overlay layers.
+    for (const UICommittedLayoutEntry& entry : entries)
     {
-        const UINodeId node = idForIndex(index);
+        const UINodeId node = entry.node;
+        const u32 index = node.index();
+        committedLayoutIndexByNodeIndex[index] = entry.paintOrdinal;
         const NodeRecord* record = nodes.tryGet(node.storageId());
         if (record == nullptr)
         {
@@ -914,7 +916,7 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
     lastStyleCandidateRuleCount = candidatePaintCacheStatistics.styleCandidateRuleCount;
     if (layoutNeedsCommit)
     {
-        publishControlLayoutState(layoutOrderScratch.order());
+        publishControlLayoutState(candidateLayoutEntries);
         layoutReuseCacheValid = true;
     }
     clearDirtyState();

@@ -138,6 +138,64 @@ TEST_F(UILayoutTest, SparseChildBeforeParentUpdatesKeepInheritedTextAndInvalidat
     EXPECT_EQ(resource.allocationCount(), allocations);
 }
 
+TEST_F(UILayoutTest, CommittedRectsFollowPublishedOrderAcrossSlotReuseAndFailedPaint)
+{
+    constexpr UI::UILogicalSize viewport{128.0F, 128.0F};
+    ObservingMemoryResource resource;
+    auto context = makeContext({.nodeCapacity = 4, .rootCapacity = 1, .paintSnapshotCapacity = 1}, resource);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto updater = createUpdater(*context, root);
+    const auto first = createPanel(*context, root.rootNodeId());
+    const auto hidden = createPanel(*context, root.rootNodeId());
+    const auto collapsed = createPanel(*context, root.rootNodeId());
+    auto style = fixedSize(32.0F, 12.0F);
+    ASSERT_TRUE(updater.setLayoutStyle(first, style));
+    style.visibility = UI::UIVisibility::Hidden;
+    ASSERT_TRUE(updater.setLayoutStyle(hidden, style));
+    style.visibility = UI::UIVisibility::Collapsed;
+    ASSERT_TRUE(updater.setLayoutStyle(collapsed, style));
+    ASSERT_FALSE(updater.committedLayoutRect(hidden));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const auto allocations = resource.allocationCount();
+    const auto oldLayout = context->publication().committedLayout();
+    const auto oldHidden = requireLayoutEntry(oldLayout, hidden).worldRect;
+    const auto oldCollapsed = requireLayoutEntry(oldLayout, collapsed).worldRect;
+    ASSERT_EQ(context->publication().committedHit().size(), 2U);
+    EXPECT_EQ(updater.committedLayoutRect(hidden).value(), oldHidden);
+    EXPECT_EQ(updater.committedLayoutRect(collapsed).value(), oldCollapsed);
+
+    // Removing the first sibling shifts both non-hit entries in the candidate.
+    ASSERT_TRUE(updater.destroy(first));
+    const auto last = createPanel(*context, root.rootNodeId());
+    ASSERT_EQ(last.index(), first.index());
+    ASSERT_NE(last.generation(), first.generation());
+    ASSERT_TRUE(updater.setLayoutStyle(last, fixedSize(20.0F, 10.0F)));
+    const auto paint = UI::makeSolidBox(UI::rgba8(20, 40, 60, 255));
+    ASSERT_TRUE(updater.setBoxPaint(root.rootNodeId(), paint));
+    ASSERT_TRUE(updater.setBoxPaint(last, paint));
+    const auto rejected = context->publication().commitLayout(viewport);
+    ASSERT_FALSE(rejected);
+    EXPECT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(updater.committedLayoutRect(hidden).value(), oldHidden);
+    EXPECT_EQ(updater.committedLayoutRect(collapsed).value(), oldCollapsed);
+    const auto unpublished = updater.committedLayoutRect(last);
+    ASSERT_FALSE(unpublished);
+    EXPECT_EQ(unpublished.error().code, UI::UIErrorCode::InvalidNode);
+
+    ASSERT_TRUE(updater.setBoxPaint(root.rootNodeId(), {}));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const auto layout = context->publication().committedLayout();
+    EXPECT_NE(requireLayoutEntry(layout, hidden).worldRect, oldHidden);
+    for (const auto& entry : layout.entries())
+    {
+        EXPECT_EQ(updater.committedLayoutRect(entry.node).value(), entry.worldRect);
+    }
+    EXPECT_FALSE(updater.committedLayoutRect(first));
+    EXPECT_EQ(resource.allocationCount(), allocations);
+}
+
 TEST_F(UILayoutTest, IncrementalArrangeRetiresWorkAcrossFailedPaintOnlyCommitsAndPoolHoles)
 {
     constexpr UI::UILogicalSize viewport{128.0F, 128.0F};

@@ -123,8 +123,8 @@ Runtime 私有持有主窗口 UIContext；普通游戏不取得裸 `UIContext*`�
 
 - `GameStateEnterContext::primaryWindowUIRootBuilder()` 只在 `onEnter()` 当前 epoch 有效；
 - `UIUpdateContext::primaryWindowUITreeUpdater(root)` 只在 `updateUI()` 当前 epoch 对该 root 有效；
-- `PrimaryWindowUITreeUpdater::committedLayoutRect(node)` 复制上一轮成功 layout commit 的 root-scoped
-  `worldRect`；返回值不借用 snapshot，未提交/跨 root/失效节点返回 `InvalidNode`；
+- `PrimaryWindowUITreeUpdater` 和 `UITreeUpdater` 的 `committedLayoutRect(node)` 都按值返回本根节点下
+  最近一次成功发布的 `worldRect`。节点未发布、跨根或已失效时返回 `InvalidNode`。
 - `PrimaryWindowUITreeUpdater::beginBuildTransaction()` 返回的 move-only transaction 只在当前 epoch 有效；
 - facade 的第一次失败成为 phase sticky error，回调结束后统一返回；
 - builder/updater/transaction、span 和 committed view 不得跨 phase 保存；活动 transaction 若逃逸 callback，
@@ -133,8 +133,8 @@ Runtime 私有持有主窗口 UIContext；普通游戏不取得裸 `UIContext*`�
 `PrimaryWindowUITreeUpdater` 通过统一 `createElement()` 创建 ListView/TreeView/VirtualGridView/DataGrid，并暴露其 DataSource、
 style/paint、metrics、selection、scroll，以及 Tree expansion 操作；这些 facade 与其他 mutation 一样受 phase epoch 和
 owner-thread 约束，不把 `UIContext` 或第三方类型暴露给游戏。
-直接 `UITreeUpdater` 提供相同的 `committedLayoutRect()` 数值复制契约。由于 Runtime 的 RenderScene extraction 位于
-本帧 UI update/commit 之前，组合层在 `updateUI()` 读取 rect 后应从下一帧开始使用，不能假定正在修改的布局已发布。
+Runtime 在本帧 `updateUI()` 之前提取 RenderScene。要让场景跟随 UI，在 `updateUI()` 复制矩形，
+从下一帧开始使用。当前回调中的布局修改要等提交成功后才能读到。
 
 ## Element authoring 与布局契约
 
@@ -349,8 +349,6 @@ Anchor/Menu disable、Hidden/Collapsed、destroy 与 Modal scope 改变都会关
 `matchAnchorWidth`、keyboard wrap 与 `closeOnActivate`。布局读取最后成功提交的 Anchor geometry，按可用空间
 Auto/flip 并在 viewport 内 clamp；`UIMenuMetrics` 只在 Layout/Hit/Paint/Semantics 同一提交成功后更新
 `anchorRect/menuRect/resolvedPlacement/open`，失败提交保留旧 snapshot 与 metrics。
-Menu 和 Tooltip 查询可见锚点时，通过已发布命中条目的 `paintOrdinal` 定位布局条目。两处都校验完整节点 ID。
-隐藏节点缺少命中条目，或失败提交留下的索引与已发布快照不符时，回退到已发布布局中查找。
 
 发布成功后，UI 从活动叶菜单向上回溯一次，复用分支缓冲区按根到叶的顺序检查新快照。若多级锚点同时
 失效，直接按缓冲区记录从叶菜单向上关闭到首个失效菜单，保留其上层菜单，无需再次查找父链。
@@ -487,9 +485,24 @@ release/cancel 一律回中。每一条都对应 cocos2d-x 圆形控件上的一
 
 ## Tree 与事务提交
 
-Tree mutation、layout、hit、paint 与 semantics 都有固定容量和明确 commit。失败不能发布半份 snapshot；
-下一次成功 commit 才替换旧 view。UI input route 读取上一帧 committed hit snapshot，本帧 `updateUI()`
-后的 layout/paint 在 Render 前提交，并从下一帧开始参与命中。
+树、布局、命中、绘制和语义快照都有固定容量。提交失败时，上一份成功发布的快照仍可读。
+输入路由使用上次提交的命中快照。`updateUI()` 的修改在渲染前提交，本帧可见，下一帧参与命中。
+
+### 布局查询与提交成本
+
+| 操作 | 成本与边界 |
+| --- | --- |
+| 按节点 ID 定位已发布的布局条目 | O(1)，包括 Hidden 和 Collapsed 节点。Menu、Tooltip 和 `committedLayoutRect()` 共用该索引。 |
+| 无变化的 `commitLayout()` | 先采样动画并推进 Tooltip 计时。若没有产生新变化且视口和安全边距不变，跳过快照重建。 |
+| 仅绘制变化 | 复用布局与命中快照，按需刷新绘制缓存。容量预检仍扫描全部布局条目。 |
+| 布局变化 | 干净子树可复用测量与排列结果。完整布局快照仍写入所有存活节点。 |
+
+布局索引在创建 Context 时预分配，数据区占 `4 × nodeCapacity` 字节。Layout、Hit、Paint 和 Semantics
+候选全部成功后，按布局快照的绘制顺序遍历一次，同时写入每个节点的 `paintOrdinal`、控件几何、
+滚动偏移和虚拟行绑定。VirtualGridView 和 DataGrid 各自发布已实例化的条目。查询时核对完整节点 ID，
+复用槽位的新节点无法读到上一代的矩形。提交失败或仅更新绘制时保留原索引和控件布局状态。
+
+### 结构与增量布局
 
 `UIElementBuildTransaction` 开始后其子树是 live retained state，但任何 committed view 都不能中途观察它；
 成功 `commit()` 只结束 build guard，下一次正常 `commitLayout()` 才一次发布。预算耗尽、子节点 descriptor
@@ -534,35 +547,30 @@ preorder 中一次传播，publication 不再为每个节点重复回溯祖先�
 同一轮内每条边至多为测量和排列各向下遍历一次。全量布局直接为所有存活节点登记两项工作及其子树完成位，
 包括提交失败后的全量重试和响应式布局的后续全量轮次。完成位只表示工作已登记，仍需执行测量和排列。
 
-有布局变化时，等 Layout、Hit、Paint、Semantics 候选全部成功，控件状态发布只按布局前序遍历一次，
-按节点类型写入滚动偏移、控件几何与虚拟行绑定。VirtualGridView 和 DataGrid 仍由各自的视图发布已实例化的条目。
-提交失败保留旧几何与绑定，重试成功才把经过范围限制的滚动偏移写回。仅有绘制变化时跳过这一步。
+### 绘制层与快照顺序
 
 绘制层级依次为 `Content < Modal < Popup < Tooltip`。节点的 `UIPaintLayer` 取 `max(parentLayer, ownLayer)`，
 只有 Modal、Popup、Menu（与 Popup 同层）和 Tooltip 会提升自己及其子树。
 
 构建布局快照时只扫描一次结构前序。普通内容直接写入快照，其他层借用每个节点已有的布局暂存字段，
 按前序串起同层节点。每次构建单独记录各层首尾，走到本次末项即停止，避免沿用上次提交的链接。
-空层无需扫描，折叠节点仍保留布局条目。只有普通内容的页面每个节点只检查一次绘制层，原来要检查四次。
-完整快照仍需写入所有布局条目。
+空层无需扫描，折叠节点仍保留布局条目。只有普通内容的页面每个节点只检查一次绘制层。
 
-**没有 per-node z-index，这是刻意的**：hit 与 semantics 快照都靠回查"已发射条目"解析祖先，前者在祖先缺失时
-硬失败，后者会静默读到零值 scratch 而损坏 a11y 父子关系。因此提升只能整棵子树移动，子节点永远不能越过自己的
-父节点。
-
-`Modal` 是真实 layer 而非普通流，因为模态性是由 hit 快照强制的：在此之前把 Modal 写在兄弟节点之前，会让
-chrome 画在 scrim 之上却又完全不可点击 —— 看起来像渲染 bug，且没有任何断言或诊断。
+命中和语义快照依靠已写入的祖先条目建立父子关系，要求父节点先于子节点写入。
+当前按子树提升绘制层，不提供单节点 z-index。Modal 层把遮罩绘制在普通内容之上，使显示顺序与模态输入范围一致。
 
 活动菜单和所属菜单项单独排序。普通弹层写入后，先写父菜单及其菜单项，再写子菜单及其菜单项，最后写入
 Tooltip 层。即使先创建了子菜单，父菜单仍排在它前面。布局快照排序从活动叶菜单向上走一次，每级只查询
 一次父菜单。活动菜单借用已完成排列的工作字节作标记，用同层链接指向下一级。菜单项直接读取结构父节点
 的标记。写入各级菜单时立即清掉标记，后续命中或绘制提交失败也不会影响重试。
 
-`layoutOrdinal` 保持纯 preorder，与 `paintOrdinal` 解耦 —— Layout Debugger 的子树排除依赖 preorder 区间性质。
+`layoutOrdinal` 记录树的前序位置，Layout Debugger 据此识别连续的子树区间。`paintOrdinal` 记录布局条目在
+绘制顺序中的位置。弹层可以改变两者的相对顺序，查询矩形时使用后者。
 
-当前性能边界需要如实区分：无 dirty 且 viewport 不变的 `commitLayout()` 会直接返回，
-`lastLayoutPassCount/lastHitRebuildCount/lastPaintSnapshotRebuildCount` 均为零；paint-only 状态变化不会使
-Layout/Hit dirty。绘制缓存直接从 dirty queue 查找变化节点，先校验节点代际，再读取槽位上的脏标记。
+### 绘制缓存与容量预检
+
+可通过 `lastLayoutPassCount`、`lastHitRebuildCount` 和 `lastPaintSnapshotRebuildCount` 检查各阶段是否执行。
+绘制缓存直接从 dirty queue 查找变化节点，先校验节点代际，再读取槽位上的脏标记。
 虚拟集合还会检查自身的行池，已单独标记 Paint 的行只刷新一次。焦点、悬停和按下状态仍检查上次与本次的交互节点。
 缓存刷新不遍历整份布局，也不改变绘制顺序。节点的非空脏标记同时表示当前代已入队，重复写入合并到同一槽位。
 提交失败会保留队列供重试。提交成功后，空队列无需清理，稀疏队列只清零队内条目对应的标记。

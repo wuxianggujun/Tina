@@ -455,15 +455,9 @@ Core::Result<UILogicalRect> UITreeUpdater::committedLayoutRect(UINodeId node) co
         return Core::failure(UIErrorCode::InvalidNode,
                              "UI committed layout query requires a live node in the updater root");
     }
-    const auto hits = m_context->m_impl->committedHit().entries();
-    const auto hitIndex = m_context->m_impl->hitEntryIndexByNodeIndex[node.index()];
-    if (hitIndex < hits.size() && hits[hitIndex].node == node) return hits[hitIndex].worldRect;
-    for (const UICommittedLayoutEntry& entry : m_context->m_impl->committedLayout().entries())
+    if (const auto* entry = m_context->m_impl->committedLayoutEntryFor(node))
     {
-        if (entry.node == node)
-        {
-            return entry.worldRect;
-        }
+        return entry->worldRect;
     }
     return Core::failure(UIErrorCode::InvalidNode,
                          "UI node is absent from the committed layout snapshot");
