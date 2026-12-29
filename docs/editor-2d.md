@@ -565,7 +565,8 @@ Editor 在项目日志和候选归属记录写入后改名，以原 AssetId 重�
 分隔符或 `..` 形成的同文件别名按同一物理路径处理。后台 `EditorSourceImportService` 在单个有界 batch 中执行 ingress、merge 和共享 Asset pipeline，
 按 `Preparing` / `Copying` / `Cooking` 发布批级状态，probe 完整 unit 集并生成 fully validated fresh stage；文件比较每 64 KiB
 检查协作取消，不为几十张图片派生无界 per-file 线程，也不接触 UI、Render 或 `AssetSystem`；pipeline 把精确的 fully
-validated owning `CatalogSnapshot` 交给合并阶段。烘焙临时内存释放后，同一导入线程根据最终快照构建 Project Assets 索引，
+validated owning `CatalogSnapshot` 交给合并阶段。增量烘焙直接将未变化单元的元数据合并到新候选中，共享来源路径只登记一次，
+并校验内容摘要、字节数和读取范围一致。烘焙临时内存释放后，同一导入线程根据最终快照构建 Project Assets 索引，
 包括来源文件名、相对文件夹、切片标签、编辑资源元数据和依赖关系。它在处理来源和条目之间检查取消请求。已开始的单次文件操作和最终模型排序仍需返回。
 导入线程还根据最终输出生成按 AssetId 排序的来源索引。Ready 同时持有输出与索引，工作区在切换时一起接管。
 导入线程在交付前核对烘焙模式、单元统计、逐项来源路径、输出 ID 和类型，以及选中文件与副本的归属。

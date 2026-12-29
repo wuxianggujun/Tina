@@ -6,6 +6,7 @@
 #include <map>
 #include <new>
 #include <set>
+#include <string_view>
 #include <utility>
 
 namespace Tina::Asset {
@@ -57,14 +58,15 @@ struct CandidateBuilder final {
 }
 
 [[nodiscard]] Core::Result<Core::u32>
-appendSource(CandidateBuilder& builder, const SourceImportCapturedSource& source)
+appendSource(CandidateBuilder& builder, std::string_view path, Core::ContentHash contentHash,
+             Core::u64 fileBytes, AssetFormat::SourceImportReadExtent readExtent)
 {
-    const auto existing = builder.sourceIndexes.find(source.path);
-    if (existing != builder.sourceIndexes.end())
+    const auto existing = builder.sourceIndexes.lower_bound(path);
+    if (existing != builder.sourceIndexes.end() && existing->first == path)
     {
         const auto& current = builder.candidate.sources[existing->second];
-        if (current.contentHash != source.contentHash || current.fileBytes != source.fileBytes ||
-            current.readExtent != source.readExtent)
+        if (current.contentHash != contentHash || current.fileBytes != fileBytes ||
+            current.readExtent != readExtent)
         {
             return Core::failure(AssetErrorCode::InvalidCatalogConfig,
                                  "shared source has inconsistent fingerprints");
@@ -73,21 +75,46 @@ appendSource(CandidateBuilder& builder, const SourceImportCapturedSource& source
     }
 
     const auto index = static_cast<Core::u32>(builder.candidate.sources.size());
-    builder.candidate.sources.push_back(source);
-    builder.sourceIndexes.emplace(source.path, index);
+    builder.candidate.sources.push_back(SourceImportCapturedSource{
+        .path = std::string(path),
+        .contentHash = contentHash,
+        .fileBytes = fileBytes,
+        .readExtent = readExtent,
+    });
+    builder.sourceIndexes.emplace_hint(existing, builder.candidate.sources.back().path, index);
     return index;
+}
+
+[[nodiscard]] Core::Status claimUnitId(CandidateBuilder& builder, SourceImportUnitId unitId)
+{
+    if (!builder.unitIds.insert(unitId).second)
+    {
+        return Core::failure(AssetErrorCode::InvalidCatalogConfig,
+                             "source import candidate contains duplicate unit ids");
+    }
+    return Core::success();
+}
+
+[[nodiscard]] Core::Status appendOutput(CandidateBuilder& builder, SourceImportCapturedUnit& unit,
+                                        const SourceImportCapturedOutput& output)
+{
+    if (!builder.outputIds.insert(output.assetId).second)
+    {
+        return Core::failure(AssetErrorCode::InvalidCatalogConfig,
+                             "source import output has multiple owners");
+    }
+    unit.outputs.push_back(output);
+    return Core::success();
 }
 
 [[nodiscard]] Core::Status appendUnit(CandidateBuilder& builder,
                                       const SourceImportCandidate& sourceCandidate,
                                       const SourceImportCapturedUnit& sourceUnit)
 {
-    if (!builder.unitIds.insert(sourceUnit.unitId).second)
+    if (const auto status = claimUnitId(builder, sourceUnit.unitId); !status)
     {
-        return Core::failure(AssetErrorCode::InvalidCatalogConfig,
-                             "source import candidate contains duplicate unit ids");
+        return status;
     }
-
     SourceImportCapturedUnit unit{
         .unitId = sourceUnit.unitId,
         .importerKind = sourceUnit.importerKind,
@@ -102,7 +129,9 @@ appendSource(CandidateBuilder& builder, const SourceImportCapturedSource& source
             return Core::failure(AssetErrorCode::InvalidCatalogConfig,
                                  "source import input index is out of range");
         }
-        auto index = appendSource(builder, sourceCandidate.sources[input.sourceIndex]);
+        const auto& source = sourceCandidate.sources[input.sourceIndex];
+        auto index = appendSource(builder, source.path, source.contentHash, source.fileBytes,
+                                  source.readExtent);
         if (!index)
         {
             return Core::failure(std::move(index.error()));
@@ -115,12 +144,10 @@ appendSource(CandidateBuilder& builder, const SourceImportCapturedSource& source
     unit.outputs.reserve(sourceUnit.outputs.size());
     for (const auto& output : sourceUnit.outputs)
     {
-        if (!builder.outputIds.insert(output.assetId).second)
+        if (const auto status = appendOutput(builder, unit, output); !status)
         {
-            return Core::failure(AssetErrorCode::InvalidCatalogConfig,
-                                 "source import output has multiple owners");
+            return status;
         }
-        unit.outputs.push_back(output);
     }
     builder.candidate.units.push_back(std::move(unit));
     return Core::success();
@@ -160,9 +187,10 @@ appendSource(CandidateBuilder& builder, const SourceImportCapturedSource& source
                              "retained source import unit has unsupported importer kind");
     }
 
-    SourceImportCandidate temporary{
-        .targetPlatform = baseline.header().targetPlatform,
-    };
+    if (const auto status = claimUnitId(builder, sourceUnit->unitId); !status)
+    {
+        return status;
+    }
     SourceImportCapturedUnit unit{
         .unitId = sourceUnit->unitId,
         .importerKind = static_cast<SourceImporterKind>(sourceUnit->importerKind),
@@ -185,14 +213,14 @@ appendSource(CandidateBuilder& builder, const SourceImportCapturedSource& source
             return Core::failure(AssetErrorCode::InvalidCatalogConfig,
                                  "retained source import source is missing");
         }
-        temporary.sources.push_back(SourceImportCapturedSource{
-            .path = std::string(*path),
-            .contentHash = source->contentHash,
-            .fileBytes = source->fileBytes,
-            .readExtent = source->readExtent,
-        });
+        auto index = appendSource(builder, *path, source->contentHash, source->fileBytes,
+                                  source->readExtent);
+        if (!index)
+        {
+            return Core::failure(std::move(index.error()));
+        }
         unit.inputs.push_back(SourceImportCapturedInput{
-            .sourceIndex = static_cast<Core::u32>(temporary.sources.size() - 1U),
+            .sourceIndex = *index,
             .flags = input->flags,
         });
     }
@@ -205,14 +233,17 @@ appendSource(CandidateBuilder& builder, const SourceImportCapturedSource& source
             return Core::failure(AssetErrorCode::InvalidCatalogConfig,
                                  "retained source import output is missing");
         }
-        unit.outputs.push_back(SourceImportCapturedOutput{
-            .assetId = output->assetId,
-            .assetKind = output->assetKind,
-        });
+        if (const auto status = appendOutput(builder, unit, SourceImportCapturedOutput{
+                .assetId = output->assetId,
+                .assetKind = output->assetKind,
+            }); !status)
+        {
+            return status;
+        }
         retainedAssetIds.push_back(output->assetId);
     }
-    temporary.units.push_back(std::move(unit));
-    return appendCandidate(builder, temporary);
+    builder.candidate.units.push_back(std::move(unit));
+    return Core::success();
 }
 
 } // namespace
@@ -236,7 +267,7 @@ composeSourceImportCandidate(const SourceImportCandidateComposeDesc& desc)
     try
     {
         CandidateBuilder builder{};
-        if (emptyComposition)
+        if (emptyComposition || !desc.retainedUnitIds.empty())
         {
             if (const auto status = acceptTargetPlatform(
                     builder, desc.baseline->header().targetPlatform); !status)
