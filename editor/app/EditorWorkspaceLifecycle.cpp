@@ -1468,11 +1468,14 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
         if (auto status = tree->setText(projectAssetSearchInput_, {}); !status) {
             return status;
         }
-        if (auto status = projectAssets_.setSearchQuery({}); !status) {
+        if (auto status = projectAssets_.setFilterAndSearchQuery(
+                Tina::Editor::ProjectAssetTypeFilter::All, {}); !status) {
             return status;
         }
-        if (auto status = applyProjectAssetTypeFilter(
-                *tree, Tina::Editor::ProjectAssetTypeFilter::All); !status) {
+        if (auto status = tree->setDropdownOpen(projectAssetTypeDropdown_, false); !status) {
+            return status;
+        }
+        if (auto status = refreshProjectAssetCollection(*tree, "Project Asset filters reset"); !status) {
             return status;
         }
         if (auto status = tree->requestFocus(projectAssetSearchInput_); !status) {
