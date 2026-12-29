@@ -511,8 +511,9 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
     }
     const auto key = *pendingAutosaveRestoreKey_;
     const auto tabIndex = documentTabs_.find(key);
+    auto* session = findDocumentSession(key);
     const std::string stem = autosaveStem(key);
-    if (!tabIndex || stem.empty()) {
+    if (!tabIndex || !session || stem.empty()) {
         authoringFeedback_ = "Autosave restore skipped: document tab is no longer open";
         return finishRestore();
     }
@@ -542,26 +543,25 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
     Tina::Core::Status loaded = Tina::Core::success();
     bool refreshPreview = false;
     bool refreshAnimation = false;
-    bool dirty = true;
+    bool dirty = false;
     switch (key.kind) {
     case Tina::Editor::EditorDocumentKind::World2D: {
         auto* target = resolveDocument(document_, world2DDocumentOwnerKey_);
-        if (target) loaded = target->loadSnapshot(bytes);
-        else loaded = missingDocument();
+        loaded = target ? target->loadSnapshot(bytes) : missingDocument();
+        if (loaded) dirty = !savedBaselineMatches(session->savedBaseline, *target);
         refreshPreview = target == &document_ && workspaceMode_ == WorkspaceMode::World2D;
         break;
     }
     case Tina::Editor::EditorDocumentKind::World3D: {
         auto* target = resolveDocument(document3D_, world3DDocumentOwnerKey_);
-        if (target) loaded = target->loadPayload(bytes);
-        else loaded = missingDocument();
+        loaded = target ? target->loadPayload(bytes) : missingDocument();
+        if (loaded) dirty = !savedBaselineMatches(session->savedBaseline, *target);
         refreshPreview = target == &document3D_ && workspaceMode_ == WorkspaceMode::World3D;
         break;
     }
     case Tina::Editor::EditorDocumentKind::TileMap2D: {
         auto* target = resolveDocument(tileMapDocument_, tileMapDocumentOwnerKey_);
-        auto* session = findDocumentSession(key);
-        if (!target || !session) {
+        if (!target) {
             loaded = missingDocument();
             break;
         }
@@ -569,10 +569,7 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         loaded = loadTileMapAutosave(path, key.assetId, *target);
         if (!loaded) break;
         session->tileMapAutosaveRevision = target->revision();
-        session->autosaveLastWrite = autosaveClock_.now();
-        session->autosaveLastFailure = {};
         dirty = !savedBaselineMatches(session->savedBaseline, *target);
-        if (!dirty) clearDocumentAutosave(key);
         if (target == &tileMapDocument_) {
             if (target->tilesetId() != previousTileset) tileMapUsesPlaceholderTileset_ = false;
             tileStroke_ = {};
@@ -589,8 +586,7 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
     }
     case Tina::Editor::EditorDocumentKind::SpriteAnimation2D: {
         auto* target = resolveDocument(spriteAnimationDocument_, spriteAnimationDocumentOwnerKey_);
-        const auto* session = findDocumentSession(key);
-        if (!target || !session) {
+        if (!target) {
             loaded = missingDocument();
             break;
         }
@@ -629,6 +625,7 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
             break;
         }
         *target = std::move(*restored);
+        dirty = !savedBaselineMatches(session->savedBaseline, *target);
         if (target == &fx2DDocument_) {
             fxPreview_.reset();
             fxPreviewRevision_ = 0;
@@ -646,6 +643,13 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         authoringFeedback_ = "Autosave restore rejected: ";
         authoringFeedback_ += loaded.error().message;
         return finishRestore();
+    }
+    if (dirty) {
+        // Track the restored backup so a later return to the baseline can clear it too.
+        session->autosaveLastWrite = autosaveClock_.now();
+        session->autosaveLastFailure = {};
+    } else {
+        clearDocumentAutosave(key);
     }
     if (auto status = documentTabs_.setDirty(*tabIndex, dirty); !status) return status;
     authoringFeedback_ = dirty ? "Autosave restored; save the document to keep the recovery"

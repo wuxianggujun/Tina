@@ -1209,9 +1209,10 @@ auto EditorWorkspaceState::synchronizeActiveTabDirty() noexcept -> Tina::Core::S
         return Tina::Core::success();
     }
     const bool dirty = activeTabDocumentDirty();
-    if (tab->key.kind == Tina::Editor::EditorDocumentKind::TileMap2D && tab->dirty && !dirty) {
+    if (tab->dirty && !dirty) {
         const auto* session = findDocumentSession(tab->key);
         if (session && session->autosaveLastWrite != Tina::Core::MonotonicTimePoint{}) {
+            // Undo and History can return to the saved content before the next backup is due.
             clearDocumentAutosave(tab->key);
         }
     }
