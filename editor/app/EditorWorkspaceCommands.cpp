@@ -2786,6 +2786,8 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
             authoringFeedback_ = "Resolve the failed import before scanning Source";
         } else if (activeProjectWorkspace_ && !projectCatalogOperationPending()) {
             sourceWatch_.rescan();
+            // A manual retry should report its outcome even if the error repeats.
+            sourceWatchWarning_.clear();
             authoringFeedback_ = "Source scan queued. Save resource edits and stop Play to continue";
         } else authoringFeedback_ = "Open a project and finish any pending import first";
         break;
