@@ -292,16 +292,6 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
             break;
         }
     };
-    const auto considerBytes = [&](Tina::Editor::EditorDocumentKey key, auto documentBytes) {
-        consider(key, [&](const WorkspaceSessionState& session) {
-            const std::span<const std::byte> bytes = documentBytes();
-            if (bytes.empty() || (session.savedBaseline.captured &&
-                baselineBytesMatch(session.savedBaseline.primaryBytes, bytes))) {
-                return BackupOutcome::Skipped;
-            }
-            return writeBackup(key, bytes) ? BackupOutcome::Written : BackupOutcome::Failed;
-        });
-    };
     const auto resolveDocument = [this](const auto& resident,
                                         Tina::Editor::EditorDocumentKey owner,
                                         Tina::Editor::EditorDocumentKey key) {
@@ -310,14 +300,30 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
         using Document = std::remove_cvref_t<decltype(resident)>;
         return suspended ? std::get_if<Document>(&suspended->document) : nullptr;
     };
+    const auto considerScene = [&](Tina::Editor::EditorDocumentKey key, const auto& resident,
+                                   Tina::Editor::EditorDocumentKey owner, auto documentBytes) {
+        consider(key, [&](WorkspaceSessionState& session) {
+            const auto* document = resolveDocument(resident, owner, key);
+            if (!document || session.autosaveProcessedRevision == document->revision()) {
+                return BackupOutcome::Skipped;
+            }
+            const std::span<const std::byte> bytes = (document->*documentBytes)();
+            if (bytes.empty()) return BackupOutcome::Skipped;
+            if (savedBaselineMatches(session.savedBaseline, *document)) {
+                session.autosaveProcessedRevision = document->revision();
+                return BackupOutcome::Skipped;
+            }
+            if (!writeBackup(key, bytes)) return BackupOutcome::Failed;
+            session.autosaveProcessedRevision = document->revision();
+            return BackupOutcome::Written;
+        });
+    };
 
     using Tina::Editor::EditorDocumentKind;
-    considerBytes({.kind = EditorDocumentKind::World2D}, [&] {
-        return workspaceSessionDocumentBytes(WorkspaceMode::World2D);
-    });
-    considerBytes({.kind = EditorDocumentKind::World3D}, [&] {
-        return workspaceSessionDocumentBytes(WorkspaceMode::World3D);
-    });
+    considerScene({.kind = EditorDocumentKind::World2D}, document_, world2DDocumentOwnerKey_,
+                  &Tina::Editor::World2DAuthoringDocument::snapshotBytes);
+    considerScene({.kind = EditorDocumentKind::World3D}, document3D_, world3DDocumentOwnerKey_,
+                  &Tina::Editor::World3DAuthoringDocument::payloadBytes);
     for (Tina::Core::usize index = 0; index < documentTabs_.tabCount(); ++index) {
         const auto* tab = documentTabs_.tab(index);
         if (tab == nullptr || !tab->key.assetId) continue;
@@ -613,14 +619,20 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
     case Tina::Editor::EditorDocumentKind::World2D: {
         auto* target = resolveDocument(document_, world2DDocumentOwnerKey_);
         loaded = target ? target->loadSnapshot(bytes) : missingDocument();
-        if (loaded) dirty = !savedBaselineMatches(session->savedBaseline, *target);
+        if (loaded) {
+            session->autosaveProcessedRevision = target->revision();
+            dirty = !savedBaselineMatches(session->savedBaseline, *target);
+        }
         refreshPreview = target == &document_ && workspaceMode_ == WorkspaceMode::World2D;
         break;
     }
     case Tina::Editor::EditorDocumentKind::World3D: {
         auto* target = resolveDocument(document3D_, world3DDocumentOwnerKey_);
         loaded = target ? target->loadPayload(bytes) : missingDocument();
-        if (loaded) dirty = !savedBaselineMatches(session->savedBaseline, *target);
+        if (loaded) {
+            session->autosaveProcessedRevision = target->revision();
+            dirty = !savedBaselineMatches(session->savedBaseline, *target);
+        }
         refreshPreview = target == &document3D_ && workspaceMode_ == WorkspaceMode::World3D;
         break;
     }

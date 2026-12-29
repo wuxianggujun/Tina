@@ -1535,6 +1535,7 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
         session.autosaveLastWrite = {};
         session.autosaveLastFailure = {};
         session.autosaveCleanupLastFailure.reset();
+        session.autosaveProcessedRevision.reset();
     }
     queueAutosaveRestoreScan();
     rememberRecentProject(activeProjectWorkspace_->projectRootUtf8());
