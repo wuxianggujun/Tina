@@ -26,7 +26,7 @@ public:
     ~EditorSourceWatch();
     void reset() noexcept;
     void pauseAutomatic() noexcept { automaticPausePending_ = true; }
-    void rescan() noexcept { manual_ = true; }
+    void rescan() noexcept;
     [[nodiscard]] Core::Result<std::optional<EditorSourceChanges>> poll(
         std::string_view root, std::string_view state, bool enabled);
 private:

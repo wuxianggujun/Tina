@@ -63,6 +63,7 @@ struct EditorSourceWatch::Worker final {
     std::condition_variable_any wake;
     std::string requestedRoot, requestedState;
     bool requested{}, busy{};
+    bool scanFailed{}; // workspace thread only
     std::atomic_bool done{false};
     std::jthread thread; // joins before any storage above can be destroyed
 
@@ -254,6 +255,13 @@ void EditorSourceWatch::reset() noexcept
     automaticPausePending_ = false;
 }
 
+void EditorSourceWatch::rescan() noexcept
+{
+    // Repeated clicks join the current manual scan, including the interval
+    // between its two observations. A reported failure can be retried now.
+    if (!worker_ || !worker_->fullScan || worker_->scanFailed) manual_ = true;
+}
+
 Core::Result<std::optional<EditorSourceChanges>> EditorSourceWatch::poll(
     std::string_view root, std::string_view state, bool enabled) try
 {
@@ -276,6 +284,8 @@ Core::Result<std::optional<EditorSourceChanges>> EditorSourceWatch::poll(
     if (w.busy) {
         w.busy = false;
         if (!superseded && w.error) {
+            w.staged = false; // The retry needs two successful observations.
+            w.scanFailed = true;
             next_ = now + std::chrono::seconds{5};
             return Core::failure(std::move(*std::exchange(w.error, std::nullopt)));
         } else if (!superseded && w.result) {
@@ -296,9 +306,11 @@ Core::Result<std::optional<EditorSourceChanges>> EditorSourceWatch::poll(
         w.done.store(false, std::memory_order_relaxed);
         w.busy = w.requested = true;
     }
+    w.scanFailed = false;
     w.wake.notify_one();
     return std::nullopt;
 } catch (const std::exception&) {
+    if (worker_) worker_->scanFailed = true;
     next_ = std::chrono::steady_clock::now() + std::chrono::seconds{5};
     return Core::failure(Core::CoreErrorCode::Io, "Could not start Source scan");
 }
