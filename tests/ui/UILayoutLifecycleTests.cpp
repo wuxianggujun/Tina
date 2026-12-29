@@ -1,5 +1,7 @@
 #include "UILayoutTestSupport.hpp"
 
+#include <vector>
+
 namespace Tina::Tests {
 namespace {
 
@@ -56,6 +58,80 @@ TEST_F(UILayoutTest, MultipleMutationsAreCommittedByASingleLayoutPass)
     EXPECT_EQ(afterLayout.lastLayoutPassCount, 1U);
     EXPECT_EQ(afterLayout.lastLayoutMeasuredNodeCount, 4U);
     EXPECT_EQ(afterLayout.lastLayoutArrangedNodeCount, 4U);
+}
+
+TEST_F(UILayoutTest, SparseChildBeforeParentUpdatesKeepInheritedTextAndInvalidateDirectEdits)
+{
+    constexpr usize NodeCount = 64;
+    constexpr UI::UILogicalSize viewport{200.0F, 160.0F};
+    ObservingMemoryResource resource;
+    auto context = makeContext({.nodeCapacity = NodeCount, .rootCapacity = 1}, resource);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto updater = createUpdater(*context, root);
+    assertOk(updater.setLayoutStyle(root.rootNodeId(), fixedSize(200.0F, 160.0F)));
+    auto groupStyle = fixedSize(100.0F, 80.0F);
+    auto group = updater.createElement(root.rootNodeId(), UI::makePanelElement(groupStyle));
+    ASSERT_TRUE(group);
+    auto child = updater.createElement(*group, UI::makePanelElement(fixedSize(10.0F, 8.0F)));
+    auto label = updater.createElement(*group, UI::makeLabelElement("AA AA AA", fixedSize(50.0F, 40.0F)));
+    ASSERT_TRUE(child);
+    ASSERT_TRUE(label);
+    UI::UINodeId last{};
+    for (usize i = 4; i < NodeCount; ++i)
+    {
+        auto panel = updater.createElement(root.rootNodeId(), UI::makePanelElement(fixedSize(1.0F, 1.0F)));
+        ASSERT_TRUE(panel);
+        last = *panel;
+    }
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const usize allocations = resource.allocationCount();
+
+    // The child queues its ancestors before the group becomes a direct edit.
+    // The label moves but keeps its width, so its cached metrics stay valid.
+    assertOk(updater.setLayoutStyle(*child, fixedSize(14.0F, 12.0F)));
+    groupStyle.padding.top = 4.0F;
+    assertOk(updater.setLayoutStyle(*group, groupStyle));
+    UI::UIBoxPaint paint;
+    paint.solidFill = UI::UISolidFill{.color = {20, 40, 60, 255}};
+    assertOk(updater.setBoxPaint(last, paint));
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, 4U);
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const auto stats = context->statistics();
+    EXPECT_EQ(stats.lastLayoutPassCount, 1U);
+    EXPECT_EQ(stats.lastLayoutMeasuredNodeCount, 4U);
+    EXPECT_EQ(stats.lastLayoutArrangedNodeCount, 4U);
+    const auto incremental = context->publication().committedLayout();
+    const auto& moved = requireLayoutEntry(incremental, *label);
+    EXPECT_FLOAT_EQ(moved.worldRect.y, 16.0F);
+    EXPECT_FLOAT_EQ(moved.contentPlacement.intrinsicSize.height, 38.4F);
+    const std::vector<UI::UICommittedLayoutEntry> saved(incremental.begin(), incremental.end());
+
+    // Widening the viewport forces a full rebuild of the same fixed-size root.
+    ASSERT_TRUE(context->publication().commitLayout({201.0F, 160.0F}));
+    const auto full = context->publication().committedLayout().entries();
+    ASSERT_EQ(full.size(), NodeCount);
+    ASSERT_EQ(saved.size(), full.size());
+    for (usize i = 0; i < full.size(); ++i)
+    {
+        EXPECT_EQ(saved[i].node, full[i].node);
+        EXPECT_EQ(saved[i].localRect, full[i].localRect);
+        EXPECT_EQ(saved[i].worldRect, full[i].worldRect);
+        EXPECT_EQ(saved[i].effectiveClip, full[i].effectiveClip);
+        EXPECT_EQ(saved[i].contentPlacement, full[i].contentPlacement);
+        EXPECT_EQ(saved[i].effectiveVisibility, full[i].effectiveVisibility);
+        EXPECT_EQ(saved[i].layoutOrdinal, full[i].layoutOrdinal);
+        EXPECT_EQ(saved[i].paintOrdinal, full[i].paintOrdinal);
+    }
+
+    // A direct text change at the same width must discard the old line count.
+    assertOk(updater.setText(*label, "AA"));
+    ASSERT_TRUE(context->publication().commitLayout({201.0F, 160.0F}));
+    const auto& edited = requireLayoutEntry(context->publication().committedLayout(), *label);
+    EXPECT_FLOAT_EQ(edited.contentPlacement.intrinsicSize.height, 19.2F);
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, 0U);
+    EXPECT_EQ(resource.allocationCount(), allocations);
 }
 
 TEST_F(UILayoutTest, UnchangedLayoutCommitForThreeHundredFramesDoesNoWorkAndAllocatesNoUiMemory)

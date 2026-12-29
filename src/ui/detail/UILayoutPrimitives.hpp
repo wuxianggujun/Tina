@@ -125,6 +125,9 @@ inline constexpr u8 LayoutWorkArrange = 1U << 1U;
 inline constexpr u8 LayoutWorkMeasureComplete = 1U << 2U;
 inline constexpr u8 LayoutWorkArrangeComplete = 1U << 3U;
 inline constexpr u8 LayoutWorkArrangePathComplete = 1U << 4U;
+// Only a direct Style or Measure dirty invalidates cached text here. Work
+// inherited from an ancestor still permits reuse at the same final width.
+inline constexpr u8 LayoutWorkInvalidateText = 1U << 5U;
 
 [[nodiscard]] constexpr bool hasLayoutWork(u8 work, u8 flag) noexcept
 {

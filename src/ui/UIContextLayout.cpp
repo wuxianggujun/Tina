@@ -191,27 +191,28 @@ void UIContext::Impl::initializeLayoutWork(const std::pmr::vector<u32>& order, b
         return;
     }
 
+    // Paint preflight borrows these bytes. Reset all live slots before any
+    // queued child can mark its ancestors or a parent can mark descendants.
     for (const u32 index : order)
     {
         layoutWorkByIndex[index] = 0;
     }
-    for (const u32 index : order)
-    {
-        const UIDirty dirty = dirtyQueueStorage.flags(index);
-        if (hasDirty(dirty, UIDirty::Measure))
+    const auto schedule = [this](u32 index, UIDirty dirty) noexcept {
+        if (hasDirty(dirty, UIDirty::Style | UIDirty::Measure))
         {
-            layoutWorkByIndex[index] |= LayoutWorkMeasure | LayoutWorkArrange;
+            layoutWorkByIndex[index] |= LayoutWorkMeasure | LayoutWorkArrange | Detail::LayoutWorkInvalidateText;
+            if (hasDirty(dirty, UIDirty::Style))
+            {
+                // A direct style change can alter the containing basis or
+                // effective visibility of any descendant.
+                markLayoutInputChange(index);
+            }
         } else if (hasDirty(dirty, UIDirty::Arrange))
         {
             layoutWorkByIndex[index] |= LayoutWorkArrange;
         }
-        if (hasDirty(dirty, UIDirty::Style))
-        {
-            // A direct style change can alter the containing basis or
-            // effective visibility of any descendant.
-            markLayoutInputChange(index);
-        }
-    }
+    };
+    dirtyQueueStorage.visitLayoutCandidates(order, [this](UINodeId node) noexcept { return contains(node); }, schedule);
 }
 
 [[nodiscard]] bool UIContext::Impl::isActiveFlowScreenIndex(u32 index) const noexcept
@@ -363,10 +364,9 @@ void UIContext::Impl::prepareLayoutState(UILogicalSize viewportSize, const std::
         // A sibling edit must not discard the previous line layout of every
         // static label. Changes to text, style, wrapping or clamp dirty the
         // node directly. The final available width is checked after arrange.
-        const UIDirty dirty = dirtyQueueStorage.flags(index);
         const bool reuseText = allowReuse && wrapped &&
             (record->kind == BuiltinElementKind::Label || record->kind == BuiltinElementKind::Tooltip) &&
-            !hasDirty(dirty, UIDirty::Style) && !hasDirty(dirty, UIDirty::Measure) &&
+            !hasLayoutWork(layoutWorkByIndex[index], Detail::LayoutWorkInvalidateText) &&
             scratch.hasResolvedTextMetrics && scratch.hasResolvedTextIntrinsicWidths;
         scratch.hasResolvedTextMetrics = reuseText;
         scratch.hasResolvedTextIntrinsicWidths = reuseText;

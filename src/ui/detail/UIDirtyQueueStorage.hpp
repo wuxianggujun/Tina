@@ -50,6 +50,31 @@ class UIDirtyQueueStorage final {
     // present alongside its replacement, so classify IDs before reading flags.
     [[nodiscard]] std::span<const UINodeId> queuedNodes() const noexcept;
 
+    // liveOrder covers the entire current tree. Layout work is merged by OR,
+    // so candidates can arrive in any order and may include clean slots.
+    // The visitor must not mutate the queue.
+    template <typename IsLive, typename Visit>
+    void visitLayoutCandidates(std::span<const u32> liveOrder, IsLive isLive, Visit visit) const noexcept
+    {
+        // Once the IDs alone cost as many bytes as the live indices, use
+        // those indices directly. They already refer to the current generation.
+        if (queuedNodes().size_bytes() < liveOrder.size_bytes())
+        {
+            for (const UINodeId& node : queue_)
+            {
+                if (isLive(node))
+                {
+                    visit(node.index(), flagsByNodeIndex_[node.index()]);
+                }
+            }
+            return;
+        }
+        for (const u32 index : liveOrder)
+        {
+            visit(index, flagsByNodeIndex_[index]);
+        }
+    }
+
     void addRouteCandidate(UINodeId node);
     [[nodiscard]] std::span<const UINodeId> routeCandidates() const noexcept;
     void releaseRouteReservations() noexcept;

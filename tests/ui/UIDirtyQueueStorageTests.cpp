@@ -2,6 +2,11 @@
 
 #include "detail/UIDirtyQueueStorage.hpp"
 
+#include <algorithm>
+#include <array>
+#include <numeric>
+#include <vector>
+
 namespace Tina::Tests {
 namespace {
 
@@ -10,6 +15,67 @@ using UIDirtyQueueStorageTest = UILayoutTest;
 using UI::UIDirty;
 using UI::Detail::UIDirtyQueueEntryDisposition;
 using UI::Detail::UIDirtyQueueStorage;
+
+TEST_F(UIDirtyQueueStorageTest, LayoutCandidatesCheckSparseGenerationsAndSwitchToLiveOrderForDenseQueues)
+{
+    auto context = makeContext({.nodeCapacity = 3, .rootCapacity = 1});
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto updater = createUpdater(*context, root);
+    const auto old = createPanel(*context, root.rootNodeId());
+    const auto reserved = createPanel(*context, root.rootNodeId());
+
+    // Model a large live index set without allocating a full UI tree. Only
+    // the queued IDs need real window, pool and generation information.
+    std::vector<u32> order(50'000);
+    std::iota(order.begin(), order.end(), 0U);
+    ObservingMemoryResource resource;
+    UIDirtyQueueStorage storage(order.size(), 4, resource);
+    const auto allocations = resource.allocationCount();
+    storage.reserve(reserved.index());
+    storage.enqueue(old, UIDirty::Paint);
+    assertOk(updater.destroy(old));
+    storage.resetNode(old.index());
+    const auto current = createPanel(*context, root.rootNodeId());
+    ASSERT_EQ(old.index(), current.index());
+    ASSERT_NE(old.generation(), current.generation());
+    storage.enqueue(current, UIDirty::Measure);
+    storage.enqueue(current, UIDirty::Style);
+    storage.enqueue(root.rootNodeId(), UIDirty::Arrange);
+
+    usize checks = 0;
+    usize visits = 0;
+    std::vector<UIDirty> seen(order.size());
+    const auto live = [&](UI::UINodeId node) noexcept {
+        ++checks;
+        return context->contains(node);
+    };
+    const auto visit = [&](u32 index, UIDirty dirty) noexcept {
+        ++visits;
+        seen[index] = dirty;
+    };
+    storage.visitLayoutCandidates(order, live, visit);
+    EXPECT_EQ(checks, 3U);
+    EXPECT_EQ(visits, 2U);
+    EXPECT_EQ(seen[current.index()], UIDirty::Measure | UIDirty::Style);
+    EXPECT_EQ(seen[root.rootNodeId().index()], UIDirty::Arrange);
+    EXPECT_EQ(seen[reserved.index()], UIDirty::None);
+
+    // The same queue is dense for three live slots, even at high capacity.
+    const std::array smallOrder{root.rootNodeId().index(), reserved.index(), current.index()};
+    checks = visits = 0;
+    std::fill(seen.begin(), seen.end(), UIDirty::Paint);
+    storage.visitLayoutCandidates(smallOrder, live, visit);
+    EXPECT_EQ(checks, 0U);
+    EXPECT_EQ(visits, smallOrder.size());
+    EXPECT_EQ(seen[current.index()], UIDirty::Measure | UIDirty::Style);
+    EXPECT_EQ(seen[root.rootNodeId().index()], UIDirty::Arrange);
+    EXPECT_EQ(seen[reserved.index()], UIDirty::None);
+    EXPECT_EQ(storage.queuedNodes().size(), 3U);
+    EXPECT_TRUE(storage.isReserved(reserved.index()));
+    EXPECT_EQ(resource.allocationCount(), allocations);
+}
 
 TEST_F(UIDirtyQueueStorageTest, SparseClearWritesOnlyQueuedSlotsAndPreservesRouteReservations)
 {
