@@ -4,6 +4,7 @@
 
 #include <tina/asset/AssetErrors.hpp>
 #include <tina/asset/CatalogCook.hpp>
+#include <tina/asset/GltfCook.hpp>
 #include <tina/asset/MediaCook.hpp>
 #include <tina/asset/SourceImportProbe.hpp>
 #include <tina/asset_format/AudioClipPayload.hpp>
@@ -45,6 +46,11 @@ namespace Tina::Asset::Detail {
     SourceImportCandidate& candidate, const SourceImportCaptureConfig& config,
     std::string_view sourceUtf8Path, std::span<const std::byte> bytes,
     Core::Detail::HashCheckpoint& checkpoint);
+
+// Synchronous mesh conversion. Standalone cookers pass an empty checkpoint.
+[[nodiscard]] Core::Result<CatalogCookSourceResult> cookGltfSource(
+    std::string_view gltfUtf8Path, AssetFormat::TargetPlatform targetPlatform,
+    const SourceImportCaptureConfig* captureConfig, GltfCookIds ids, Core::Detail::HashCheckpoint checkpoint) noexcept;
 
 [[nodiscard]] Core::Result<CatalogCookSourceResult> cookTextureSource(
     std::string_view imageUtf8Path, AssetFormat::TargetPlatform targetPlatform,

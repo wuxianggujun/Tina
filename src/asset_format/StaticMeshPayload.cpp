@@ -192,6 +192,12 @@ void writeF32(std::vector<std::byte>& bytes, usize offset, float value)
 
 Core::Result<std::vector<std::byte>> writeStaticMeshPayloadBytes(const StaticMeshPayloadDesc& desc)
 {
+    return Detail::writeStaticMeshPayloadBytes(desc, nullptr);
+}
+
+Core::Result<std::vector<std::byte>> Detail::writeStaticMeshPayloadBytes(
+    const StaticMeshPayloadDesc& desc, Core::Detail::HashCheckpoint* checkpoint)
+{
     constexpr u32 vertexStrideFloats = StaticMeshWire::FloatsPerVertex;
     if (desc.indexType != StaticMeshIndexType::U32)
     {
@@ -229,7 +235,7 @@ Core::Result<std::vector<std::byte>> writeStaticMeshPayloadBytes(const StaticMes
     {
         return Core::failure(status.error());
     }
-    if (auto status = validateMeshData(desc.vertices, desc.indices, vertexCount, nullptr); !status)
+    if (auto status = validateMeshData(desc.vertices, desc.indices, vertexCount, checkpoint); !status)
     {
         return Core::failure(std::move(status.error()));
     }
@@ -261,7 +267,13 @@ Core::Result<std::vector<std::byte>> writeStaticMeshPayloadBytes(const StaticMes
 
     try
     {
-        std::vector<std::byte> bytes(total, std::byte{0});
+        if (checkpoint && *checkpoint)
+        {
+            if (auto status = (*checkpoint)("meshAllocate"); !status) return Core::failure(std::move(status.error()));
+        }
+        std::vector<std::byte> bytes;
+        bytes.reserve(total);
+        bytes.resize(StaticMeshWire::HeaderBytes + submeshBytes, std::byte{0});
         writeU16(bytes, 0U, StaticMeshWire::SchemaVersion);
         writeU16(bytes, 2U, StaticMeshWire::VertexLayout);
         writeU16(bytes, 4U, static_cast<u16>(desc.indexType));
@@ -291,9 +303,10 @@ Core::Result<std::vector<std::byte>> writeStaticMeshPayloadBytes(const StaticMes
             offset += StaticMeshWire::SubmeshBytes;
         }
 
-        std::memcpy(bytes.data() + offset, desc.vertices.data(), vertexBytes);
-        offset += vertexBytes;
-        std::memcpy(bytes.data() + offset, desc.indices.data(), indexBytes);
+        if (auto status = appendMeshStream(bytes, desc.vertices, checkpoint, "writeVertices", writeF32); !status)
+            return Core::failure(std::move(status.error()));
+        if (auto status = appendMeshStream(bytes, desc.indices, checkpoint, "writeIndices", writeU32); !status)
+            return Core::failure(std::move(status.error()));
         return bytes;
     }
     catch (const std::bad_alloc&)

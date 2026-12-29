@@ -14,6 +14,8 @@
 #include <tina/core/hash/ContentHashDigest.hpp>
 #include <tina/core/id/AssetId.hpp>
 
+#include "../../src/asset/SourceImportCook.hpp"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -554,6 +556,110 @@ TEST(GltfCookTests, PreservesU32IndicesAcrossThe16BitBoundary)
     ASSERT_TRUE(std::ranges::equal(view->indices, indices));
     const auto lastVertex = view->indices.back() * AssetFormat::StaticMeshWire::FloatsPerVertex;
     EXPECT_FLOAT_EQ(view->vertices[lastVertex + 1U], 1.0F);
+}
+
+void expectGltfCookCancellation(const std::filesystem::path& path, std::string_view phase, int occurrence)
+{
+    SCOPED_TRACE(phase);
+    const auto root = path.parent_path().string();
+    const SourceImportCaptureConfig capture{.sourceRootUtf8 = root};
+    Core::CancellationSignal signal;
+    int calls = 0;
+    auto result = Detail::cookGltfSource(
+        path.string(), AssetFormat::TargetPlatform::WindowsX64, &capture, {},
+        [&](std::string_view current) {
+            EXPECT_FALSE(signal.cancellationRequested()) << "continued to " << current;
+            if (current == phase && ++calls == occurrence) signal.requestCancellation();
+            return Detail::checkStopped(Core::CancellationToken{signal});
+        });
+    EXPECT_EQ(calls, occurrence);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, AssetErrorCode::SourceImportCancelled) << result.error().message;
+}
+
+TEST(GltfCookTests, CancelsGeneratedTangentMeshBeforeAndAfterMikkAndDuringStaticWrite)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_cancel_static";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "triangle.gltf";
+    writeTextFile(path, tangentTriangleGltfJson(false));
+    writeBinaryFile(dir / "geometry.bin", tangentTriangleBufferBytes(false));
+    for (const auto* phase : {"indices", "generateTangents", "generatedTangents", "splitTangents",
+                              "meshVertices", "writeVertices", "writeIndices", "meshWritten"})
+        expectGltfCookCancellation(path, phase, 1);
+
+    auto retry = cookGltfFileToCatalogRequest(path.string(), AssetFormat::TargetPlatform::WindowsX64);
+    std::filesystem::remove(dir / "geometry.bin");
+    std::filesystem::remove(path);
+    std::filesystem::remove(dir);
+    ASSERT_TRUE(retry) << retry.error().message;
+}
+
+TEST(GltfCookTests, CancelsWithinSkinnedMeshPassesAndRetryStillChecksLastWeight)
+{
+    // 8,192 non-indexed triangles. The packed vertex stream crosses a 1 MiB write boundary.
+    struct Vertex final {
+        std::array<float, 12> attributes{0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0};
+        std::array<Core::u16, 4> joints{};
+        std::array<Core::u16, 4> weights{65535U, 0, 0, 0};
+    };
+    static_assert(sizeof(Vertex) == 64);
+    std::vector<Vertex> vertices(24'576U);
+    for (Core::usize i = 0; i < vertices.size(); i += 3U)
+    {
+        vertices[i + 1].attributes[0] = vertices[i + 1].attributes[10] = 1.0F;
+        vertices[i + 2].attributes[1] = vertices[i + 2].attributes[11] = 1.0F;
+    }
+    const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_cancel_skin";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "skin.gltf";
+    writeTextFile(path, R"json({
+      "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+      "nodes":[{"children":[1]},{"mesh":0,"skin":0}],"skins":[{"joints":[0]}],
+      "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TANGENT":2,"TEXCOORD_0":3,"JOINTS_0":4,"WEIGHTS_0":5}}]}],
+      "accessors":[
+        {"bufferView":0,"byteOffset":0,"componentType":5126,"count":24576,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+        {"bufferView":0,"byteOffset":12,"componentType":5126,"count":24576,"type":"VEC3"},
+        {"bufferView":0,"byteOffset":24,"componentType":5126,"count":24576,"type":"VEC4"},
+        {"bufferView":0,"byteOffset":40,"componentType":5126,"count":24576,"type":"VEC2"},
+        {"bufferView":0,"byteOffset":48,"componentType":5123,"count":24576,"type":"VEC4"},
+        {"bufferView":0,"byteOffset":56,"componentType":5123,"count":24576,"type":"VEC4","normalized":true}
+      ],
+      "bufferViews":[{"buffer":0,"byteStride":64,"byteLength":1572864}],
+      "buffers":[{"byteLength":1572864,"uri":"geometry.bin"}]
+    })json");
+    const auto root = dir.string();
+    const SourceImportCaptureConfig capture{.sourceRootUtf8 = root};
+    constexpr auto platform = AssetFormat::TargetPlatform::WindowsX64;
+    vertices.back().weights[0] = 0;
+    writeBinaryFile(dir / "geometry.bin", std::as_bytes(std::span{vertices}));
+    for (const auto* phase : {"vertices", "indices", "tangents", "packVertices", "bounds", "radius", "influences"})
+        expectGltfCookCancellation(path, phase, 2);
+    auto invalid = cookGltfFileToCatalogSourceResult(path.string(), platform, capture);
+    ASSERT_FALSE(invalid);
+    EXPECT_NE(invalid.error().message.find("positive sum"), std::string::npos) << invalid.error().message;
+
+    vertices.back().weights[0] = 65535U;
+    writeBinaryFile(dir / "geometry.bin", std::as_bytes(std::span{vertices}));
+    for (const auto* phase : {"meshVertices", "meshTangents", "meshInfluences", "writeVertices"})
+        expectGltfCookCancellation(path, phase, 2);
+    for (const auto* phase : {"meshIndices", "meshAllocate", "writeJoints", "writeWeights", "writeIndices", "meshWritten"})
+        expectGltfCookCancellation(path, phase, 1);
+
+    auto retry = Detail::cookGltfSource(path.string(), platform, &capture, {},
+                                        [](std::string_view) { return Core::success(); });
+    auto reference = cookGltfFileToCatalogSourceResult(path.string(), platform, capture);
+    std::filesystem::remove(dir / "geometry.bin");
+    std::filesystem::remove(path);
+    std::filesystem::remove(dir);
+    ASSERT_TRUE(retry) << retry.error().message;
+    ASSERT_TRUE(reference) << reference.error().message;
+    ASSERT_EQ(retry->request.assets.size(), reference->request.assets.size());
+    for (Core::usize i = 0; i < reference->request.assets.size(); ++i)
+    {
+        EXPECT_EQ(retry->request.assets[i].assetId, reference->request.assets[i].assetId);
+        EXPECT_EQ(retry->request.assets[i].payload, reference->request.assets[i].payload);
+    }
 }
 
 TEST(GltfCookTests, RejectsU32MeshOverVertexBudgetBeforeBufferLoad)

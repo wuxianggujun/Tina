@@ -8,6 +8,8 @@
 
 #include "DerivedAssetId.hpp"
 #include "GltfFileSnapshot.hpp"
+#include "SourceImportCook.hpp"
+#include "../asset_format/MeshVerification.hpp"
 #include "core/io/PathUtil.hpp"
 
 #include <tina/asset/GltfCook.hpp>
@@ -43,6 +45,18 @@
 
 namespace Tina::Asset {
 namespace {
+
+using Core::Detail::HashCheckpoint;
+
+// Poll between complete records. Quantizing four influences involves several
+// sorts per vertex, so check more often than for straight attribute reads.
+constexpr Core::usize MeshBlockSize = 4096U;
+constexpr Core::usize InfluenceBlockSize = 1024U;
+
+[[nodiscard]] Core::Status checkGltfCook(HashCheckpoint& checkpoint, std::string_view phase)
+{
+    return checkpoint ? checkpoint(phase) : Core::success();
+}
 
 // Texture channel tags preserve Material's strictly increasing dependency order.
 enum class GltfTextureChannel : Core::u8 {
@@ -181,7 +195,7 @@ struct GltfSkinCookInfo final {
 [[nodiscard]] Core::Result<GltfSkinCookInfo> cookGltfSkin(const cgltf_skin& skin);
 [[nodiscard]] Core::Result<std::pair<std::vector<Core::u16>, std::vector<Core::u16>>>
 readGltfSkinInfluences(const cgltf_primitive& prim, const GltfSkinCookInfo& skin,
-                       std::span<const Core::u32> sourceVertexIndices);
+                       std::span<const Core::u32> sourceVertexIndices, HashCheckpoint& checkpoint);
 [[nodiscard]] Core::Result<AssetFormat::AnimationClip3DPayloadDesc>
 makeGltfAnimationDesc(const cgltf_animation& animation,
                       const std::vector<GltfSkinCookInfo>& skins,
@@ -353,7 +367,7 @@ struct TangentVertexKeyHash final {
 
 [[nodiscard]] Core::Result<TangentMeshPieces> generateTangentMeshWithMikkTSpace(
     std::span<const float> vertices,
-    std::span<const Core::u32> indices)
+    std::span<const Core::u32> indices, HashCheckpoint& checkpoint)
 {
     std::vector<float> cornerTangents(indices.size() * 4U, 0.0F);
 
@@ -375,11 +389,18 @@ struct TangentVertexKeyHash final {
         .m_pInterface = &interface,
         .m_pUserData = &data,
     };
+    // MikkTSpace has no cancellation callback. Do not start a pending call or
+    // allocate the split mesh if cancellation arrived during generation.
+    if (auto status = checkGltfCook(checkpoint, "generateTangents"); !status)
+        return Core::failure(std::move(status.error()));
     if (genTangSpaceDefault(&context) == 0)
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig,
                              "MikkTSpace failed to generate mesh tangents");
     }
+
+    if (auto status = checkGltfCook(checkpoint, "generatedTangents"); !status)
+        return Core::failure(std::move(status.error()));
 
     constexpr Tina::Core::usize sourceStride = MikkInputFloatsPerVertex;
     constexpr Tina::Core::usize tangentStride = AssetFormat::StaticMeshWire::FloatsPerVertex;
@@ -393,6 +414,11 @@ struct TangentVertexKeyHash final {
 
     for (Tina::Core::usize corner = 0; corner < indices.size(); ++corner)
     {
+        if (corner % MeshBlockSize == 0U)
+        {
+            if (auto status = checkGltfCook(checkpoint, "splitTangents"); !status)
+                return Core::failure(std::move(status.error()));
+        }
         float* tangent = cornerTangents.data() + corner * 4U;
         if (auto status = normalizeTangent(tangent, false); !status)
         {
@@ -441,7 +467,8 @@ struct TangentVertexKeyHash final {
     return Core::success();
 }
 
-[[nodiscard]] Core::Result<CookedMeshPieces> extractTriangleMesh(const cgltf_primitive& prim)
+[[nodiscard]] Core::Result<CookedMeshPieces> extractTriangleMesh(const cgltf_primitive& prim,
+                                                                  HashCheckpoint& checkpoint)
 {
     if (prim.type != cgltf_primitive_type_triangles)
     {
@@ -487,6 +514,11 @@ struct TangentVertexKeyHash final {
     out.sourceVertexIndices.resize(static_cast<Tina::Core::usize>(positions->count));
     for (cgltf_size i = 0; i < positions->count; ++i)
     {
+        if (i % MeshBlockSize == 0U)
+        {
+            if (auto status = checkGltfCook(checkpoint, "vertices"); !status)
+                return Core::failure(std::move(status.error()));
+        }
         out.sourceVertexIndices[static_cast<Tina::Core::usize>(i)] = static_cast<Core::u32>(i);
         float p[3]{};
         float n[3]{};
@@ -525,6 +557,11 @@ struct TangentVertexKeyHash final {
         out.indices.resize(prim.indices->count);
         for (cgltf_size i = 0; i < prim.indices->count; ++i)
         {
+            if (i % MeshBlockSize == 0U)
+            {
+                if (auto status = checkGltfCook(checkpoint, "indices"); !status)
+                    return Core::failure(std::move(status.error()));
+            }
             const cgltf_size idx = cgltf_accessor_read_index(prim.indices, i);
             if (idx >= positions->count || idx > AssetFormat::StaticMeshWire::MaxVertexCount - 1U)
             {
@@ -542,6 +579,11 @@ struct TangentVertexKeyHash final {
         out.indices.resize(positions->count);
         for (cgltf_size i = 0; i < positions->count; ++i)
         {
+            if (i % MeshBlockSize == 0U)
+            {
+                if (auto status = checkGltfCook(checkpoint, "indices"); !status)
+                    return Core::failure(std::move(status.error()));
+            }
             out.indices[i] = static_cast<Core::u32>(i);
         }
     }
@@ -552,6 +594,11 @@ struct TangentVertexKeyHash final {
         tangents.resize(static_cast<Tina::Core::usize>(positions->count) * 4U);
         for (cgltf_size i = 0; i < positions->count; ++i)
         {
+            if (i % MeshBlockSize == 0U)
+            {
+                if (auto status = checkGltfCook(checkpoint, "tangents"); !status)
+                    return Core::failure(std::move(status.error()));
+            }
             if (!cgltf_accessor_read_float(authoredTangents, i,
                                            tangents.data() + static_cast<Tina::Core::usize>(i) * 4U, 4))
             {
@@ -567,6 +614,11 @@ struct TangentVertexKeyHash final {
                                            AssetFormat::StaticMeshWire::FloatsPerVertex);
         for (cgltf_size i = 0; i < positions->count; ++i)
         {
+            if (i % MeshBlockSize == 0U)
+            {
+                if (auto status = checkGltfCook(checkpoint, "packVertices"); !status)
+                    return Core::failure(std::move(status.error()));
+            }
             const Tina::Core::usize source = static_cast<Tina::Core::usize>(i) * MikkInputFloatsPerVertex;
             const Tina::Core::usize tangent = static_cast<Tina::Core::usize>(i) * 4U;
             const Tina::Core::usize target =
@@ -579,7 +631,7 @@ struct TangentVertexKeyHash final {
     }
     else
     {
-        auto generated = generateTangentMeshWithMikkTSpace(out.vertices, out.indices);
+        auto generated = generateTangentMeshWithMikkTSpace(out.vertices, out.indices, checkpoint);
         if (!generated)
         {
             return Core::failure(std::move(generated.error()));
@@ -595,6 +647,11 @@ struct TangentVertexKeyHash final {
     const Tina::Core::usize outputVertexCount = out.vertices.size() / vertexStride;
     for (Tina::Core::usize i = 0; i < outputVertexCount; ++i)
     {
+        if (i % MeshBlockSize == 0U)
+        {
+            if (auto status = checkGltfCook(checkpoint, "bounds"); !status)
+                return Core::failure(std::move(status.error()));
+        }
         const Tina::Core::usize base = static_cast<Tina::Core::usize>(i) * vertexStride;
         minX = (std::min)(minX, out.vertices[base + 0]);
         minY = (std::min)(minY, out.vertices[base + 1]);
@@ -609,6 +666,11 @@ struct TangentVertexKeyHash final {
     float radius = 0.0F;
     for (Tina::Core::usize i = 0; i < outputVertexCount; ++i)
     {
+        if (i % MeshBlockSize == 0U)
+        {
+            if (auto status = checkGltfCook(checkpoint, "radius"); !status)
+                return Core::failure(std::move(status.error()));
+        }
         const Tina::Core::usize base = static_cast<Tina::Core::usize>(i) * vertexStride;
         const float dx = out.vertices[base + 0] - out.boundsCenterX;
         const float dy = out.vertices[base + 1] - out.boundsCenterY;
@@ -1351,7 +1413,7 @@ namespace {
     std::string_view gltfUtf8Path,
     AssetFormat::TargetPlatform targetPlatform,
     const SourceImportCaptureConfig* captureConfig,
-    GltfCookIds ids)
+    GltfCookIds ids, HashCheckpoint& checkpoint)
 {
     if (gltfUtf8Path.empty() || !Core::isStrictUtf8WithoutNul(gltfUtf8Path))
     {
@@ -1488,6 +1550,8 @@ namespace {
     {
         return Core::failure(status.error());
     }
+    if (auto status = checkGltfCook(checkpoint, "buffers"); !status)
+        return Core::failure(std::move(status.error()));
     if (const auto status = loadGltfBuffersFromSnapshots(options, data, gltfFilePath, activeCapture); !status)
     {
         return Core::failure(status.error());
@@ -1683,16 +1747,21 @@ namespace {
         const Tina::Core::usize rangeFirst = meshes.size();
         for (cgltf_size primIndex = 0; primIndex < mesh.primitives_count; ++primIndex)
         {
+            if (auto status = checkGltfCook(checkpoint, "primitive"); !status)
+                return Core::failure(std::move(status.error()));
             const cgltf_primitive& prim = mesh.primitives[primIndex];
             if (auto status = validateGltfSkinAttributeContract(prim, hasSkinBinding); !status)
             {
                 return Core::failure(std::move(status.error()));
             }
-            auto pieces = extractTriangleMesh(prim);
+            auto pieces = extractTriangleMesh(prim, checkpoint);
             if (!pieces)
             {
                 return Core::failure(std::move(pieces.error()));
             }
+
+            if (auto status = checkGltfCook(checkpoint, "material"); !status)
+                return Core::failure(std::move(status.error()));
 
             // Optional fixed ids.meshId/materialId only apply to mesh 0 / primitive 0.
             Core::AssetId meshId{};
@@ -1761,6 +1830,8 @@ namespace {
             materialDesc->normalTextureId = *normalTextureId;
             materialDesc->emissiveTextureId = *emissiveTextureId;
 
+            if (auto status = checkGltfCook(checkpoint, "mesh"); !status)
+                return Core::failure(std::move(status.error()));
             std::vector<std::byte> cookedMeshPayload;
             AssetFormat::AssetKind meshKind = AssetFormat::AssetKind::StaticMesh;
             if (hasSkinBinding)
@@ -1775,12 +1846,12 @@ namespace {
                                          "glTF mesh skin binding lookup failed");
                 }
                 auto influences = readGltfSkinInfluences(
-                    prim, *skinIt, pieces->sourceVertexIndices);
+                    prim, *skinIt, pieces->sourceVertexIndices, checkpoint);
                 if (!influences)
                 {
                     return Core::failure(std::move(influences.error()));
                 }
-                auto skinnedPayload = AssetFormat::writeSkinnedMeshPayloadBytes(
+                auto skinnedPayload = AssetFormat::Detail::writeSkinnedMeshPayloadBytes(
                     AssetFormat::SkinnedMeshPayloadDesc{
                         .indexType = AssetFormat::StaticMeshIndexType::U32,
                         .boundsCenterX = pieces->boundsCenterX,
@@ -1794,7 +1865,7 @@ namespace {
                         .jointIndices = influences->first,
                         .jointWeights = influences->second,
                         .indices = pieces->indices,
-                    });
+                    }, &checkpoint);
                 if (!skinnedPayload)
                 {
                     return Core::failure(std::move(skinnedPayload.error()));
@@ -1804,13 +1875,15 @@ namespace {
             }
             else
             {
-                auto staticPayload = AssetFormat::writeStaticMeshPayloadBytes(meshDesc);
+                auto staticPayload = AssetFormat::Detail::writeStaticMeshPayloadBytes(meshDesc, &checkpoint);
                 if (!staticPayload)
                 {
                     return Core::failure(std::move(staticPayload.error()));
                 }
                 cookedMeshPayload = std::move(*staticPayload);
             }
+            if (auto status = checkGltfCook(checkpoint, "meshWritten"); !status)
+                return Core::failure(std::move(status.error()));
             auto materialPayload = AssetFormat::writeMaterialPayloadBytes(*materialDesc);
             if (!materialPayload)
             {
@@ -2116,16 +2189,18 @@ namespace {
     return result;
 }
 
-[[nodiscard]] Core::Result<CatalogCookSourceResult> cookGltfFileToCatalogSourceResultBoundary(
+} // namespace
+
+Core::Result<CatalogCookSourceResult> Detail::cookGltfSource(
     std::string_view gltfUtf8Path,
     AssetFormat::TargetPlatform targetPlatform,
     const SourceImportCaptureConfig* captureConfig,
-    GltfCookIds ids) noexcept
+    GltfCookIds ids, Core::Detail::HashCheckpoint checkpoint) noexcept
 {
     try
     {
         return cookGltfFileToCatalogSourceResultImpl(gltfUtf8Path, targetPlatform,
-                                                     captureConfig, ids);
+                                                     captureConfig, ids, checkpoint);
     }
     catch (const std::bad_alloc&)
     {
@@ -2144,15 +2219,12 @@ namespace {
     }
 }
 
-} // namespace
-
 Core::Result<CatalogCookRequest> cookGltfFileToCatalogRequest(
     std::string_view gltfUtf8Path,
     AssetFormat::TargetPlatform targetPlatform,
     GltfCookIds ids) noexcept
 {
-    auto result = cookGltfFileToCatalogSourceResultBoundary(gltfUtf8Path, targetPlatform,
-                                                            nullptr, ids);
+    auto result = Detail::cookGltfSource(gltfUtf8Path, targetPlatform, nullptr, ids, {});
     if (!result)
     {
         return Core::failure(std::move(result.error()));
@@ -2166,8 +2238,7 @@ Core::Result<CatalogCookSourceResult> cookGltfFileToCatalogSourceResult(
     SourceImportCaptureConfig captureConfig,
     GltfCookIds ids) noexcept
 {
-    return cookGltfFileToCatalogSourceResultBoundary(gltfUtf8Path, targetPlatform,
-                                                     &captureConfig, ids);
+    return Detail::cookGltfSource(gltfUtf8Path, targetPlatform, &captureConfig, ids, {});
 }
 
 namespace {
@@ -2374,7 +2445,7 @@ namespace {
 
 [[nodiscard]] Core::Result<std::pair<std::vector<Core::u16>, std::vector<Core::u16>>>
 readGltfSkinInfluences(const cgltf_primitive& prim, const GltfSkinCookInfo& skin,
-                       std::span<const Core::u32> sourceVertexIndices)
+                       std::span<const Core::u32> sourceVertexIndices, HashCheckpoint& checkpoint)
 {
     const cgltf_accessor* positions = findAttribute(prim, cgltf_attribute_type_position);
     const cgltf_accessor* joints = findAttribute(prim, cgltf_attribute_type_joints);
@@ -2402,6 +2473,11 @@ readGltfSkinInfluences(const cgltf_primitive& prim, const GltfSkinCookInfo& skin
     std::vector<Core::u16> quantized(indices.size());
     for (Tina::Core::usize vertex = 0; vertex < sourceVertexIndices.size(); ++vertex)
     {
+        if (vertex % InfluenceBlockSize == 0U)
+        {
+            if (auto status = checkGltfCook(checkpoint, "influences"); !status)
+                return Core::failure(std::move(status.error()));
+        }
         const cgltf_size sourceVertex = sourceVertexIndices[vertex];
         if (sourceVertex >= joints->count)
         {

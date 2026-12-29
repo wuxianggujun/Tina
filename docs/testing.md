@@ -2356,6 +2356,30 @@ cooked EnvironmentMap split-sum IBL、World directional/point/spot lights 的逐
 蒙皮网格在索引 65,536 处的关节和权重正确。无索引图元和需生成切线的图元也通过回读与 Null 设备上传、释放检查。
 索引越界或两个图元合计超出顶点预算时，均未生成包或导入状态。以上检查未覆盖 GPU 实绘。
 
+`GltfCookTests.CancelsGeneratedTangentMeshBeforeAndAfterMikkAndDuringStaticWrite` 在生成切线前后、按角点拆分顶点及写入静态网格时中断，
+再从原文件重试。`CancelsWithinSkinnedMeshPassesAndRetryStillChecksLastWeight` 用 24,576 个无索引顶点，分别在几何转换和蒙皮量化的
+第二块取消。重试须检出末尾的零权重。修正后再中断写入前的校验和各数据流写入，最后对比带检查点和普通入口的资产 ID 及全部载荷字节。
+
+2026-12-29 在 Windows x64、MSVC Debug 上，将同一测量程序目标文件分别链接 `1686ab12` 和本次修改后的 `Tina.lib`。
+每组预热一对，再交替先后顺序测 12 对独立进程。每次从原始 glTF 和外部缓冲区开始，输出到新路径。开启类型校验，
+用独立线程从 `executeSourceImportPipeline()` 开始后延时请求取消。下表列出实际发出请求的时刻和从发出到管线返回的等待时间中位数。
+
+| 图元 | 请求时刻，旧版 → 新版（ms） | 旧版等待（ms） | 新版等待（ms） |
+| --- | ---: | ---: | ---: |
+| 蒙皮，262,146 个顶点、786,438 个索引 | 39.30 → 32.24 | 730.78 | 35.89 |
+| 同一模型 | 111.47 → 110.92 | 655.76 | 5.54 |
+| 同一模型 | 212.46 → 214.86 | 530.02 | 7.72 |
+| 静态，262,146 个顶点、786,438 个索引 | 37.67 → 34.88 | 226.35 | 7.18 |
+| 静态，3 个顶点、3,145,731 个索引 | 37.55 → 33.83 | 82.07 | 6.61 |
+
+60 对的等待均缩短，新版都在 `gltfSource` 返回取消，没有创建包目录或导入状态。第一组都在外部缓冲区加载后的图元入口响应，
+仍包含等待当前读取、摘要或复制完成的时间。另在增量加入第二份 glTF 和首次导入单文件 GLB 时中断 `influences`，
+来源和已有包、状态均未改变。重试输出与未取消对照逐字节一致。
+
+不取消时固定逻辑处理器 7，每份 glTF 各测 12 对完整首次导入，包和状态与旧版逐字节一致。每顶点四个非零权重的蒙皮模型
+耗时中位数从 880.25 ms 降至 617.68 ms，12 对中 10 对缩短。单独调用同规模的蒙皮写入器，36 对中位数从 212.18 ms 降至 68.18 ms。
+静态写入和大索引模型完整导入都只有半数配对缩短。此处计时只描述本机 Debug 样本，不推断其他模型或 Release 的加速比例。
+
 `ASSET-SEC-001` 的定向门禁是 `GltfCookTests.*`：覆盖主/外部文件 64MiB 上限、短 buffer、strict UTF-8
 与 percent-decoded traversal、root 内和逃逸 symlink/junction、bufferView/accessor/count/overflow、PNG
 dimension/decoded-byte budget、multi-primitive 与完整 PBR fixture 回归。Windows 还直接运行完整

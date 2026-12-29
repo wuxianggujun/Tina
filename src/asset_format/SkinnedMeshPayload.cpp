@@ -416,7 +416,7 @@ struct LayoutOffsets final {
                                   jointWeights.subspan(first * slots, count * slots),
                                   static_cast<u32>(count), counts.jointCount);
     };
-    if (auto status = Detail::validateMeshRanges<verticesPerBlock>(counts.vertexCount, checkpoint,
+    if (auto status = Detail::processMeshRanges<verticesPerBlock>(counts.vertexCount, checkpoint,
                                                                    "meshInfluences", checkInfluences);
         !status) return status;
     return Detail::validateMeshBlocks<1>(indices, checkpoint, "meshIndices",
@@ -533,6 +533,12 @@ std::span<const float> SkinnedMeshPayloadView::inverseBindMatrix(Core::u16 index
 
 Core::Result<std::vector<std::byte>> writeSkinnedMeshPayloadBytes(const SkinnedMeshPayloadDesc& desc)
 {
+    return Detail::writeSkinnedMeshPayloadBytes(desc, nullptr);
+}
+
+Core::Result<std::vector<std::byte>> Detail::writeSkinnedMeshPayloadBytes(
+    const SkinnedMeshPayloadDesc& desc, Core::Detail::HashCheckpoint* checkpoint)
+{
     constexpr u32 floatsPerVertex = SkinnedMeshWire::FloatsPerVertex;
     constexpr u32 influences = SkinnedMeshWire::InfluencesPerVertex;
 
@@ -610,7 +616,7 @@ Core::Result<std::vector<std::byte>> writeSkinnedMeshPayloadBytes(const SkinnedM
             return Core::failure(status.error());
         }
     }
-    if (auto status = validateMeshData(counts, desc.vertices, desc.jointIndices, desc.jointWeights, desc.indices, nullptr);
+    if (auto status = validateMeshData(counts, desc.vertices, desc.jointIndices, desc.jointWeights, desc.indices, checkpoint);
         !status)
     {
         return Core::failure(std::move(status.error()));
@@ -618,7 +624,13 @@ Core::Result<std::vector<std::byte>> writeSkinnedMeshPayloadBytes(const SkinnedM
 
     try
     {
-        std::vector<std::byte> bytes(static_cast<usize>(offsets->totalBytes), std::byte{0});
+        if (checkpoint && *checkpoint)
+        {
+            if (auto status = (*checkpoint)("meshAllocate"); !status) return Core::failure(std::move(status.error()));
+        }
+        std::vector<std::byte> bytes;
+        bytes.reserve(static_cast<usize>(offsets->totalBytes));
+        bytes.resize(static_cast<usize>(offsets->vertexOffset), std::byte{0});
         writeU16(bytes, 0U, SkinnedMeshWire::SchemaVersion);
         writeU16(bytes, 2U, SkinnedMeshWire::VertexLayout);
         writeU16(bytes, 4U, static_cast<u16>(desc.indexType));
@@ -670,7 +682,7 @@ Core::Result<std::vector<std::byte>> writeSkinnedMeshPayloadBytes(const SkinnedM
             offset += SkinnedMeshWire::JointBytes;
         }
 
-        // The whole payload was zero-initialised, so writing only the name bytes leaves
+        // The joint name table was zero-initialised, so writing only the name bytes leaves
         // the NUL terminator and the padding already correct.
         offset = static_cast<usize>(offsets->jointNameOffset);
         for (const SkinnedMeshJointDesc& joint : desc.joints)
@@ -692,33 +704,14 @@ Core::Result<std::vector<std::byte>> writeSkinnedMeshPayloadBytes(const SkinnedM
             offset += SkinnedMeshWire::SubmeshBytes;
         }
 
-        offset = static_cast<usize>(offsets->vertexOffset);
-        for (const float value : desc.vertices)
-        {
-            writeF32(bytes, offset, value);
-            offset += sizeof(float);
-        }
-
-        offset = static_cast<usize>(offsets->jointIndexOffset);
-        for (const u16 value : desc.jointIndices)
-        {
-            writeU16(bytes, offset, value);
-            offset += sizeof(u16);
-        }
-
-        offset = static_cast<usize>(offsets->jointWeightOffset);
-        for (const u16 value : desc.jointWeights)
-        {
-            writeU16(bytes, offset, value);
-            offset += sizeof(u16);
-        }
-
-        offset = static_cast<usize>(offsets->indexOffset);
-        for (const u32 value : desc.indices)
-        {
-            writeU32(bytes, offset, value);
-            offset += sizeof(u32);
-        }
+        if (auto status = appendMeshStream(bytes, desc.vertices, checkpoint, "writeVertices", writeF32); !status)
+            return Core::failure(std::move(status.error()));
+        if (auto status = appendMeshStream(bytes, desc.jointIndices, checkpoint, "writeJoints", writeU16); !status)
+            return Core::failure(std::move(status.error()));
+        if (auto status = appendMeshStream(bytes, desc.jointWeights, checkpoint, "writeWeights", writeU16); !status)
+            return Core::failure(std::move(status.error()));
+        if (auto status = appendMeshStream(bytes, desc.indices, checkpoint, "writeIndices", writeU32); !status)
+            return Core::failure(std::move(status.error()));
         return bytes;
     }
     catch (const std::bad_alloc&)
