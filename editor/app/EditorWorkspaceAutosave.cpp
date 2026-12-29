@@ -323,9 +323,20 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
         if (tab == nullptr || !tab->key.assetId) continue;
         const auto key = tab->key;
         if (key.kind == EditorDocumentKind::Fx2D) {
-            considerBytes(key, [&]() -> std::span<const std::byte> {
+            consider(key, [&](WorkspaceSessionState& session) {
                 const auto* document = resolveDocument(fx2DDocument_, fx2DDocumentOwnerKey_, key);
-                return document ? document->payloadBytes() : std::span<const std::byte>{};
+                if (!document || session.autosaveProcessedRevision == document->revision()) {
+                    return BackupOutcome::Skipped;
+                }
+                const auto bytes = document->payloadBytes();
+                if (bytes.empty()) return BackupOutcome::Skipped;
+                if (savedBaselineMatches(session.savedBaseline, *document)) {
+                    session.autosaveProcessedRevision = document->revision();
+                    return BackupOutcome::Skipped;
+                }
+                if (!writeBackup(key, bytes)) return BackupOutcome::Failed;
+                session.autosaveProcessedRevision = document->revision();
+                return BackupOutcome::Written;
             });
         } else if (key.kind == EditorDocumentKind::TileMap2D) {
             consider(key, [&](WorkspaceSessionState& session) {
@@ -680,6 +691,8 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
             break;
         }
         *target = std::move(*restored);
+        // Recovery replaces the document with a new history and revision counter.
+        session->autosaveProcessedRevision = target->revision();
         dirty = !savedBaselineMatches(session->savedBaseline, *target);
         if (target == &fx2DDocument_) {
             fxPreview_.reset();
