@@ -57,59 +57,11 @@ struct PixelProjection final {
 
 struct TransientTransformRange final {
     u32 begin = 0;
-    u32 end = 0;
+    u32 end = (std::numeric_limits<u32>::max)();
     UI::UILogicalRect viewportClip{};
     bool hasViewportClip = false;
     bool valid = false;
 };
-
-[[nodiscard]] TransientTransformRange transientTransformRange(
-    const UIRenderLayoutDebugOverlay& overlay) noexcept
-{
-    if (!overlay.options.transientTransformRoot.hasValue() ||
-        overlay.snapshot.empty())
-    {
-        return {};
-    }
-    const auto entries = overlay.snapshot.entries();
-    const UI::UILayoutDebugEntry* root = nullptr;
-    for (const UI::UILayoutDebugEntry& candidate : entries)
-    {
-        if (candidate.node == overlay.options.transientTransformRoot)
-        {
-            root = &candidate;
-            break;
-        }
-    }
-    if (root == nullptr)
-    {
-        return {};
-    }
-    u32 endPreorder = (std::numeric_limits<u32>::max)();
-    UI::UILogicalRect viewportClip{};
-    bool hasViewportClip = false;
-    for (const UI::UILayoutDebugEntry& candidate : entries)
-    {
-        if (!hasViewportClip && candidate.depth == 0U)
-        {
-            // Every top-level UI root is arranged against the same window
-            // viewport. Unlike per-node effective clips, this clip is not
-            // part of the moved diagnostic subtree's local geometry.
-            viewportClip = candidate.effectiveClip;
-            hasViewportClip = true;
-        }
-        if (candidate.preorder > root->preorder && candidate.depth <= root->depth)
-        {
-            endPreorder = (std::min)(endPreorder, candidate.preorder);
-        }
-    }
-    return TransientTransformRange{
-        .begin = root->preorder,
-        .end = endPreorder,
-        .viewportClip = viewportClip,
-        .hasViewportClip = hasViewportClip,
-        .valid = true};
-}
 
 [[nodiscard]] bool validLogicalCornerRadii(
     const UI::UILogicalCornerRadii& radii) noexcept
@@ -1016,8 +968,10 @@ struct ProjectedQuad final {
 
 [[nodiscard]] Core::Status validateLayoutDebugOverlay(
     UI::UICommittedPaintView paintView,
-    const UIRenderLayoutDebugOverlay& overlay)
+    const UIRenderLayoutDebugOverlay& overlay,
+    TransientTransformRange& transformRange)
 {
+    transformRange = {};
     const bool hasTransientTransform =
         overlay.options.transientTransformRoot.hasValue();
     if (!std::isfinite(overlay.options.transientTransformOffset.x) ||
@@ -1049,21 +1003,55 @@ struct ProjectedQuad final {
         return invalidInput(
             "The UI layout debug snapshot must match the committed paint revision and viewport");
     }
-    for (const UI::UILayoutDebugEntry& entry : overlay.snapshot.entries())
+    const auto entries = overlay.snapshot.entries();
+    const auto validEntry = [](const UI::UILayoutDebugEntry& entry) noexcept {
+        return entry.node.hasValue() && validLogicalRect(entry.localRect) &&
+               validLogicalRect(entry.worldRect) && validLogicalRect(entry.effectiveClip) &&
+               validLogicalRect(entry.contentPlacement.contentBox);
+    };
+    const auto invalidGeometry = [] {
+        return invalidInput(
+            "UI layout debug entries require valid node identities and finite non-negative geometry");
+    };
+    const auto root = hasTransientTransform
+        ? std::ranges::find(entries, overlay.options.transientTransformRoot, &UI::UILayoutDebugEntry::node)
+        : entries.end();
+    if (root == entries.end())
     {
-        if (!entry.node.hasValue() || !validLogicalRect(entry.localRect) ||
-            !validLogicalRect(entry.worldRect) || !validLogicalRect(entry.effectiveClip) ||
-            !validLogicalRect(entry.contentPlacement.contentBox))
+        // Keep the ordinary overlay's validation loop independent of drag state.
+        if (!std::ranges::all_of(entries, validEntry))
+        {
+            return invalidGeometry();
+        }
+        if (hasTransientTransform)
         {
             return invalidInput(
-                "UI layout debug entries require valid node identities and finite non-negative geometry");
+                "The UI layout debug transient transform root must exist in the committed snapshot");
+        }
+        return Core::success();
+    }
+
+    // Resolve the range during geometry validation. A borrowed snapshot need
+    // not be stored in preorder, so consider entries on both sides of root.
+    for (const UI::UILayoutDebugEntry& entry : entries)
+    {
+        if (!validEntry(entry))
+        {
+            return invalidGeometry();
+        }
+        if (!transformRange.hasViewportClip && entry.depth == 0U)
+        {
+            // All top-level roots share the fixed window clip.
+            transformRange.viewportClip = entry.effectiveClip;
+            transformRange.hasViewportClip = true;
+        }
+        if (entry.preorder > root->preorder && entry.depth <= root->depth)
+        {
+            transformRange.end = (std::min)(transformRange.end, entry.preorder);
         }
     }
-    if (hasTransientTransform && !transientTransformRange(overlay).valid)
-    {
-        return invalidInput(
-            "The UI layout debug transient transform root must exist in the committed snapshot");
-    }
+    transformRange.begin = root->preorder;
+    transformRange.valid = true;
     return Core::success();
 }
 
@@ -1217,7 +1205,9 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
     {
         return Core::failure(std::move(framebufferStatus.error()));
     }
-    Core::Status layoutDebugStatus = validateLayoutDebugOverlay(paintView, layoutDebugOverlay);
+    TransientTransformRange transformRange;
+    Core::Status layoutDebugStatus = validateLayoutDebugOverlay(
+        paintView, layoutDebugOverlay, transformRange);
     if (!layoutDebugStatus)
     {
         return Core::failure(std::move(layoutDebugStatus.error()));
@@ -1255,8 +1245,6 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
     }
 
     u64 nextDebugPaintOrdinal = 0;
-    const TransientTransformRange transformRange =
-        transientTransformRange(layoutDebugOverlay);
     std::optional<UI::UILogicalRect> previousClip;
     Render::UIPixelRect projectedClip{};
     // Fixed cache slots stay put until this build ends. NineSlice patches can

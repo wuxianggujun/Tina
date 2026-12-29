@@ -1774,6 +1774,54 @@ TEST_F(UIRenderDisplayListTest, LayoutDebugTransientTransformMovesOnlyItsSubtree
               (Render::UIPixelRect{.x = 90, .y = 20, .width = 10, .height = 20}));
 }
 
+TEST_F(UIRenderDisplayListTest, TransientTransformUsesPreorderAndCurrentTargetOnEachBuild)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto first = context->authoring().rootBuilder().createElement(root.rootNodeId(), UI::makePanelElement());
+    auto second = context->authoring().rootBuilder().createElement(root.rootNodeId(), UI::makePanelElement());
+    ASSERT_TRUE(first.has_value());
+    ASSERT_TRUE(second.has_value());
+
+    constexpr UI::UILogicalSize viewport{100, 100};
+    constexpr UI::UILogicalRect clip{0, 0, 100, 100};
+    // The sibling ending the first subtree precedes it in storage.
+    std::array layout{
+        UI::UILayoutDebugEntry{.node = root.rootNodeId(), .effectiveClip = clip},
+        UI::UILayoutDebugEntry{.node = *second, .depth = 1, .preorder = 2},
+        UI::UILayoutDebugEntry{.node = *first, .depth = 1, .preorder = 1}};
+    std::array entries{solidEntry(0, {10, 10, 5, 5}, clip), solidEntry(1, {30, 10, 5, 5}, clip)};
+    entries[0].layoutOrdinal = 1;
+    entries[1].layoutOrdinal = 2;
+    auto builder = createBuilder({.commandCount = 2, .clipCount = 1, .batchCount = 2});
+    const auto build = [&](UI::UINodeId target) {
+        return Integration::buildUIDisplayList(
+            builder, paintView(entries, viewport), {.framebufferViewport = {0, 0, 100, 100}}, {},
+            {.options = {.enabled = true, .transientTransformRoot = target,
+                         .transientTransformOffset = {4, 0}},
+             .snapshot = {layout, 1, 1, viewport}});
+    };
+    auto moved = build(*first);
+    ASSERT_TRUE(moved.has_value()) << moved.error().message;
+    ASSERT_EQ(moved->displayList.commands().size(), 2U);
+    EXPECT_EQ(moved->displayList.commands()[0].bounds.x, 14);
+    EXPECT_EQ(moved->displayList.commands()[1].bounds.x, 30);
+
+    // A match must not stop validation of later entries outside the subtree.
+    layout.back().worldRect.width = -1;
+    auto invalid = build(*second);
+    ASSERT_FALSE(invalid.has_value());
+    EXPECT_EQ(invalid.error().code, Core::CoreErrorCode::InvalidArgument);
+    layout.back().worldRect.width = 0;
+    auto switched = build(*second);
+    ASSERT_TRUE(switched.has_value()) << switched.error().message;
+    ASSERT_EQ(switched->displayList.commands().size(), 2U);
+    EXPECT_EQ(switched->displayList.commands()[0].bounds.x, 10);
+    EXPECT_EQ(switched->displayList.commands()[1].bounds.x, 34);
+}
+
 TEST_F(UIRenderDisplayListTest, LayoutDebugTransientTransformKeepsViewportClipFixed)
 {
     auto contextResult = UI::UIContext::Create(
