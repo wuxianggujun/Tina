@@ -124,6 +124,9 @@ public:
 
     [[nodiscard]] Core::Status setTypeFilter(ProjectAssetTypeFilter filter) noexcept;
     [[nodiscard]] Core::Status setSearchQuery(std::string_view queryUtf8) noexcept;
+    // Update both criteria together with at most one visible-index rebuild.
+    [[nodiscard]] Core::Status setFilterAndSearchQuery(
+        ProjectAssetTypeFilter filter, std::string_view queryUtf8) noexcept;
     [[nodiscard]] Core::Status selectVisibleIndex(Core::usize visibleIndex) noexcept;
     [[nodiscard]] Core::Status selectAsset(Core::AssetId assetId) noexcept;
     // Restore a Catalog selection without requiring it to be visible under the

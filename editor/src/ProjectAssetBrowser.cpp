@@ -452,40 +452,45 @@ ProjectAssetBrowserModel::selectedInspectorSnapshot() const noexcept
 Core::Status ProjectAssetBrowserModel::setTypeFilter(
     ProjectAssetTypeFilter filter) noexcept
 {
+    return setFilterAndSearchQuery(filter, m_searchQueryUtf8);
+}
+
+Core::Status ProjectAssetBrowserModel::setSearchQuery(std::string_view queryUtf8) noexcept
+{
+    return setFilterAndSearchQuery(m_typeFilter, queryUtf8);
+}
+
+Core::Status ProjectAssetBrowserModel::setFilterAndSearchQuery(
+    ProjectAssetTypeFilter filter, std::string_view queryUtf8) noexcept
+{
     if (!validTypeFilter(filter))
     {
         return Core::failure(EditorErrorCode::InvalidConfiguration,
                              "Project asset browser type filter is invalid");
     }
-    if (m_typeFilter != filter)
+    if (m_searchQueryUtf8 != queryUtf8)
     {
-        m_typeFilter = filter;
-        rebuildVisibleIndices();
+        if (!Core::isStrictUtf8WithoutNul(queryUtf8))
+        {
+            return Core::failure(EditorErrorCode::InvalidConfiguration,
+                                 "Project asset browser search query is not strict UTF-8");
+        }
+        try
+        {
+            std::string nextQuery(queryUtf8);
+            m_searchQueryUtf8.swap(nextQuery);
+        }
+        catch (const std::bad_alloc&)
+        {
+            return Core::failure(Core::CoreErrorCode::OutOfMemory,
+                                 "Project asset browser search query allocation failed");
+        }
     }
-    return Core::success();
-}
-
-Core::Status ProjectAssetBrowserModel::setSearchQuery(std::string_view queryUtf8) noexcept
-{
-    if (!Core::isStrictUtf8WithoutNul(queryUtf8))
-    {
-        return Core::failure(EditorErrorCode::InvalidConfiguration,
-                             "Project asset browser search query is not strict UTF-8");
-    }
-    if (m_searchQueryUtf8 == queryUtf8)
+    else if (m_typeFilter == filter)
     {
         return Core::success();
     }
-    try
-    {
-        std::string nextQuery(queryUtf8);
-        m_searchQueryUtf8.swap(nextQuery);
-    }
-    catch (const std::bad_alloc&)
-    {
-        return Core::failure(Core::CoreErrorCode::OutOfMemory,
-                             "Project asset browser search query allocation failed");
-    }
+    m_typeFilter = filter;
     rebuildVisibleIndices();
     return Core::success();
 }

@@ -241,8 +241,9 @@ Core::Status EditorWorkspaceState::revealProjectAsset(PrimaryWindowUITreeUpdater
     Core::AssetId id, std::string_view feedback)
 {
     if (!projectAssets_.selectAsset(id)) {
-        if (auto s = projectAssets_.setTypeFilter(Editor::ProjectAssetTypeFilter::All); !s) return s;
-        if (auto s = projectAssets_.setSearchQuery({}); !s) return s;
+        if (auto s = projectAssets_.setFilterAndSearchQuery(Editor::ProjectAssetTypeFilter::All, {}); !s) {
+            return s;
+        }
         if (auto s = tree.setText(projectAssetSearchInput_, {}); !s) return s;
         if (auto s = projectAssets_.selectAsset(id); !s) return s;
     }

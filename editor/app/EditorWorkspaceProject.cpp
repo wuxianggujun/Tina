@@ -875,8 +875,7 @@ Core::Status EditorWorkspaceState::restoreProjectBrowserView(
     Editor::ProjectAssetBrowserModel& browser, Editor::ProjectAssetTypeFilter filter,
     std::optional<Core::AssetId> selectedAsset, std::string_view searchQuery)
 {
-    if (auto status = browser.setTypeFilter(filter); !status) return status;
-    if (auto status = browser.setSearchQuery(searchQuery); !status) return status;
+    if (auto status = browser.setFilterAndSearchQuery(filter, searchQuery); !status) return status;
     // Filtering preserves a hidden logical selection. A busy retry can reuse
     // this index even if the user changed the selection or query in the meantime.
     if (selectedAsset && (browser.selectedAssetId() == selectedAsset ||
