@@ -210,6 +210,9 @@ class UITreeUpdater final {
                                                    UIFlowActionCallback callback);
     [[nodiscard]] Core::Status clearFlowScreenAction(UIFlowScreenId screen, UIFlowAction action);
     [[nodiscard]] bool isAlive(UINodeId node) const noexcept;
+    // A live node in this root may be absent from the last successful layout.
+    // Presence does not imply visibility, focusability or up-to-date geometry.
+    [[nodiscard]] Core::Result<bool> hasCommittedLayout(UINodeId node) const;
     // Copies the node's world rect from the last successful layout commit.
     // Returns InvalidNode when the node is outside this updater root or absent
     // from the committed snapshot. The returned value owns no snapshot borrow.
@@ -505,6 +508,7 @@ class UITreeUpdater final {
     [[nodiscard]] TextActivity textActivitySince(UINodeId editor, u64 revision) const noexcept;
 
     UITreeUpdater(UIContext& context, UINodeId root) noexcept;
+    [[nodiscard]] Core::Result<const UILogicalRect*> findCommittedLayoutRect(UINodeId node) const;
 
     UIContext* m_context = nullptr;
     UINodeId m_root{};

@@ -201,6 +201,15 @@ Core::Result<bool> PrimaryWindowUITreeUpdater::isAlive(UI::UINodeId node) const
     return m_state->isAlive(m_epoch, m_phase, m_updater, node);
 }
 
+Core::Result<bool> PrimaryWindowUITreeUpdater::hasCommittedLayout(UI::UINodeId node) const
+{
+    if (m_state == nullptr)
+    {
+        return expiredFacade<bool>("PrimaryWindowUITreeUpdater::hasCommittedLayout");
+    }
+    return m_state->hasCommittedLayout(m_epoch, m_phase, m_updater, node);
+}
+
 Core::Result<UI::UILogicalRect> PrimaryWindowUITreeUpdater::committedLayoutRect(UI::UINodeId node) const
 {
     if (m_state == nullptr)

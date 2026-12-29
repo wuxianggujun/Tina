@@ -7,6 +7,9 @@ static_assert(!std::is_copy_constructible_v<Tina::UI::UIRootOwner>);
 static_assert(std::is_nothrow_move_constructible_v<Tina::UI::UIRootOwner>);
 static_assert(!std::is_copy_constructible_v<Tina::UI::UITreeUpdater>);
 static_assert(std::is_nothrow_move_constructible_v<Tina::UI::UITreeUpdater>);
+static_assert(std::is_same_v<decltype(std::declval<const Tina::UI::UITreeUpdater&>().hasCommittedLayout(
+                                 std::declval<Tina::UI::UINodeId>())),
+                             Tina::Core::Result<bool>>);
 using SetEnabledResult = decltype(std::declval<Tina::UI::UITreeUpdater&>().setEnabled(
     std::declval<Tina::UI::UINodeId>(), true));
 static_assert(std::is_same_v<SetEnabledResult, Tina::Core::Status>);

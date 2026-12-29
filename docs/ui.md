@@ -133,13 +133,34 @@ Runtime 私有持有主窗口 UIContext；普通游戏不取得裸 `UIContext*`�
 - builder/updater/transaction、span 和 committed view 不得跨 phase 保存；活动 transaction 若逃逸 callback，
   phase finish 会先回滚整棵组件，再返回 `BuildTransactionInProgress`。
 
-**切回菜单时设置默认焦点（Desktop 0.5.0）**
+**切回菜单时设置默认焦点**
 
 `requestReplace()` 后，`onEnter()` 创建的新按钮在首次 `updateUI()` 时可能还没发布。
 不要用 `committedLayoutRect(button)` 试探。即使回调处理了 `InvalidNode` 并返回成功，
 `finishPhase()` 仍会返回该错误。此时直接请求焦点也可能触发 `InvalidFocusTarget`。
 
-普通可见的 `makeButtonElement()` 按钮可在等待默认焦点期间查询上次发布的语义快照。
+开发分支的两个 updater 都支持 `hasCommittedLayout(node)`。它按完整节点 ID 查询上次成功发布的布局，
+无需扫描语义列表或猜测等待帧数。存活且属于当前根的节点尚未发布时返回成功值 `false`。
+必须先检查 Result 是否成功，再读布尔值。跨根或已销毁的节点仍会导致阶段失败。
+节点即使 Hidden、Collapsed 或刚修改布局也可能返回 `true`，调用方仍需确认按钮可见、已启用且在当前焦点范围内。
+
+```cpp
+#include <tina/runtime/PhaseContexts.hpp>
+
+Tina::Core::Status focusPublishedButton(Tina::PrimaryWindowUITreeUpdater& tree,
+    Tina::UI::UINodeId button, bool& pendingFocus)
+{
+    if (!pendingFocus) return Tina::Core::success();
+    auto published = tree.hasCommittedLayout(button);
+    if (!published) return Tina::Core::failure(published.error());
+    if (!*published) return Tina::Core::success(); // 保留 pendingFocus，在后续 updateUI 重试。
+    auto status = tree.requestFocus(button);
+    if (status) pendingFocus = false;
+    return status;
+}
+```
+
+已安装的 Desktop 0.5.0 没有该方法。普通可见的 `makeButtonElement()` 按钮可改用上次发布的语义快照。
 在 `onEnter()` 保存新按钮的完整 ID 并设置 `pendingFocus = true`。以下辅助函数从 `updateUI()` 调用，
 只在菜单拥有输入权、目标可聚焦且未被模态层遮挡时执行。用户主动选择其他控件时取消等待。
 
@@ -529,7 +550,7 @@ release/cancel 一律回中。每一条都对应 cocos2d-x 圆形控件上的一
 
 | 操作 | 成本与边界 |
 | --- | --- |
-| 按节点 ID 定位已发布的布局条目 | O(1)，包括 Hidden 和 Collapsed 节点。Menu、Tooltip 和 `committedLayoutRect()` 共用该索引。 |
+| 按节点 ID 定位已发布的布局条目 | O(1)，包括 Hidden 和 Collapsed 节点。Menu、Tooltip、`hasCommittedLayout()` 和 `committedLayoutRect()` 共用该索引。 |
 | 无变化的 `commitLayout()` | 先采样动画并推进 Tooltip 计时。若没有产生新变化且视口和安全边距不变，跳过快照重建。 |
 | 仅绘制变化 | 每 32 个布局条目一组检查容量。局部等长更新只写回受影响的绘制区间。 |
 | 布局变化 | 干净子树可复用测量与排列结果。完整布局快照仍写入所有存活节点。 |

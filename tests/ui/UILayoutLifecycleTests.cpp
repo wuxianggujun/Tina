@@ -156,6 +156,7 @@ TEST_F(UILayoutTest, CommittedRectsFollowPublishedOrderAcrossSlotReuseAndFailedP
     ASSERT_TRUE(updater.setLayoutStyle(hidden, style));
     style.visibility = UI::UIVisibility::Collapsed;
     ASSERT_TRUE(updater.setLayoutStyle(collapsed, style));
+    EXPECT_EQ(updater.hasCommittedLayout(hidden), false);
     ASSERT_FALSE(updater.committedLayoutRect(hidden));
     ASSERT_TRUE(context->publication().commitLayout(viewport));
     const auto allocations = resource.allocationCount();
@@ -171,6 +172,10 @@ TEST_F(UILayoutTest, CommittedRectsFollowPublishedOrderAcrossSlotReuseAndFailedP
     const auto last = createPanel(*context, root.rootNodeId());
     ASSERT_EQ(last.index(), first.index());
     ASSERT_NE(last.generation(), first.generation());
+    const auto stale = updater.hasCommittedLayout(first);
+    ASSERT_FALSE(stale);
+    EXPECT_EQ(stale.error().code, UI::UIErrorCode::InvalidNode);
+    EXPECT_EQ(updater.hasCommittedLayout(last), false);
     ASSERT_TRUE(updater.setLayoutStyle(last, fixedSize(20.0F, 10.0F)));
     const auto paint = UI::makeSolidBox(UI::rgba8(20, 40, 60, 255));
     ASSERT_TRUE(updater.setBoxPaint(root.rootNodeId(), paint));
@@ -178,6 +183,9 @@ TEST_F(UILayoutTest, CommittedRectsFollowPublishedOrderAcrossSlotReuseAndFailedP
     const auto rejected = context->publication().commitLayout(viewport);
     ASSERT_FALSE(rejected);
     EXPECT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(updater.hasCommittedLayout(hidden), true);
+    EXPECT_EQ(updater.hasCommittedLayout(collapsed), true);
+    EXPECT_EQ(updater.hasCommittedLayout(last), false);
     EXPECT_EQ(updater.committedLayoutRect(hidden).value(), oldHidden);
     EXPECT_EQ(updater.committedLayoutRect(collapsed).value(), oldCollapsed);
     const auto unpublished = updater.committedLayoutRect(last);
@@ -190,6 +198,7 @@ TEST_F(UILayoutTest, CommittedRectsFollowPublishedOrderAcrossSlotReuseAndFailedP
     EXPECT_NE(requireLayoutEntry(layout, hidden).worldRect, oldHidden);
     for (const auto& entry : layout.entries())
     {
+        EXPECT_EQ(updater.hasCommittedLayout(entry.node), true);
         EXPECT_EQ(updater.committedLayoutRect(entry.node).value(), entry.worldRect);
     }
     EXPECT_FALSE(updater.committedLayoutRect(first));

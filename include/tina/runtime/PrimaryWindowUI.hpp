@@ -133,6 +133,9 @@ class PrimaryWindowUITreeUpdater final {
     PrimaryWindowUITreeUpdater& operator=(PrimaryWindowUITreeUpdater&& other) noexcept;
 
     [[nodiscard]] Core::Result<bool> isAlive(UI::UINodeId node) const;
+    // A live node in this root awaiting layout returns false without failing
+    // the phase. A published node may still be hidden or unable to take focus.
+    [[nodiscard]] Core::Result<bool> hasCommittedLayout(UI::UINodeId node) const;
     // Copies the node's world rect from the previous successful UI layout
     // publication. The query is root-scoped and expires with this phase facade.
     [[nodiscard]] Core::Result<UI::UILogicalRect> committedLayoutRect(UI::UINodeId node) const;

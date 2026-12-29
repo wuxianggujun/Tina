@@ -3030,6 +3030,10 @@ TEST_F(PrimaryWindowUICapabilityTest, MenuCanWaitForPublishedButtonSemanticsWith
         ASSERT_TRUE(view);
         const auto entries = view->entries();
         EXPECT_EQ(std::ranges::find(entries, *button, &UI::UISemanticsEntry::node), entries.end());
+        auto updater = state.treeUpdater(*epoch, phase, *root);
+        ASSERT_TRUE(updater);
+        EXPECT_EQ(updater->hasCommittedLayout(*button), false);
+        EXPECT_EQ(updater->isEnabled(*button), true);
         EXPECT_TRUE(state.finishPhase(*epoch, phase));
     }
     // A direct rect probe for the same live but unpublished button fails the phase.
@@ -3041,6 +3045,9 @@ TEST_F(PrimaryWindowUICapabilityTest, MenuCanWaitForPublishedButtonSemanticsWith
         auto rect = updater->committedLayoutRect(*button);
         ASSERT_FALSE(rect);
         EXPECT_EQ(rect.error().code, UI::UIErrorCode::InvalidNode);
+        const auto blocked = updater->hasCommittedLayout(*button);
+        ASSERT_FALSE(blocked);
+        EXPECT_EQ(blocked.error().code, UI::UIErrorCode::InvalidNode);
         auto result = state.finishPhase(*epoch, phase);
         ASSERT_FALSE(result);
         EXPECT_EQ(result.error().code, UI::UIErrorCode::InvalidNode);
@@ -3057,10 +3064,33 @@ TEST_F(PrimaryWindowUICapabilityTest, MenuCanWaitForPublishedButtonSemanticsWith
     ASSERT_TRUE(item->enabled);
     auto updater = state.treeUpdater(*epoch, phase, *root);
     ASSERT_TRUE(updater);
+    EXPECT_EQ(updater->hasCommittedLayout(*button), true);
     EXPECT_EQ(updater->committedLayoutRect(*button), item->worldRect);
     ASSERT_TRUE(updater->requestFocus(*button));
     EXPECT_EQ(updater->focusedNode(), *button);
     EXPECT_TRUE(state.finishPhase(*epoch, phase));
+}
+
+TEST_F(PrimaryWindowUICapabilityTest, LayoutPresenceRejectsAnotherRootAndPreservesThePhaseError)
+{
+    CapabilityState state;
+    auto enter = state.beginGameStateEnterPhase(context.get());
+    ASSERT_TRUE(enter);
+    auto builder = state.rootBuilder(*enter);
+    ASSERT_TRUE(builder);
+    auto root = builder->createRoot();
+    auto other = builder->createRoot();
+    ASSERT_TRUE(root);
+    ASSERT_TRUE(other);
+    auto tree = builder->treeUpdater(*root);
+    ASSERT_TRUE(tree);
+    EXPECT_EQ(tree->hasCommittedLayout(root->rootNodeId()), false);
+    auto foreign = tree->hasCommittedLayout(other->rootNodeId());
+    ASSERT_FALSE(foreign);
+    EXPECT_EQ(foreign.error().code, UI::UIErrorCode::InvalidNode);
+    auto result = state.finishPhase(*enter, CapabilityPhase::GameStateEnter);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, UI::UIErrorCode::InvalidNode);
 }
 
 TEST_F(PrimaryWindowUICapabilityTest, CommittedLayoutRectCopiesPreviousPublishedWorldRectAndExpires)
@@ -3097,6 +3127,9 @@ TEST_F(PrimaryWindowUICapabilityTest, CommittedLayoutRectCopiesPreviousPublished
     auto expired = updateTree->committedLayoutRect(*panel);
     ASSERT_FALSE(expired.has_value());
     EXPECT_EQ(expired.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
+    auto expiredQuery = updateTree->hasCommittedLayout(*panel);
+    ASSERT_FALSE(expiredQuery);
+    EXPECT_EQ(expiredQuery.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
 }
 
 TEST_F(PrimaryWindowUICapabilityTest, SetBoxPaintFailureIsStickyAcrossContextAndPreventsLaterMutation)

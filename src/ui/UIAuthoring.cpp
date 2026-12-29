@@ -444,7 +444,7 @@ bool UITreeUpdater::isAlive(UINodeId node) const noexcept
     return m_context != nullptr && m_context->m_impl->isAliveInRoot(m_root, node);
 }
 
-Core::Result<UILogicalRect> UITreeUpdater::committedLayoutRect(UINodeId node) const
+Core::Result<const UILogicalRect*> UITreeUpdater::findCommittedLayoutRect(UINodeId node) const
 {
     if (m_context == nullptr)
     {
@@ -455,9 +455,30 @@ Core::Result<UILogicalRect> UITreeUpdater::committedLayoutRect(UINodeId node) co
         return Core::failure(UIErrorCode::InvalidNode,
                              "UI committed layout query requires a live node in the updater root");
     }
-    if (const auto* entry = m_context->m_impl->committedLayoutEntryFor(node))
+    const auto* entry = m_context->m_impl->committedLayoutEntryFor(node);
+    return entry != nullptr ? &entry->worldRect : nullptr;
+}
+
+Core::Result<bool> UITreeUpdater::hasCommittedLayout(UINodeId node) const
+{
+    auto rect = findCommittedLayoutRect(node);
+    if (!rect)
     {
-        return entry->worldRect;
+        return Core::failure(std::move(rect.error()));
+    }
+    return *rect != nullptr;
+}
+
+Core::Result<UILogicalRect> UITreeUpdater::committedLayoutRect(UINodeId node) const
+{
+    auto rect = findCommittedLayoutRect(node);
+    if (!rect)
+    {
+        return Core::failure(std::move(rect.error()));
+    }
+    if (*rect != nullptr)
+    {
+        return **rect;
     }
     return Core::failure(UIErrorCode::InvalidNode,
                          "UI node is absent from the committed layout snapshot");

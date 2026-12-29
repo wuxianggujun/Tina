@@ -835,6 +835,11 @@ paint/text setter 只将对应属性转为局部覆盖，其余属性继续跟�
 读取、替换或清除数据源会清空快照。单击、程序选择和滚动不产生 Activate。导航器在激活时校验索引、
 enabled 和稳定键。原地改变数据或筛选条件时，调用方应丢弃旧结果或在执行前重新核对键和当前选择。
 
+`UITreeUpdater` 和 `PrimaryWindowUITreeUpdater` 的 `hasCommittedLayout(node)` 返回 `Core::Result<bool>`。
+当前根下的存活节点尚未进入最近一次成功发布的布局时，查询成功且值为 `false`，Runtime 可正常结束本阶段。
+跨根或失效节点返回 `InvalidNode`，Runtime 仍检查线程、阶段和已有错误。查询只读，不触发布局。
+`true` 也涵盖 Hidden 和 Collapsed 节点，不能据此推断可聚焦或待提交的修改已经生效。
+
 `UITreeUpdater::committedLayoutRect(node)` 与 phase-scoped
 `PrimaryWindowUITreeUpdater::committedLayoutRect(node)` 复制上一轮成功 layout publication 的 `worldRect`。
 查询只接受当前 updater root 内仍存活且存在于 committed snapshot 的节点；返回值不借用 snapshot，节点未提交、
