@@ -149,7 +149,8 @@ Editor source import 已在同一 Project/Catalog owner 上闭环。launch parse
 正常回滚只尝试回收本批新建且身份、大小和修改时间仍匹配的文件以及本批创建的空目录。
 外部 glTF/GLB 只需选主文件。编辑器在整批预检时解析相对 URI，将模型及其外部 buffer 和图片按原相对路径复制到
 `Source/Imported/Models/<原文件名>/`，例如 `Models/scene.gltf/scene.gltf`。依赖须位于主文件所在目录内，缺失则拒绝整批。
-模型包按一个导入项计数，整组内容相同才复用，否则给包目录加后缀。Source 扫描只追踪包内已登记的输入，不自动将包内文件加入导入集合。
+模型包按一个导入项计数，整组内容相同才复用，否则给包目录加后缀。Source 扫描跳过 `Source/Imported/Models/` 的目录遍历，
+直接检查已登记的模型和依赖文件及其所在路径，包内未登记的文件不会被扫描或自动加入导入集合。
 外部 recipe 仍须先把完整依赖集置于 `Source/`。Catalog 由编辑器后台自动烘焙，导入时无需手动生成。
 普通媒体一步导入：Texture importer 把一张图片 cook 成一个 path-derived Texture2D；Sprite2D 节点可直接引用该
 Texture2D，不再额外生成全幅默认 Sprite wrapper。显式 recipe authoring 的 Sprite 资产及其 required Texture2D dependency

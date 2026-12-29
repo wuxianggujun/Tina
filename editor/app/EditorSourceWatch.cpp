@@ -10,6 +10,7 @@
 #include <set>
 #include <thread>
 #include <utility>
+#include <vector>
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -20,10 +21,14 @@
 namespace Tina::EditorApp::Detail {
 namespace {
 namespace fs = std::filesystem;
+using Core::Detail::pathComponentEquals;
 using Core::Detail::pathFromUtf8Bytes;
 using Core::Detail::pathToUtf8;
+const fs::path ImportedDirectory{"Imported"};
+const fs::path ModelPackageDirectory{"Models"};
 using Snapshot = std::map<fs::path, EditorSourceFileStamp, EditorSourcePathLess>;
 using Paths = std::set<fs::path, EditorSourcePathLess>;
+using DirectoryChecks = std::map<fs::path, bool, EditorSourcePathLess>;
 
 bool localDirectory(const fs::path& path, fs::file_status status) noexcept
 {
@@ -41,6 +46,8 @@ bool localDirectory(const fs::path& path, fs::file_status status) noexcept
 struct EditorSourceWatch::Worker final {
     Snapshot accepted, candidate;
     Paths inputs, pendingAdditions;
+    DirectoryChecks modelDirectories;
+    std::vector<fs::path> modelInputs;
     std::string statePath;
     std::optional<EditorSourceFileStamp> initialStateStamp;
     bool initialized{}, inputsChanged{}, staged{}, fullScan{}, recheckPending{};
@@ -77,6 +84,11 @@ struct EditorSourceWatch::Worker final {
     {
         if (state == statePath) return Core::success();
         Paths known;
+        DirectoryChecks knownModelDirectories;
+        std::vector<fs::path> knownModelInputs;
+        auto nextStatePath = state;
+        const auto imported = root / ImportedDirectory;
+        const auto modelPackages = imported / ModelPackageDirectory;
         const auto path = pathFromUtf8Bytes(state);
         std::optional<EditorSourceFileStamp> stamp;
         if (fs::exists(path)) {
@@ -90,15 +102,23 @@ struct EditorSourceWatch::Worker final {
             for (Core::u32 i = 0; i < metadata->header().sourceCount; ++i) {
                 const auto source = metadata->sourcePath(i);
                 if (!source) return Core::failure(Core::CoreErrorCode::InvalidArgument, "Invalid watched input");
-                known.insert((root / pathFromUtf8Bytes(*source)).lexically_normal());
+                const auto [file, inserted] = known.insert((root / pathFromUtf8Bytes(*source)).lexically_normal());
+                if (!inserted || !Core::Detail::pathIsSameOrDescendant(*file, modelPackages)) continue;
+                knownModelInputs.push_back(*file);
+                for (auto dir = file->parent_path(); Core::Detail::pathIsSameOrDescendant(dir, imported);
+                     dir = dir.parent_path()) {
+                    if (!knownModelDirectories.try_emplace(dir, false).second) break;
+                }
             }
         }
         inputs.swap(known);
+        modelDirectories.swap(knownModelDirectories);
+        modelInputs.swap(knownModelInputs);
         std::erase_if(pendingAdditions, [&](const auto& file) { return inputs.contains(file); });
         // A commit between the first two scans must not move the cutoff past
         // files that were already new when the watcher started.
         if (statePath.empty()) initialStateStamp = stamp;
-        statePath = state;
+        statePath.swap(nextStatePath);
         inputsChanged = true;
         staged = false;
         return Core::success();
@@ -111,21 +131,37 @@ struct EditorSourceWatch::Worker final {
         }
         if (auto s = loadInputs(root, state); !s) return s;
         Snapshot current;
-        const auto modelPackages = root / "Imported" / "Models";
         for (fs::recursive_directory_iterator it(root), end; it != end; ++it) {
             if (stop.stop_requested()) return Core::success();
             const auto& path = it->path();
-            const auto status = it->symlink_status();
-            const bool inModelPackage = Core::Detail::pathIsSameOrDescendant(path, modelPackages);
-            const bool hidden = !inModelPackage && path.filename().native().front() == '.';
-            if (hidden || !localDirectory(path, status)) it.disable_recursion_pending();
-            if (hidden || !isPhysicalImportFile(path, status)) continue;
-            if (!inputs.contains(path)) {
-                // Ingress owns this tree. Only committed inputs are watched
-                // here, including dependencies with standalone asset extensions.
-                if (inModelPackage ||
-                    !editorSourceImportUnitKindForPath(pathToUtf8(path))) continue;
+            const auto name = path.filename();
+            const bool isModelPackageRoot = it.depth() == 1 && pathComponentEquals(name, ModelPackageDirectory) &&
+                                            pathComponentEquals(path.parent_path().filename(), ImportedDirectory);
+            if (isModelPackageRoot || name.native().front() == '.') {
+                it.disable_recursion_pending();
+                continue;
             }
+            const auto status = it->symlink_status();
+            if (!localDirectory(path, status)) it.disable_recursion_pending();
+            if (!isPhysicalImportFile(path, status)) continue;
+            if (!inputs.contains(path) && !editorSourceImportUnitKindForPath(pathToUtf8(path))) continue;
+            auto stamp = sourceFileStamp(path);
+            if (!stamp) return Core::failure(std::move(stamp.error()));
+            current.emplace(path, *stamp);
+        }
+        // Ingress owns the Models tree. Stat only committed inputs, whose
+        // ancestors sort before their children. Check each parent once and
+        // skip descendants of missing directories, symlinks and reparse points.
+        for (auto& [dir, isLocal] : modelDirectories) {
+            if (stop.stop_requested()) return Core::success();
+            const auto parent = modelDirectories.find(dir.parent_path());
+            isLocal = (parent == modelDirectories.end() || parent->second) &&
+                      localDirectory(dir, fs::symlink_status(dir));
+        }
+        for (const auto& path : modelInputs) {
+            if (stop.stop_requested()) return Core::success();
+            if (!modelDirectories.find(path.parent_path())->second ||
+                !isPhysicalImportFile(path, fs::symlink_status(path))) continue;
             auto stamp = sourceFileStamp(path);
             if (!stamp) return Core::failure(std::move(stamp.error()));
             current.emplace(path, *stamp);
