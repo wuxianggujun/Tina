@@ -1063,12 +1063,12 @@ void UIContext::Impl::arrangeMenuChild(u32 menuIndex, UILogicalRect parentWorldR
                       UILogicalRect viewportRect,
                       LayoutPassStatistics& statistics) noexcept
 {
-    MenuState* menu = menuStorage.tryMenu(idForIndex(menuIndex));
     LayoutScratchState& menuScratch = layoutScratchByIndex[menuIndex];
     const UINodeId menuNode = idForIndex(menuIndex);
+    const MenuState* menu = menuStorage.tryMenu(menuNode);
     const UINodeId anchor = menuPlacementAnchor(menuNode);
     const UICommittedLayoutEntry* anchorEntry = committedLayoutEntryFor(anchor);
-    if (menu == nullptr || !menuStorage.isOpen(menuNode) ||
+    if (menu == nullptr || !menu->open ||
         !hasValidMenuPlacementRelationship(menuNode, anchor) || anchorEntry == nullptr ||
         anchorEntry->effectiveVisibility != UIVisibility::Visible ||
         !isNodeEnabled(menuNode) || !isNodeEnabled(anchor) ||

@@ -1193,7 +1193,6 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
     {
         return Core::failure(menuResult.error());
     }
-    MenuState* state = menuStorage.tryMenu(menu);
     const UINodeId anchor = menuPlacementAnchor(menu);
     const UINodeId parentItem = menuStorage.parentItemForMenu(menu);
     const UINodeId parentMenu = menuStorage.parentMenu(menu);
@@ -1214,8 +1213,7 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
                       requestedInvocationAnchor
             : !menuStorage.hasInvocationAnchorRect(menu);
     const bool menuWasOpen = menuStorage.isOpen(menu);
-    if (state == nullptr ||
-        !hasValidMenuPlacementRelationship(menu, anchor))
+    if (!hasValidMenuPlacementRelationship(menu, anchor))
     {
         return fail(UIErrorCode::InvalidParent,
                     "UI Menu requires a live Anchor or parent MenuItem before it can open");
@@ -1230,9 +1228,7 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
         return fail(UIErrorCode::InvalidControlValue,
                     "UI Menu and Anchor must be enabled, visible, and inside the active Modal scope");
     }
-    if ((open && menuWasOpen && invocationAnchorMatches) ||
-        (!open && !state->open && !menuStorage.isInActiveChain(menu) &&
-         !menuStorage.hasInvocationAnchorRect(menu)))
+    if (open == menuWasOpen && invocationAnchorMatches)
     {
         return Core::success();
     }
@@ -1253,7 +1249,7 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
                           ? menuStorage.activeChildMenu(menu)
                           : UINodeId{};
         }
-    } else if (menuStorage.isInActiveChain(menu))
+    } else if (menuWasOpen)
     {
         branchToClose = menu;
     }

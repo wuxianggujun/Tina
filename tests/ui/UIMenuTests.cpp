@@ -1292,6 +1292,82 @@ TEST_F(UIMenuTest, PublicationRepositionsLeafAndClosesHighestInvalidBranchOnlyOn
     EXPECT_EQ(context->statistics().pmrAllocationCount, allocations);
 }
 
+TEST_F(UIMenuTest, OpenStateTracksTheDeepActivePathAcrossSiblingSwitchAndSlotReuse)
+{
+    constexpr usize depth = 32;
+    constexpr usize split = depth / 2;
+    auto context = createContext({.nodeCapacity = 2 * depth + 3, .rootCapacity = 1,
+                                  .componentStates = {.menuCapacity = depth + 1,
+                                                      .menuItemCapacity = depth}});
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto commit = [&] { return context->publication().commitLayout({4000, 240}); };
+    const auto submenu = UI::makeMenuElement({}, fixedSize(100, 60));
+    const auto entry = UI::makeMenuItemElement(
+        "More", {.kind = UI::UIMenuItemKind::Submenu}, fixedSize(90, 24));
+    std::array<UI::UINodeId, depth> menus{};
+    menus.front() = createPair(updater, root.rootNodeId()).menu;
+    for (usize i = 1; i < depth; ++i)
+    {
+        const auto item = updater.createElement(menus[i - 1], entry);
+        const auto child = updater.createElement(root.rootNodeId(), submenu);
+        ASSERT_TRUE(item && child);
+        ASSERT_TRUE(updater.setMenuItemSubmenu(*item, *child));
+        menus[i] = *child;
+    }
+    const auto otherItem = updater.createElement(menus[split - 1], entry);
+    const auto sibling = updater.createElement(root.rootNodeId(), submenu);
+    ASSERT_TRUE(otherItem && sibling);
+    ASSERT_TRUE(updater.setMenuItemSubmenu(*otherItem, *sibling));
+    ASSERT_TRUE(commit());
+    const auto allocations = context->statistics().pmrAllocationCount;
+    const auto checkPrefix = [&](usize count) {
+        for (usize i = 0; i < depth; ++i)
+        {
+            EXPECT_EQ(updater.isMenuOpen(menus[i]).value(), i < count) << i;
+        }
+    };
+    for (const auto menu : menus)
+    {
+        ASSERT_TRUE(updater.setMenuOpen(menu, true));
+        ASSERT_TRUE(commit());
+    }
+    checkPrefix(depth);
+    EXPECT_FALSE(updater.isMenuOpen(*sibling).value());
+
+    // Live membership switches immediately, geometry still describes the previous publication.
+    ASSERT_TRUE(updater.setMenuOpen(*sibling, true));
+    ASSERT_TRUE(updater.setMenuOpen(menus.back(), false));
+    checkPrefix(split);
+    EXPECT_EQ(context->input().activeMenu(), *sibling);
+    EXPECT_TRUE(updater.isMenuOpen(*sibling).value());
+    EXPECT_TRUE(updater.menuMetrics(menus.back()).value().open);
+    ASSERT_TRUE(commit());
+    EXPECT_FALSE(updater.menuMetrics(menus.back()).value().open);
+    EXPECT_TRUE(updater.menuMetrics(*sibling).value().open);
+    EXPECT_EQ(context->statistics().pmrAllocationCount, allocations);
+
+    ASSERT_TRUE(updater.destroy(*sibling));
+    EXPECT_EQ(context->input().activeMenu(), menus[split - 1]);
+    const auto replacement = updater.createElement(root.rootNodeId(), submenu);
+    ASSERT_TRUE(replacement);
+    ASSERT_EQ(replacement->index(), sibling->index());
+    ASSERT_NE(*replacement, *sibling);
+    EXPECT_FALSE(updater.isMenuOpen(*replacement).value());
+    ASSERT_TRUE(updater.setMenuItemSubmenu(*otherItem, *replacement));
+    ASSERT_TRUE(updater.setMenuOpen(*replacement, true));
+    EXPECT_FALSE(updater.isMenuOpen(*sibling).has_value());
+    EXPECT_TRUE(updater.isMenuOpen(*replacement).value());
+    ASSERT_TRUE(updater.clearMenuItemSubmenu(*otherItem));
+    EXPECT_FALSE(updater.isMenuOpen(*replacement).value());
+    checkPrefix(split);
+    ASSERT_TRUE(updater.setMenuOpen(menus.front(), false));
+    checkPrefix(0);
+    EXPECT_FALSE(context->input().activeMenu().hasValue());
+    ASSERT_TRUE(commit());
+}
+
 TEST_F(UIMenuTest, BranchDismissalAndRelinkingRetryAtExactDirtyCapacity)
 {
     constexpr usize depth = 6;

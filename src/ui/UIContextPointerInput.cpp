@@ -907,7 +907,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
                 return Core::failure(opened.error());
             }
         } else if (hoverSubmenuToClose.hasValue() &&
-                   menuStorage.isInActiveChain(hoverSubmenuToClose))
+                   menuStorage.isOpen(hoverSubmenuToClose))
         {
             if (Core::Status closed =
                     setMenuOpenState(hoverSubmenuToClose, false);

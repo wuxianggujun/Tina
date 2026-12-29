@@ -60,6 +60,8 @@ struct MenuState final {
     UIMenuMetrics committedMetrics{};
     MenuLayoutScratch layoutScratch{};
     bool hasInvocationAnchorRect = false;
+    // Exactly the menus on the path from activeMenu_ to its root are open.
+    // Close a branch before detaching its parent link, even during node reset.
     bool open = false;
 };
 
@@ -85,7 +87,6 @@ class UIMenuStateStorage final {
     [[nodiscard]] usize availableMenuItemCount() const noexcept;
     [[nodiscard]] bool containsMenu(UINodeId menu) const noexcept;
     [[nodiscard]] bool containsMenuItem(UINodeId item) const noexcept;
-    [[nodiscard]] MenuState* tryMenu(UINodeId menu) noexcept;
     [[nodiscard]] const MenuState* tryMenu(UINodeId menu) const noexcept;
     [[nodiscard]] MenuItemState* tryItem(UINodeId item) noexcept;
     [[nodiscard]] const MenuItemState* tryItem(UINodeId item) const noexcept;
@@ -122,7 +123,6 @@ class UIMenuStateStorage final {
                                           UILogicalRect rect) noexcept;
     void clearInvocationAnchorRect(UINodeId menu) noexcept;
     [[nodiscard]] bool isOpen(UINodeId menu) const noexcept;
-    [[nodiscard]] bool isInActiveChain(UINodeId menu) const noexcept;
     [[nodiscard]] UINodeId rootMenu() const noexcept;
     [[nodiscard]] UINodeId activeMenu() const noexcept;
     [[nodiscard]] UINodeId activeChildMenu(UINodeId menu) const noexcept;
