@@ -2776,7 +2776,7 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
         break;
     case EditorCommand::ToggleAutoImport:
         autoImport_ = !autoImport_;
-        sourceWatch_.reset();
+        if (!autoImport_) sourceWatch_.pauseAutomatic();
         sourceWatchWarning_.clear();
         authoringFeedback_ = autoImport_ ? "Watching the project Source folder" : "Automatic import paused";
         status = tree.setMenuItemChecked(fileAutoImportMenuItem_, autoImport_);

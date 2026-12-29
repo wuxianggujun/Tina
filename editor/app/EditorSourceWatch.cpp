@@ -251,6 +251,7 @@ void EditorSourceWatch::reset() noexcept
     worker_.reset();
     next_ = {};
     manual_ = false;
+    automaticPausePending_ = false;
 }
 
 Core::Result<std::optional<EditorSourceChanges>> EditorSourceWatch::poll(
@@ -263,24 +264,26 @@ Core::Result<std::optional<EditorSourceChanges>> EditorSourceWatch::poll(
         worker_ = std::make_unique<Worker>();
     }
     auto& w = *worker_;
+    if (w.busy && !w.done.load(std::memory_order_acquire)) return std::nullopt;
+    const bool paused = std::exchange(automaticPausePending_, false);
+    const bool superseded = (w.busy && w.requestedState != state) ||
+                            (!w.fullScan && (paused || !enabled || manual_));
+    if (superseded) {
+        // Keep discovered paths, but require fresh observations before delivery.
+        w.staged = false;
+        next_ = {};
+    }
     if (w.busy) {
-        if (!w.done.load(std::memory_order_acquire)) return std::nullopt;
         w.busy = false;
-        if (w.requestedState != state || (manual_ && !w.fullScan)) {
-            // A metadata change or a queued manual scan supersedes this result.
-            // Keep pending discoveries without delivering a separate auto batch.
-            w.staged = false;
-            next_ = {};
-        } else if (w.error) {
+        if (!superseded && w.error) {
             next_ = now + std::chrono::seconds{5};
             return Core::failure(std::move(*std::exchange(w.error, std::nullopt)));
-        } else if (w.result) {
+        } else if (!superseded && w.result) {
             w.acknowledge();
             return std::exchange(w.result, std::nullopt);
         }
     }
     if (manual_) {
-        if (!w.fullScan) w.staged = false;
         w.fullScan = true;
         manual_ = false;
     } else if ((!enabled && !w.fullScan) || now < next_) return std::nullopt;

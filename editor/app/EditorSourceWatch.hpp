@@ -25,6 +25,7 @@ public:
     EditorSourceWatch();
     ~EditorSourceWatch();
     void reset() noexcept;
+    void pauseAutomatic() noexcept { automaticPausePending_ = true; }
     void rescan() noexcept { manual_ = true; }
     [[nodiscard]] Core::Result<std::optional<EditorSourceChanges>> poll(
         std::string_view root, std::string_view state, bool enabled);
@@ -33,6 +34,7 @@ private:
     std::unique_ptr<Worker> worker_;
     std::chrono::steady_clock::time_point next_{};
     bool manual_{};
+    bool automaticPausePending_{};
 };
 
 } // namespace Tina::EditorApp::Detail
