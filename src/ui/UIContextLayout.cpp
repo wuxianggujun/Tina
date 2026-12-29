@@ -159,58 +159,11 @@ void UIContext::Impl::buildLayoutOrder(std::pmr::vector<u32>& output) const noex
     }
 }
 
-void UIContext::Impl::markLayoutSubtreeWork(u32 rootIndex, u8 work) noexcept
-{
-    const u8 completion = layoutSubtreeCompletionMask(work);
-    u32 currentIndex = rootIndex;
-    while (currentIndex != InvalidNodeIndex)
-    {
-        const NodeRecord* record = recordByIndex(currentIndex);
-        if (record == nullptr)
-        {
-            return;
-        }
-        layoutWorkByIndex[currentIndex] |= work | completion;
-
-        if (record->firstChildIndex != InvalidNodeIndex)
-        {
-            currentIndex = record->firstChildIndex;
-            continue;
-        }
-
-        while (currentIndex != rootIndex)
-        {
-            record = recordByIndex(currentIndex);
-            if (record == nullptr)
-            {
-                return;
-            }
-            if (record->nextSiblingIndex != InvalidNodeIndex)
-            {
-                currentIndex = record->nextSiblingIndex;
-                break;
-            }
-            currentIndex = record->parentIndex;
-        }
-        if (currentIndex == rootIndex)
-        {
-            currentIndex = InvalidNodeIndex;
-        }
-    }
-}
-
 void UIContext::Impl::ensureLayoutSubtreeWork(u32 rootIndex, u8 work) noexcept
 {
-    if (rootIndex >= layoutWorkByIndex.size())
-    {
-        return;
-    }
-    const u8 requiredCompletion = layoutSubtreeCompletionMask(work);
-    if ((layoutWorkByIndex[rootIndex] & requiredCompletion) == requiredCompletion)
-    {
-        return;
-    }
-    markLayoutSubtreeWork(rootIndex, work);
+    Detail::markLayoutSubtreeWork(layoutWorkByIndex, rootIndex, work, [this](u32 index) noexcept {
+        return recordByIndex(index);
+    });
 }
 
 void UIContext::Impl::markLayoutInputChange(u32 nodeIndex) noexcept
@@ -228,9 +181,12 @@ void UIContext::Impl::initializeLayoutWork(const std::pmr::vector<u32>& order, b
 {
     if (!allowReuse)
     {
+        // Every live descendant is already scheduled, including on a full
+        // retry. Size changes during Measure need no further tree walks.
+        constexpr u8 work = LayoutWorkMeasure | LayoutWorkArrange;
         for (const u32 index : order)
         {
-            layoutWorkByIndex[index] = LayoutWorkMeasure | LayoutWorkArrange;
+            layoutWorkByIndex[index] = work | layoutSubtreeCompletionMask(work);
         }
         return;
     }

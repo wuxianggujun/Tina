@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <utility>
+#include <vector>
 
 namespace Tina::Tests {
 namespace {
@@ -325,6 +326,13 @@ TEST(UIDirtySubtreeTest, RecomputesAutoAncestorAfterLeafStyleMutation)
     UI::UILayoutStyle autoBranchStyle;
     assertOk(updater.setLayoutStyle(fixture.root.rootNodeId(), rootStyle));
     assertOk(updater.setLayoutStyle(fixture.left, autoBranchStyle));
+    // The edited subtree is already covered when Measure reaches its Auto
+    // parent. Its next sibling and that sibling's child still have to move.
+    ASSERT_TRUE(updater.createElement(fixture.leftLeaf, UI::makePanelElement(fixedSize(4.0F, 4.0F))));
+    const auto tail = updater.createElement(fixture.left, UI::makePanelElement(fixedSize(12.0F, 6.0F)));
+    ASSERT_TRUE(tail);
+    const auto tailChild = updater.createElement(*tail, UI::makePanelElement(fixedSize(6.0F, 3.0F)));
+    ASSERT_TRUE(tailChild);
     assertOk(fixture.context->publication().commitLayout({.width = 200.0F, .height = 100.0F}));
 
     const UI::UICommittedLayoutEntry* initialBranch =
@@ -334,7 +342,7 @@ TEST(UIDirtySubtreeTest, RecomputesAutoAncestorAfterLeafStyleMutation)
     ASSERT_NE(initialBranch, nullptr);
     ASSERT_NE(initialFollowingBranch, nullptr);
     EXPECT_EQ(initialBranch->worldRect.width, 20.0F);
-    EXPECT_EQ(initialBranch->worldRect.height, 10.0F);
+    EXPECT_EQ(initialBranch->worldRect.height, 16.0F);
     const float initialFollowingBranchY = initialFollowingBranch->worldRect.y;
 
     assertOk(updater.setLayoutStyle(fixture.leftLeaf, fixedSize(36.0F, 24.0F)));
@@ -342,10 +350,8 @@ TEST(UIDirtySubtreeTest, RecomputesAutoAncestorAfterLeafStyleMutation)
 
     const UI::UIContextStatistics statistics = fixture.context->statistics();
     EXPECT_EQ(statistics.lastLayoutPassCount, 1U);
-    EXPECT_LT(statistics.lastLayoutMeasuredNodeCount, 5U);
-    // The following flex sibling moves when the auto branch grows, so its
-    // subtree must be arranged even though it does not need remeasurement.
-    EXPECT_EQ(statistics.lastLayoutArrangedNodeCount, 5U);
+    EXPECT_EQ(statistics.lastLayoutMeasuredNodeCount, 4U);
+    EXPECT_EQ(statistics.lastLayoutArrangedNodeCount, 8U);
 
     const UI::UICommittedLayoutEntry* branch =
         findEntry(fixture.context->publication().committedLayout(), fixture.left);
@@ -354,8 +360,27 @@ TEST(UIDirtySubtreeTest, RecomputesAutoAncestorAfterLeafStyleMutation)
     ASSERT_NE(branch, nullptr);
     ASSERT_NE(followingBranch, nullptr);
     EXPECT_EQ(branch->worldRect.width, 36.0F);
-    EXPECT_EQ(branch->worldRect.height, 24.0F);
+    EXPECT_EQ(branch->worldRect.height, 30.0F);
     EXPECT_GT(followingBranch->worldRect.y, initialFollowingBranchY);
+    const auto incremental = fixture.context->publication().committedLayout();
+    const auto* moved = findEntry(incremental, *tailChild);
+    ASSERT_NE(moved, nullptr);
+    EXPECT_EQ(moved->worldRect.y, 24.0F);
+
+    // The fixed root stays inside both viewports. Widening the viewport
+    // forces a full traversal without changing the expected geometry.
+    const std::vector<UI::UICommittedLayoutEntry> saved(incremental.begin(), incremental.end());
+    ASSERT_TRUE(fixture.context->publication().commitLayout({.width = 201.0F, .height = 100.0F}));
+    EXPECT_EQ(fixture.context->statistics().lastLayoutMeasuredNodeCount, 8U);
+    const auto full = fixture.context->publication().committedLayout().entries();
+    ASSERT_EQ(saved.size(), full.size());
+    for (usize index = 0; index < full.size(); ++index) {
+        EXPECT_EQ(saved[index].node, full[index].node);
+        EXPECT_EQ(saved[index].localRect, full[index].localRect);
+        EXPECT_EQ(saved[index].worldRect, full[index].worldRect);
+        EXPECT_EQ(saved[index].effectiveClip, full[index].effectiveClip);
+        EXPECT_EQ(saved[index].effectiveVisibility, full[index].effectiveVisibility);
+    }
 }
 
 TEST(UIDirtySubtreeTest, CollapsingSubtreeMatchesFullRebuildAndKeepsSiblingClean)

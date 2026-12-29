@@ -173,6 +173,27 @@ TEST_F(UIDeepTreeStressTest, LayoutSnapshotBuildIsNonRecursive)
         EXPECT_EQ(entries.back().effectiveVisibility, visibility);
         EXPECT_EQ(entries.back().worldRect.width, 1.0F);
     }
+
+    // A Flow leaf larger than the viewport changes the measured size of
+    // every Auto ancestor, all the way to the root, in reverse preorder.
+    style.placement = UI::UILayoutPlacement::Flow;
+    style.size.width = UI::UILayoutLength::Px(9.0F);
+    style.size.height = UI::UILayoutLength::Px(7.0F);
+    ASSERT_TRUE(updater->setLayoutStyle(nodes->leaf, style));
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, DeepNodeCount);
+    ASSERT_TRUE(context->publication().commitLayout({.width = 1.0F, .height = 1.0F}));
+    const auto stats = context->statistics();
+    EXPECT_EQ(stats.lastLayoutPassCount, 1U);
+    EXPECT_EQ(stats.lastLayoutMeasuredNodeCount, DeepNodeCount);
+    EXPECT_EQ(stats.lastLayoutArrangedNodeCount, DeepNodeCount);
+    EXPECT_EQ(stats.pmrAllocationCount, allocations);
+    const auto resized = context->publication().committedLayout().entries();
+    ASSERT_EQ(resized.size(), DeepNodeCount);
+    for (const auto& entry : resized)
+    {
+        ASSERT_EQ(entry.worldRect, (UI::UILogicalRect{0.0F, 0.0F, 9.0F, 7.0F})) << entry.layoutOrdinal;
+        ASSERT_EQ(entry.effectiveClip, (UI::UILogicalRect{0.0F, 0.0F, 1.0F, 1.0F})) << entry.layoutOrdinal;
+    }
 }
 
 TEST_F(UIDeepTreeStressTest, HitSnapshotBuildIsNonRecursive)

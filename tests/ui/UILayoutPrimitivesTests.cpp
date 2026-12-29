@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <vector>
 
 namespace Tina::Tests {
 namespace {
@@ -340,6 +341,80 @@ TEST(UILayoutPrimitivesTests, WorkMaskPublishesOnlyRequestedCompletionBits)
     EXPECT_TRUE(UI::Detail::hasLayoutWork(Work, UI::Detail::LayoutWorkArrange));
     EXPECT_EQ(UI::Detail::layoutSubtreeCompletionMask(Work), Completion);
     EXPECT_EQ(UI::Detail::layoutSubtreeCompletionMask(0), 0U);
+}
+
+struct LayoutLinks final {
+    static constexpr u32 End = (std::numeric_limits<u32>::max)();
+    u32 parentIndex = End;
+    u32 firstChildIndex = End;
+    u32 nextSiblingIndex = End;
+};
+
+TEST(UILayoutPrimitivesTests, CoveredBranchesSkipDescendantsButKeepSiblingsAndMeasureUpgrades)
+{
+    // 0 -> [1, 6], 1 -> 2 -> [3, 5], 3 -> 4, 6 -> 7. Root 8 is separate.
+    constexpr u32 End = LayoutLinks::End;
+    constexpr std::array<LayoutLinks, 9> tree{{
+        {End, 1, 8}, {0, 2, 6}, {1, 3}, {2, 4, 5}, {3}, {2}, {0, 7}, {6}, {},
+    }};
+    constexpr u8 Arrange = UI::Detail::LayoutWorkArrange;
+    constexpr u8 Both = Arrange | UI::Detail::LayoutWorkMeasure;
+    constexpr u8 Path = UI::Detail::LayoutWorkArrangePathComplete;
+    constexpr u8 Scheduled = Arrange | UI::Detail::LayoutWorkArrangeComplete;
+    constexpr u8 Full = Scheduled | UI::Detail::LayoutWorkMeasure | UI::Detail::LayoutWorkMeasureComplete;
+    std::array<u8, tree.size()> work{Arrange | Path, Arrange | Path, Arrange | Path, 0, 0, 0, Arrange};
+    std::array<usize, tree.size()> reads{};
+    const auto record = [&](u32 index) noexcept {
+        ++reads[index];
+        return &tree[index];
+    };
+
+    UI::Detail::markLayoutSubtreeWork(work, 3, Arrange, record);
+    EXPECT_EQ(work[4], Scheduled);
+    EXPECT_EQ(work[5], 0U);
+    reads.fill(0);
+    UI::Detail::markLayoutSubtreeWork(work, 0, Arrange, record);
+    EXPECT_EQ(reads[4], 0U);
+    EXPECT_EQ(work, (std::array<u8, 9>{Scheduled | Path, Scheduled | Path, Scheduled | Path,
+                                      Scheduled, Scheduled, Scheduled, Scheduled, Scheduled, 0}));
+
+    reads.fill(0);
+    UI::Detail::markLayoutSubtreeWork(work, 0, Arrange, record);
+    UI::Detail::markLayoutSubtreeWork(work, 3, Arrange, record);
+    EXPECT_EQ(reads, (std::array<usize, 9>{}));
+    UI::Detail::markLayoutSubtreeWork(work, 6, Both, record);
+    reads.fill(0);
+    UI::Detail::markLayoutSubtreeWork(work, 0, Both, record);
+    EXPECT_EQ(reads[4], 1U);
+    EXPECT_EQ(reads[7], 0U);
+    EXPECT_EQ(reads[8], 0U);
+    EXPECT_EQ(work, (std::array<u8, 9>{Full | Path, Full | Path, Full | Path, Full, Full, Full, Full, Full, 0}));
+}
+
+TEST(UILayoutPrimitivesTests, BottomUpSizeChangesReadOnlyEachRootAndItsCoveredChild)
+{
+    constexpr u32 Depth = 50'000;
+    std::vector<LayoutLinks> chain(Depth);
+    for (u32 index = 1; index < Depth; ++index)
+    {
+        chain[index - 1U].firstChildIndex = index;
+        chain[index].parentIndex = index - 1U;
+    }
+    std::array<u8, Depth> work{};
+    work.fill(UI::Detail::LayoutWorkMeasure | UI::Detail::LayoutWorkArrange);
+    usize reads = 0;
+    const auto record = [&](u32 index) noexcept {
+        ++reads;
+        return &chain[index];
+    };
+    // Measure visits the leaf first, then every Auto ancestor changes size.
+    for (u32 end = Depth; end > 0; --end)
+    {
+        UI::Detail::markLayoutSubtreeWork(work, end - 1U, UI::Detail::LayoutWorkArrange, record);
+    }
+    EXPECT_EQ(reads, 2U * Depth - 1U);
+    EXPECT_TRUE(UI::Detail::hasLayoutWork(work.front(), UI::Detail::LayoutWorkArrangeComplete));
+    EXPECT_FALSE(UI::Detail::hasLayoutWork(work.back(), UI::Detail::LayoutWorkMeasureComplete));
 }
 
 TEST(UILayoutPrimitivesTests, ArrangePathsShareAncestorsIndependentlyOfSubtreeWork)

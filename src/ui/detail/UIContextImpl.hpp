@@ -418,9 +418,6 @@ struct UIContext::Impl final {
     void buildLayoutOrder(std::pmr::vector<u32>& output) const noexcept;
 
 
-    void markLayoutSubtreeWork(u32 rootIndex, u8 work) noexcept;
-
-
     void ensureLayoutSubtreeWork(u32 rootIndex, u8 work) noexcept;
 
 

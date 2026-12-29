@@ -145,6 +145,61 @@ inline constexpr u8 LayoutWorkArrangePathComplete = 1U << 4U;
     return mask;
 }
 
+// Completion means the requested work is scheduled throughout the subtree.
+// A local Arrange bit (or a path to the root) cannot cover descendants.
+template <typename RecordByIndex>
+void markLayoutSubtreeWork(std::span<u8> workByIndex, u32 rootIndex, u8 work, RecordByIndex recordByIndex) noexcept
+{
+    const u8 completion = layoutSubtreeCompletionMask(work);
+    const auto covered = [completion](u8 flags) noexcept {
+        return (flags & completion) == completion;
+    };
+    if (rootIndex >= workByIndex.size() || covered(workByIndex[rootIndex]))
+    {
+        return;
+    }
+    const auto* root = recordByIndex(rootIndex);
+    if (root == nullptr)
+    {
+        return;
+    }
+    workByIndex[rootIndex] |= work | completion;
+    u32 index = root->firstChildIndex;
+    while (index < workByIndex.size())
+    {
+        const auto* record = recordByIndex(index);
+        if (record == nullptr)
+        {
+            return;
+        }
+        if (!covered(workByIndex[index]))
+        {
+            workByIndex[index] |= work | completion;
+            if (record->firstChildIndex < workByIndex.size())
+            {
+                index = record->firstChildIndex;
+                continue;
+            }
+        }
+
+        // A covered branch advances just like a leaf. Never follow the
+        // requested root's sibling, even when climbing several levels.
+        while (record->nextSiblingIndex >= workByIndex.size())
+        {
+            if (record->parentIndex == rootIndex)
+            {
+                return;
+            }
+            record = recordByIndex(record->parentIndex);
+            if (record == nullptr)
+            {
+                return;
+            }
+        }
+        index = record->nextSiblingIndex;
+    }
+}
+
 // Local and subtree flags say nothing about ancestors. Only a previous walk
 // in this preparation pass guarantees Arrange all the way to the root.
 template <typename ParentIndexFor>

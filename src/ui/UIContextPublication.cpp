@@ -388,11 +388,7 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
         {
             if (resolvedPass != 0U)
             {
-                for (const u32 index : layoutOrderScratch)
-                {
-                    layoutWorkByIndex[index] =
-                        LayoutWorkMeasure | LayoutWorkArrange;
-                }
+                initializeLayoutWork(layoutOrderScratch, false);
             }
             ++pass.passCount;
             measureLayout(layoutOrderScratch, pass);
