@@ -1259,6 +1259,9 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         transientTransformRange(layoutDebugOverlay);
     std::optional<UI::UILogicalRect> previousClip;
     Render::UIPixelRect projectedClip{};
+    // Fixed cache slots stay put until this build ends. NineSlice patches can
+    // reuse the last lookup (including misses) without hashing the key again.
+    const UIRenderImageResolutionCacheEntry* lastImage = nullptr;
     for (const UI::UICommittedPaintEntry& entry : paintView.entries())
     {
         const bool transientTransform =
@@ -1397,16 +1400,21 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         }
         else if (entry.kind == UI::UICommittedPaintKind::Image)
         {
-            auto cached = resolveImageResource(entry, imageContext, nextImageResourceOrdinal, statistics);
-            if (!cached)
+            if (lastImage == nullptr || lastImage->asset != entry.imageSource.texture ||
+                lastImage->root != entry.root)
             {
-                return Core::failure(std::move(cached.error()));
+                auto cached = resolveImageResource(entry, imageContext, nextImageResourceOrdinal, statistics);
+                if (!cached)
+                {
+                    return Core::failure(std::move(cached.error()));
+                }
+                lastImage = *cached;
             }
-            if ((*cached)->state != UIRenderImageResolutionState::Ready)
+            if (lastImage->state != UIRenderImageResolutionState::Ready)
             {
                 continue;
             }
-            const auto& resolution = (*cached)->resolution;
+            const auto& resolution = lastImage->resolution;
             if (resolution.pixelWidth != entry.imageSource.texturePixelExtent.width ||
                 resolution.pixelHeight != entry.imageSource.texturePixelExtent.height)
             {
@@ -1421,7 +1429,7 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
                 .bounds = boundsValue,
                 .color = color,
                 .texture = resolution.resource,
-                .resourceOrdinal = (*cached)->resourceOrdinal,
+                .resourceOrdinal = lastImage->resourceOrdinal,
                 .uv = {
                     .u0 = static_cast<float>(source.x) * inverseWidth,
                     .v0 = static_cast<float>(source.y) * inverseHeight,

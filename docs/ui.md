@@ -961,8 +961,9 @@ DisplayList 构建时只读已发布的绘制记录，按图元类型变换所�
 文字按位移后的行原点计算像素对齐偏移。默认的 `Baseline` 只对齐 Y 轴，`RunOrigin` 对齐两轴，
 `None` 跳过对齐。同一行的字形保留相对间距和亚像素边缘，整数包围盒仅用于裁剪和剔除。
 Line 在 integration 中降为携带 exact 四顶点的 SolidQuad，而不是增加 backend command kind。Runtime `RenderFramePacket`/FramePin 的 present-return CPU
-completion 已落地（Null 同步 complete）；root-scoped resolver 在 frame packet 构建时按
-`(root scope, AssetId)` 去重并 pin Texture2D。图片产品/失效/尺寸矩阵与固定性能 workload 已关闭；
+completion 已落地（Null 同步 complete）。每次构建 DisplayList 时按 `(root scope, AssetId)` 去重并 pin Texture2D。
+连续使用同一键的图片（如 NineSlice 各片）直接复用上次查找结果，包括资源暂不可用的状态。每片仍独立校验纹理尺寸、计算 UV，
+下次构建重新解析资源。
 Render `SolidQuad` 的四角像素半径已贯通 DisplayList 与 bgfx coverage shader；`UI-PAINT-002-A` 又将 Retained
 box/Canvas `SolidRect` 逐角 authoring 贯通到同一链路。rounded/stencil 子树 clip 与跨 GPU/DPI golden（UI-003）不在
 该切片内。

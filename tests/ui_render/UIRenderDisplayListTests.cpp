@@ -1066,6 +1066,64 @@ TEST_F(UIRenderDisplayListTest, ResolvesAndDeduplicatesImageResourcesWithExactUv
     EXPECT_EQ(result->displayList.batches().front().commandCount, 2U);
 }
 
+TEST_F(UIRenderDisplayListTest, RepeatedImageLookupTracksRootAssetExtentAndBuildLifetime)
+{
+    auto context = UI::UIContext::Create(window, {.nodeCapacity = 4, .rootCapacity = 2});
+    ASSERT_TRUE(context.has_value());
+    auto first = createRoot(**context);
+    auto second = createRoot(**context);
+    ASSERT_TRUE(first && second);
+    const auto root = first.rootNodeId();
+    const auto asset = imageAsset();
+    const auto other = Core::AssetId::parseCanonical("00112233445566778899aabbccddee01");
+    ASSERT_TRUE(other.has_value());
+    std::array entries{
+        imageEntry(1, root, asset),
+        imageEntry(2, root, asset),
+        imageEntry(3, second.rootNodeId(), asset),
+        imageEntry(4, second.rootNodeId(), asset),
+        imageEntry(5, root, asset),
+        imageEntry(6, root, *other),
+        imageEntry(7, root, *other),
+        imageEntry(8, root, asset),
+    };
+    entries[1].imageSource.texturePixelExtent.width = 64;
+    Render::RenderFramePacket packet;
+    ASSERT_TRUE(packet.beginFrame(1).has_value());
+    ImageResolverState state{.root = root, .texture = internTexture(packet, 81)};
+    state.initializeResolver();
+    std::array<Integration::UIRenderImageResolutionCacheEntry, 3> cache{};
+    auto builder = createBuilder({.commandCount = 8, .clipCount = 0, .batchCount = 8});
+    const auto build = [&] {
+        return Integration::buildUIDisplayList(
+            builder, paintView(entries, {100.0F, 100.0F}), {.framebufferViewport = {0, 0, 100, 100}},
+            {.resourceSink = &packet.resourceSink(),
+             .resolverLookup = {.userData = &state, .find = &findImageResolver},
+             .cache = cache});
+    };
+
+    auto ready = build();
+    ASSERT_TRUE(ready.has_value()) << ready.error().message;
+    EXPECT_EQ(state.callCount, 2U);
+    EXPECT_EQ(ready->statistics.skippedImageMissingResolverCount, 1U);
+    EXPECT_EQ(ready->statistics.skippedImageExtentMismatchCount, 1U);
+    const auto commands = ready->displayList.commands();
+    ASSERT_EQ(commands.size(), 5U);
+    EXPECT_EQ(commands[0].resourceOrdinal, 0U);
+    EXPECT_EQ(commands[1].resourceOrdinal, 0U);
+    EXPECT_EQ(commands[2].resourceOrdinal, 2U);
+    EXPECT_EQ(commands[3].resourceOrdinal, 2U);
+    EXPECT_EQ(commands[4].resourceOrdinal, 0U);
+
+    state.available = false;
+    auto unavailable = build();
+    ASSERT_TRUE(unavailable.has_value()) << unavailable.error().message;
+    EXPECT_TRUE(unavailable->displayList.empty());
+    EXPECT_EQ(state.callCount, 4U);
+    EXPECT_EQ(unavailable->statistics.skippedImageUnavailableCount, 2U);
+    EXPECT_EQ(unavailable->statistics.skippedImageMissingResolverCount, 1U);
+}
+
 TEST_F(UIRenderDisplayListTest, IndependentFractionalImageRetainsCoverProjection)
 {
     auto context = createContext(window);
