@@ -303,13 +303,14 @@ Core::Result<std::optional<UITextEditCaretGeometry>> UITextEditPaintEmitter::app
                 state.textColor, cursor.x, cursor.y, state.rasterSource, &cursor); !status)
             { return Core::failure(status.error()); }
         }
+        const bool trailingMarker = plan.showEllipsis && !plan.rightToLeft;
         if (auto status = UITextPaintEmitter::append(scratch.lineLayout, output, layout, ordinal, plan.visibleText, lineStyle,
-            state.textColor, cursor.x, startY, state.rasterSource, &cursor, state.availableWidth,
+            state.textColor, cursor.x, startY, state.rasterSource, trailingMarker ? &cursor : nullptr, state.availableWidth,
             state.textWrapMode, state.textLineClamp); !status) { return Core::failure(status.error()); }
-        if (plan.showEllipsis && !plan.rightToLeft)
+        if (trailingMarker)
         {
             if (auto status = UITextPaintEmitter::append(scratch.lineLayout, output, layout, ordinal, UITextEllipsisUtf8, state.style,
-                state.textColor, cursor.x, cursor.y, state.rasterSource, &cursor); !status)
+                state.textColor, cursor.x, cursor.y, state.rasterSource, nullptr); !status)
             { return Core::failure(status.error()); }
         }
         return std::optional<UITextEditCaretGeometry>{};
