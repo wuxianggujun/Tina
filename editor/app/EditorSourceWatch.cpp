@@ -9,6 +9,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -46,6 +47,45 @@ bool localDirectory(const fs::path& path, fs::file_status status) noexcept
     (void)path;
     return true;
 #endif
+}
+
+bool disappeared(const std::error_code& error) noexcept
+{
+    if (error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory) return true;
+#if defined(_WIN32)
+    return error.category() == std::system_category() &&
+           (error.value() == ERROR_FILE_NOT_FOUND || error.value() == ERROR_PATH_NOT_FOUND ||
+            error.value() == ERROR_DIRECTORY);
+#else
+    return false;
+#endif
+}
+
+fs::file_status knownInputStatus(const fs::path& path)
+{
+    std::error_code error;
+    const auto status = fs::symlink_status(path, error);
+    if (disappeared(error)) return fs::file_status{fs::file_type::not_found};
+    if (error) throw fs::filesystem_error{"Cannot inspect registered Source path", path, error};
+    return status;
+}
+
+Core::Result<bool> appendObservedFile(Snapshot& snapshot, const fs::path& path)
+{
+    auto stamp = sourceFileStamp(path);
+    if (stamp) {
+        snapshot.emplace(path, *stamp);
+        return true;
+    }
+    auto& error = stamp.error();
+    // sourceFileStamp reports GetLastError on Windows and errno elsewhere.
+#if defined(_WIN32)
+    const auto& category = std::system_category();
+#else
+    const auto& category = std::generic_category();
+#endif
+    if (error.nativeCode && disappeared({static_cast<int>(*error.nativeCode), category})) return false;
+    return Core::failure(std::move(error));
 }
 } // namespace
 
@@ -137,15 +177,11 @@ struct EditorSourceWatch::Worker final {
         return Core::success();
     }
 
-    Core::Status scan(const fs::path& root, const std::string& state, std::stop_token stop)
+    // False means the observation was interrupted and cannot be used for debounce.
+    Core::Result<bool> collectSnapshot(const fs::path& root, Snapshot& current, std::stop_token stop) try
     {
-        if (!localDirectory(root, fs::symlink_status(root))) {
-            return Core::failure(Core::CoreErrorCode::Io, "Source must be a local project directory");
-        }
-        if (auto s = loadInputs(root, state); !s) return s;
-        Snapshot current;
         for (fs::recursive_directory_iterator it(root), end; it != end; ++it) {
-            if (stop.stop_requested()) return Core::success();
+            if (stop.stop_requested()) return false;
             const auto& path = it->path();
             const auto name = path.filename();
             const bool isModelPackageRoot = it.depth() == 1 && pathComponentEquals(name, ModelPackageDirectory) &&
@@ -155,31 +191,50 @@ struct EditorSourceWatch::Worker final {
                 continue;
             }
             const auto status = it->symlink_status();
+            if (status.type() == fs::file_type::not_found) return false;
             if (!localDirectory(path, status)) it.disable_recursion_pending();
             if (!fs::is_regular_file(status)) continue;
             if (!inputs.contains(path) && !classifyEditorSourceImportPath(path)) continue;
             if (!isPhysicalImportFile(path, status)) continue;
-            auto stamp = sourceFileStamp(path);
-            if (!stamp) return Core::failure(std::move(stamp.error()));
-            current.emplace(path, *stamp);
+            if (auto observed = appendObservedFile(current, path); !observed || !*observed) return observed;
         }
         // Discovery ignores dot entries and model packages. Check only their
-        // committed inputs, with ancestors ordered before descendants. Root
-        // was checked above. Never follow symlinks or reparse directories here.
+        // committed inputs, with ancestors ordered before descendants. Unlike
+        // an enumerated entry, a known path can already be absent at scan start.
+        // Never follow symlinks or reparse directories here.
         for (auto& [dir, isLocal] : skippedDirectories) {
-            if (stop.stop_requested()) return Core::success();
+            if (stop.stop_requested()) return false;
             const auto parent = skippedDirectories.find(dir.parent_path());
             isLocal = (parent == skippedDirectories.end() || parent->second) &&
-                      localDirectory(dir, fs::symlink_status(dir));
+                      localDirectory(dir, knownInputStatus(dir));
         }
         for (const auto& path : skippedInputs) {
-            if (stop.stop_requested()) return Core::success();
+            if (stop.stop_requested()) return false;
             const auto parent = skippedDirectories.find(path.parent_path());
             if ((parent != skippedDirectories.end() && !parent->second) ||
-                !isPhysicalImportFile(path, fs::symlink_status(path))) continue;
-            auto stamp = sourceFileStamp(path);
-            if (!stamp) return Core::failure(std::move(stamp.error()));
-            current.emplace(path, *stamp);
+                !isPhysicalImportFile(path, knownInputStatus(path))) continue;
+            if (auto observed = appendObservedFile(current, path); !observed || !*observed) return observed;
+        }
+        return true;
+    } catch (const fs::filesystem_error& error) {
+        if (disappeared(error.code())) return false;
+        throw;
+    }
+
+    Core::Status scan(const fs::path& root, const std::string& state, std::stop_token stop)
+    {
+        if (!localDirectory(root, fs::symlink_status(root))) {
+            return Core::failure(Core::CoreErrorCode::Io, "Source must be a local project directory");
+        }
+        if (auto s = loadInputs(root, state); !s) return s;
+        Snapshot current;
+        auto observed = collectSnapshot(root, current, stop);
+        if (!observed) return Core::failure(std::move(observed.error()));
+        if (!*observed) {
+            // Keep delivered state and pending paths. An unconfirmed candidate
+            // needs two fresh observations before it can be published.
+            if (candidateState == CandidateState::Observed) candidateState = CandidateState::Unobserved;
+            return Core::success();
         }
         // The last delivered snapshot is sufficient for the common idle case.
         // Drop the old map left by acknowledge() here, off the workspace thread.
