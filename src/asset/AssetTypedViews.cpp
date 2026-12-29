@@ -3,7 +3,9 @@
 #include <tina/asset/AssetErrors.hpp>
 
 #include "CookedAudioClipView.hpp"
+#include "CookedStaticMeshView.hpp"
 #include "asset_format/AudioClipVerification.hpp"
+#include "asset_format/StaticMeshVerification.hpp"
 
 #include <algorithm>
 #include <new>
@@ -250,6 +252,12 @@ Core::Result<AssetFormat::AudioClipPayloadView> Detail::parseAudioClipFromCooked
 
 Core::Result<AssetFormat::StaticMeshPayloadView> parseStaticMeshFromCooked(const CookedAssetFile& file)
 {
+    return Detail::parseStaticMeshFromCooked(file, nullptr);
+}
+
+Core::Result<AssetFormat::StaticMeshPayloadView> Detail::parseStaticMeshFromCooked(
+    const CookedAssetFile& file, Core::Detail::HashCheckpoint* checkpoint)
+{
     if (!file)
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "cooked asset is empty");
@@ -259,7 +267,7 @@ Core::Result<AssetFormat::StaticMeshPayloadView> parseStaticMeshFromCooked(const
     {
         return Core::failure(AssetErrorCode::CatalogEntryMismatch, "unsupported StaticMesh kind or version");
     }
-    return AssetFormat::parseStaticMeshPayload(file.payload());
+    return AssetFormat::Detail::parseStaticMeshPayload(file.payload(), checkpoint);
 }
 
 Core::Result<AssetFormat::SkinnedMeshPayloadView> parseSkinnedMeshFromCooked(const CookedAssetFile& file)

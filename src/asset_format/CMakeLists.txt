@@ -48,6 +48,7 @@ tina_add_runtime_module(tina_asset_format
     SkinnedMeshPayload.cpp
     SkeletonSignature.cpp
     StaticMeshPayload.cpp
+    StaticMeshVerification.hpp
     Texture2DPayload.cpp
     Texture2DPayloadWriter.hpp
     TilesetPayload.cpp

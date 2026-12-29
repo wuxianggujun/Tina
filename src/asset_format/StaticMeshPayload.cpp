@@ -3,11 +3,16 @@
 
 #include <tina/asset_format/AssetFormatErrors.hpp>
 
+#include "StaticMeshVerification.hpp"
+
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <string_view>
+#include <utility>
 
 namespace Tina::AssetFormat {
 namespace {
@@ -139,7 +144,7 @@ void writeF32(std::vector<std::byte>& bytes, usize offset, float value)
     return Core::success();
 }
 
-[[nodiscard]] Core::Status validateVertices(std::span<const float> vertices) noexcept
+[[nodiscard]] Core::Status validateFiniteVertices(std::span<const float> vertices) noexcept
 {
     for (const float value : vertices)
     {
@@ -148,6 +153,11 @@ void writeF32(std::vector<std::byte>& bytes, usize offset, float value)
             return Core::failure(AssetFormatErrorCode::InvalidLayout, "static mesh vertices must be finite");
         }
     }
+    return Core::success();
+}
+
+[[nodiscard]] Core::Status validateTangents(std::span<const float> vertices) noexcept
+{
     for (usize base = 0; base < vertices.size(); base += StaticMeshWire::FloatsPerVertex)
     {
         const float lengthSquared = vertices[base + 6U] * vertices[base + 6U] +
@@ -165,6 +175,38 @@ void writeF32(std::vector<std::byte>& bytes, usize offset, float value)
         }
     }
     return Core::success();
+}
+
+template <usize Stride, class T, class Validate>
+[[nodiscard]] Core::Status validateBlocks(std::span<const T> values, Core::Detail::HashCheckpoint* checkpoint,
+                                         std::string_view phase, Validate validate)
+{
+    if (!checkpoint || !*checkpoint) return validate(values);
+
+    // Round down to whole records so each tangent starts at the same offset in its vertex.
+    constexpr usize blockSize = Core::Detail::HashChunkBytes / (Stride * sizeof(T)) * Stride;
+    static_assert(blockSize > 0);
+    while (!values.empty())
+    {
+        if (auto status = (*checkpoint)(phase); !status) return status;
+        const auto count = (std::min)(values.size(), blockSize);
+        if (auto status = validate(values.first(count)); !status) return status;
+        values = values.subspan(count);
+    }
+    return Core::success();
+}
+
+[[nodiscard]] Core::Status validateMeshData(std::span<const float> vertices, std::span<const u32> indices,
+                                           u32 vertexCount, Core::Detail::HashCheckpoint* checkpoint)
+{
+    // Preserve error precedence across blocks: check every float before inspecting tangents.
+    constexpr usize stride = StaticMeshWire::FloatsPerVertex;
+    if (auto status = validateBlocks<stride>(vertices, checkpoint, "meshVertices", validateFiniteVertices); !status)
+        return status;
+    if (auto status = validateBlocks<stride>(vertices, checkpoint, "meshTangents", validateTangents); !status)
+        return status;
+    return validateBlocks<1>(indices, checkpoint, "meshIndices",
+                             [vertexCount](auto block) { return validateIndices(block, vertexCount); });
 }
 
 } // namespace
@@ -208,13 +250,9 @@ Core::Result<std::vector<std::byte>> writeStaticMeshPayloadBytes(const StaticMes
     {
         return Core::failure(status.error());
     }
-    if (Core::Status status = validateVertices(desc.vertices); !status)
+    if (auto status = validateMeshData(desc.vertices, desc.indices, vertexCount, nullptr); !status)
     {
-        return Core::failure(status.error());
-    }
-    if (Core::Status status = validateIndices(desc.indices, vertexCount); !status)
-    {
-        return Core::failure(status.error());
+        return Core::failure(std::move(status.error()));
     }
 
     u32 vertexBytes = 0;
@@ -286,6 +324,12 @@ Core::Result<std::vector<std::byte>> writeStaticMeshPayloadBytes(const StaticMes
 }
 
 Core::Result<StaticMeshPayloadView> parseStaticMeshPayload(std::span<const std::byte> payload)
+{
+    return Detail::parseStaticMeshPayload(payload, nullptr);
+}
+
+Core::Result<StaticMeshPayloadView> Detail::parseStaticMeshPayload(
+    std::span<const std::byte> payload, Core::Detail::HashCheckpoint* checkpoint)
 {
     if (payload.size() < StaticMeshWire::HeaderBytes)
     {
@@ -402,16 +446,11 @@ Core::Result<StaticMeshPayloadView> parseStaticMeshPayload(std::span<const std::
     const auto* vertexPtr = reinterpret_cast<const float*>(payload.data() + vertexOffset);
     view.vertices =
         std::span<const float>{vertexPtr, static_cast<usize>(view.vertexCount) * vertexStrideFloats};
-    if (Core::Status status = validateVertices(view.vertices); !status)
-    {
-        return Core::failure(status.error());
-    }
-
     const auto* indexPtr = reinterpret_cast<const u32*>(payload.data() + indexOffset);
     view.indices = std::span<const u32>{indexPtr, view.indexCount};
-    if (Core::Status status = validateIndices(view.indices, view.vertexCount); !status)
+    if (auto status = validateMeshData(view.vertices, view.indices, view.vertexCount, checkpoint); !status)
     {
-        return Core::failure(status.error());
+        return Core::failure(std::move(status.error()));
     }
 
     return view;

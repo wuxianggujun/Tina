@@ -111,6 +111,7 @@ set(TINA_ASSET_SOURCES
     CookedAssetFile.cpp
     CookedAssetLoader.hpp
     CookedAudioClipView.hpp
+    CookedStaticMeshView.hpp
     CatalogPackagePath.hpp
 )
 

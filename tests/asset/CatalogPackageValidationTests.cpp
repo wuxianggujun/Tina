@@ -9,6 +9,7 @@
 #include <tina/asset_format/AudioClipPayload.hpp>
 #include <tina/asset_format/LocalizationTablePayload.hpp>
 #include <tina/asset_format/ShaderPayload.hpp>
+#include <tina/asset_format/StaticMeshPayload.hpp>
 #include <tina/asset_format/TileMapChunkPayload.hpp>
 #include <tina/core/hash/ContentHashDigest.hpp>
 
@@ -457,6 +458,126 @@ TEST(CatalogPackageValidationTests, CancelledAudioOpenStopsBeforeInvalidTailAndR
     }));
     TestSupport::removePackage(package);
     EXPECT_EQ(memory.outstandingAllocations(), 0U);
+}
+
+// Leave one vertex and the end of the last triangle in the second blocks.
+constexpr Core::u32 MeshVertexCount = Core::Detail::HashChunkBytes / AssetFormat::StaticMeshWire::BytesPerVertex + 1U;
+constexpr Core::u32 MeshIndexCount = (Core::Detail::HashChunkBytes / sizeof(Core::u32) / 3U + 1U) * 3U;
+
+Core::Result<Bytes> makeMultiBlockMesh(Core::AssetId id, std::string_view invalidPhase = {})
+{
+    constexpr auto stride = AssetFormat::StaticMeshWire::FloatsPerVertex;
+    std::vector<float> vertices(MeshVertexCount * stride);
+    for (Core::usize offset = 0; offset < vertices.size(); offset += stride)
+    {
+        vertices[offset + 6U] = 1.0F;
+        vertices[offset + 9U] = 1.0F;
+    }
+    std::vector<Core::u32> indices(MeshIndexCount);
+    indices.back() = MeshVertexCount - 1U;
+    const std::array submeshes{AssetFormat::StaticMeshSubmeshDesc{.indexCount = MeshIndexCount}};
+    auto payload = AssetFormat::writeStaticMeshPayloadBytes({
+        .submeshes = submeshes, .vertices = vertices, .indices = indices});
+    if (!payload) return Core::failure(std::move(payload.error()));
+
+    // Corrupt the typed data before computing either digest.
+    const auto vertexEnd = payload->size() - indices.size() * sizeof(Core::u32);
+    if (invalidPhase == "meshVertices") putU32(*payload, vertexEnd - sizeof(float), 0x7FC0'0000U);
+    if (invalidPhase == "meshTangents") putU32(*payload, vertexEnd - 3U * sizeof(float), 0U);
+    if (invalidPhase == "meshIndices") putU32(*payload, payload->size() - sizeof(Core::u32), MeshVertexCount);
+    return AssetFormat::writeCookedAssetBytes({.assetKind = AssetFormat::AssetKind::StaticMesh,
+        .assetTypeVersion = AssetFormat::StaticMeshWire::SchemaVersion, .assetId = id, .payload = *payload});
+}
+
+TEST(CatalogPackageValidationTests, InterruptedStaticMeshScansRequireFullTypedRetryOnSameMapping)
+{
+    TrackingMemoryResource memory;
+    const auto id = TestSupport::assetId(1U);
+    auto mesh = makeMultiBlockMesh(id);
+    ASSERT_TRUE(mesh);
+    const auto package = TestSupport::writeCookedPackage("tina_cancelled_catalog_mesh",
+        {{.assetId = id, .assetKind = AssetFormat::AssetKind::StaticMesh, .cookedBytes = std::move(*mesh)}});
+    const auto root = toUtf8(package.root);
+    {
+        auto catalog = openCatalogPackage(root, {.manifest = {.catalog = {.memoryResource = &memory}}});
+        ASSERT_TRUE(catalog);
+        const auto before = catalog->packageReader().statistics();
+        auto system = AssetSystem::Create({.memoryResource = &memory, .requireTypedPayloads = true});
+        ASSERT_TRUE(system);
+        CatalogPackageValidationConfig config{.file = {.memoryResource = &memory}, .verifyTypedPayload = true};
+        for (const std::string_view stopAt : {"meshVertices", "meshTangents", "meshIndices"})
+        {
+            SCOPED_TRACE(stopAt);
+            Core::CancellationSignal signal;
+            auto check = Detail::importValidationCheckpoint(Core::CancellationToken{signal});
+            Core::usize chunks = 0;
+            auto stopped = Detail::CatalogPackageValidator::validate(*catalog, config, [&](std::string_view phase) {
+                if (phase == stopAt && ++chunks == 2U) signal.requestCancellation();
+                return check(phase);
+            });
+            ASSERT_FALSE(stopped);
+            EXPECT_EQ(stopped.error().code, AssetErrorCode::SourceImportCancelled);
+            ASSERT_FALSE(stopped.error().context.empty());
+            EXPECT_EQ(stopped.error().context.front().detail, stopAt);
+            EXPECT_EQ(stopped.error().context.back().detail, "typedStaticMesh");
+            EXPECT_FALSE(system->bindCatalog(root, std::move(*catalog)));
+            ASSERT_TRUE(*catalog);
+        }
+
+        std::vector<std::string> scans;
+        ASSERT_TRUE(Detail::CatalogPackageValidator::validate(*catalog, config, [&](std::string_view phase) {
+            if (phase == "cookedHash" || phase.starts_with("mesh")) scans.emplace_back(phase);
+            return Core::success();
+        }));
+        EXPECT_EQ(scans, (std::vector<std::string>{"cookedHash", "cookedHash", "cookedHash",
+            "meshVertices", "meshVertices", "meshTangents", "meshTangents", "meshIndices", "meshIndices"}));
+        const auto after = catalog->packageReader().statistics();
+        EXPECT_EQ(after.payloadValidationPasses, before.payloadValidationPasses + 1U);
+        EXPECT_EQ(after.payloadValidationCacheHits, before.payloadValidationCacheHits + 3U);
+        EXPECT_EQ(after.payloadValidationFailures, before.payloadValidationFailures);
+        EXPECT_TRUE(system->bindCatalog(root, std::move(*catalog)));
+    }
+    TestSupport::removePackage(package);
+    EXPECT_EQ(memory.outstandingAllocations(), 0U);
+}
+
+TEST(CatalogPackageValidationTests, CancelledStaticMeshOpenStopsBeforeInvalidTailsAndRetryRejectsThem)
+{
+    TrackingMemoryResource memory;
+    const auto id = TestSupport::assetId(1U);
+    CatalogPackageOpenConfig config{.manifest = {.catalog = {.memoryResource = &memory}},
+        .objectValidation = CatalogObjectValidation::OnOpen, .validation = {.verifyTypedPayload = true}};
+    for (const std::string_view stopAt : {"meshVertices", "meshTangents", "meshIndices"})
+    {
+        SCOPED_TRACE(stopAt);
+        auto mesh = makeMultiBlockMesh(id, stopAt);
+        ASSERT_TRUE(mesh);
+        const auto package = TestSupport::writeCookedPackage("tina_cancelled_mesh_open",
+            {{.assetId = id, .assetKind = AssetFormat::AssetKind::StaticMesh, .cookedBytes = std::move(*mesh)}});
+        const auto root = toUtf8(package.root);
+        Core::CancellationSignal signal;
+        auto check = Detail::importValidationCheckpoint(Core::CancellationToken{signal});
+        Core::usize chunks = 0;
+        auto stopped = Detail::CatalogPackageValidator::open(root, config, [&](std::string_view phase) {
+            if (phase == stopAt && ++chunks == 2U) signal.requestCancellation();
+            return check(phase);
+        });
+        ASSERT_FALSE(stopped);
+        EXPECT_EQ(stopped.error().code, AssetErrorCode::SourceImportCancelled);
+        chunks = 0;
+        auto retry = Detail::CatalogPackageValidator::open(root, config, [&](std::string_view phase) {
+            if (phase == stopAt) ++chunks;
+            return Core::success();
+        });
+        ASSERT_FALSE(retry);
+        EXPECT_EQ(chunks, 2U);
+        EXPECT_EQ(retry.error().code, AssetFormat::AssetFormatErrorCode::InvalidLayout);
+        EXPECT_TRUE(std::ranges::any_of(retry.error().context, [](const auto& context) {
+            return context.operation == "validateCatalogPackage" && context.detail == "typedStaticMesh";
+        }));
+        TestSupport::removePackage(package);
+        EXPECT_EQ(memory.outstandingAllocations(), 0U);
+    }
 }
 
 TEST(CatalogPackageValidationTests, CancelledEmptyBaselineDoesNotUpgradeContentValidation)
