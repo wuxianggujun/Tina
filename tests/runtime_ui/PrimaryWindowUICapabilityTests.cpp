@@ -14,6 +14,7 @@
 
 #include "../../src/runtime/ui/PrimaryWindowUICapabilityState.hpp"
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <optional>
@@ -3004,6 +3005,62 @@ TEST_F(PrimaryWindowUICapabilityTest, UpdateCapabilityMutatesOwnedTreeThenExpire
     auto expired = updateTree->setBoxPaint(*panel, solidFill(1, 2, 3));
     ASSERT_FALSE(expired.has_value());
     EXPECT_EQ(expired.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
+}
+
+TEST_F(PrimaryWindowUICapabilityTest, MenuCanWaitForPublishedButtonSemanticsWithoutFailingUpdate)
+{
+    CapabilityState state;
+    auto enter = state.beginGameStateEnterPhase(context.get());
+    ASSERT_TRUE(enter);
+    auto builder = state.rootBuilder(*enter);
+    ASSERT_TRUE(builder);
+    auto root = builder->createRoot();
+    ASSERT_TRUE(root);
+    auto tree = builder->treeUpdater(*root);
+    ASSERT_TRUE(tree);
+    auto button = tree->createElement(root->rootNodeId(), UI::makeButtonElement("Start", fixedSize(80.0F, 40.0F)));
+    ASSERT_TRUE(button);
+    ASSERT_TRUE(state.finishPhase(*enter, CapabilityPhase::GameStateEnter));
+
+    constexpr auto phase = CapabilityPhase::UIUpdate;
+    {
+        auto epoch = state.beginUIUpdatePhase(context.get());
+        ASSERT_TRUE(epoch);
+        auto view = state.committedSemantics(*epoch, phase);
+        ASSERT_TRUE(view);
+        const auto entries = view->entries();
+        EXPECT_EQ(std::ranges::find(entries, *button, &UI::UISemanticsEntry::node), entries.end());
+        EXPECT_TRUE(state.finishPhase(*epoch, phase));
+    }
+    // A direct rect probe for the same live but unpublished button fails the phase.
+    {
+        auto epoch = state.beginUIUpdatePhase(context.get());
+        ASSERT_TRUE(epoch);
+        auto updater = state.treeUpdater(*epoch, phase, *root);
+        ASSERT_TRUE(updater);
+        auto rect = updater->committedLayoutRect(*button);
+        ASSERT_FALSE(rect);
+        EXPECT_EQ(rect.error().code, UI::UIErrorCode::InvalidNode);
+        auto result = state.finishPhase(*epoch, phase);
+        ASSERT_FALSE(result);
+        EXPECT_EQ(result.error().code, UI::UIErrorCode::InvalidNode);
+    }
+
+    ASSERT_TRUE(context->publication().commitLayout({.width = 320.0F, .height = 180.0F}));
+    auto epoch = state.beginUIUpdatePhase(context.get());
+    ASSERT_TRUE(epoch);
+    auto view = state.committedSemantics(*epoch, phase);
+    ASSERT_TRUE(view);
+    const auto entries = view->entries();
+    const auto item = std::ranges::find(entries, *button, &UI::UISemanticsEntry::node);
+    ASSERT_NE(item, entries.end());
+    ASSERT_TRUE(item->enabled);
+    auto updater = state.treeUpdater(*epoch, phase, *root);
+    ASSERT_TRUE(updater);
+    EXPECT_EQ(updater->committedLayoutRect(*button), item->worldRect);
+    ASSERT_TRUE(updater->requestFocus(*button));
+    EXPECT_EQ(updater->focusedNode(), *button);
+    EXPECT_TRUE(state.finishPhase(*epoch, phase));
 }
 
 TEST_F(PrimaryWindowUICapabilityTest, CommittedLayoutRectCopiesPreviousPublishedWorldRectAndExpires)

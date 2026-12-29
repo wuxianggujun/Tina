@@ -133,6 +133,40 @@ Runtime 私有持有主窗口 UIContext；普通游戏不取得裸 `UIContext*`�
 - builder/updater/transaction、span 和 committed view 不得跨 phase 保存；活动 transaction 若逃逸 callback，
   phase finish 会先回滚整棵组件，再返回 `BuildTransactionInProgress`。
 
+**切回菜单时设置默认焦点（Desktop 0.5.0）**
+
+`requestReplace()` 后，`onEnter()` 创建的新按钮在首次 `updateUI()` 时可能还没发布。
+不要用 `committedLayoutRect(button)` 试探。即使回调处理了 `InvalidNode` 并返回成功，
+`finishPhase()` 仍会返回该错误。此时直接请求焦点也可能触发 `InvalidFocusTarget`。
+
+普通可见的 `makeButtonElement()` 按钮可在等待默认焦点期间查询上次发布的语义快照。
+在 `onEnter()` 保存新按钮的完整 ID 并设置 `pendingFocus = true`。以下辅助函数从 `updateUI()` 调用，
+只在菜单拥有输入权、目标可聚焦且未被模态层遮挡时执行。用户主动选择其他控件时取消等待。
+
+```cpp
+#include <tina/runtime/PhaseContexts.hpp>
+
+Tina::Core::Status focusMenuButton(Tina::UIUpdateContext& ctx,
+    Tina::UI::UIRootOwner& root, Tina::UI::UINodeId button, bool& pendingFocus)
+{
+    if (!pendingFocus || !ctx.hasPrimaryWindowUI()) return Tina::Core::success();
+    auto view = ctx.committedSemantics();
+    if (!view) return Tina::Core::failure(view.error());
+    for (const auto& entry : view->entries()) {
+        if (entry.node != button || !entry.enabled) continue;
+        auto tree = ctx.primaryWindowUITreeUpdater(root);
+        if (!tree) return Tina::Core::failure(tree.error());
+        auto status = tree->requestFocus(button);
+        if (status) pendingFocus = false;
+        return status;
+    }
+    return Tina::Core::success(); // 下次 updateUI 再查，继续处理本帧其他 UI 工作。
+}
+```
+
+等待期间每次调用最多扫描一遍语义条目。未找到 ID 不会触发节点查询错误。隐藏、合并到父语义或未发布独立语义的
+节点可能始终没有条目。0.5.0 没有通用的逐节点布局就绪查询或发布回调，`layoutRevision()` 也只反映全局变化。
+
 `PrimaryWindowUITreeUpdater` 通过统一 `createElement()` 创建 ListView/TreeView/VirtualGridView/DataGrid，并暴露其 DataSource、
 style/paint、metrics、selection、scroll，以及 Tree expansion 操作；这些 facade 与其他 mutation 一样受 phase epoch 和
 owner-thread 约束，不把 `UIContext` 或第三方类型暴露给游戏。
