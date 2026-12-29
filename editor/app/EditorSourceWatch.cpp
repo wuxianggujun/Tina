@@ -107,6 +107,7 @@ struct EditorSourceWatch::Worker final {
     std::optional<EditorSourceFileStamp> initialStateStamp;
     CandidateState candidateState{CandidateState::Unobserved};
     bool initialized{}, inputsChanged{}, fullScan{}, recheckPending{};
+    bool recoveryPending{}; // set on a delivered error, cleared on a delivered stable result
     std::optional<EditorSourceChanges> result;
     std::optional<Core::Error> error;
     std::mutex mutex;
@@ -246,7 +247,9 @@ struct EditorSourceWatch::Worker final {
         }
         // The last delivered snapshot is sufficient for the common idle case.
         // Drop the old map left by acknowledge() here, off the workspace thread.
-        if (initialized && !inputsChanged && !fullScan && !recheckPending && current == accepted) {
+        const bool unchanged = initialized && !inputsChanged && !fullScan && !recheckPending &&
+                               current == accepted;
+        if (unchanged && !recoveryPending) {
             candidate.clear();
             candidateState = CandidateState::Unobserved;
             return Core::success();
@@ -254,6 +257,11 @@ struct EditorSourceWatch::Worker final {
         if (candidateState == CandidateState::Unobserved || current != candidate) {
             candidate.swap(current);
             candidateState = CandidateState::Observed;
+            return Core::success();
+        }
+        if (unchanged) {
+            // Report recovery without resubmitting an unchanged failed import.
+            result.emplace();
             return Core::success();
         }
         // A missing-input snapshot cannot replace the last usable baseline.
@@ -307,6 +315,7 @@ struct EditorSourceWatch::Worker final {
     void acknowledge() noexcept
     {
         fullScan = false;
+        recoveryPending = false;
         if (!result->missing.empty()) {
             // A restore can put back the identical file, including its stamp.
             recheckPending = true;
@@ -363,6 +372,7 @@ Core::Result<std::optional<EditorSourceChanges>> EditorSourceWatch::poll(
             // The retry needs two successful observations.
             w.candidateState = Worker::CandidateState::Unobserved;
             w.scanFailed = true;
+            w.recoveryPending = true;
             next_ = now + std::chrono::seconds{5};
             return Core::failure(std::move(*std::exchange(w.error, std::nullopt)));
         } else if (!superseded && w.result) {
@@ -387,7 +397,11 @@ Core::Result<std::optional<EditorSourceChanges>> EditorSourceWatch::poll(
     w.wake.notify_one();
     return std::nullopt;
 } catch (const std::exception&) {
-    if (worker_) worker_->scanFailed = true;
+    if (worker_) {
+        worker_->candidateState = Worker::CandidateState::Unobserved;
+        worker_->scanFailed = true;
+        worker_->recoveryPending = true;
+    }
     next_ = std::chrono::steady_clock::now() + std::chrono::seconds{5};
     return Core::failure(Core::CoreErrorCode::Io, "Could not start Source scan");
 }

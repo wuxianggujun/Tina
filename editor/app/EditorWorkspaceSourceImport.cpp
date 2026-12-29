@@ -1158,6 +1158,9 @@ Core::Status EditorWorkspaceState::updateSourceWatch() try
         return Core::success();
     }
     if (!*result) return Core::success();
+    if (!sourceWatchWarning_.empty() && authoringFeedback_ == sourceWatchWarning_) {
+        authoringFeedback_ = "Source scan recovered";
+    }
     sourceWatchWarning_.clear();
     auto& batch = **result;
     if (batch.added.empty() && (!batch.recheck || sourceImportUnits_.empty())) {
