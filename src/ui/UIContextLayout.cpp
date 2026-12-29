@@ -1019,6 +1019,21 @@ UIContext::Impl::committedLayoutEntryFor(UINodeId node) const noexcept
         return nullptr;
     }
     const auto& entries = committedLayoutBuffers[publishedLayoutBufferIndex];
+    // Hit skips hidden nodes, but preserves each visible node's layout buffer
+    // offset as paintOrdinal. A failed candidate can overwrite the hit hint.
+    if (node.index() < hitEntryIndexByNodeIndex.size())
+    {
+        const u32 hint = hitEntryIndexByNodeIndex[node.index()];
+        const auto& hits = committedHitBuffers[publishedHitBufferIndex];
+        if (hint < hits.size() && hits[hint].node == node)
+        {
+            const u32 ordinal = hits[hint].paintOrdinal;
+            if (ordinal < entries.size() && entries[ordinal].node == node)
+            {
+                return &entries[ordinal];
+            }
+        }
+    }
     const auto found = std::find_if(
         entries.begin(), entries.end(),
         [node](const UICommittedLayoutEntry& entry) noexcept {
@@ -1034,10 +1049,9 @@ void UIContext::Impl::arrangeTooltipChild(u32 tooltipIndex, UILogicalRect parent
     TooltipState& tooltip = tooltipStorage.stateByIndex(tooltipIndex);
     LayoutScratchState& tooltipScratch = layoutScratchByIndex[tooltipIndex];
     const UINodeId tooltipNode = idForIndex(tooltipIndex);
-    const UICommittedLayoutEntry* anchorEntry = committedLayoutEntryFor(tooltip.anchor);
-    if (!tooltip.open || tooltipStorage.activeTooltip() != tooltipNode ||
-        !hasValidTooltipRelationship(tooltipNode, tooltip.anchor) ||
-        anchorEntry == nullptr ||
+    const bool active = tooltip.open && tooltipStorage.activeTooltip() == tooltipNode;
+    const UICommittedLayoutEntry* anchorEntry = active ? committedLayoutEntryFor(tooltip.anchor) : nullptr;
+    if (anchorEntry == nullptr || !hasValidTooltipRelationship(tooltipNode, tooltip.anchor) ||
         anchorEntry->effectiveVisibility != UIVisibility::Visible)
     {
         tooltipScratch.effectiveVisibility = UIVisibility::Collapsed;
@@ -1066,10 +1080,10 @@ void UIContext::Impl::arrangeMenuChild(u32 menuIndex, UILogicalRect parentWorldR
     LayoutScratchState& menuScratch = layoutScratchByIndex[menuIndex];
     const UINodeId menuNode = idForIndex(menuIndex);
     const MenuState* menu = menuStorage.tryMenu(menuNode);
-    const UINodeId anchor = menuPlacementAnchor(menuNode);
+    const UINodeId anchor = menu != nullptr && menu->open
+                                ? menuPlacementAnchor(menuNode) : UINodeId{};
     const UICommittedLayoutEntry* anchorEntry = committedLayoutEntryFor(anchor);
-    if (menu == nullptr || !menu->open ||
-        !hasValidMenuPlacementRelationship(menuNode, anchor) || anchorEntry == nullptr ||
+    if (menu == nullptr || anchorEntry == nullptr ||
         anchorEntry->effectiveVisibility != UIVisibility::Visible ||
         !isNodeEnabled(menuNode) || !isNodeEnabled(anchor) ||
         !isAuthoredTooltipNodeVisible(menuNode) ||

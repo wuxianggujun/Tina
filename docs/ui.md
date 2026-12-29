@@ -330,6 +330,8 @@ Anchor/Menu disable、Hidden/Collapsed、destroy 与 Modal scope 改变都会关
 `matchAnchorWidth`、keyboard wrap 与 `closeOnActivate`。布局读取最后成功提交的 Anchor geometry，按可用空间
 Auto/flip 并在 viewport 内 clamp；`UIMenuMetrics` 只在 Layout/Hit/Paint/Semantics 同一提交成功后更新
 `anchorRect/menuRect/resolvedPlacement/open`，失败提交保留旧 snapshot 与 metrics。
+Menu 和 Tooltip 查询可见锚点时，通过已发布命中条目的 `paintOrdinal` 定位布局条目。两处都校验完整节点 ID。
+隐藏节点缺少命中条目，或失败提交留下的索引与已发布快照不符时，回退到已发布布局中查找。
 
 发布成功后，UI 从活动叶菜单向上回溯一次，复用分支缓冲区按根到叶的顺序检查新快照。若多级锚点同时
 失效，从最靠近根的失效菜单开始关闭整条分支，保留其上层菜单。锚点矩形变化时，下一次布局使用新位置。

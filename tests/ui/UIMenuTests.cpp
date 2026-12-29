@@ -1198,6 +1198,59 @@ TEST_F(UIMenuTest, FailedCommitPreservesCommittedMetricsAndSnapshots)
     EXPECT_FALSE(updater.menuMetrics(pair.menu).value().open);
 }
 
+TEST_F(UIMenuTest, AnchorPlacementSurvivesHitIndexShiftAndFailedPaintPublication)
+{
+    auto context = createContext({.nodeCapacity = 8, .rootCapacity = 1, .paintSnapshotCapacity = 1});
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto commit = [&] { return context->publication().commitLayout({400, 240}); };
+    auto precedingStyle = overlay(2, 2, 10, 10);
+    precedingStyle.visibility = UI::UIVisibility::Hidden;
+    const auto preceding = updater.createElement(root.rootNodeId(), UI::makePanelElement(precedingStyle));
+    const auto anchor = updater.createElement(root.rootNodeId(), UI::makePanelElement(overlay(20, 20, 60, 24)));
+    const auto menu = updater.createElement(root.rootNodeId(), UI::makeMenuElement({}, fixedSize(100, 60)));
+    ASSERT_TRUE(preceding && anchor && menu);
+    const UI::UIBoxPaint fill{.solidFill = UI::UISolidFill{.color = UI::rgb(0x123456)}};
+    ASSERT_TRUE(updater.setBoxPaint(*anchor, fill));
+    ASSERT_TRUE(updater.setBoxPaint(*preceding, fill));
+    ASSERT_TRUE(updater.setMenuAnchor(*menu, *anchor));
+    ASSERT_TRUE(commit());
+    ASSERT_TRUE(updater.setMenuOpen(*menu, true));
+    ASSERT_TRUE(commit());
+
+    // Hidden siblings occupy layout slots but have no corresponding hit entry.
+    const auto hits = context->publication().committedHit().entries();
+    ASSERT_EQ(hits.size(), 3U);
+    ASSERT_EQ(hits[1].node, *anchor);
+    ASSERT_EQ(hits[1].paintOrdinal, 2U);
+    ASSERT_EQ(hits[2].node, *menu);
+    const auto oldAnchor = hits[1].worldRect;
+    ASSERT_EQ(updater.menuMetrics(*menu).value().anchorRect, oldAnchor);
+    const auto revision = context->statistics().layoutRevision;
+
+    // Candidate hit slot 2 now names the anchor, but published slot 2 still
+    // names the menu because the second painted panel exceeds the budget.
+    precedingStyle.visibility = UI::UIVisibility::Visible;
+    ASSERT_TRUE(updater.setLayoutStyle(*preceding, precedingStyle));
+    ASSERT_TRUE(updater.setLayoutStyle(*anchor, overlay(120, 20, 60, 24)));
+    const auto failed = commit();
+    ASSERT_FALSE(failed);
+    EXPECT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(context->statistics().layoutRevision, revision);
+    ASSERT_TRUE(updater.setBoxPaint(*preceding, {}));
+    ASSERT_TRUE(commit());
+    EXPECT_EQ(updater.menuMetrics(*menu).value().anchorRect, oldAnchor);
+    EXPECT_TRUE(context->statistics().layoutDirty);
+    const auto* moved = findLayout(context->publication().committedLayout(), *anchor);
+    ASSERT_NE(moved, nullptr);
+    const auto newAnchor = moved->worldRect;
+    ASSERT_NE(newAnchor, oldAnchor);
+    ASSERT_TRUE(commit());
+    EXPECT_EQ(updater.menuMetrics(*menu).value().anchorRect, newAnchor);
+    EXPECT_FALSE(context->statistics().layoutDirty);
+}
+
 TEST_F(UIMenuTest, PublicationRepositionsLeafAndClosesHighestInvalidBranchOnlyOnSuccess)
 {
     constexpr usize depth = 4;
