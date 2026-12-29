@@ -28,6 +28,7 @@ tina_add_runtime_module(tina_asset_format
     ${TINA_ASSET_FORMAT_PUBLIC_HEADERS}
     AssetFormat.cpp
     CookedAssetVerification.hpp
+    CookedAssetWriter.hpp
     AnimationClip3DPayload.cpp
     AudioClipPayload.cpp
     AudioClipVerification.hpp

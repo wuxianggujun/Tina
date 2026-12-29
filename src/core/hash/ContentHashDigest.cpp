@@ -112,4 +112,32 @@ Result<ContentHash> Detail::digestContentHashCheckedV1(
         });
 }
 
+Result<ContentHash> Detail::digestContentHashPartsV1(
+    std::span<const std::byte> prefix, std::span<const std::byte> bytes,
+    HashCheckpoint* checkpoint, std::string_view phase)
+{
+    if (prefix.empty()) return digestContentHashCheckedV1(bytes, checkpoint, phase);
+    if (bytes.empty()) return digestContentHashCheckedV1(prefix, checkpoint, phase);
+
+    XXH3_state_t state{};
+    if (XXH3_128bits_reset(&state) != XXH_OK)
+        return failure(CoreErrorCode::Internal, "content hash stream initialization failed");
+    for (auto remaining : {prefix, bytes})
+    {
+        while (!remaining.empty())
+        {
+            auto count = remaining.size();
+            if (checkpoint && *checkpoint)
+            {
+                if (auto status = (*checkpoint)(phase); !status) return failure(std::move(status.error()));
+                count = (std::min)(count, HashChunkBytes);
+            }
+            if (XXH3_128bits_update(&state, remaining.data(), count) != XXH_OK)
+                return failure(CoreErrorCode::Internal, "content hash stream update failed");
+            remaining = remaining.subspan(count);
+        }
+    }
+    return encodeXxh3_128LittleEndian(XXH3_128bits_digest(&state));
+}
+
 } // namespace Tina::Core

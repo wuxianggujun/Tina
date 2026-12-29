@@ -235,6 +235,52 @@ TEST_F(PackageFileTests, StoppingDuringHashWriteOrReplacementPreservesOldPackage
     EXPECT_TRUE(std::ranges::equal(pinned->bytes(), first));
 }
 
+TEST_F(PackageFileTests, SplitEntriesMatchContiguousArchiveAndStopInsideEitherPart)
+{
+    const std::array initial{PackageWriteEntry{"old", first}};
+    const auto original = archive(initial);
+    Bytes prefix(Detail::AtomicWriteChunkBytes + 3U, std::byte{0x21});
+    Bytes payload(Detail::AtomicWriteChunkBytes + 7U, std::byte{0x42});
+    prefix.back() = std::byte{0x10};
+    payload.front() = std::byte{0x7f};
+    const std::vector<Detail::PackageEntryParts> split{
+        {"z", {}, second}, {"a", prefix, payload}, {"empty", {}, {}}, {"b", first, {}}};
+    const auto readCurrent = [&] {
+        auto file = readFile(path, {.memoryResource = std::pmr::new_delete_resource()});
+        EXPECT_TRUE(file);
+        return file ? Bytes(file->begin(), file->end()) : Bytes{};
+    };
+
+    // The first sorted entry has two chunks per part. Writes also visit the index first.
+    for (const std::string_view stopAt : {"hash", "write"})
+    {
+        for (const usize chunk : {2U, 4U})
+        {
+            usize calls = 0;
+            auto stopped = Detail::writePackageParts(path, split, {}, [&](std::string_view phase) -> Status {
+                if (phase == stopAt && ++calls == chunk + (phase == "write" ? 1U : 0U))
+                    return failure(CoreErrorCode::Timeout, phase);
+                return success();
+            });
+            ASSERT_FALSE(stopped);
+            EXPECT_EQ(stopped.error().code, CoreErrorCode::Timeout);
+            EXPECT_EQ(readCurrent(), original);
+            for (const auto& entry : std::filesystem::directory_iterator(root))
+                EXPECT_EQ(utf8(entry.path()), path);
+        }
+    }
+
+    Bytes whole = prefix;
+    whole.insert(whole.end(), payload.begin(), payload.end());
+    const std::array entries{PackageWriteEntry{"a", whole}, PackageWriteEntry{"b", first},
+                             PackageWriteEntry{"empty", {}}, PackageWriteEntry{"z", second}};
+    const auto expected = archive(entries);
+    ASSERT_TRUE(Detail::writePackageParts(path, split, {}, [](std::string_view) { return success(); }));
+    EXPECT_EQ(readCurrent(), expected);
+    ASSERT_TRUE(Detail::writePackageParts(path, split, {}, {}));
+    EXPECT_EQ(readCurrent(), expected);
+}
+
 TEST_F(PackageFileTests, StoppedFirstWriteLeavesNoPackageAndCannotTruncateAnExistingFile)
 {
     const auto stop = [](std::string_view phase) -> Status {

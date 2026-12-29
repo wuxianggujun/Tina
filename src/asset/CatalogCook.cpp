@@ -8,6 +8,7 @@
 #include "CatalogPackageValidator.hpp"
 #include "CookedAssetLoader.hpp"
 #include "SourceImportCook.hpp"
+#include "asset_format/CookedAssetWriter.hpp"
 #include <tina/asset_format/BitmapFontPayload.hpp>
 
 #include <tina/asset/AssetErrors.hpp>
@@ -64,8 +65,12 @@ namespace {
 
 struct CookedPackage final {
     CatalogCookResult summary{};
-    std::vector<CatalogPackageObjectBlob> objectViews{};
-    std::vector<std::vector<std::byte>> objectStorage{};
+    std::vector<Detail::CatalogObjectParts> objects{};
+};
+
+struct RetainedCookAsset final {
+    CookedAssetFile file;
+    std::vector<AssetFormat::CookedAssetWriteDependency> dependencies;
 };
 
 struct CookAssetValidationView final {
@@ -74,6 +79,7 @@ struct CookAssetValidationView final {
     Core::u16 assetTypeVersion = 0;
     std::span<const std::byte> payload{};
     std::span<const AssetFormat::CookedAssetWriteDependency> dependencies{};
+    const CookedAssetFile* retained = nullptr;
 };
 
 [[nodiscard]] const CookAssetValidationView*
@@ -110,16 +116,6 @@ findCookAsset(std::span<const CookAssetValidationView> assets, Core::AssetId ass
     }
     return Core::success();
 }
-
-struct IncrementalCookEntry final {
-    AssetFormat::AssetKind assetKind = AssetFormat::AssetKind::Invalid;
-    Core::AssetId assetId{};
-    Core::u16 assetTypeVersion = 0;
-    Core::ContentHash contentHash{};
-    std::span<const std::byte> payload{};
-    std::span<const std::byte> objectBytes{};
-    std::vector<AssetFormat::CookedAssetWriteDependency> dependencies{};
-};
 
 struct RecipeSourceCaptureContext final {
     SourceImportCandidate& candidate;
@@ -1546,15 +1542,17 @@ parseSpriteAnimationInline(const std::vector<std::string>& tokens)
     return Core::success();
 }
 
-enum class CookOutput { Manifest, Package, DirtyObjects };
+enum class CookOutput { Manifest, Package, Incremental };
 
+// Object spans borrow the immutable request and any retained mappings through
+// publication. Both sets participate in the same dependency and payload checks.
 [[nodiscard]] Core::Result<CookedPackage> cookPackageInternal(const CatalogCookRequest& request,
                                                                CookOutput output,
-                                                               CatalogFileLoadConfig limits = {})
+                                                               CatalogFileLoadConfig limits = {},
+                                                               std::span<const RetainedCookAsset> retained = {})
 try
 {
-    const bool completePackage = output != CookOutput::DirtyObjects;
-    if (request.assets.empty())
+    if (request.assets.empty() && output != CookOutput::Incremental)
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "cook request requires at least one asset");
     }
@@ -1563,13 +1561,19 @@ try
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "cook request requires target platform");
     }
 
-    if (request.assets.size() > AssetFormat::Wire::MaxManifestEntries)
+    if (retained.size() > AssetFormat::Wire::MaxManifestEntries ||
+        request.assets.size() > AssetFormat::Wire::MaxManifestEntries - retained.size())
     {
         return Core::failure(AssetFormat::AssetFormatErrorCode::SizeLimitExceeded, "too many cook entries");
     }
-    // Borrow the immutable request only until the cooked bytes and manifest are written.
     std::vector<CookAssetValidationView> sorted;
-    sorted.reserve(request.assets.size());
+    sorted.reserve(request.assets.size() + retained.size());
+    for (const auto& clean : retained)
+    {
+        const auto& header = clean.file.header();
+        sorted.push_back({header.assetKind, header.assetId, header.assetTypeVersion,
+                          clean.file.payload(), clean.dependencies, &clean.file});
+    }
     for (const auto& asset : request.assets)
     {
         sorted.push_back({asset.assetKind, asset.assetId, asset.assetTypeVersion,
@@ -1601,23 +1605,15 @@ try
             }
         }
     }
-    // Incremental staging validates the merged dirty and clean views before publication.
-    if (completePackage)
+    if (auto status = validateCookAssets(sorted); !status)
     {
-        if (auto status = validateCookAssets(sorted); !status)
-        {
-            return Core::failure(std::move(status.error()).withContext("cookCatalogPackage", "validateAssets"));
-        }
+        return Core::failure(std::move(status.error()).withContext("cookCatalogPackage", "validateAssets"));
     }
 
     CookedPackage package{};
-    if (output != CookOutput::Manifest)
-    {
-        package.objectStorage.reserve(sorted.size());
-        package.objectViews.reserve(sorted.size());
-    }
+    if (output != CookOutput::Manifest) package.objects.reserve(sorted.size());
     std::vector<AssetFormat::CookedManifestWriteEntry> entries;
-    if (completePackage) entries.reserve(sorted.size());
+    entries.reserve(sorted.size());
 
     for (const auto& asset : sorted)
     {
@@ -1634,7 +1630,12 @@ try
             .payload = asset.payload,
         };
         AssetFormat::CookedAssetHeader header{};
-        if (output == CookOutput::Manifest)
+        if (asset.retained)
+        {
+            header = asset.retained->header();
+            package.objects.push_back({asset.assetKind, asset.assetId, asset.retained->bytes()});
+        }
+        else if (output == CookOutput::Manifest)
         {
             auto planned = AssetFormat::planCookedAsset(desc);
             if (!planned) return Core::failure(std::move(planned.error()).withContext("cookCatalogPackage", "planAsset"));
@@ -1642,11 +1643,9 @@ try
         }
         else
         {
-            auto cooked = AssetFormat::writeCookedAssetBytes(desc, &header);
-            if (!cooked) return Core::failure(std::move(cooked.error()).withContext("cookCatalogPackage", "writeAsset"));
-            package.objectStorage.push_back(std::move(*cooked));
-            package.objectViews.push_back({asset.assetKind, asset.assetId, package.objectStorage.back()});
-            if (!completePackage) continue;
+            auto prefix = AssetFormat::Detail::writeCookedAssetPrefix(desc, header);
+            if (!prefix) return Core::failure(std::move(prefix.error()).withContext("cookCatalogPackage", "writeAsset"));
+            package.objects.push_back({asset.assetKind, asset.assetId, asset.payload, std::move(*prefix)});
         }
         entries.push_back(AssetFormat::CookedManifestWriteEntry{
             .assetId = asset.assetId,
@@ -1657,9 +1656,6 @@ try
             .dependencies = asset.dependencies,
         });
     }
-    // Dirty assets may depend on retained objects. Only the merged graph is meaningful.
-    if (!completePackage) return package;
-
     auto manifest = AssetFormat::writeCookedManifestBytes(AssetFormat::CookedManifestWriteDesc{
         .targetPlatform = request.targetPlatform,
         .entries = entries,
@@ -1687,7 +1683,7 @@ catch (const std::bad_alloc&)
 
 [[nodiscard]] Core::Status publishStage(
     std::string_view operation, std::string_view stagingRootUtf8, std::span<const std::byte> manifest,
-    std::span<const CatalogPackageObjectBlob> objects, Core::CancellationToken cancellation)
+    std::span<const Detail::CatalogObjectParts> objects, Core::CancellationToken cancellation)
 {
     if (auto stopped = Detail::checkStopped(cancellation); !stopped)
         return Core::failure(std::move(stopped.error()).withContext(operation, "createStage"));
@@ -1748,19 +1744,19 @@ Core::Status cookAndPublishCatalogPackage(std::string_view catalogRootUtf8, cons
     {
         return Core::failure(std::move(package.error()));
     }
-    return publishCatalogPackage(catalogRootUtf8, DefaultCatalogPackageRelativePath, package->summary.manifestBytes,
-                                 package->objectViews);
+    return Detail::publishCatalogPackage(catalogRootUtf8, DefaultCatalogPackageRelativePath,
+                                         package->summary.manifestBytes, package->objects, {}, {});
 }
 
 Core::Result<CatalogSnapshot>
 cookAndStageCatalogPackage(std::string_view stagingRootUtf8, const CatalogCookRequest& request,
                            CatalogPackageStageConfig config)
 {
-    return Detail::cookAndStageCatalogPackage(stagingRootUtf8, request, config, {});
+    return Detail::cookAndStageCatalogPackage(stagingRootUtf8, Detail::StageCookInput{request}, config, {});
 }
 
 Core::Result<CatalogSnapshot> Detail::cookAndStageCatalogPackage(
-    std::string_view stagingRootUtf8, const CatalogCookRequest& request,
+    std::string_view stagingRootUtf8, StageCookInput input,
     CatalogPackageStageConfig config, Core::CancellationToken cancellation)
 {
     if (config.validation.manifest.catalog.memoryResource == nullptr)
@@ -1771,13 +1767,14 @@ Core::Result<CatalogSnapshot> Detail::cookAndStageCatalogPackage(
 
     constexpr std::string_view operation = "cookAndStageCatalogPackage";
     {
-        auto package = cookPackageInternal(request, CookOutput::Package, config.validation.manifest);
+        auto package = cookPackageInternal(input.request(), CookOutput::Package, config.validation.manifest);
         if (!package)
             return Core::failure(std::move(package.error()).withContext(operation, "cook"));
         if (auto status = publishStage(operation, stagingRootUtf8, package->summary.manifestBytes,
-                                       package->objectViews, cancellation); !status)
+                                       package->objects, cancellation); !status)
             return Core::failure(std::move(status.error()));
     }
+    input.releaseOwnedAssets();
     return validatePublishedStage(operation, stagingRootUtf8, config.validation, cancellation);
 }
 
@@ -1790,15 +1787,16 @@ cookAndStageIncrementalCatalogPackage(std::string_view stagingRootUtf8,
                                       CatalogPackageStageConfig config)
 {
     return Detail::cookAndStageIncrementalCatalogPackage(stagingRootUtf8, baselineRootUtf8, baseline,
-                                                        cleanAssetIds, dirtyRequest, config, {});
+        cleanAssetIds, Detail::StageCookInput{dirtyRequest}, config, {});
 }
 
 Core::Result<CatalogSnapshot> Detail::cookAndStageIncrementalCatalogPackage(
     std::string_view stagingRootUtf8, std::string_view baselineRootUtf8,
     const CatalogSnapshot& baseline, std::span<const Core::AssetId> cleanAssetIds,
-    const CatalogCookRequest& dirtyRequest, CatalogPackageStageConfig config,
+    StageCookInput input, CatalogPackageStageConfig config,
     Core::CancellationToken cancellation)
 {
+    const auto& dirtyRequest = input.request();
     if (config.validation.manifest.catalog.memoryResource == nullptr)
     {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig,
@@ -1861,22 +1859,8 @@ Core::Result<CatalogSnapshot> Detail::cookAndStageIncrementalCatalogPackage(
             }
         }
 
-        std::optional<CookedPackage> dirtyPackage;
-        if (!dirtyRequest.assets.empty())
-        {
-            auto cooked = cookPackageInternal(dirtyRequest, CookOutput::DirtyObjects);
-            if (!cooked)
-            {
-                return Core::failure(
-                    std::move(cooked.error()).withContext(operation, "cookDirty"));
-            }
-            dirtyPackage.emplace(std::move(*cooked));
-        }
-
-        std::vector<CookedAssetFile> cleanObjectStorage;
-        cleanObjectStorage.reserve(sortedCleanIds.size());
-        std::vector<IncrementalCookEntry> entries;
-        entries.reserve(sortedCleanIds.size() + dirtyRequest.assets.size());
+        std::vector<RetainedCookAsset> retained;
+        retained.reserve(sortedCleanIds.size());
 
         auto cleanLoadConfig = config.validation.validation.file;
         cleanLoadConfig.verifyContentHash = true;
@@ -1925,144 +1909,21 @@ Core::Result<CatalogSnapshot> Detail::cookAndStageIncrementalCatalogPackage(
                 });
             }
 
-            // Retain immutable package views; do not copy every clean object into a
-            // second archive-sized staging heap or reparse its dependency table.
-            cleanObjectStorage.push_back(std::move(*cleanObject));
-            entries.push_back(IncrementalCookEntry{
-                .assetKind = baselineEntry->assetKind,
-                .assetId = baselineEntry->assetId,
-                .assetTypeVersion = baselineEntry->assetTypeVersion,
-                .contentHash = baselineEntry->contentHash,
-                .payload = cleanObjectStorage.back().payload(),
-                .objectBytes = cleanObjectStorage.back().bytes(),
-                .dependencies = std::move(dependencies),
-            });
+            retained.push_back({std::move(*cleanObject), std::move(dependencies)});
         }
 
-        if (dirtyPackage)
-        {
-            for (const CatalogPackageObjectBlob& object : dirtyPackage->objectViews)
-            {
-                auto view = AssetFormat::parseCookedAssetView(object.bytes);
-                if (!view)
-                {
-                    return Core::failure(std::move(view.error()).withContext(
-                        operation, "parseDirtyObject"));
-                }
-                std::vector<AssetFormat::CookedAssetWriteDependency> dependencies;
-                dependencies.reserve(view->header().dependencyCount);
-                for (Core::u32 dependencyIndex = 0; dependencyIndex < view->header().dependencyCount;
-                     ++dependencyIndex)
-                {
-                    const auto dependency = view->dependency(dependencyIndex);
-                    if (!dependency)
-                    {
-                        return Core::failure(AssetErrorCode::InvalidCatalogConfig,
-                                             "dirty cooked object dependency is missing after parse");
-                    }
-                    dependencies.push_back(AssetFormat::CookedAssetWriteDependency{
-                        .assetId = dependency->assetId,
-                        .expectedKind = dependency->expectedKind,
-                        .flags = dependency->flags,
-                    });
-                }
-                entries.push_back(IncrementalCookEntry{
-                    .assetKind = view->header().assetKind,
-                    .assetId = view->header().assetId,
-                    .assetTypeVersion = view->header().assetTypeVersion,
-                    .contentHash = view->header().contentHash,
-                    .payload = view->payload(),
-                    .objectBytes = object.bytes,
-                    .dependencies = std::move(dependencies),
-                });
-            }
-        }
-
-        std::sort(entries.begin(), entries.end(), [](const IncrementalCookEntry& left,
-                                                     const IncrementalCookEntry& right) {
-            return left.assetId < right.assetId;
-        });
-        for (Tina::Core::usize index = 0; index < entries.size(); ++index)
-        {
-            if (index > 0U && !(entries[index - 1U].assetId < entries[index].assetId))
-            {
-                return Core::failure(AssetErrorCode::InvalidCatalogConfig,
-                                     "clean and dirty incremental assets contain duplicate AssetId");
-            }
-            for (Tina::Core::usize dependencyIndex = 1; dependencyIndex < entries[index].dependencies.size();
-                 ++dependencyIndex)
-            {
-                if (!(entries[index].dependencies[dependencyIndex - 1U].assetId <
-                      entries[index].dependencies[dependencyIndex].assetId))
-                {
-                    return Core::failure(AssetErrorCode::InvalidCatalogConfig,
-                                         "incremental catalog dependency AssetIds must be strictly increasing");
-                }
-            }
-        }
-
-        std::vector<CookAssetValidationView> validationViews;
-        validationViews.reserve(entries.size());
-        for (const IncrementalCookEntry& entry : entries)
-        {
-            validationViews.push_back(CookAssetValidationView{
-                .assetKind = entry.assetKind,
-                .assetId = entry.assetId,
-                .assetTypeVersion = entry.assetTypeVersion,
-                .payload = entry.payload,
-                .dependencies = entry.dependencies,
-            });
-        }
-        if (auto status = validateCookAssets(validationViews); !status)
-        {
-            return Core::failure(std::move(status.error()).withContext(
-                operation, "validateAssets"));
-        }
-
-        std::vector<AssetFormat::CookedManifestWriteEntry> manifestEntries;
-        manifestEntries.reserve(entries.size());
-        std::vector<CatalogPackageObjectBlob> objectViews;
-        objectViews.reserve(entries.size());
-        for (const IncrementalCookEntry& entry : entries)
-        {
-            manifestEntries.push_back(AssetFormat::CookedManifestWriteEntry{
-                .assetId = entry.assetId,
-                .contentHash = entry.contentHash,
-                .assetKind = entry.assetKind,
-                .assetTypeVersion = entry.assetTypeVersion,
-                .cookedFileBytes = entry.objectBytes.size(),
-                .dependencies = entry.dependencies,
-            });
-            objectViews.push_back(CatalogPackageObjectBlob{
-                .assetKind = entry.assetKind,
-                .assetId = entry.assetId,
-                .bytes = entry.objectBytes,
-            });
-        }
-
-        auto manifestBytes = AssetFormat::writeCookedManifestBytes(AssetFormat::CookedManifestWriteDesc{
-            .targetPlatform = dirtyRequest.targetPlatform,
-            .entries = manifestEntries,
-        });
-        if (!manifestBytes)
-        {
-            return Core::failure(std::move(manifestBytes.error()).withContext(
-                operation, "writeManifest"));
-        }
-
-        if (auto status = validateCookedGraph(*manifestBytes, config.validation.manifest); !status)
-        {
-            return Core::failure(std::move(status.error()).withContext(
-                operation, "validateDependencies"));
-        }
-
-        if (auto status = publishStage(operation, stagingRootUtf8, *manifestBytes, objectViews, cancellation); !status)
+        auto package = cookPackageInternal(dirtyRequest, CookOutput::Incremental, config.validation.manifest, retained);
+        if (!package)
+            return Core::failure(std::move(package.error()).withContext(operation, "cook"));
+        if (auto status = publishStage(operation, stagingRootUtf8, package->summary.manifestBytes,
+                                       package->objects, cancellation); !status)
             return Core::failure(std::move(status.error()));
     } catch (const std::bad_alloc&)
     {
         return Core::failure(AssetErrorCode::AllocationFailed,
                              "incremental catalog staging allocation failed");
     }
+    input.releaseOwnedAssets();
     return validatePublishedStage(operation, stagingRootUtf8, config.validation, cancellation);
 }
 

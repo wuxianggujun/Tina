@@ -411,6 +411,17 @@ Status writePackageFile(std::string_view utf8Path, std::span<const PackageWriteE
 
 Status Detail::writePackageFile(std::string_view utf8Path, std::span<const PackageWriteEntry> entries,
                                 PackageWriteConfig config, AtomicWriteCheckpoint checkpoint)
+try
+{
+    std::vector<PackageEntryParts> parts;
+    parts.reserve(entries.size());
+    for (const auto& entry : entries) parts.push_back({entry.path, {}, entry.bytes});
+    return writePackageParts(utf8Path, std::move(parts), config, std::move(checkpoint));
+}
+catch (const std::bad_alloc&) { return failure(CoreErrorCode::OutOfMemory, "package writer metadata allocation failed"); }
+
+Status Detail::writePackageParts(std::string_view utf8Path, std::vector<PackageEntryParts> sorted,
+                                 PackageWriteConfig config, AtomicWriteCheckpoint checkpoint)
 {
     TINA_TRACE_ZONE("Package.Write");
     try
@@ -419,7 +430,6 @@ Status Detail::writePackageFile(std::string_view utf8Path, std::span<const Packa
         {
             if (auto status = checkpoint("sort"); !status) return status;
         }
-        std::vector<PackageWriteEntry> sorted(entries.begin(), entries.end());
         std::sort(sorted.begin(), sorted.end(), [](const auto& left, const auto& right) { return left.path < right.path; });
         if (sorted.size() > (MaxSize - PackageWire::HeaderBytes - 15) / PackageWire::EntryBytes)
             return failure(CoreErrorCode::CapacityExceeded, "package metadata exceeds address space");
@@ -451,23 +461,29 @@ Status Detail::writePackageFile(std::string_view utf8Path, std::span<const Packa
         writeLe(metadata, 40, namesBytes);
         u64 nameCursor = recordsBytes;
         u64 dataCursor = metadata.size();
+        usize partCount = 1; // Metadata, then any alignment padding and nonempty entry parts.
         for (usize i = 0; i < sorted.size(); ++i)
         {
             const auto& item = sorted[i];
-            if (dataCursor > MaxU64 - 15 || item.bytes.size() > MaxU64 - aligned(dataCursor))
+            if (dataCursor > MaxU64 - 15 || item.prefix.size() > MaxU64 - aligned(dataCursor) ||
+                item.bytes.size() > MaxU64 - aligned(dataCursor) - item.prefix.size())
                 return failure(CoreErrorCode::CapacityExceeded, "package payload extent overflow");
+            if (dataCursor != aligned(dataCursor)) ++partCount;
+            if (!item.prefix.empty()) ++partCount;
+            if (!item.bytes.empty()) ++partCount;
             dataCursor = aligned(dataCursor);
+            const u64 entryBytes = static_cast<u64>(item.prefix.size()) + item.bytes.size();
             const auto record = recordOffset(i);
             writeLe(metadata, record, nameCursor);
             writeLe(metadata, record + 8, item.path.size());
             writeLe(metadata, record + 16, dataCursor);
-            writeLe(metadata, record + 24, item.bytes.size());
-            auto digest = digestContentHashCheckedV1(item.bytes, &checkpoint, "hash");
+            writeLe(metadata, record + 24, entryBytes);
+            auto digest = digestContentHashPartsV1(item.prefix, item.bytes, &checkpoint, "hash");
             if (!digest) return failure(std::move(digest.error()));
             std::memcpy(metadata.data() + record + 32, digest->bytes().data(), 16);
             std::memcpy(metadata.data() + PackageWire::HeaderBytes + static_cast<usize>(nameCursor), item.path.data(), item.path.size());
             nameCursor += item.path.size();
-            dataCursor += item.bytes.size();
+            dataCursor += entryBytes;
         }
         writeLe(metadata, 32, dataCursor);
         auto digest = digestContentHashCheckedV1(
@@ -477,7 +493,7 @@ Status Detail::writePackageFile(std::string_view utf8Path, std::span<const Packa
 
         const std::array<std::byte, PackageWire::DataAlignment> padding{};
         std::vector<std::span<const std::byte>> parts;
-        parts.reserve(1 + sorted.size() * 2);
+        parts.reserve(partCount);
         parts.push_back(metadata);
         dataCursor = metadata.size();
         for (const auto& item : sorted)
@@ -488,8 +504,9 @@ Status Detail::writePackageFile(std::string_view utf8Path, std::span<const Packa
             }
             const auto paddingBytes = static_cast<usize>(aligned(dataCursor) - dataCursor);
             if (paddingBytes != 0) parts.emplace_back(padding.data(), paddingBytes);
-            parts.push_back(item.bytes);
-            dataCursor = aligned(dataCursor) + item.bytes.size();
+            if (!item.prefix.empty()) parts.push_back(item.prefix);
+            if (!item.bytes.empty()) parts.push_back(item.bytes);
+            dataCursor = aligned(dataCursor) + item.prefix.size() + item.bytes.size();
         }
         return Detail::writeFileParts(utf8Path, parts,
             WriteFileConfig{.atomicReplace = true, .createParents = config.createParents}, std::move(checkpoint));

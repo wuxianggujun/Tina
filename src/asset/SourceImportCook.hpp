@@ -8,6 +8,7 @@
 #include <tina/core/base/CancellationSignal.hpp>
 
 #include <span>
+#include <utility>
 
 namespace Tina::Asset::GltfDetail {
 struct MediaFileSnapshot;
@@ -51,15 +52,32 @@ namespace Tina::Asset::Detail {
     std::string_view recipeUtf8Path, const SourceImportCaptureConfig* captureConfig,
     Core::CancellationToken cancellation);
 
+// Public cookers borrow a caller-owned request. The import pipeline transfers its
+// private request so that the payloads can be dropped before mapping the new file.
+class StageCookInput final {
+  public:
+    explicit StageCookInput(const CatalogCookRequest& borrowed) noexcept : m_borrowed(&borrowed) {}
+    explicit StageCookInput(CatalogCookRequest&& owned) noexcept : m_owned(std::move(owned)) {}
+    StageCookInput(const StageCookInput&) = delete;
+    StageCookInput& operator=(const StageCookInput&) = delete;
+
+    [[nodiscard]] const CatalogCookRequest& request() const noexcept { return m_borrowed ? *m_borrowed : m_owned; }
+    void releaseOwnedAssets() noexcept { m_owned.assets.clear(); }
+
+  private:
+    const CatalogCookRequest* m_borrowed = nullptr;
+    CatalogCookRequest m_owned{};
+};
+
 // Borrow the token only for this synchronous stage. Direct cooker calls pass an empty token.
 [[nodiscard]] Core::Result<CatalogSnapshot> cookAndStageCatalogPackage(
-    std::string_view stagingRootUtf8, const CatalogCookRequest& request,
+    std::string_view stagingRootUtf8, StageCookInput input,
     CatalogPackageStageConfig config, Core::CancellationToken cancellation);
 
 [[nodiscard]] Core::Result<CatalogSnapshot> cookAndStageIncrementalCatalogPackage(
     std::string_view stagingRootUtf8, std::string_view baselineRootUtf8,
     const CatalogSnapshot& baseline, std::span<const Core::AssetId> cleanAssetIds,
-    const CatalogCookRequest& dirtyRequest, CatalogPackageStageConfig config,
+    StageCookInput input, CatalogPackageStageConfig config,
     Core::CancellationToken cancellation);
 
 } // namespace Tina::Asset::Detail

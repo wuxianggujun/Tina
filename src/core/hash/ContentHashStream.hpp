@@ -21,4 +21,9 @@ inline constexpr usize HashChunkBytes = 1024U * 1024U;
     std::span<const std::byte> bytes, HashCheckpoint* checkpoint, std::string_view phase,
     usize* processedBytes = nullptr);
 
+// One digest over prefix followed by bytes, with no padding or scratch copy at the split.
+[[nodiscard]] Result<ContentHash> digestContentHashPartsV1(
+    std::span<const std::byte> prefix, std::span<const std::byte> bytes,
+    HashCheckpoint* checkpoint, std::string_view phase);
+
 } // namespace Tina::Core::Detail

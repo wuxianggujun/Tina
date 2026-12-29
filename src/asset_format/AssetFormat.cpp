@@ -4,6 +4,7 @@
 #include <tina/core/hash/ContentHashDigest.hpp>
 
 #include "CookedAssetVerification.hpp"
+#include "CookedAssetWriter.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -755,15 +756,20 @@ Core::Result<CookedAssetHeader> planCookedAsset(const CookedAssetWriteDesc& desc
     };
 }
 
-Core::Result<std::vector<std::byte>> writeCookedAssetBytes(const CookedAssetWriteDesc& desc,
-                                                           CookedAssetHeader* writtenHeader)
+namespace {
+
+enum class ObjectOutput { Prefix, Complete };
+
+Core::Result<std::vector<std::byte>> writeObject(const CookedAssetWriteDesc& desc,
+                                                CookedAssetHeader* writtenHeader, ObjectOutput output)
 {
     auto planned = planCookedAsset(desc);
     if (!planned) return Core::failure(std::move(planned.error()));
     const auto& header = *planned;
     try
     {
-        std::vector<std::byte> bytes(static_cast<usize>(header.fileBytes), std::byte{0});
+        const auto size = output == ObjectOutput::Complete ? header.fileBytes : header.payloadOffset;
+        std::vector<std::byte> bytes(static_cast<usize>(size), std::byte{0});
         writeFixed(bytes, 0U, Wire::CookedAssetMagic);
         writeU16(bytes, 8U, header.schemaMajor);
         writeU16(bytes, 10U, header.schemaMinor);
@@ -792,14 +798,29 @@ Core::Result<std::vector<std::byte>> writeCookedAssetBytes(const CookedAssetWrit
             writeU16(bytes, offset + 18U, static_cast<u16>(dependency.flags));
         }
 
-        std::copy(desc.payload.begin(), desc.payload.end(),
-                  bytes.begin() + static_cast<Tina::Core::isize>(header.payloadOffset));
+        if (output == ObjectOutput::Complete)
+            std::copy(desc.payload.begin(), desc.payload.end(),
+                      bytes.begin() + static_cast<Tina::Core::isize>(header.payloadOffset));
         if (writtenHeader) *writtenHeader = header;
         return bytes;
     } catch (const std::bad_alloc&)
     {
         return Core::failure(Core::CoreErrorCode::OutOfMemory, "cooked asset write allocation failed");
     }
+}
+
+} // namespace
+
+Core::Result<std::vector<std::byte>> writeCookedAssetBytes(const CookedAssetWriteDesc& desc,
+                                                           CookedAssetHeader* writtenHeader)
+{
+    return writeObject(desc, writtenHeader, ObjectOutput::Complete);
+}
+
+Core::Result<std::vector<std::byte>> Detail::writeCookedAssetPrefix(
+    const CookedAssetWriteDesc& desc, CookedAssetHeader& writtenHeader)
+{
+    return writeObject(desc, &writtenHeader, ObjectOutput::Prefix);
 }
 
 Core::Result<std::vector<std::byte>> writeCookedManifestBytes(const CookedManifestWriteDesc& desc)

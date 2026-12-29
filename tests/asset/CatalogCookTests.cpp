@@ -290,6 +290,55 @@ TEST(CatalogCookTests, ManifestOnlyCookMatchesPublishedBytesForUnsortedInputs)
     EXPECT_FALSE(std::filesystem::exists(root));
 }
 
+TEST(CatalogCookTests, FullAndIncrementalStagesMatchStandaloneObjectsAndPreserveRequests)
+{
+    std::pmr::unsynchronized_pool_resource memory;
+    const auto root = std::filesystem::temp_directory_path() / "tina_catalog_split_objects";
+    removeDirectory(root);
+    ASSERT_TRUE(std::filesystem::create_directories(root));
+    const auto config = makeStageConfig(memory);
+    auto request = makeTextureMaterialRequest();
+    request.assets.back().payload.resize(1024U * 1024U + 11U, std::byte{0x62});
+    std::ranges::reverse(request.assets);
+    const auto original = request;
+    const auto checkObject = [&](const CatalogSnapshot& catalog, const CatalogCookAssetSpec& expected,
+                                 const CatalogCookAssetSpec& source) {
+        auto bytes = AssetFormat::writeCookedAssetBytes({
+            .assetKind = expected.assetKind, .assetTypeVersion = expected.assetTypeVersion,
+            .targetPlatform = original.targetPlatform, .assetId = expected.assetId,
+            .dependencies = expected.dependencies, .payload = expected.payload});
+        ASSERT_TRUE(bytes);
+        auto file = loadCookedAssetFromCatalog(catalog, expected.assetId, config.validation.validation.file);
+        ASSERT_TRUE(file) << file.error().message;
+        EXPECT_TRUE(std::ranges::equal(file->bytes(), *bytes));
+        EXPECT_EQ(source.payload, expected.payload);
+        EXPECT_EQ(source.assetId, expected.assetId);
+        EXPECT_EQ(source.dependencies.size(), expected.dependencies.size());
+    };
+    {
+        const auto baselineRoot = toUtf8(root / "baseline");
+        auto baseline = cookAndStageCatalogPackage(baselineRoot, request, config);
+        ASSERT_TRUE(baseline) << baseline.error().message;
+        ASSERT_EQ(request.assets.size(), 2U);
+        checkObject(*baseline, original.assets[0], request.assets[0]);
+        checkObject(*baseline, original.assets[1], request.assets[1]);
+
+        auto dirty = request;
+        dirty.assets.pop_back();
+        dirty.assets.front().payload.back() = std::byte{0x37};
+        const auto changed = dirty.assets.front();
+        const std::array retained{original.assets[1].assetId};
+        auto staged = cookAndStageIncrementalCatalogPackage(toUtf8(root / "next"), baselineRoot,
+                                                           *baseline, retained, dirty, config);
+        ASSERT_TRUE(staged) << staged.error().message;
+        ASSERT_EQ(dirty.assets.size(), 1U);
+        checkObject(*staged, changed, dirty.assets.front());
+        checkObject(*staged, original.assets[1], request.assets[1]);
+        checkObject(*baseline, original.assets[0], request.assets[0]);
+    }
+    removeDirectory(root);
+}
+
 TEST(CatalogCookTests, StagesIntoFreshRootAndReturnsValidatedCatalog)
 {
     std::pmr::unsynchronized_pool_resource memory;
