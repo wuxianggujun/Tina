@@ -2380,6 +2380,32 @@ cooked EnvironmentMap split-sum IBL、World directional/point/spot lights 的逐
 耗时中位数从 880.25 ms 降至 617.68 ms，12 对中 10 对缩短。单独调用同规模的蒙皮写入器，36 对中位数从 212.18 ms 降至 68.18 ms。
 静态写入和大索引模型完整导入都只有半数配对缩短。此处计时只描述本机 Debug 样本，不推断其他模型或 Release 的加速比例。
 
+#### glTF 外部缓冲区读取与取消
+
+`GltfCookTests.CancelsExternalBufferChunksAndRetriesWithOnlyTheDeclaredPrefix` 把三角形最后一个索引放在第三块，
+在分配前、第二和第三块读取及计算摘要前、全部处理后分别取消。重试须检出末尾的错误索引。修正后核对读取和摘要次数，
+并将来源记录与声明前缀的一次性摘要比较。`CountsUnconsumedTailsAgainstTheTotalExternalBufferBudget` 让每个缓冲区
+只消费 104 字节，整份文件长 64 MiB。四个缓冲区正好达到总预算，第五个必须被拒绝。
+
+2026-12-29 在 Windows x64、MSVC Debug 上，将同一测量程序目标文件分别链接 `12afdb7e` 和分块直读版的 `Tina.lib`。
+使用一个三角形和 64 MiB 外部文件，顶点属性放在声明区间末尾，最后 12 字节不参与导入。这样可以单独观察缓冲区成本。
+每组预热一对，再交替先后顺序测 12 对独立进程。下表记录从发出取消到 `executeSourceImportPipeline()` 返回的等待中位数。
+
+| 取消条件 | 旧版等待（ms） | 分块直读等待（ms） | 管线返回时进程新增读取量中位数（MiB，旧版 → 分块直读） |
+| --- | ---: | ---: | ---: |
+| 独立线程延时，实际请求时刻中位数 58.39 → 58.87 ms | 155.11 | 16.62 | 64 → 15 |
+| 进程累计新增读取至少 8 MiB | 156.94 | 13.84 | 64 → 9.5 |
+| 进程累计新增读取至少 48 MiB | 134.86 | 13.24 | 64 → 49 |
+
+旧版一次读完整个前缀，按读取量触发时计数已经达到约 64 MiB。36 对中新版等待均缩短，全部在 `bufferRead` 或 `bufferHash`
+返回取消，没有创建候选包和状态文件。从发出请求前最后一次读取计数采样到返回，27 次没有新增读取，9 次多读了 1 MiB。
+不取消时，12 对的进程峰值工作集均降低，中位数从 134.62 降至 71.04 MiB。完整导入中位耗时从 206.90 降至 179.18 ms，
+只有 7 对缩短，无法据此判断正常导入的吞吐量是否稳定提升。
+
+首次和增量导入取消后沿原路径重试，包与状态均和旧版未取消对照逐字节一致。增量重试复用 3 个对象、烘焙 3 个对象。
+仅改动末尾 12 字节后重开仍为 `CleanReuse`，强制重建也得到相同字节。另在同一进程对第三个外部缓冲区连续取消 48 次，
+再正常导入。预热后、取消结束和重试完成时，Debug CRT 普通块均为 6 个共 784 字节，进程句柄数均为 52。
+
 `ASSET-SEC-001` 的定向门禁是 `GltfCookTests.*`：覆盖主/外部文件 64MiB 上限、短 buffer、strict UTF-8
 与 percent-decoded traversal、root 内和逃逸 symlink/junction、bufferView/accessor/count/overflow、PNG
 dimension/decoded-byte budget、multi-primitive 与完整 PBR fixture 回归。Windows 还直接运行完整

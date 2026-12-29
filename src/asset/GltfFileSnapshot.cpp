@@ -494,6 +494,66 @@ Core::Result<FileSnapshot> readFileSnapshot(const std::filesystem::path& request
         });
 }
 
+Core::Result<ExternalBufferSnapshot> readExternalBufferSnapshot(
+    const std::filesystem::path& requestedPath, const std::filesystem::path& containmentRoot,
+    Core::u64 maxFileBytes, Core::usize declaredBytes, bool capture,
+    Core::MoveOnlyFunction<Core::Result<std::span<std::byte>>(Core::u64)> prepare,
+    Core::Detail::HashCheckpoint& checkpoint) noexcept
+{
+    if (!prepare || declaredBytes == 0)
+        return Core::failure(AssetErrorCode::InvalidCatalogConfig, "invalid glTF external buffer request");
+
+    const auto check = [&](std::string_view phase) {
+        return checkpoint ? checkpoint(phase) : Core::success();
+    };
+    std::span<const std::byte> bytes;
+    auto fingerprint = readSnapshot<FileFingerprint>(requestedPath, &containmentRoot, maxFileBytes,
+        declaredBytes, false, [&](FileFingerprint& result, Core::usize size, const auto& readExact) -> Core::Status {
+            if (auto status = check("bufferAllocate"); !status)
+                return status;
+            auto storage = prepare(result.fileSize);
+            if (!storage)
+                return Core::failure(std::move(storage.error()));
+            if (storage->size() != size)
+                return Core::failure(AssetErrorCode::InvalidCatalogConfig, "glTF external buffer size mismatch");
+            bytes = *storage;
+            auto remaining = *storage;
+            const auto readChunk = [&](Core::usize count) -> Core::Result<std::span<const std::byte>> {
+                if (auto status = check("bufferRead"); !status)
+                    return Core::failure(std::move(status.error()));
+                const auto chunk = remaining.first(count);
+                if (auto status = readExact(chunk); !status)
+                    return Core::failure(std::move(status.error()));
+                remaining = remaining.subspan(count);
+                if (capture)
+                {
+                    if (auto status = check("bufferHash"); !status)
+                        return Core::failure(std::move(status.error()));
+                }
+                return std::span<const std::byte>{chunk};
+            };
+            if (capture)
+            {
+                auto digest = Core::Detail::digestContentHashStreamV1(size, SourceChunkBytes, readChunk);
+                if (!digest)
+                    return Core::failure(std::move(digest.error()));
+                result.contentHash = *digest;
+            }
+            else
+            {
+                while (!remaining.empty())
+                {
+                    if (auto chunk = readChunk((std::min)(remaining.size(), SourceChunkBytes)); !chunk)
+                        return Core::failure(std::move(chunk.error()));
+                }
+            }
+            return check("bufferComplete");
+        });
+    if (!fingerprint)
+        return Core::failure(std::move(fingerprint.error()));
+    return ExternalBufferSnapshot{bytes, fingerprint->contentHash};
+}
+
 Core::Result<MediaFileSnapshot> readMediaFileSnapshot(
     const std::filesystem::path& requestedPath, const std::filesystem::path& containmentRoot,
     Core::u64 maxFileBytes, Core::CancellationToken cancellation) noexcept

@@ -217,6 +217,14 @@ Core::Result<Core::u32> Detail::captureMediaSnapshot(
                          snapshot.bytes, snapshot.contentHash);
 }
 
+Core::Result<Core::u32> Detail::captureGltfBufferSnapshot(
+    SourceImportCandidate& candidate, const SourceImportCaptureConfig& config,
+    std::string_view sourceUtf8Path, const GltfDetail::ExternalBufferSnapshot& snapshot)
+{
+    return captureSource(candidate, config, sourceUtf8Path, AssetFormat::SourceImportReadExtent::Prefix,
+                         snapshot.bytes, snapshot.contentHash);
+}
+
 Core::Result<Core::u32> Detail::captureRecipeSource(
     SourceImportCandidate& candidate, const SourceImportCaptureConfig& config,
     std::string_view sourceUtf8Path, std::span<const std::byte> bytes,

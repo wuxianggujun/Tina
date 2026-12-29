@@ -189,7 +189,7 @@ namespace {
 })json";
 }
 
-[[nodiscard]] std::string externalBufferTriangleGltfJson(std::string_view uri)
+[[nodiscard]] std::string externalBufferTriangleGltfJson(std::string_view uri, Core::usize indexOffset = 96U)
 {
     return std::string{R"json({
   "asset": {"version": "2.0"},
@@ -206,9 +206,9 @@ namespace {
     {"buffer": 0, "byteOffset": 0, "byteLength": 36},
     {"buffer": 0, "byteOffset": 36, "byteLength": 36},
     {"buffer": 0, "byteOffset": 72, "byteLength": 24},
-    {"buffer": 0, "byteOffset": 96, "byteLength": 6}
+    {"buffer": 0, "byteOffset": )json"} + std::to_string(indexOffset) + R"json(, "byteLength": 6}
   ],
-  "buffers": [{"byteLength": 104, "uri": ")json"} +
+  "buffers": [{"byteLength": )json" + std::to_string(indexOffset + 8U) + R"json(, "uri": ")json" +
            std::string{uri} + R"json("}]
 })json";
 }
@@ -575,6 +575,65 @@ void expectGltfCookCancellation(const std::filesystem::path& path, std::string_v
     EXPECT_EQ(calls, occurrence);
     ASSERT_FALSE(result);
     EXPECT_EQ(result.error().code, AssetErrorCode::SourceImportCancelled) << result.error().message;
+}
+
+TEST(GltfCookTests, CancelsExternalBufferChunksAndRetriesWithOnlyTheDeclaredPrefix)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_cancel_buffer";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "triangle.gltf";
+    const auto buffer = dir / "geometry.bin";
+    const auto root = dir.string();
+    const SourceImportCaptureConfig capture{.sourceRootUtf8 = root};
+    constexpr auto platform = AssetFormat::TargetPlatform::WindowsX64;
+
+    // Only the last index and two padding bytes reach the third chunk.
+    constexpr Core::usize indexOffset = 2U * 1024U * 1024U - 4U;
+    writeTextFile(path, externalBufferTriangleGltfJson("geometry.bin", indexOffset));
+    const auto triangle = externalTriangleBufferBytes();
+    std::vector<unsigned char> bytes(triangle.begin(), triangle.begin() + 96);
+    bytes.resize(indexOffset, 0x5A);
+    bytes.insert(bytes.end(), triangle.begin() + 96, triangle.end());
+    const auto declaredBytes = bytes.size();
+    bytes.push_back(0xE1); // Present on disk, outside the buffer's byteLength.
+    bytes[indexOffset + 4U] = 3;
+    writeBinaryFile(buffer, bytes);
+    expectGltfCookCancellation(path, "bufferAllocate", 1);
+    for (const auto* phase : {"bufferRead", "bufferHash"})
+    {
+        expectGltfCookCancellation(path, phase, 2);
+        expectGltfCookCancellation(path, phase, 3);
+    }
+    expectGltfCookCancellation(path, "bufferComplete", 1);
+
+    auto invalid = cookGltfFileToCatalogSourceResult(path.string(), platform, capture);
+    ASSERT_FALSE(invalid);
+    EXPECT_NE(invalid.error().message.find("index out of range"), std::string::npos) << invalid.error().message;
+    bytes[indexOffset + 4U] = 2;
+    writeBinaryFile(buffer, bytes);
+    int reads = 0;
+    int hashes = 0;
+    auto retry = Detail::cookGltfSource(path.string(), platform, &capture, {}, [&](std::string_view phase) {
+        if (phase == "bufferRead") ++reads;
+        if (phase == "bufferHash") ++hashes;
+        return Core::success();
+    });
+    auto direct = cookGltfFileToCatalogRequest(path.string(), platform);
+    std::filesystem::remove(buffer);
+    std::filesystem::remove(path);
+    std::filesystem::remove(dir);
+    ASSERT_TRUE(retry) << retry.error().message;
+    ASSERT_TRUE(direct) << direct.error().message;
+    EXPECT_EQ(reads, 3);
+    EXPECT_EQ(hashes, 3);
+    ASSERT_EQ(retry->sourceImports.sources.size(), 2U);
+    const auto& source = retry->sourceImports.sources.back();
+    EXPECT_EQ(source.path, "geometry.bin");
+    EXPECT_EQ(source.readExtent, AssetFormat::SourceImportReadExtent::Prefix);
+    EXPECT_EQ(source.fileBytes, declaredBytes);
+    const auto digest = Core::digestContentHashV1(std::as_bytes(std::span{bytes}.first(declaredBytes)));
+    ASSERT_TRUE(digest);
+    EXPECT_EQ(source.contentHash, *digest);
 }
 
 TEST(GltfCookTests, CancelsGeneratedTangentMeshBeforeAndAfterMikkAndDuringStaticWrite)
@@ -2859,6 +2918,35 @@ TEST(GltfCookTests, RejectsSparseExternalBufferLargerThan64MiB)
     auto request = cookGltfFileToCatalogRequest(gltfPath.string(), AssetFormat::TargetPlatform::WindowsX64);
     ASSERT_FALSE(request.has_value());
     EXPECT_NE(request.error().message.find("size"), std::string::npos) << request.error().message;
+}
+
+TEST(GltfCookTests, CountsUnconsumedTailsAgainstTheTotalExternalBufferBudget)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_external_budget";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "scene.gltf";
+    const auto buffer = dir / "mesh.bin";
+    writeBinaryFile(buffer, externalTriangleBufferBytes());
+    std::filesystem::resize_file(buffer, 64U * 1024U * 1024U);
+    auto json = externalBufferTriangleGltfJson("mesh.bin");
+    const auto appendBuffer = [&] {
+        json.insert(json.rfind(']'), R"(, {"byteLength": 104, "uri": "mesh.bin"})");
+    };
+    for (int i = 1; i < 4; ++i) appendBuffer();
+    writeTextFile(path, json);
+    constexpr auto platform = AssetFormat::TargetPlatform::WindowsX64;
+    auto atLimit = cookGltfFileToCatalogRequest(path.string(), platform);
+    appendBuffer();
+    writeTextFile(path, json);
+    auto overLimit = cookGltfFileToCatalogRequest(path.string(), platform);
+    std::filesystem::remove(buffer);
+    std::filesystem::remove(path);
+    std::filesystem::remove(dir);
+    ASSERT_TRUE(atLimit) << atLimit.error().message;
+    ASSERT_FALSE(overLimit);
+    EXPECT_EQ(overLimit.error().code, AssetErrorCode::InvalidCatalogConfig);
+    EXPECT_NE(overLimit.error().message.find("external buffer file budget"), std::string::npos)
+        << overLimit.error().message;
 }
 
 TEST(GltfCookTests, RejectsSparsePrimaryGltfLargerThan64MiBBeforeParse)

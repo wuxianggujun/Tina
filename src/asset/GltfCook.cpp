@@ -814,31 +814,14 @@ inline constexpr cgltf_size kMaxGltfTextures = 4'096;
 inline constexpr cgltf_size kMaxGltfScenes = 256;
 
 struct GltfSourceCaptureContext final {
-    const SourceImportCaptureConfig* config = nullptr;
-    SourceImportCandidate* candidate = nullptr;
-    std::filesystem::path documentSourcePath{};
+    const SourceImportCaptureConfig& config;
+    SourceImportCandidate& candidate;
 };
 
 [[nodiscard]] std::string pathToUtf8Bytes(const std::filesystem::path& path)
 {
     const auto utf8 = path.generic_u8string();
     return std::string(utf8.begin(), utf8.end());
-}
-
-[[nodiscard]] Core::Result<Core::u32> captureGltfSourceBytes(
-    GltfSourceCaptureContext& capture,
-    const std::filesystem::path& sourcePath,
-    AssetFormat::SourceImportReadExtent readExtent,
-    std::span<const std::byte> consumedBytes)
-{
-    if (capture.config == nullptr || capture.candidate == nullptr)
-    {
-        return Core::failure(AssetErrorCode::InvalidCatalogConfig,
-                             "glTF source capture context is incomplete");
-    }
-    const std::string sourceUtf8Path = pathToUtf8Bytes(sourcePath);
-    return captureSourceImportBytes(*capture.candidate, *capture.config, sourceUtf8Path,
-                                    readExtent, consumedBytes);
 }
 
 [[nodiscard]] bool checkedAdd(Tina::Core::u64 left, Tina::Core::u64 right,
@@ -1097,24 +1080,11 @@ void freeCgltfMemory(void* user, void* pointer) noexcept
     return (gltfFilePath.parent_path() / relative).lexically_normal();
 }
 
-[[nodiscard]] Core::Result<Core::u32> captureGltfExternalSourceBytes(
-    GltfSourceCaptureContext& capture,
-    std::string_view uri,
-    AssetFormat::SourceImportReadExtent readExtent,
-    std::span<const std::byte> consumedBytes)
-{
-    auto sourcePath = resolveContainedGltfExternalPath(capture.documentSourcePath, uri);
-    if (!sourcePath)
-    {
-        return Core::failure(std::move(sourcePath.error()));
-    }
-    return captureGltfSourceBytes(capture, *sourcePath, readExtent, consumedBytes);
-}
-
 [[nodiscard]] Core::Status loadGltfBuffersFromSnapshots(const cgltf_options& options,
                                                         cgltf_data* data,
                                                         const std::filesystem::path& gltfFilePath,
-                                                        GltfSourceCaptureContext* capture)
+                                                        GltfSourceCaptureContext* capture,
+                                                        HashCheckpoint& checkpoint)
 {
     if (data->buffers_count > 0 && data->buffers[0].data == nullptr &&
         data->buffers[0].uri == nullptr && data->bin != nullptr)
@@ -1165,37 +1135,37 @@ void freeCgltfMemory(void* user, void* pointer) noexcept
         {
             return Core::failure(std::move(externalPath.error()));
         }
-        auto snapshot = GltfDetail::readFileSnapshot(*externalPath, &containmentRoot,
-                                                     kMaxGltfExternalFileBytes, buffer.size);
+        const auto prepare = [&](Core::u64 fileSize) -> Core::Result<std::span<std::byte>> {
+            if (!checkedAdd(externalFileBytes, fileSize, externalFileBytes) ||
+                externalFileBytes > kMaxGltfTotalBufferBytes)
+            {
+                return Core::failure(AssetErrorCode::InvalidCatalogConfig,
+                                     "glTF external buffer file budget exceeded");
+            }
+            void* memory = options.memory.alloc_func(options.memory.user_data, buffer.size);
+            if (memory == nullptr)
+                return Core::failure(AssetErrorCode::AllocationFailed, "glTF external buffer allocation failed");
+            // The document owner now releases even a partially read buffer on any failure.
+            buffer.data = memory;
+            buffer.data_free_method = cgltf_data_free_method_memory_free;
+            return std::span{static_cast<std::byte*>(memory), buffer.size};
+        };
+        auto snapshot = GltfDetail::readExternalBufferSnapshot(*externalPath, containmentRoot,
+            kMaxGltfExternalFileBytes, buffer.size, capture != nullptr, prepare, checkpoint);
         if (!snapshot)
         {
             return Core::failure(std::move(snapshot.error()));
         }
-        if (!checkedAdd(externalFileBytes, snapshot->fileSize, externalFileBytes) ||
-            externalFileBytes > kMaxGltfTotalBufferBytes)
-        {
-            return Core::failure(AssetErrorCode::InvalidCatalogConfig,
-                                 "glTF external buffer file budget exceeded");
-        }
         if (capture != nullptr)
         {
-            auto sourceIndex = captureGltfExternalSourceBytes(
-                *capture, buffer.uri, AssetFormat::SourceImportReadExtent::Prefix, snapshot->bytes);
+            auto sourceIndex = Detail::captureGltfBufferSnapshot(
+                capture->candidate, capture->config, pathToUtf8Bytes(*externalPath), *snapshot);
             if (!sourceIndex)
             {
                 return Core::failure(std::move(sourceIndex.error())
                                          .withContext("loadGltfBuffersFromSnapshots", "source capture"));
             }
         }
-        void* memory = options.memory.alloc_func(options.memory.user_data, buffer.size);
-        if (memory == nullptr)
-        {
-            return Core::failure(AssetErrorCode::AllocationFailed,
-                                 "glTF external buffer allocation failed");
-        }
-        std::memcpy(memory, snapshot->bytes.data(), snapshot->bytes.size());
-        buffer.data = memory;
-        buffer.data_free_method = cgltf_data_free_method_memory_free;
     }
     return Core::success();
 }
@@ -1264,9 +1234,8 @@ struct GltfImageDecodeBudget final {
         }
         if (capture != nullptr)
         {
-            auto sourceIndex = captureGltfExternalSourceBytes(
-                *capture, image->uri, AssetFormat::SourceImportReadExtent::WholeFile,
-                snapshot->bytes);
+            auto sourceIndex = captureSourceImportBytes(capture->candidate, capture->config,
+                pathToUtf8Bytes(*imagePath), AssetFormat::SourceImportReadExtent::WholeFile, snapshot->bytes);
             if (!sourceIndex)
             {
                 return Core::failure(std::move(sourceIndex.error())
@@ -1446,10 +1415,7 @@ namespace {
     result.sourceImports.targetPlatform = targetPlatform;
     SourceImportCaptureConfig canonicalCaptureConfig{};
     std::string canonicalCaptureRoot;
-    GltfSourceCaptureContext capture{
-        .config = captureConfig,
-        .candidate = captureConfig != nullptr ? &result.sourceImports : nullptr,
-    };
+    GltfSourceCaptureContext capture{canonicalCaptureConfig, result.sourceImports};
     GltfSourceCaptureContext* activeCapture = captureConfig != nullptr ? &capture : nullptr;
     Core::u32 primarySourceIndex = 0;
     std::string identityLocator;
@@ -1494,7 +1460,6 @@ namespace {
         canonicalCaptureRoot = pathToUtf8Bytes(sourceRoot);
         canonicalCaptureConfig = *captureConfig;
         canonicalCaptureConfig.sourceRootUtf8 = canonicalCaptureRoot;
-        capture.config = &canonicalCaptureConfig;
     }
     auto source = GltfDetail::readFileSnapshot(requestedPath, sourceContainmentRoot,
                                                kMaxGltfSourceFileBytes);
@@ -1502,13 +1467,11 @@ namespace {
     {
         return Core::failure(std::move(source.error()));
     }
-    const std::filesystem::path gltfFilePath = source->finalPath;
+    // Both capture and decoding resolve external URIs relative to the opened document,
+    // even when a primary symlink points to another directory inside the root.
+    const std::filesystem::path& gltfFilePath = source->finalPath;
     if (activeCapture != nullptr)
     {
-        // Resolve external URIs relative to the same final path that was validated and read. A
-        // primary symlink inside the root must not make capture and decode observe different
-        // sibling files.
-        capture.documentSourcePath = gltfFilePath;
         auto sourceIndex = captureSourceImportBytes(result.sourceImports, *captureConfig,
                                                     gltfUtf8Path,
                                                     AssetFormat::SourceImportReadExtent::WholeFile,
@@ -1552,9 +1515,9 @@ namespace {
     }
     if (auto status = checkGltfCook(checkpoint, "buffers"); !status)
         return Core::failure(std::move(status.error()));
-    if (const auto status = loadGltfBuffersFromSnapshots(options, data, gltfFilePath, activeCapture); !status)
+    if (auto status = loadGltfBuffersFromSnapshots(options, data, gltfFilePath, activeCapture, checkpoint); !status)
     {
-        return Core::failure(status.error());
+        return Core::failure(std::move(status.error()));
     }
 
     if (data->meshes_count == 0)
