@@ -1,4 +1,6 @@
 #include "BitmapFontCook.hpp"
+#include "TextureDecode.hpp"
+#include "TextureImport.hpp"
 #include "stb_image.h"
 #include <tina/asset/AssetErrors.hpp>
 #include <tina/asset_format/BitmapFontPayload.hpp>
@@ -8,8 +10,8 @@
 #include <array>
 #include <algorithm>
 #include <numeric>
-#include <memory>
 #include <set>
+#include <utility>
 
 namespace Tina::Asset::Detail {
 namespace {
@@ -31,10 +33,17 @@ constexpr std::array PngSignature{std::byte{0x89}, std::byte{0x50}, std::byte{0x
 
 Core::Result<std::vector<CatalogCookAssetSpec>> cookBitmapFontSource(Core::AssetId fontId,
     std::span<const std::byte> source,
-    const std::function<Core::Result<std::vector<std::byte>>(std::string_view)>& readPage)
+    const std::function<Core::Result<std::vector<std::byte>>(std::string_view)>& readPage,
+    BitmapFontCookStop stop)
 try {
     if (!fontId || !readPage)
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "Bitmap font source requires an ID and page reader");
+    const auto stopped = [&](std::string_view phase) noexcept { return stop && stop(phase); };
+    const auto cancelled = [](std::string_view phase) {
+        return Core::failure(Core::Error{AssetErrorCode::SourceImportCancelled, "bitmap font cook cancelled"}
+                                 .withContext("cookBitmapFontSource", phase));
+    };
+    if (stopped("fontJson")) return cancelled("fontJson");
     auto document = Core::JsonDocument::parse(source, {.maxInputBytes = 16 * 1024 * 1024, .maxDepth = 8, .maxNodes = 1'000'000});
     if (!document) return Core::failure(document.error());
     Serialization::Reader root{document->root()};
@@ -55,7 +64,12 @@ try {
     std::vector<AssetFormat::CookedAssetWriteDependency> dependencies;
     std::set<Core::AssetId> identities{fontId};
     Core::u64 totalPixelBytes = 0;
+    TextureCheckpoint textureCheckpoint = [&](std::string_view phase) -> Core::Status {
+        if (stopped(phase)) return cancelled(phase);
+        return Core::success();
+    };
     for (Core::usize index = 0; index < pages->size(); ++index) {
+        if (stopped("fontPage")) return cancelled("fontPage");
         auto page = pages->element(index);
         if (!page) return Core::failure(page.error());
         if (auto status = page->fieldsOnly({"textureId", "image", "kind"}); !status) return Core::failure(status.error());
@@ -80,18 +94,16 @@ try {
         if (pixelBytes > Text::BitmapFontAtlas::MaxPixelBytes - totalPixelBytes)
             return Core::failure(page->error(AssetErrorCode::InvalidCatalogConfig, "Bitmap font decoded pages exceed 64 MiB"));
         totalPixelBytes += pixelBytes;
-        const int expectedWidth = width, expectedHeight = height;
-        std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels{
-            stbi_load_from_memory(bytes, static_cast<int>(imageBytes->size()), &width, &height, &channels, 4), stbi_image_free};
-        if (!pixels || width != expectedWidth || height != expectedHeight)
+        auto pixels = decodeTextureRgba8(*imageBytes, width, height, stopped);
+        if (!pixels) {
+            if (pixels.error().code == AssetErrorCode::SourceImportCancelled)
+                return Core::failure(std::move(pixels.error()).withContext("bitmapFontPage", *image));
             return Core::failure(page->error(AssetErrorCode::InvalidCatalogConfig, "Bitmap page image decoding failed or changed dimensions"));
-        const std::array levels{AssetFormat::Texture2DLevelDesc{static_cast<Core::u16>(width), static_cast<Core::u16>(height),
-            {reinterpret_cast<const std::byte*>(pixels.get()), static_cast<Core::usize>(pixelBytes)}}};
-        auto payload = AssetFormat::writeTexture2DPayloadBytes({
-            .pixelFormat = AssetFormat::Texture2DPixelFormat::Rgba8Unorm,
-            .colorSpace = AssetFormat::Texture2DColorSpace::Srgb,
-            .sampler = {.minFilter = AssetFormat::Texture2DFilterMode::Point, .magFilter = AssetFormat::Texture2DFilterMode::Point,
-                        .mipFilter = AssetFormat::Texture2DMipFilterMode::None}, .levels = levels});
+        }
+        auto payload = writeRgba8TexturePayload({static_cast<Core::u16>(width), static_cast<Core::u16>(height),
+            {pixels->get(), static_cast<Core::usize>(pixelBytes)}}, AssetFormat::Texture2DColorSpace::Srgb,
+            {.minFilter = AssetFormat::Texture2DFilterMode::Point, .magFilter = AssetFormat::Texture2DFilterMode::Point,
+             .mipFilter = AssetFormat::Texture2DMipFilterMode::None}, &textureCheckpoint);
         if (!payload) return Core::failure(payload.error());
         assets.push_back({.assetKind = AssetFormat::AssetKind::Texture2D, .assetId = *id,
             .assetTypeVersion = AssetFormat::Texture2DWire::SchemaVersion, .payload = std::move(*payload)});
@@ -101,6 +113,7 @@ try {
     }
     // Compact integer rect + floating metrics tuples avoid a second naming/API layer.
     for (Core::usize index = 0; index < glyphs->size(); ++index) {
+        if (stopped("fontGlyph")) return cancelled("fontGlyph");
         auto item = glyphs->element(index);
         if (!item) return Core::failure(item.error());
         if (auto status = item->fieldsOnly({"codepoint", "page", "rect", "advance", "bearing"}); !status) return Core::failure(status.error());
@@ -113,6 +126,7 @@ try {
         descriptor.glyphs.push_back({*codepoint, *page, (*rect)[0], (*rect)[1], (*rect)[2], (*rect)[3], *advance, (*bearing)[0], (*bearing)[1]});
     }
     for (Core::usize index = 0; index < kerning->size(); ++index) {
+        if (stopped("fontKerning")) return cancelled("fontKerning");
         auto item = kerning->element(index);
         if (!item) return Core::failure(item.error());
         if (auto status = item->fieldsOnly({"left", "right", "adjustment"}); !status) return Core::failure(status.error());
@@ -135,13 +149,16 @@ try {
         remap[order[index]] = static_cast<Core::u32>(index);
     }
     for (auto& glyph : descriptor.glyphs) {
+        if (stopped("fontRemap")) return cancelled("fontRemap");
         if (glyph.page >= order.size()) return Core::failure(AssetErrorCode::InvalidCatalogConfig, "Bitmap glyph page index out of range");
         glyph.page = remap[glyph.page];
     }
     auto font = Text::BitmapFont::Create(std::move(descriptor));
     if (!font) return Core::failure(font.error());
+    if (stopped("fontWrite")) return cancelled("fontWrite");
     auto payload = AssetFormat::writeBitmapFontPayloadBytes(*font);
     if (!payload) return Core::failure(payload.error());
+    if (stopped("fontComplete")) return cancelled("fontComplete");
     assets.push_back({.assetKind = AssetFormat::AssetKind::Font, .assetId = fontId,
         .assetTypeVersion = AssetFormat::BitmapFontWire::SchemaVersion, .payload = std::move(*payload), .dependencies = std::move(dependencies)});
     return assets;

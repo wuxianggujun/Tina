@@ -2538,11 +2538,12 @@ parseCatalogCookRecipeInternal(std::string_view recipeText,
             auto source = readCaptured(*sourcePath);
             if (!source) return Core::failure(source.error());
             const auto directory = Core::Detail::pathToUtf8(Core::Detail::pathFromUtf8Bytes(*sourcePath).parent_path());
+            const auto cancellation = sourceCapture ? sourceCapture->cancellation : Core::CancellationToken{};
             auto assets = Detail::cookBitmapFontSource(*id, *source, [&](std::string_view relative) -> Core::Result<std::vector<std::byte>> {
                 auto path = joinPath(directory, relative);
                 if (!path) return Core::failure(path.error());
                 return readCaptured(*path);
-            });
+            }, [cancellation](std::string_view) noexcept { return cancellation.cancellationRequested(); });
             if (!assets) return Core::failure(std::move(assets.error()).withContext("bitmapfont", *sourcePath));
             for (auto& asset : *assets) request.assets.push_back(std::move(asset));
             continue;

@@ -51,6 +51,8 @@ bitmapfont 00000000000000000000000000000001 pixel_font.json
 - `coverage` 忽略 PNG RGB，只取 alpha；`color` 保留 straight sRGBA 并接受文字 tint。
 - Font+所有页一次生成；Texture2D 必须 sRGBA8、Point min/mag、Clamp U/V、single-level/no mip。
   不能用普通图片默认生成 mip 的结果冒充字模页，避免跨 glyph 混色。
+- 从编辑器导入 recipe 时，PNG 解码、纹理数据分块写入和字形表转换都能响应取消。取消丢弃本次字体和纹理页，保留现有 Catalog。
+  正在执行的单次 JSON 解析、字体校验或字形数据序列化要等该调用返回。
 - 源页可按任意顺序填写；Cooker 按 Texture AssetId 升序重排页并重映射 glyph.page。低层
   `writeCookedBitmapFontAsset()` 则要求调用者传入已按 AssetId 严格升序排列且与 metrics 对应的页。
 - font 最多16页、65,536 glyphs、262,144 kerning pairs，单边最多16,384；CPU页总量最多64 MiB。

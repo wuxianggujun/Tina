@@ -1,6 +1,8 @@
+#include <tina/asset/AssetErrors.hpp>
 #include <tina/asset/AssetTypedViews.hpp>
 #include <tina/asset/CatalogCook.hpp>
 #include <tina/core/io/WriteFile.hpp>
+#include "../../src/asset/BitmapFontCook.hpp"
 #include "support/BitmapFontTestSupport.hpp"
 #include "support/ImageFixtures.hpp"
 #include <gtest/gtest.h>
@@ -124,6 +126,42 @@ TEST_F(BitmapFontCookTests, SourceCookCapturesJsonPngAndCanonicalizesPageIndices
     invalid.assets.front().payload[13] = static_cast<std::byte>(Texture2DFilterMode::Linear);
     EXPECT_FALSE(cookCatalogPackage(invalid));
     EXPECT_FALSE(loadCatalogCookRecipeSourceFile(pathUtf8(root_ / "font.recipe"), {.sourceRootUtf8 = rootUtf8_, .maxSources = 2}));
+}
+
+TEST(BitmapFontSourceCookTest, CancelsDuringSecondPageAndMetricsAndCanRetry)
+{
+    const auto source = std::as_bytes(std::span{FontSource.data(), FontSource.size()});
+    Core::usize pagesRead = 0;
+    const auto readPage = [&](std::string_view) -> Core::Result<std::vector<std::byte>> {
+        ++pagesRead;
+        const auto png = ImageFixtures::tinyPngBytes();
+        return std::vector<std::byte>{png.begin(), png.end()};
+    };
+    const auto baseline = Asset::Detail::cookBitmapFontSource(assetId(3), source, readPage, {});
+    ASSERT_TRUE(baseline) << baseline.error().message;
+    ASSERT_EQ(baseline->size(), 3U);
+
+    for (const std::string_view target : {"pngInflate", "textureBase", "fontGlyph", "fontComplete"}) {
+        SCOPED_TRACE(target);
+        pagesRead = 0;
+        const auto cancelled = Asset::Detail::cookBitmapFontSource(assetId(3), source, readPage,
+            [&](std::string_view phase) noexcept { return pagesRead == 2U && phase == target; });
+        ASSERT_FALSE(cancelled);
+        EXPECT_EQ(pagesRead, 2U);
+        EXPECT_EQ(cancelled.error().code, AssetErrorCode::SourceImportCancelled);
+        ASSERT_FALSE(cancelled.error().context.empty());
+        EXPECT_EQ(cancelled.error().context.front().detail, target);
+    }
+
+    pagesRead = 0;
+    const auto retry = Asset::Detail::cookBitmapFontSource(assetId(3), source, readPage, {});
+    ASSERT_TRUE(retry) << retry.error().message;
+    EXPECT_EQ(pagesRead, 2U);
+    ASSERT_EQ(retry->size(), baseline->size());
+    for (Core::usize index = 0; index < retry->size(); ++index) {
+        EXPECT_EQ((*retry)[index].assetId, (*baseline)[index].assetId);
+        EXPECT_EQ((*retry)[index].payload, (*baseline)[index].payload);
+    }
 }
 
 TEST_F(BitmapFontCookTests, RejectsMalformedSourceTraversalAndNonPngWithoutFallback)
