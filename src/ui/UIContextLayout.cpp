@@ -213,19 +213,15 @@ void UIContext::Impl::ensureLayoutSubtreeWork(u32 rootIndex, u8 work) noexcept
     markLayoutSubtreeWork(rootIndex, work);
 }
 
-void UIContext::Impl::markLayoutAncestorsWork(u32 nodeIndex, u8 work) noexcept
+void UIContext::Impl::markLayoutInputChange(u32 nodeIndex) noexcept
 {
-    u32 currentIndex = nodeIndex;
-    while (currentIndex != InvalidNodeIndex)
-    {
-        layoutWorkByIndex[currentIndex] |= work;
-        const NodeRecord* record = recordByIndex(currentIndex);
-        if (record == nullptr)
-        {
-            return;
-        }
-        currentIndex = record->parentIndex;
-    }
+    // An earlier change below this node may have covered its path, but the
+    // other branches of its subtree can still need measurement.
+    ensureLayoutSubtreeWork(nodeIndex, LayoutWorkMeasure | LayoutWorkArrange);
+    Detail::markLayoutArrangePath(layoutWorkByIndex, nodeIndex, [this](u32 index) noexcept {
+        const NodeRecord* record = recordByIndex(index);
+        return record == nullptr ? InvalidNodeIndex : record->parentIndex;
+    });
 }
 
 void UIContext::Impl::initializeLayoutWork(const std::pmr::vector<u32>& order, bool allowReuse) noexcept
@@ -257,8 +253,7 @@ void UIContext::Impl::initializeLayoutWork(const std::pmr::vector<u32>& order, b
         {
             // A direct style change can alter the containing basis or
             // effective visibility of any descendant.
-            ensureLayoutSubtreeWork(index, LayoutWorkMeasure | LayoutWorkArrange);
-            markLayoutAncestorsWork(index, LayoutWorkArrange);
+            markLayoutInputChange(index);
         }
     }
 }
@@ -442,8 +437,7 @@ void UIContext::Impl::prepareLayoutState(UILogicalSize viewportSize, const std::
             // Parent constraint or effective visibility changes can
             // invalidate every descendant even when only an ancestor was
             // explicitly queued dirty.
-            ensureLayoutSubtreeWork(index, LayoutWorkMeasure | LayoutWorkArrange);
-            markLayoutAncestorsWork(index, LayoutWorkArrange);
+            markLayoutInputChange(index);
         }
     }
 }

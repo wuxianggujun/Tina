@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <span>
 
 namespace Tina::UI::Detail {
 
@@ -123,6 +124,7 @@ inline constexpr u8 LayoutWorkMeasure = 1U << 0U;
 inline constexpr u8 LayoutWorkArrange = 1U << 1U;
 inline constexpr u8 LayoutWorkMeasureComplete = 1U << 2U;
 inline constexpr u8 LayoutWorkArrangeComplete = 1U << 3U;
+inline constexpr u8 LayoutWorkArrangePathComplete = 1U << 4U;
 
 [[nodiscard]] constexpr bool hasLayoutWork(u8 work, u8 flag) noexcept
 {
@@ -141,6 +143,23 @@ inline constexpr u8 LayoutWorkArrangeComplete = 1U << 3U;
         mask |= LayoutWorkArrangeComplete;
     }
     return mask;
+}
+
+// Local and subtree flags say nothing about ancestors. Only a previous walk
+// in this preparation pass guarantees Arrange all the way to the root.
+template <typename ParentIndexFor>
+void markLayoutArrangePath(std::span<u8> workByIndex, u32 index, ParentIndexFor parentIndexFor) noexcept
+{
+    while (index < workByIndex.size())
+    {
+        u8& work = workByIndex[index];
+        if (hasLayoutWork(work, LayoutWorkArrangePathComplete))
+        {
+            return;
+        }
+        work |= LayoutWorkArrange | LayoutWorkArrangePathComplete;
+        index = parentIndexFor(index);
+    }
 }
 
 struct ResolvedLength final {

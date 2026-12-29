@@ -152,6 +152,27 @@ TEST_F(UIDeepTreeStressTest, LayoutSnapshotBuildIsNonRecursive)
     EXPECT_EQ(context->statistics().dirtyQueuePendingCount, 0U);
     EXPECT_EQ(context->statistics().lastLayoutMeasuredNodeCount, DeepNodeCount);
     EXPECT_EQ(context->publication().committedLayout().entries().back().worldRect.width, 1.0F);
+
+    // One dirty root changes the prepared visibility at every depth. Both
+    // passes must propagate the change through the entire committed tree.
+    const auto allocations = context->statistics().pmrAllocationCount;
+    for (const auto visibility : {UI::UIVisibility::Hidden, UI::UIVisibility::Visible})
+    {
+        UI::UILayoutStyle rootStyle{};
+        rootStyle.visibility = visibility;
+        ASSERT_TRUE(updater->setLayoutStyle(root.rootNodeId(), rootStyle));
+        EXPECT_EQ(context->statistics().dirtyQueuePendingCount, 1U);
+        ASSERT_TRUE(context->publication().commitLayout({.width = 1.0F, .height = 1.0F}));
+        const auto stats = context->statistics();
+        EXPECT_EQ(stats.lastLayoutPassCount, 1U);
+        EXPECT_EQ(stats.lastLayoutMeasuredNodeCount, DeepNodeCount);
+        EXPECT_EQ(stats.lastLayoutArrangedNodeCount, DeepNodeCount);
+        EXPECT_EQ(stats.pmrAllocationCount, allocations);
+        const auto entries = context->publication().committedLayout().entries();
+        ASSERT_EQ(entries.size(), DeepNodeCount);
+        EXPECT_EQ(entries.back().effectiveVisibility, visibility);
+        EXPECT_EQ(entries.back().worldRect.width, 1.0F);
+    }
 }
 
 TEST_F(UIDeepTreeStressTest, HitSnapshotBuildIsNonRecursive)

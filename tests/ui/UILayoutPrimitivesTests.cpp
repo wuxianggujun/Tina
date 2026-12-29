@@ -2,6 +2,7 @@
 
 #include "detail/UILayoutPrimitives.hpp"
 
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -339,6 +340,48 @@ TEST(UILayoutPrimitivesTests, WorkMaskPublishesOnlyRequestedCompletionBits)
     EXPECT_TRUE(UI::Detail::hasLayoutWork(Work, UI::Detail::LayoutWorkArrange));
     EXPECT_EQ(UI::Detail::layoutSubtreeCompletionMask(Work), Completion);
     EXPECT_EQ(UI::Detail::layoutSubtreeCompletionMask(0), 0U);
+}
+
+TEST(UILayoutPrimitivesTests, ArrangePathsShareAncestorsIndependentlyOfSubtreeWork)
+{
+    constexpr u32 End = (std::numeric_limits<u32>::max)();
+    constexpr std::array<u32, 6> Parents{End, 0, 1, 2, 1, 0};
+    constexpr u8 Arrange = UI::Detail::LayoutWorkArrange;
+    constexpr u8 FullSubtree = Arrange | UI::Detail::LayoutWorkMeasure |
+                               UI::Detail::LayoutWorkArrangeComplete | UI::Detail::LayoutWorkMeasureComplete;
+    std::array<u8, Parents.size()> work{0, Arrange, FullSubtree, FullSubtree, 0, 0};
+    std::array<usize, Parents.size()> reads{};
+    const auto parent = [&](u32 index) noexcept {
+        ++reads[index];
+        return Parents[index];
+    };
+
+    UI::Detail::markLayoutArrangePath(work, 3, parent);
+    EXPECT_EQ(reads, (std::array<usize, 6>{1, 1, 1, 1, 0, 0}));
+    UI::Detail::markLayoutArrangePath(work, 4, parent);
+    UI::Detail::markLayoutArrangePath(work, 2, parent);
+    UI::Detail::markLayoutArrangePath(work, 3, parent);
+    EXPECT_EQ(reads, (std::array<usize, 6>{1, 1, 1, 1, 1, 0}));
+    constexpr u8 Path = Arrange | UI::Detail::LayoutWorkArrangePathComplete;
+    EXPECT_EQ(work, (std::array<u8, 6>{Path, Path, FullSubtree | Path, FullSubtree | Path, Path, 0}));
+}
+
+TEST(UILayoutPrimitivesTests, InheritedChangesReadEachParentOnceOnADeepChain)
+{
+    constexpr u32 Depth = 50'000;
+    std::array<u8, Depth> work{};
+    usize reads = 0;
+    const auto parent = [&](u32 index) noexcept {
+        ++reads;
+        return index == 0 ? (std::numeric_limits<u32>::max)() : index - 1U;
+    };
+    // A direct style edit is followed by inherited input changes in preorder.
+    UI::Detail::markLayoutArrangePath(work, 0, parent);
+    for (u32 index = 0; index < Depth; ++index)
+    {
+        UI::Detail::markLayoutArrangePath(work, index, parent);
+    }
+    EXPECT_EQ(reads, Depth);
 }
 
 } // namespace

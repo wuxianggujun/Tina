@@ -424,7 +424,7 @@ struct UIContext::Impl final {
     void ensureLayoutSubtreeWork(u32 rootIndex, u8 work) noexcept;
 
 
-    void markLayoutAncestorsWork(u32 nodeIndex, u8 work) noexcept;
+    void markLayoutInputChange(u32 nodeIndex) noexcept;
 
 
     void initializeLayoutWork(const std::pmr::vector<u32>& order, bool allowReuse) noexcept;

@@ -405,26 +405,50 @@ TEST(UIDirtySubtreeTest, FailedPaintCandidateDisablesReuseForNextLayout)
     auto updaterResult = fixture.context->authoring().treeUpdater(fixture.root);
     ASSERT_TRUE(updaterResult.has_value());
     UI::UITreeUpdater updater = std::move(*updaterResult);
+    const auto sibling = updater.createElement(fixture.left, UI::makePanelElement(fixedSize(20.0F, 10.0F)));
+    ASSERT_TRUE(sibling);
+    constexpr UI::UILogicalSize viewport{200.0F, 100.0F};
+    ASSERT_TRUE(fixture.context->publication().commitLayout(viewport));
+
     assertOk(updater.setLayoutStyle(fixture.leftLeaf, fixedSize(36.0F, 10.0F)));
+    assertOk(updater.setLayoutStyle(*sibling, fixedSize(42.0F, 10.0F)));
+    EXPECT_EQ(fixture.context->statistics().dirtyQueuePendingCount, 4U);
     assertOk(updater.setBoxPaint(fixture.left, solidFill(10, 20, 30)));
     assertOk(updater.setBoxPaint(fixture.right, solidFill(40, 50, 60)));
 
     const u64 publishedLayoutRevision = fixture.context->publication().committedLayout().layoutRevision();
-    const Core::Status rejected =
-        fixture.context->publication().commitLayout({.width = 200.0F, .height = 100.0F});
+    const Core::Status rejected = fixture.context->publication().commitLayout(viewport);
     ASSERT_FALSE(rejected.has_value());
     EXPECT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
     EXPECT_EQ(
         fixture.context->publication().committedLayout().layoutRevision(),
         publishedLayoutRevision);
+    const auto* previous = findEntry(fixture.context->publication().committedLayout(), *sibling);
+    ASSERT_NE(previous, nullptr);
+    EXPECT_EQ(previous->worldRect.width, 20.0F);
 
     assertOk(updater.setBoxPaint(fixture.right, {}));
-    assertOk(fixture.context->publication().commitLayout({.width = 200.0F, .height = 100.0F}));
+    ASSERT_TRUE(fixture.context->publication().commitLayout(viewport));
 
+    // A full retry must also visit the two nodes in the clean right branch.
     const UI::UIContextStatistics statistics = fixture.context->statistics();
     EXPECT_EQ(statistics.lastLayoutPassCount, 1U);
-    EXPECT_EQ(statistics.lastLayoutMeasuredNodeCount, 5U);
-    EXPECT_EQ(statistics.lastLayoutArrangedNodeCount, 5U);
+    EXPECT_EQ(statistics.lastLayoutMeasuredNodeCount, 6U);
+    EXPECT_EQ(statistics.lastLayoutArrangedNodeCount, 6U);
+    const auto* retried = findEntry(fixture.context->publication().committedLayout(), *sibling);
+    ASSERT_NE(retried, nullptr);
+    EXPECT_EQ(retried->worldRect.width, 42.0F);
+
+    // After the full retry, a new path through the shared root must leave
+    // the other branch reusable again.
+    assertOk(updater.setLayoutStyle(fixture.leftLeaf, fixedSize(48.0F, 10.0F)));
+    ASSERT_TRUE(fixture.context->publication().commitLayout(viewport));
+    const auto next = fixture.context->statistics();
+    EXPECT_EQ(next.lastLayoutMeasuredNodeCount, 3U);
+    EXPECT_EQ(next.lastLayoutArrangedNodeCount, 3U);
+    const auto* changed = findEntry(fixture.context->publication().committedLayout(), fixture.leftLeaf);
+    ASSERT_NE(changed, nullptr);
+    EXPECT_EQ(changed->worldRect.width, 48.0F);
 }
 
 TEST(UIDirtySubtreeTest, PhaseDirtyStatsTrackStructureLayoutHitPaintAndSemantics)
