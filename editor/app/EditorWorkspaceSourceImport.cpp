@@ -888,6 +888,13 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
         return false;
     }
     if (std::exchange(sourceImportDirtyGateReported_, false)) sourceImportUiRefreshPending_ = true;
+    // The AssetSystem rejects migration while a GPU retirement is outstanding.
+    // Wait before staging tabs and checking package files on each retry.
+    if (assetResources_.system->retirement().liveCount() != 0U) {
+        ++counters_.sourceImportBusyRetries;
+        authoringFeedback_ = "Source import is ready; waiting for GPU resources to retire";
+        return false;
+    }
     auto checked = recheckSourceImportFiles(ready);
     if (!checked) return recoverReadyFailure("Source import rejected. ", std::move(checked.error()));
     if (!*checked) return false;
