@@ -391,13 +391,14 @@ TEST_F(MediaCookTests, MediaSnapshotRetainsAllChunksAndRecordsTheExactWholeFileD
         const auto path = writeSource("audio/source.bin", input);
         auto digest = Core::digestContentHashV1(input);
         ASSERT_TRUE(digest);
-        auto snapshot = GltfDetail::readMediaFileSnapshot(file, root, size, {});
+        Core::Detail::HashCheckpoint checkpoint;
+        auto snapshot = GltfDetail::readCapturedFileSnapshot(file, root, size, checkpoint);
         ASSERT_TRUE(snapshot) << snapshot.error().message;
         EXPECT_TRUE(std::ranges::equal(snapshot->bytes, input));
         EXPECT_EQ(snapshot->contentHash, *digest);
 
         SourceImportCandidate candidate;
-        auto index = Detail::captureMediaSnapshot(candidate, captureConfig(), path, *snapshot);
+        auto index = Detail::capturePrimarySnapshot(candidate, captureConfig(), path, *snapshot);
         ASSERT_TRUE(index);
         ASSERT_EQ(candidate.sources.size(), 1U);
         EXPECT_EQ(candidate.sources.front().fileBytes, size);

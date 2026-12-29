@@ -209,9 +209,9 @@ Core::Result<Core::u32> captureSourceImportBytes(SourceImportCandidate& candidat
     return captureSource(candidate, config, sourceUtf8Path, readExtent, consumedBytes, {});
 }
 
-Core::Result<Core::u32> Detail::captureMediaSnapshot(
+Core::Result<Core::u32> Detail::capturePrimarySnapshot(
     SourceImportCandidate& candidate, const SourceImportCaptureConfig& config,
-    std::string_view sourceUtf8Path, const GltfDetail::MediaFileSnapshot& snapshot)
+    std::string_view sourceUtf8Path, const GltfDetail::FileSnapshot& snapshot)
 {
     return captureSource(candidate, config, sourceUtf8Path, AssetFormat::SourceImportReadExtent::WholeFile,
                          snapshot.bytes, snapshot.contentHash);

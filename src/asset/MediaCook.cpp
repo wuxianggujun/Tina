@@ -101,8 +101,11 @@ captureMediaPrimarySource(std::string_view sourceUtf8Path,
     capture.result.sourceImports.targetPlatform = targetPlatform;
     if (auto status = Detail::checkStopped(cancellation); !status)
         return Core::failure(std::move(status.error()));
-    auto snapshot = GltfDetail::readMediaFileSnapshot(requestedPath, containmentRoot, maxFileBytes,
-                                                      cancellation);
+    Core::Detail::HashCheckpoint checkpoint = [cancellation](std::string_view) {
+        return Detail::checkStopped(cancellation);
+    };
+    auto snapshot = GltfDetail::readCapturedFileSnapshot(requestedPath, containmentRoot, maxFileBytes,
+                                                        checkpoint);
     if (!snapshot)
     {
         return Core::failure(std::move(snapshot.error()).withContext(
@@ -110,8 +113,8 @@ captureMediaPrimarySource(std::string_view sourceUtf8Path,
     }
     if (auto status = Detail::checkStopped(cancellation); !status)
         return Core::failure(std::move(status.error()));
-    auto sourceIndex = Detail::captureMediaSnapshot(capture.result.sourceImports, captureConfig,
-                                                   sourceUtf8Path, *snapshot);
+    auto sourceIndex = Detail::capturePrimarySnapshot(capture.result.sourceImports, captureConfig,
+                                                     sourceUtf8Path, *snapshot);
     if (!sourceIndex)
     {
         return Core::failure(std::move(sourceIndex.error()).withContext(

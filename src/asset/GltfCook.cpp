@@ -1442,7 +1442,6 @@ namespace {
         }
     }
     std::filesystem::path sourceRoot;
-    const std::filesystem::path* sourceContainmentRoot = nullptr;
     if (activeCapture != nullptr)
     {
         std::error_code rootError;
@@ -1454,15 +1453,16 @@ namespace {
                                  "glTF source root must resolve to a directory");
         }
         sourceRoot = GltfDetail::snapshotContainmentPath(std::move(sourceRoot));
-        sourceContainmentRoot = &sourceRoot;
         // External paths come from the opened file's final path. Use the same
         // canonical namespace for their metadata root (including Windows \\?\).
         canonicalCaptureRoot = pathToUtf8Bytes(sourceRoot);
         canonicalCaptureConfig = *captureConfig;
         canonicalCaptureConfig.sourceRootUtf8 = canonicalCaptureRoot;
     }
-    auto source = GltfDetail::readFileSnapshot(requestedPath, sourceContainmentRoot,
-                                               kMaxGltfSourceFileBytes);
+    // cgltf borrows the GLB binary chunk. Keep the completed snapshot alive past dataOwner.
+    auto source = activeCapture != nullptr
+        ? GltfDetail::readCapturedFileSnapshot(requestedPath, sourceRoot, kMaxGltfSourceFileBytes, checkpoint)
+        : GltfDetail::readFileSnapshot(requestedPath, nullptr, kMaxGltfSourceFileBytes);
     if (!source)
     {
         return Core::failure(std::move(source.error()));
@@ -1472,10 +1472,8 @@ namespace {
     const std::filesystem::path& gltfFilePath = source->finalPath;
     if (activeCapture != nullptr)
     {
-        auto sourceIndex = captureSourceImportBytes(result.sourceImports, *captureConfig,
-                                                    gltfUtf8Path,
-                                                    AssetFormat::SourceImportReadExtent::WholeFile,
-                                                    source->bytes);
+        auto sourceIndex = Detail::capturePrimarySnapshot(result.sourceImports, *captureConfig,
+                                                         gltfUtf8Path, *source);
         if (!sourceIndex)
         {
             return Core::failure(std::move(sourceIndex.error())
@@ -1490,6 +1488,8 @@ namespace {
     options.memory.free_func = &freeCgltfMemory;
     options.memory.user_data = &memoryBudget;
 
+    if (auto status = checkGltfCook(checkpoint, "parse"); !status)
+        return Core::failure(std::move(status.error()));
     cgltf_data* rawData = nullptr;
     const cgltf_result parseResult =
         cgltf_parse(&options, source->bytes.data(), source->bytes.size(), &rawData);

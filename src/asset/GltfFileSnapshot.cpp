@@ -484,10 +484,9 @@ template <class ReadExact>
 
 Core::Result<FileSnapshot> readFileSnapshot(const std::filesystem::path& requestedPath,
                                             const std::filesystem::path* containmentRoot,
-                                            Core::u64 maxFileBytes,
-                                            Core::u64 requestedBytes) noexcept
+                                            Core::u64 maxFileBytes) noexcept
 {
-    return readSnapshot<FileSnapshot>(requestedPath, containmentRoot, maxFileBytes, requestedBytes,
+    return readSnapshot<FileSnapshot>(requestedPath, containmentRoot, maxFileBytes, 0,
         false, [](FileSnapshot& result, Core::usize size, const auto& readExact) {
             result.bytes.resize(size);
             return readExact(std::span{result.bytes});
@@ -554,32 +553,38 @@ Core::Result<ExternalBufferSnapshot> readExternalBufferSnapshot(
     return ExternalBufferSnapshot{bytes, fingerprint->contentHash};
 }
 
-Core::Result<MediaFileSnapshot> readMediaFileSnapshot(
+Core::Result<FileSnapshot> readCapturedFileSnapshot(
     const std::filesystem::path& requestedPath, const std::filesystem::path& containmentRoot,
-    Core::u64 maxFileBytes, Core::CancellationToken cancellation) noexcept
+    Core::u64 maxFileBytes, Core::Detail::HashCheckpoint& checkpoint) noexcept
 {
-    std::vector<std::byte> bytes;
-    auto fingerprint = readSnapshot<FileFingerprint>(requestedPath, &containmentRoot, maxFileBytes, 0,
-        false, [&](FileFingerprint& result, Core::usize size, const auto& readExact) -> Core::Status {
-            if (auto stopped = Detail::checkStopped(cancellation); !stopped)
-                return stopped;
-            // Reserve once, but initialize and fill only the next part of the decoder's buffer.
+    const auto check = [&](std::string_view phase) {
+        return checkpoint ? checkpoint(phase) : Core::success();
+    };
+    return readSnapshot<FileSnapshot>(requestedPath, &containmentRoot, maxFileBytes, 0,
+        false, [&](FileSnapshot& result, Core::usize size, const auto& readExact) -> Core::Status {
+            if (auto status = check("primaryReserve"); !status)
+                return status;
+            auto& bytes = result.bytes;
             bytes.reserve(size);
             auto digest = Core::Detail::digestContentHashStreamV1(size, SourceChunkBytes,
                 [&](Core::usize count) -> Core::Result<std::span<const std::byte>> {
-                    if (auto stopped = Detail::checkStopped(cancellation); !stopped)
-                        return Core::failure(std::move(stopped.error()));
+                    if (auto status = check("primaryResize"); !status)
+                        return Core::failure(std::move(status.error()));
                     bytes.resize(bytes.size() + count);
-                    return readSourceChunk(std::span{bytes}.last(count), readExact, cancellation);
+                    if (auto status = check("primaryRead"); !status)
+                        return Core::failure(std::move(status.error()));
+                    const auto chunk = std::span{bytes}.last(count);
+                    if (auto status = readExact(chunk); !status)
+                        return Core::failure(std::move(status.error()));
+                    if (auto status = check("primaryHash"); !status)
+                        return Core::failure(std::move(status.error()));
+                    return std::span<const std::byte>{chunk};
                 });
             if (!digest)
                 return Core::failure(std::move(digest.error()));
             result.contentHash = *digest;
-            return Core::success();
+            return check("primaryComplete");
         });
-    if (!fingerprint)
-        return Core::failure(std::move(fingerprint.error()));
-    return MediaFileSnapshot{std::move(bytes), fingerprint->contentHash};
 }
 
 Core::Result<FileFingerprint> readFileFingerprint(

@@ -2142,12 +2142,13 @@ void appendLittleEndianU32(std::vector<unsigned char>& bytes, Tina::Core::u32 va
     bytes.push_back(static_cast<unsigned char>((value >> 24U) & 0xFFU));
 }
 
-[[nodiscard]] std::vector<unsigned char> embeddedImageTriangleGlb()
+[[nodiscard]] std::vector<unsigned char> embeddedImageTriangleGlb(Core::usize gapBeforeImage = 0)
 {
     auto bin = externalTriangleBufferBytes();
     const auto png = tinyRedPngBytes();
-    const Tina::Core::usize imageOffset = bin.size();
+    const Tina::Core::usize imageOffset = bin.size() + gapBeforeImage;
     std::vector<unsigned char> binChunk(bin.begin(), bin.end());
+    binChunk.resize(imageOffset, 0x5A);
     binChunk.insert(binChunk.end(), png.begin(), png.end());
 
     std::string json = std::string{R"json({
@@ -2284,6 +2285,83 @@ TEST(GltfCookTests, CapturesPrimaryExternalBufferPrefixAndExternalImage)
             });
         EXPECT_NE(output, unit.outputs.end());
     }
+}
+
+TEST(GltfCookTests, CancelsPrimaryGlbChunksAndRetriesWithEmbeddedImageInLastChunk)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_cancel_glb";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "scene.glb";
+    const auto root = dir.string();
+    const SourceImportCaptureConfig capture{.sourceRootUtf8 = root};
+    constexpr auto platform = AssetFormat::TargetPlatform::WindowsX64;
+    const auto glb = embeddedImageTriangleGlb(2U * 1024U * 1024U);
+    writeBinaryFile(path, glb);
+    expectGltfCookCancellation(path, "primaryReserve", 1);
+    for (const auto* phase : {"primaryResize", "primaryRead", "primaryHash"})
+    {
+        expectGltfCookCancellation(path, phase, 2);
+        expectGltfCookCancellation(path, phase, 3);
+    }
+    expectGltfCookCancellation(path, "primaryComplete", 1);
+
+    int reads = 0;
+    int hashes = 0;
+    auto retry = Detail::cookGltfSource(path.string(), platform, &capture, {}, [&](std::string_view phase) {
+        if (phase == "primaryRead") ++reads;
+        if (phase == "primaryHash") ++hashes;
+        return Core::success();
+    });
+    auto direct = Detail::cookGltfSource(path.string(), platform, nullptr, {}, [](std::string_view phase) {
+        EXPECT_NE(phase, "primaryHash");
+        return Core::success();
+    });
+    std::filesystem::remove(path);
+    std::filesystem::remove(dir);
+    ASSERT_TRUE(retry) << retry.error().message;
+    ASSERT_TRUE(direct) << direct.error().message;
+    EXPECT_EQ(reads, 3);
+    EXPECT_EQ(hashes, 3);
+    EXPECT_EQ(retry->request.assets.size(), 4U);
+    EXPECT_EQ(direct->request.assets.size(), 4U);
+    EXPECT_TRUE(direct->sourceImports.sources.empty());
+    ASSERT_EQ(retry->sourceImports.sources.size(), 1U);
+    const auto& source = retry->sourceImports.sources.front();
+    EXPECT_EQ(source.path, "scene.glb");
+    EXPECT_EQ(source.readExtent, AssetFormat::SourceImportReadExtent::WholeFile);
+    EXPECT_EQ(source.fileBytes, glb.size());
+    const auto digest = Core::digestContentHashV1(std::as_bytes(std::span{glb}));
+    ASSERT_TRUE(digest);
+    EXPECT_EQ(source.contentHash, *digest);
+}
+
+TEST(GltfCookTests, CancelsBeforeParsingInvalidPrimaryJsonAndHashesTheLastByteOnRetry)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "tina_gltf_cancel_json";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "scene.gltf";
+    const auto root = dir.string();
+    const SourceImportCaptureConfig capture{.sourceRootUtf8 = root};
+    constexpr auto platform = AssetFormat::TargetPlatform::WindowsX64;
+    auto json = minimalTriangleGltfJson();
+    json.resize(1024U * 1024U + 1U, ' ');
+    json.front() = '!';
+    writeTextFile(path, json);
+    expectGltfCookCancellation(path, "primaryHash", 2);
+    expectGltfCookCancellation(path, "parse", 1);
+    EXPECT_FALSE(cookGltfFileToCatalogSourceResult(path.string(), platform, capture));
+
+    json.front() = '{';
+    json.back() = '\n';
+    writeTextFile(path, json);
+    auto retry = cookGltfFileToCatalogSourceResult(path.string(), platform, capture);
+    std::filesystem::remove(path);
+    std::filesystem::remove(dir);
+    ASSERT_TRUE(retry) << retry.error().message;
+    ASSERT_EQ(retry->sourceImports.sources.size(), 1U);
+    const auto digest = Core::digestContentHashV1(std::as_bytes(std::span{json}));
+    ASSERT_TRUE(digest);
+    EXPECT_EQ(retry->sourceImports.sources.front().contentHash, *digest);
 }
 
 TEST(GltfCookTests, EmbeddedGlbBufferAndBufferViewImageRemainPrimarySource)

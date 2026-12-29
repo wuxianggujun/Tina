@@ -2380,6 +2380,32 @@ cooked EnvironmentMap split-sum IBL、World directional/point/spot lights 的逐
 耗时中位数从 880.25 ms 降至 617.68 ms，12 对中 10 对缩短。单独调用同规模的蒙皮写入器，36 对中位数从 212.18 ms 降至 68.18 ms。
 静态写入和大索引模型完整导入都只有半数配对缩短。此处计时只描述本机 Debug 样本，不推断其他模型或 Release 的加速比例。
 
+#### glTF 和 GLB 主文件读取与取消
+
+`GltfCookTests.CancelsPrimaryGlbChunksAndRetriesWithEmbeddedImageInLastChunk`
+将内嵌 PNG 放在 GLB 的第三块，分别在预留前、第二和第三块初始化前、读取前、更新摘要前及全部处理后取消。
+重试时检查读取和摘要次数、网格与贴图的产出，以及整份 GLB 的一次性摘要。无需记录来源的入口仍须成功烘焙且跳过来源摘要。
+`CancelsBeforeParsingInvalidPrimaryJsonAndHashesTheLastByteOnRetry`
+用无效 glTF 文本确认取消能在最后一个字节的摘要更新前或解析前中止。修正文件后，末尾的换行符也须计入来源摘要。
+
+2026-12-29 在 Windows x64、MSVC Debug 上，将同一测量程序目标文件分别链接 `762647b7` 和修改后的 `Tina.lib`。
+用 64 MiB GLB 首次导入一个三角形，顶点属性放在 BIN 末尾。每组预热一对，再交替先后顺序测 12 对独立进程。
+等待时间从另一线程请求取消算到 `executeSourceImportPipeline()` 返回。表中均为中位数。
+
+| 请求取消的条件 | 旧版等待（ms） | 分块版等待（ms） | 返回时进程新增读取量（MiB，旧版 → 分块版） |
+| --- | ---: | ---: | ---: |
+| 独立线程延时，实际请求时刻 33.30 → 29.05 ms | 57.66 | 6.92 | 64 → 14.5 |
+| 进程累计新增读取至少 8 MiB | 53.90 | 6.31 | 64 → 8 |
+| 进程累计新增读取至少 48 MiB | 50.88 | 6.45 | 64 → 48 |
+
+旧版一次读取整个主文件，按读取量触发时已经读完。分块版 36 对的取消等待均缩短，33 次在请求前最后一次采样后没有新增读取，
+3 次多读了 1 MiB。取消均发生在主文件处理期间，未创建候选包和状态文件。正常导入耗时从 90.15 降至 84.94 ms，仅 8 对缩短，
+峰值工作集均约 71 MiB。此处只确认本机 Debug 取消响应改善。
+
+首次导入、增量添加及修改已有 GLB 时分别取消，再沿原路径重试，包与状态都和旧版对照逐字节一致。
+只修改 BIN 末尾附近未被网格引用的一个字节也会触发重烘焙，包字节保持不变，来源状态更新。
+同一进程连续取消 48 次再正常导入，预热后、取消后及重试后的 Debug CRT 普通块均为 6 个共 784 字节，句柄数均为 52。
+
 #### glTF 外部缓冲区读取与取消
 
 `GltfCookTests.CancelsExternalBufferChunksAndRetriesWithOnlyTheDeclaredPrefix` 把三角形最后一个索引放在第三块，

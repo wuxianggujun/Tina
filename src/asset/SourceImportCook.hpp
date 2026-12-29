@@ -15,7 +15,7 @@
 
 namespace Tina::Asset::GltfDetail {
 struct ExternalBufferSnapshot;
-struct MediaFileSnapshot;
+struct FileSnapshot;
 }
 
 namespace Tina::Asset::Detail {
@@ -37,10 +37,10 @@ namespace Tina::Asset::Detail {
     AssetFormat::SourceImportManifestRevision currentCatalogRevision,
     std::span<const SourceImportUnitProbeDesc> descs, Core::CancellationToken cancellation);
 
-// Only for a complete, unmodified snapshot returned by readMediaFileSnapshot.
-[[nodiscard]] Core::Result<Core::u32> captureMediaSnapshot(
+// Only for a complete, unmodified snapshot returned by readCapturedFileSnapshot.
+[[nodiscard]] Core::Result<Core::u32> capturePrimarySnapshot(
     SourceImportCandidate& candidate, const SourceImportCaptureConfig& config,
-    std::string_view sourceUtf8Path, const GltfDetail::MediaFileSnapshot& snapshot);
+    std::string_view sourceUtf8Path, const GltfDetail::FileSnapshot& snapshot);
 
 // Only the declared prefix read into the cooker's buffer participates in source identity.
 [[nodiscard]] Core::Result<Core::u32> captureGltfBufferSnapshot(

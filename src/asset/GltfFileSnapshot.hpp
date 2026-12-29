@@ -19,16 +19,12 @@ struct FileSnapshot final {
     std::filesystem::path finalPath{};
     Tina::Core::u64 fileSize = 0;
     std::vector<std::byte> bytes{};
+    Core::ContentHash contentHash{};
 };
 
 struct FileFingerprint final {
     std::filesystem::path finalPath{};
     Tina::Core::u64 fileSize = 0;
-    Core::ContentHash contentHash{};
-};
-
-struct MediaFileSnapshot final {
-    std::vector<std::byte> bytes{};
     Core::ContentHash contentHash{};
 };
 
@@ -42,13 +38,16 @@ struct ExternalBufferSnapshot final {
 // representation before comparing it with a path obtained from the opened handle.
 [[nodiscard]] std::filesystem::path snapshotContainmentPath(std::filesystem::path path);
 
-// Opens once, validates the opened file's final path, then reads from that same handle.
-// requestedBytes == 0 reads the complete file; otherwise the file may contain trailing bytes.
+// Read the complete file from the validated handle without computing a digest.
 [[nodiscard]] Core::Result<FileSnapshot> readFileSnapshot(
     const std::filesystem::path& requestedPath,
     const std::filesystem::path* containmentRoot,
-    Tina::Core::u64 maxFileBytes,
-    Tina::Core::u64 requestedBytes = 0) noexcept;
+    Tina::Core::u64 maxFileBytes) noexcept;
+
+// Retain the complete primary source for parsing and hash each chunk as it arrives.
+[[nodiscard]] Core::Result<FileSnapshot> readCapturedFileSnapshot(
+    const std::filesystem::path& requestedPath, const std::filesystem::path& containmentRoot,
+    Core::u64 maxFileBytes, Core::Detail::HashCheckpoint& checkpoint) noexcept;
 
 // Once the opened file and prefix are validated, prepare receives the full file size
 // for budget accounting. The caller owns the returned storage even on read failure.
@@ -57,11 +56,6 @@ struct ExternalBufferSnapshot final {
     Core::u64 maxFileBytes, Core::usize declaredBytes, bool capture,
     Core::MoveOnlyFunction<Core::Result<std::span<std::byte>>(Core::u64)> prepare,
     Core::Detail::HashCheckpoint& checkpoint) noexcept;
-
-// Retain the complete encoded file for decoding and hash those same chunks as they arrive.
-[[nodiscard]] Core::Result<MediaFileSnapshot> readMediaFileSnapshot(
-    const std::filesystem::path& requestedPath, const std::filesystem::path& containmentRoot,
-    Core::u64 maxFileBytes, Core::CancellationToken cancellation) noexcept;
 
 // Probe the same opened file without retaining its bytes. A size mismatch returns
 // the observed file size and no digest. A prefix may have unconsumed trailing bytes.
