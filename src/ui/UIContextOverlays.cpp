@@ -1,5 +1,7 @@
 #include "detail/UIContextImpl.hpp"
 
+#include <cassert>
+
 namespace Tina::UI {
 
 [[nodiscard]] Core::Result<NodeRecord*> UIContext::Impl::resolvePopup(UINodeId popup)
@@ -405,21 +407,24 @@ void UIContext::Impl::reconcileMenuAfterPublication() noexcept
 {
     // Check parents first so one close discards the entire invalid branch.
     // No callbacks run while this loop borrows the shared path buffer.
-    for (const UINodeId active : Detail::activeMenuPath(menuStorage, menuBranchScratch))
+    const auto path = Detail::activeMenuPath(menuStorage, menuBranchScratch);
+    for (usize i = 0; i < path.size(); ++i)
     {
+        const UINodeId active = path[i];
         const MenuState* state = menuStorage.tryMenu(active);
+        assert(state != nullptr && state->open);
         const UINodeId anchor = menuPlacementAnchor(active);
         const UICommittedLayoutEntry* anchorEntry =
             committedLayoutEntryFor(anchor);
-        if (state == nullptr ||
-            !anchor.hasValue() ||
+        if (!anchor.hasValue() ||
             anchorEntry == nullptr ||
             anchorEntry->effectiveVisibility != UIVisibility::Visible ||
             !isNodeEnabled(anchor) || !isNodeEnabled(active) ||
             (activeModalNode.hasValue() &&
              !isNodeWithinSubtree(activeModalNode, anchor)))
         {
-            static_cast<void>(menuStorage.close(active));
+            const UINodeId retained = i == 0 ? UINodeId{} : path[i - 1];
+            menuStorage.closeBranchValidated(path.subspan(i), retained);
             menuCommandPressLatch.clear();
             transientOverlayDismissPointerBarrierActive = false;
             phaseDirty |=
@@ -428,8 +433,8 @@ void UIContext::Impl::reconcileMenuAfterPublication() noexcept
             return;
         }
         const UILogicalRect placementAnchorRect =
-            menuStorage.hasInvocationAnchorRect(active)
-                ? menuStorage.invocationAnchorRect(active)
+            state->hasInvocationAnchorRect
+                ? state->invocationAnchorRect
                 : anchorEntry->worldRect;
         if (!state->committedMetrics.open ||
             state->committedMetrics.anchorRect != placementAnchorRect)

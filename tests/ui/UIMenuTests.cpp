@@ -1429,10 +1429,20 @@ TEST_F(UIMenuTest, PublicationRepositionsLeafAndClosesHighestInvalidBranchOnlyOn
     EXPECT_EQ(context->statistics().layoutRevision, revision);
     EXPECT_EQ(context->input().activeMenu(), menus.back());
     EXPECT_EQ(updater.menuMetrics(menus.back()).value(), leaf);
+    for (const auto menu : menus)
+    {
+        EXPECT_TRUE(updater.isMenuOpen(menu).value());
+    }
 
     ASSERT_TRUE(updater.destroy(*extra));
     ASSERT_TRUE(commit());
     EXPECT_EQ(context->input().activeMenu(), menus[1]);
+    // Live state changes immediately. The published metrics catch up next layout.
+    for (usize i = 0; i < depth; ++i)
+    {
+        EXPECT_EQ(updater.isMenuOpen(menus[i]).value(), i < 2);
+        EXPECT_TRUE(updater.menuMetrics(menus[i]).value().open);
+    }
     EXPECT_TRUE(context->statistics().layoutDirty);
     ASSERT_TRUE(commit());
     for (usize i = 0; i < depth; ++i)
@@ -1443,6 +1453,8 @@ TEST_F(UIMenuTest, PublicationRepositionsLeafAndClosesHighestInvalidBranchOnlyOn
 
     ASSERT_TRUE(context->publication().commitLayout({320, 240}));
     EXPECT_FALSE(context->input().activeMenu().hasValue());
+    EXPECT_FALSE(updater.isMenuOpen(menus[0]).value());
+    EXPECT_FALSE(updater.isMenuOpen(menus[1]).value());
     EXPECT_TRUE(context->statistics().layoutDirty);
     ASSERT_TRUE(context->publication().commitLayout({320, 240}));
     EXPECT_FALSE(updater.menuMetrics(pair.menu).value().open);
