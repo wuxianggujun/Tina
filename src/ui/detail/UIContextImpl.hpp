@@ -2211,8 +2211,7 @@ struct UIContext::Impl final {
     [[nodiscard]] UINodeId menuPlacementAnchor(UINodeId menu) const noexcept;
 
 
-    // Borrowed until the next menu path lookup. A relink stages the old branch
-    // before reusing this buffer for the replacement.
+    // Borrowed until the next menu path lookup. Includes a closed root for dirty staging.
     [[nodiscard]] std::span<const UINodeId> menuMutationBranch(UINodeId menu) noexcept
     {
         return Detail::menuMutationBranch(menuStorage, menu, menuBranchScratch);
@@ -2221,7 +2220,10 @@ struct UIContext::Impl final {
 
     [[nodiscard]] Core::Status markMenuMutationLayoutDirty(
         std::initializer_list<UINodeId> nodesToDirty,
-        std::span<const UINodeId> branch, UINodeId replacement = {});
+        std::span<const UINodeId> branch);
+
+    [[nodiscard]] Core::Status prepareMenuRelink(
+        UINodeId oldMenu, std::initializer_list<UINodeId> nodesToDirty);
 
 
     void addActiveMenuBranchDirtyReservationCandidates(UINodeId menu);

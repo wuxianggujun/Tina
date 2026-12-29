@@ -353,6 +353,41 @@ TEST_F(UIMenuTest, SwappingAnchorsKeepsQueriesAndSecondaryInvocationInSync)
     invoke({240, 20}, left.menu);
 }
 
+TEST_F(UIMenuTest, ReanchoringAndDetachingRestoreFocusBeforeDroppingTheOldAnchor)
+{
+    auto context = createContext();
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto commit = [&] { return context->publication().commitLayout({320, 180}); };
+    const auto pair = createPair(updater, root.rootNodeId());
+    const auto other = updater.createElement(root.rootNodeId(),
+        UI::makeButtonElement("Other", overlay(210, 10, 60, 24)));
+    const auto item = updater.createElement(pair.menu, UI::makeMenuItemElement("Item", {}, fixedSize(90, 24)));
+    ASSERT_TRUE(other && item);
+    ASSERT_TRUE(commit());
+    const auto focusItem = [&] {
+        ASSERT_TRUE(updater.setMenuOpen(pair.menu, true));
+        ASSERT_TRUE(commit());
+        ASSERT_TRUE(context->input().requestFocus(*item));
+        ASSERT_TRUE(commit());
+    };
+    ASSERT_NO_FATAL_FAILURE(focusItem());
+    ASSERT_TRUE(updater.setMenuAnchor(pair.menu, *other));
+    EXPECT_FALSE(context->input().activeMenu().hasValue());
+    EXPECT_EQ(context->input().defaultActionFocus(), pair.anchor);
+    EXPECT_EQ(updater.menuAnchor(pair.menu).value(), *other);
+    ASSERT_TRUE(commit());
+
+    // Reopening saves the previous external focus, distinct from the new anchor.
+    ASSERT_NO_FATAL_FAILURE(focusItem());
+    ASSERT_TRUE(updater.clearMenuAnchor(pair.menu));
+    EXPECT_FALSE(context->input().activeMenu().hasValue());
+    EXPECT_EQ(context->input().defaultActionFocus(), pair.anchor);
+    ASSERT_TRUE(commit());
+    EXPECT_EQ(context->input().defaultActionFocus(), pair.anchor);
+}
+
 TEST_F(UIMenuTest, ReturningFromPointerToAnchorClosesOnlyDescendantsAndPreservesRestoreFocus)
 {
     auto context = createContext();
@@ -826,6 +861,8 @@ TEST_F(UIMenuTest, MenuChromePreventsCapturedReleaseAndSecondaryInvocationOnCove
 template <usize Depth>
 struct CountingMenuChain {
     UI::UINodeId leaf{};
+    std::array<bool, Depth + 1> open{};
+    bool isOpen(UI::UINodeId menu) const { return open[menu.index()]; }
     std::array<UI::UINodeId, Depth + 1> parents{};
     mutable std::array<usize, Depth + 1> reads{};
     UI::UINodeId activeMenu() const { return leaf; }
@@ -852,6 +889,7 @@ TEST_F(UIMenuTest, MutationBranchStopsAtRequestedRootAndDiscardsUnrelatedPaths)
         const auto created = updater.createElement(root.rootNodeId(), UI::makeMenuElement());
         ASSERT_TRUE(created);
         menu = *created;
+        chain.open[menu.index()] = true;
         chain.parents[menu.index()] = chain.leaf;
         chain.leaf = menu;
     }
@@ -888,9 +926,15 @@ TEST_F(UIMenuTest, MutationBranchStopsAtRequestedRootAndDiscardsUnrelatedPaths)
     EXPECT_TRUE(std::ranges::equal(UI::Detail::activeMenuPath(chain, scratch),
                                    std::span{menus}.first(depth / 2 + 1)));
     EXPECT_TRUE(UI::Detail::activeMenuPath(chain, scratch, menus.back()).empty());
+    chain.open[menus.back().index()] = false;
+    chain.reads.fill(0);
     const auto inactive = UI::Detail::menuMutationBranch(chain, menus.back(), scratch);
     ASSERT_EQ(inactive.size(), 1U);
     EXPECT_EQ(inactive.front(), menus.back());
+    for (const auto reads : chain.reads)
+    {
+        EXPECT_EQ(reads, 0U);
+    }
     EXPECT_TRUE(UI::Detail::menuMutationBranch(chain, {}, scratch).empty());
     chain.leaf = {};
     EXPECT_TRUE(UI::Detail::activeMenuPath(chain, scratch).empty());
@@ -1640,11 +1684,22 @@ TEST_F(UIMenuTest, BranchDismissalAndRelinkingRetryAtExactDirtyCapacity)
     EXPECT_EQ(context->statistics().dirtyQueuePendingCount, budget);
     EXPECT_EQ(updater.menuItemSubmenu(firstItem).value(), *replacement);
     EXPECT_EQ(context->input().activeMenu(), pair.menu);
+    EXPECT_EQ(context->input().defaultActionFocus(), firstItem);
+    EXPECT_EQ(updater.menuMetrics(menus.back()).value(), metrics);
     ASSERT_TRUE(commit());
+    EXPECT_EQ(context->input().defaultActionFocus(), firstItem);
     for (usize i = 1; i < depth; ++i)
     {
         EXPECT_FALSE(updater.menuMetrics(menus[i]).value().open);
     }
+    ASSERT_TRUE(updater.setMenuItemSubmenu(firstItem, menus[1]));
+    ASSERT_TRUE(commit());
+    ASSERT_NO_FATAL_FAILURE(openChain());
+    ASSERT_TRUE(updater.clearMenuItemSubmenu(firstItem));
+    EXPECT_EQ(context->input().activeMenu(), pair.menu);
+    EXPECT_EQ(context->input().defaultActionFocus(), firstItem);
+    ASSERT_TRUE(commit());
+    EXPECT_FALSE(updater.menuMetrics(menus.back()).value().open);
     EXPECT_EQ(context->statistics().pmrAllocationCount, allocations);
 }
 

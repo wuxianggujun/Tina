@@ -49,9 +49,9 @@ template <typename Menus>
     {
         return {};
     }
-    if (const auto branch = activeMenuPath(menus, scratch, root); !branch.empty())
+    if (menus.isOpen(root))
     {
-        return branch;
+        return activeMenuPath(menus, scratch, root);
     }
     scratch.back() = root;
     return scratch.last(1);

@@ -1014,6 +1014,28 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
     return Core::success();
 }
 
+[[nodiscard]] Core::Status UIContext::Impl::prepareMenuRelink(
+    UINodeId oldMenu, std::initializer_list<UINodeId> nodesToDirty)
+{
+    const auto branch = menuMutationBranch(oldMenu);
+    if (Core::Status dirty = markMenuMutationLayoutDirty(nodesToDirty, branch); !dirty)
+    {
+        return dirty;
+    }
+    // A closed menu participates in dirty staging only. Restore focus while
+    // the old anchor or parent item is still linked to the open branch.
+    if (menuStorage.isOpen(oldMenu))
+    {
+        closeDirtyMenuBranch(branch);
+    }
+    else
+    {
+        menuCommandPressLatch.clear();
+        transientOverlayDismissPointerBarrierActive = false;
+    }
+    return Core::success();
+}
+
 [[nodiscard]] Core::Status UIContext::Impl::setMenuAnchorRelation(UINodeId menu,
                                                  UINodeId anchor)
 {
@@ -1037,16 +1059,11 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
     {
         return Core::success();
     }
-    if (Core::Status dirty = markMenuMutationLayoutDirty(
-            {menu, anchor}, menuMutationBranch(menu));
-        !dirty)
+    if (Core::Status ready = prepareMenuRelink(menu, {menu, anchor}); !ready)
     {
-        return dirty;
+        return ready;
     }
-    static_cast<void>(menuStorage.close(menu));
     menuStorage.linkAnchorValidated(menu, anchor);
-    menuCommandPressLatch.clear();
-    transientOverlayDismissPointerBarrierActive = false;
     return Core::success();
 }
 
@@ -1061,15 +1078,11 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
     {
         return Core::success();
     }
-    if (Core::Status dirty = markMenuMutationLayoutDirty(
-            {menu}, menuMutationBranch(menu));
-        !dirty)
+    if (Core::Status ready = prepareMenuRelink(menu, {menu}); !ready)
     {
-        return dirty;
+        return ready;
     }
     static_cast<void>(menuStorage.unlinkMenu(menu));
-    menuCommandPressLatch.clear();
-    transientOverlayDismissPointerBarrierActive = false;
     return Core::success();
 }
 
@@ -1144,16 +1157,14 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
     {
         return Core::success();
     }
-    if (Core::Status dirty = markMenuMutationLayoutDirty(
-            {item, submenu, previousSubmenu},
-            menuMutationBranch(previousSubmenu), submenu);
-        !dirty)
+    // After validation and the no-op check the replacement has neither an
+    // anchor nor a parent item. It cannot be open, so only stage its node.
+    assert(!menuStorage.isOpen(submenu));
+    if (Core::Status ready = prepareMenuRelink(previousSubmenu, {item, submenu, previousSubmenu}); !ready)
     {
-        return dirty;
+        return ready;
     }
     menuStorage.linkSubmenuValidated(item, submenu);
-    menuCommandPressLatch.clear();
-    transientOverlayDismissPointerBarrierActive = false;
     return Core::success();
 }
 
@@ -1169,15 +1180,11 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
     {
         return Core::success();
     }
-    if (Core::Status dirty = markMenuMutationLayoutDirty(
-            {item, submenu}, menuMutationBranch(submenu));
-        !dirty)
+    if (Core::Status ready = prepareMenuRelink(submenu, {item, submenu}); !ready)
     {
-        return dirty;
+        return ready;
     }
     static_cast<void>(menuStorage.unlinkSubmenuItem(item));
-    menuCommandPressLatch.clear();
-    transientOverlayDismissPointerBarrierActive = false;
     return Core::success();
 }
 
@@ -1274,7 +1281,7 @@ void UIContext::Impl::closeDirtyMenuBranch(std::span<const UINodeId> branch) noe
     const UINodeId previousPopup = activePopup();
     const UINodeId previousDropdown = dropdownForPopup(previousPopup);
     // Repositioning an open root retains it. Otherwise keep the parent, if any.
-    // No replacement branch or callback may reuse the scratch before close.
+    // No other path lookup or callback may reuse the scratch before close.
     const UINodeId retained = menuWasOpen ? menu : parentMenu;
     const auto closingBranch = Detail::activeMenuDescendants(menuStorage, retained, menuBranchScratch);
     if (Core::Status dirty = markMenuMutationLayoutDirty(
