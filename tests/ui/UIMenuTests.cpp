@@ -308,6 +308,51 @@ TEST_F(UIMenuTest, AnchorRelationsRejectCyclesCrossRootStaleAndIncompatibleNodes
     EXPECT_EQ(rejected.error().code, UI::UIErrorCode::InvalidParent);
 }
 
+TEST_F(UIMenuTest, SwappingAnchorsKeepsQueriesAndSecondaryInvocationInSync)
+{
+    constexpr UI::UILogicalSize viewport{320, 180};
+    auto context = createContext();
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const MenuPair left = createPair(updater, root.rootNodeId(), {}, overlay(10, 10, 50, 20));
+    const MenuPair right = createPair(updater, root.rootNodeId(), {}, overlay(220, 10, 50, 20));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    ASSERT_TRUE(updater.setMenuOpen(right.menu, true));
+
+    const auto conflict = updater.setMenuAnchor(right.menu, left.anchor);
+    ASSERT_FALSE(conflict);
+    EXPECT_EQ(conflict.error().code, UI::UIErrorCode::InvalidParent);
+    EXPECT_EQ(context->input().activeMenu(), right.menu);
+    EXPECT_EQ(updater.menuAnchor(left.menu).value(), left.anchor);
+    EXPECT_EQ(updater.menuAnchor(right.menu).value(), right.anchor);
+
+    ASSERT_TRUE(updater.clearMenuAnchor(left.menu));
+    ASSERT_TRUE(updater.setMenuAnchor(right.menu, left.anchor));
+    EXPECT_FALSE(context->input().activeMenu().hasValue());
+    ASSERT_TRUE(updater.setMenuAnchor(left.menu, right.anchor));
+    EXPECT_EQ(updater.menuAnchor(left.menu).value(), right.anchor);
+    EXPECT_EQ(updater.menuAnchor(right.menu).value(), left.anchor);
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+
+    using Kind = UI::UIRoutedPointerEventKind;
+    u64 sequence = 0;
+    const auto invoke = [&](UI::UILogicalPoint point, UI::UINodeId expectedMenu) {
+        for (Kind kind : {Kind::ButtonDown, Kind::ButtonUp})
+        {
+            auto event = pointerInput(window, kind, ++sequence, point);
+            event.button = Platform::PointerButton::Secondary;
+            auto routed = context->input().routePointerInput(event);
+            ASSERT_TRUE(routed);
+            EXPECT_TRUE(routed->consumed);
+            EXPECT_EQ(context->input().activeMenu(), expectedMenu);
+        }
+        ASSERT_TRUE(context->publication().commitLayout(viewport));
+    };
+    invoke({25, 20}, right.menu);
+    invoke({240, 20}, left.menu);
+}
+
 TEST_F(UIMenuTest, PlacementSupportsFourDirectionsAutoFlipClampAndAnchorWidth)
 {
     auto context = createContext();

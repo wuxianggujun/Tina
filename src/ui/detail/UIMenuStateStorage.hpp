@@ -100,7 +100,6 @@ class UIMenuStateStorage final {
     void resetNode(u32 nodeIndex) noexcept;
     [[nodiscard]] bool releaseNode(UINodeId node) noexcept;
 
-    [[nodiscard]] bool hasRelationship(UINodeId menu, UINodeId anchor) const noexcept;
     [[nodiscard]] UINodeId menuForAnchor(UINodeId anchor) const noexcept;
     [[nodiscard]] UINodeId anchorForMenu(UINodeId menu) const noexcept;
     void linkAnchorValidated(UINodeId menu, UINodeId anchor) noexcept;

@@ -2205,11 +2205,10 @@ struct UIContext::Impl final {
         UINodeId item, UINodeId submenu) const noexcept;
 
 
+    [[nodiscard]] UINodeId validatedMenuAnchor(UINodeId menu) const noexcept;
+
+
     [[nodiscard]] UINodeId menuPlacementAnchor(UINodeId menu) const noexcept;
-
-
-    [[nodiscard]] bool hasValidMenuPlacementRelationship(
-        UINodeId menu, UINodeId anchor) const noexcept;
 
 
     // Borrowed until the next menu path lookup. A relink stages the old branch
@@ -2233,10 +2232,6 @@ struct UIContext::Impl final {
 
     [[nodiscard]] UINodeId firstActiveMenuBranchAffectedBy(
         UINodeId node, bool includeDescendants) noexcept;
-
-
-    [[nodiscard]] bool hasValidMenuRelationship(UINodeId menu,
-                                                UINodeId anchor) const noexcept;
 
 
     [[nodiscard]] std::pair<UINodeId, UINodeId>

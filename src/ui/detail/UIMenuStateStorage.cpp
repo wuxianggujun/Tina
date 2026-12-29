@@ -132,14 +132,6 @@ bool UIMenuStateStorage::releaseNode(UINodeId node) noexcept
     return related;
 }
 
-bool UIMenuStateStorage::hasRelationship(UINodeId menu,
-                                        UINodeId anchor) const noexcept
-{
-    const MenuState* state = tryMenu(menu);
-    return state != nullptr && anchor.hasValue() && state->anchor == anchor &&
-           menuForAnchor(anchor) == menu;
-}
-
 UINodeId UIMenuStateStorage::menuForAnchor(UINodeId anchor) const noexcept
 {
     if (!anchor.hasValue())
@@ -158,10 +150,10 @@ UINodeId UIMenuStateStorage::menuForAnchor(UINodeId anchor) const noexcept
 
 UINodeId UIMenuStateStorage::anchorForMenu(UINodeId menu) const noexcept
 {
+    // linkAnchorValidated unlinks both endpoints before assigning the sole
+    // stored link. Only anchor-to-menu queries need to scan the table.
     const MenuState* state = tryMenu(menu);
-    return state != nullptr && hasRelationship(menu, state->anchor)
-               ? state->anchor
-               : UINodeId{};
+    return state != nullptr ? state->anchor : UINodeId{};
 }
 
 void UIMenuStateStorage::linkAnchorValidated(UINodeId menu,

@@ -412,7 +412,7 @@ void UIContext::Impl::reconcileMenuAfterPublication() noexcept
         const UICommittedLayoutEntry* anchorEntry =
             committedLayoutEntryFor(anchor);
         if (state == nullptr ||
-            !hasValidMenuPlacementRelationship(active, anchor) ||
+            !anchor.hasValue() ||
             anchorEntry == nullptr ||
             anchorEntry->effectiveVisibility != UIVisibility::Visible ||
             !isNodeEnabled(anchor) || !isNodeEnabled(active) ||
@@ -849,10 +849,24 @@ UIContext::Impl::tooltipMetrics(UINodeId tooltip) const
            menuStorage.hasSubmenuRelationship(item, submenu);
 }
 
-[[nodiscard]] UINodeId UIContext::Impl::menuPlacementAnchor(UINodeId menu) const noexcept
+[[nodiscard]] UINodeId UIContext::Impl::validatedMenuAnchor(UINodeId menu) const noexcept
 {
     const UINodeId anchor = menuStorage.anchorForMenu(menu);
-    if (hasValidMenuRelationship(menu, anchor))
+    if (!contains(anchor) || !contains(menu))
+    {
+        return {};
+    }
+    const NodeRecord* menuRecord = nodes.tryGet(menu.storageId());
+    const NodeRecord* anchorRecord = nodes.tryGet(anchor.storageId());
+    return menuRecord != nullptr && anchorRecord != nullptr &&
+           menuRecord->kind == BuiltinElementKind::Menu &&
+           menuRecord->rootIndex == anchorRecord->rootIndex
+               ? anchor : UINodeId{};
+}
+
+[[nodiscard]] UINodeId UIContext::Impl::menuPlacementAnchor(UINodeId menu) const noexcept
+{
+    if (const UINodeId anchor = validatedMenuAnchor(menu); anchor.hasValue())
     {
         return anchor;
     }
@@ -860,13 +874,6 @@ UIContext::Impl::tooltipMetrics(UINodeId tooltip) const
     return hasValidSubmenuRelationship(parentItem, menu)
                ? parentItem
                : UINodeId{};
-}
-
-[[nodiscard]] bool UIContext::Impl::hasValidMenuPlacementRelationship(
-    UINodeId menu, UINodeId anchor) const noexcept
-{
-    return hasValidMenuRelationship(menu, anchor) ||
-           hasValidSubmenuRelationship(anchor, menu);
 }
 
 void UIContext::Impl::addActiveMenuBranchDirtyReservationCandidates(UINodeId menu)
@@ -914,21 +921,6 @@ void UIContext::Impl::addActiveMenuBranchDirtyReservationCandidates(UINodeId men
     return {};
 }
 
-[[nodiscard]] bool UIContext::Impl::hasValidMenuRelationship(UINodeId menu,
-                                            UINodeId anchor) const noexcept
-{
-    if (!contains(menu) || !contains(anchor))
-    {
-        return false;
-    }
-    const NodeRecord* menuRecord = nodes.tryGet(menu.storageId());
-    const NodeRecord* anchorRecord = nodes.tryGet(anchor.storageId());
-    return menuRecord != nullptr && anchorRecord != nullptr &&
-           menuRecord->kind == BuiltinElementKind::Menu &&
-           menuRecord->rootIndex == anchorRecord->rootIndex &&
-           menuStorage.hasRelationship(menu, anchor);
-}
-
 [[nodiscard]] std::pair<UINodeId, UINodeId>
 UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
 {
@@ -960,7 +952,7 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
 [[nodiscard]] bool UIContext::Impl::isContextMenuInvocationCandidate(
     UINodeId menu, UINodeId anchor) const noexcept
 {
-    return hasValidMenuRelationship(menu, anchor) &&
+    return anchor.hasValue() && validatedMenuAnchor(menu) == anchor &&
            isNodeEnabled(menu) && isNodeEnabled(anchor) &&
            isAuthoredTooltipNodeVisible(menu) &&
            isAuthoredTooltipNodeVisible(anchor) &&
@@ -1031,12 +1023,12 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
     }
     const UINodeId reverse = menuStorage.menuForAnchor(anchor);
     if (reverse.hasValue() && reverse != menu &&
-        hasValidMenuRelationship(reverse, anchor))
+        validatedMenuAnchor(reverse) == anchor)
     {
         return fail(UIErrorCode::InvalidParent,
                     "UI Anchor already owns a Menu relationship");
     }
-    if (menuStorage.anchorForMenu(menu) == anchor && reverse == menu)
+    if (reverse == menu)
     {
         return Core::success();
     }
@@ -1213,7 +1205,7 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
                       requestedInvocationAnchor
             : !menuStorage.hasInvocationAnchorRect(menu);
     const bool menuWasOpen = menuStorage.isOpen(menu);
-    if (!hasValidMenuPlacementRelationship(menu, anchor))
+    if (!anchor.hasValue())
     {
         return fail(UIErrorCode::InvalidParent,
                     "UI Menu requires a live Anchor or parent MenuItem before it can open");
@@ -1417,8 +1409,7 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
     {
         return Core::failure(menuResult.error());
     }
-    const UINodeId anchor = menuStorage.anchorForMenu(menu);
-    return hasValidMenuRelationship(menu, anchor) ? anchor : UINodeId{};
+    return validatedMenuAnchor(menu);
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::setMenuOpen(UINodeId menu, bool open)
@@ -1619,8 +1610,7 @@ UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
     {
         return Core::failure(valid.error());
     }
-    const UINodeId anchor = menuStorage.anchorForMenu(menu);
-    return hasValidMenuRelationship(menu, anchor) ? anchor : UINodeId{};
+    return validatedMenuAnchor(menu);
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::setMenuOpenFromUpdater(
