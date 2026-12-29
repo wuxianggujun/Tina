@@ -173,25 +173,32 @@ bool EditorWorkspaceState::resolveTilePaletteItem(
     return true;
 }
 
+std::string EditorWorkspaceState::formatAuthoringFailure(
+    std::string_view prefix, const Tina::Core::Error& error)
+{
+    std::string feedback{prefix};
+    feedback += error.message;
+    for (const auto& context : error.context) {
+        feedback += " [";
+        feedback += context.operation;
+        if (!context.detail.empty()) {
+            feedback += ": ";
+            feedback += context.detail;
+        }
+        feedback += "]";
+    }
+    if (error.nativeCode.has_value()) {
+        feedback += " (native=";
+        feedback += std::to_string(*error.nativeCode);
+        feedback += ")";
+    }
+    return feedback;
+}
+
 auto EditorWorkspaceState::reportAuthoringFailure(
     std::string_view prefix, const Tina::Core::Error& error) -> Tina::Core::Status{
     try {
-        authoringFeedback_.assign(prefix);
-        authoringFeedback_ += error.message;
-        for (const auto& context : error.context) {
-            authoringFeedback_ += " [";
-            authoringFeedback_ += context.operation;
-            if (!context.detail.empty()) {
-                authoringFeedback_ += ": ";
-                authoringFeedback_ += context.detail;
-            }
-            authoringFeedback_ += "]";
-        }
-        if (error.nativeCode.has_value()) {
-            authoringFeedback_ += " (native=";
-            authoringFeedback_ += std::to_string(*error.nativeCode);
-            authoringFeedback_ += ")";
-        }
+        authoringFeedback_ = formatAuthoringFailure(prefix, error);
         return Tina::Core::success();
     } catch (const std::bad_alloc&) {
         return Tina::Core::failure(

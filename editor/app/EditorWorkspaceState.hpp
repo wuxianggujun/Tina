@@ -4784,6 +4784,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status processPendingRecentProject();
     void rememberRecentProject(std::string_view projectRootUtf8) noexcept;
+    [[nodiscard]] static std::string formatAuthoringFailure(
+        std::string_view prefix, const Tina::Core::Error& error);
     [[nodiscard]] Tina::Core::Status reportAuthoringFailure(
         std::string_view prefix, const Tina::Core::Error& error);
     [[nodiscard]] static Core::Status restoreProjectBrowserView(

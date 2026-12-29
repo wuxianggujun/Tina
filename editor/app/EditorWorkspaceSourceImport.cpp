@@ -1149,7 +1149,7 @@ Core::Status EditorWorkspaceState::updateSourceWatch() try
     auto result = sourceWatch_.poll(activeProjectWorkspace_->sourceRootUtf8(),
                                     assetResources_.sourceImportStatePathUtf8, autoImport_ && !unmanaged);
     if (!result || (*result && !(**result).missing.empty())) {
-        std::string warning = !result ? result.error().message :
+        std::string warning = !result ? formatAuthoringFailure({}, result.error()) :
             "Missing Source file: " + (**result).missing + ". Restore the file or remove its owning import.";
         if (warning != sourceWatchWarning_ || (result && (**result).manual)) {
             sourceWatchWarning_ = warning;

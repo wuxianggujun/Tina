@@ -228,10 +228,11 @@ struct EditorSourceWatch::Worker final {
         throw;
     }
 
-    Core::Status scan(const fs::path& root, const std::string& state, std::stop_token stop)
+    Core::Status scan(const fs::path& root, const std::string& state, std::stop_token stop) try
     {
         if (!localEntry(root, fs::symlink_status(root), fs::file_type::directory)) {
-            return Core::failure(Core::CoreErrorCode::Io, "Source must be a local project directory");
+            return Core::failure(Core::Error{Core::CoreErrorCode::Io, "Source must be a local project directory"}
+                                     .withContext("path", pathToUtf8(root)));
         }
         if (auto s = loadInputs(root, state); !s) return s;
         Snapshot current;
@@ -294,6 +295,11 @@ struct EditorSourceWatch::Worker final {
         changes.recheck = recheckPending || (fullScan && !inputs.empty());
         result = std::move(changes);
         return Core::success();
+    } catch (const fs::filesystem_error& failure) {
+        Core::Error scanError{Core::CoreErrorCode::Io, "Could not scan Source"};
+        scanError.setNativeCode(failure.code().value());
+        scanError.addContext("path", pathToUtf8(failure.path1().empty() ? root : failure.path1()));
+        return Core::failure(std::move(scanError));
     }
 
     // Called only after acquiring done, before the next request. An import may
