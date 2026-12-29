@@ -503,6 +503,50 @@ TEST_F(UIPopupDropdownTest, AcceptArrowEscapeAndTabExitShareOneStateMachine)
     EXPECT_TRUE(context->input().routeDropdownCommand(UI::UIDropdownCommand::ExitNext, false)->consumed);
 }
 
+TEST_F(UIPopupDropdownTest, ArrowsPreferSelectionSkipLiveDisabledItemsAndStopAtBothEnds)
+{
+    const DropdownTree tree = createDropdownTree(updater, root.rootNodeId());
+    ASSERT_TRUE(tree.after.hasValue());
+    const auto third = updater.createElement(tree.popup, UI::makeDropdownItemElement());
+    ASSERT_TRUE(third.has_value());
+    assertOk(updater.setLayoutStyle(*third, fixedSize(120.0F, 26.0F)));
+    assertOk(updater.setLayoutStyle(tree.popup, popupSize(120.0F, 78.0F)));
+    assertOk(updater.setDropdownSelectedItem(tree.dropdown, tree.secondItem));
+    assertOk(updater.setDropdownOpen(tree.dropdown, true));
+    assertOk(context->publication().commitLayout({.width = 180.0F, .height = 220.0F}));
+    auto input = context->input();
+    const auto step = [&](UI::UIDropdownCommand command, UI::UINodeId expected, bool changed) {
+        const auto down = input.routeDropdownCommand(command, true);
+        ASSERT_TRUE(down.has_value());
+        EXPECT_TRUE(down->consumed);
+        EXPECT_EQ(down->changed, changed);
+        EXPECT_EQ(down->focus, expected);
+        const auto held = input.routeDropdownCommand(command, true);
+        ASSERT_TRUE(held.has_value());
+        EXPECT_TRUE(held->consumed);
+        EXPECT_FALSE(held->changed);
+        EXPECT_EQ(held->focus, expected);
+        const auto up = input.routeDropdownCommand(command, false);
+        ASSERT_TRUE(up.has_value());
+        EXPECT_TRUE(up->consumed);
+    };
+
+    using Command = UI::UIDropdownCommand;
+    assertOk(input.requestFocus(tree.dropdown));
+    step(Command::PreviousItem, tree.secondItem, true);
+    step(Command::NextItem, *third, true);
+    step(Command::NextItem, *third, false);
+    assertOk(updater.setEnabled(tree.secondItem, false));
+    step(Command::PreviousItem, tree.firstItem, true);
+    step(Command::PreviousItem, tree.firstItem, false);
+    step(Command::NextItem, *third, true);
+    assertOk(input.requestFocus(tree.dropdown));
+    step(Command::PreviousItem, *third, true);
+    assertOk(input.requestFocus(tree.dropdown));
+    step(Command::NextItem, tree.firstItem, true);
+    EXPECT_EQ(updater.dropdownSelectedItem(tree.dropdown).value(), tree.secondItem);
+}
+
 TEST_F(UIPopupDropdownTest, ReplacingPopupRestoresTheNewDropdownOnlyForFocusInsideTheOldPopup)
 {
     const auto first = createDropdownTree(updater, root.rootNodeId());

@@ -1180,60 +1180,36 @@ UIContext::Impl::routeDefaultActionRelease(Platform::PlatformFrameId platformFra
             return fail(Core::CoreErrorCode::Internal, "UI Dropdown is missing Select behavior state");
         }
         const bool next = command == UIDropdownCommand::NextItem;
-        u32 firstCandidate = InvalidUIHitEntryIndex;
-        u32 lastCandidate = InvalidUIHitEntryIndex;
-        u32 previousCandidate = InvalidUIHitEntryIndex;
-        u32 nextCandidate = InvalidUIHitEntryIndex;
-        u32 selectedCandidate = InvalidUIHitEntryIndex;
-        bool currentFound = false;
-        for (u32 entryIndex = 0; entryIndex < entries.size(); ++entryIndex)
+        const auto isOption = [&](u32 index) noexcept {
+            return Detail::hitEntryAllowsPointerInteraction(index, entries, committedActiveModalEntryIndex) &&
+                   hasBehavior(entries[index].behaviors, UIElementBehavior::SelectOption) &&
+                   dropdownForItem(entries[index].node) == dropdown && isNodeEnabled(entries[index].node);
+        };
+        const u32 current = findHitEntryIndex(defaultActionFocusButton, entries, hitEntryIndexByNodeIndex);
+        const bool hasCurrent = isOption(current);
+        u32 targetEntryIndex = InvalidUIHitEntryIndex;
+        if (!hasCurrent)
         {
-            const UICommittedHitEntry& entry = entries[entryIndex];
-            if (!contains(entry.node) || !hasBehavior(entry.behaviors, UIElementBehavior::SelectOption) ||
-                dropdownForItem(entry.node) != dropdown || !isNodeEnabled(entry.node) ||
-                entry.policy != UIPointerHitPolicy::Targetable ||
-                !hitEntryAllowedByModal(entry, committedActiveModalEntryIndex))
+            const u32 selected = findHitEntryIndex(select->selectedOption, entries, hitEntryIndexByNodeIndex);
+            if (isOption(selected))
             {
-                continue;
-            }
-            if (firstCandidate == InvalidUIHitEntryIndex)
-            {
-                firstCandidate = entryIndex;
-            }
-            lastCandidate = entryIndex;
-            if (entry.node == select->selectedOption)
-            {
-                selectedCandidate = entryIndex;
-            }
-            if (currentFound && nextCandidate == InvalidUIHitEntryIndex)
-            {
-                nextCandidate = entryIndex;
-            }
-            if (entry.node == defaultActionFocusButton)
-            {
-                currentFound = true;
-            } else if (!currentFound)
-            {
-                previousCandidate = entryIndex;
+                targetEntryIndex = selected;
             }
         }
-
-        u32 targetEntryIndex = InvalidUIHitEntryIndex;
-        if (!currentFound)
+        if (targetEntryIndex == InvalidUIHitEntryIndex)
         {
-            targetEntryIndex = selectedCandidate != InvalidUIHitEntryIndex
-                                   ? selectedCandidate
-                                   : (next ? firstCandidate : lastCandidate);
-        } else if (next)
-        {
-            targetEntryIndex = nextCandidate != InvalidUIHitEntryIndex
-                                   ? nextCandidate
-                                   : findHitEntryIndex(defaultActionFocusButton, entries);
-        } else
-        {
-            targetEntryIndex = previousCandidate != InvalidUIHitEntryIndex
-                                   ? previousCandidate
-                                   : findHitEntryIndex(defaultActionFocusButton, entries);
+            // Search only the requested side, without wrapping at the ends of the popup.
+            u32 first = hasCurrent && next ? current + 1 : 0;
+            u32 end = hasCurrent && !next ? current : static_cast<u32>(entries.size());
+            while (first < end)
+            {
+                const u32 index = next ? first++ : --end;
+                if (isOption(index))
+                {
+                    targetEntryIndex = index;
+                    break;
+                }
+            }
         }
 
         bool changed = false;

@@ -753,6 +753,10 @@ Down/Up 之间变化不会泄漏半个 transition。read-only 或边界值目标
 只有评分可能胜出的目标才检查焦点范围和实时状态。禁用、不可命中及 Dropdown/List/Tree 的内部项不会成为
 通用候选。Dropdown、ListView、TreeView 与 TextEdit 始终优先执行各自的方向命令。
 
+Dropdown 展开后，若焦点尚未落在可用选项上，上下键优先定位已选项。已选项不可用时，下键从首项、
+上键从末项开始查找。焦点进入选项后，沿已发布顺序找到该方向的第一个可用选项即停止，跳过刚被禁用的项。
+到达边界仍消费按键，焦点不回绕。移动焦点不会更改选中值。
+
 ### 状态反馈与 Motion
 
 Button 已有真实点击反馈。默认 Theme/control paint 仍是**即时状态切换**；当 Context 显式配置
