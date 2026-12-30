@@ -707,6 +707,81 @@ TEST_F(UITextEditTest, MultilineCaretFollowsNavigationAndTypingButAllowsWheelBro
     EXPECT_EQ(*selection, (UI::UITextSelection{4, 4})); // Before Z in A中Q\nZCD\nEF.
 }
 
+TEST_F(UITextEditTest, MultilineCaretFitsAtFullWidthWrapAndCompositionBoundaries)
+{
+    auto descriptor = UI::makeTextEditElement("A中B");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .advanceScale = 0.5F, .lineHeightScale = 1.5F};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    descriptor.textEditMultiline = {
+        .enabled = true, .wrapMode = UI::UITextEditWrapMode::SoftWrap, .maximumVisualLines = 4,
+    };
+    const auto edit = updater.createElement(root.rootNodeId(), descriptor);
+    ASSERT_TRUE(edit);
+    assertOk(updater.setLayoutStyle(*edit, fixedSize(10.0F, 45.0F)));
+    focusWithTab(*edit);
+    const auto expectCaret = [&](float x, float y) {
+        publishLayout();
+        const auto entries = context->publication().committedPaint().entries();
+        ASSERT_FALSE(entries.empty());
+        const auto& painted = entries.back();
+        EXPECT_EQ(painted.node, *edit);
+        EXPECT_EQ(painted.kind, UI::UICommittedPaintKind::SolidQuad);
+        EXPECT_EQ(painted.worldRect, (UI::UILogicalRect{x, y, 2.0F, 15.0F}));
+        EXPECT_LE(painted.worldRect.right(), painted.effectiveClip.right());
+        const auto caret = context->publication().committedTextInputCaretRect();
+        ASSERT_TRUE(caret);
+        EXPECT_EQ(*caret, painted.worldRect);
+    };
+    const auto end = context->text().routeTextEditCommand(
+        window, Platform::PlatformFrameId{1}, 1, UI::UITextEditCommand::MoveEnd, false);
+    ASSERT_TRUE(end && end->applied);
+    expectCaret(8.0F, 0.0F);
+    EXPECT_EQ(updater.textSelection(*edit).value(), (UI::UITextSelection{2, 2}));
+    const auto right = context->text().routeTextEditCommand(
+        window, Platform::PlatformFrameId{2}, 2, UI::UITextEditCommand::MoveRight, false);
+    ASSERT_TRUE(right && right->applied);
+    expectCaret(0.0F, 15.0F);
+    EXPECT_EQ(updater.textSelection(*edit).value(), (UI::UITextSelection{2, 2}));
+
+    assertOk(updater.setTextSelection(*edit, {3, 3}));
+    const auto started = context->text().routeTextComposition(
+        window, Platform::PlatformFrameId{3}, 3, "文", 1, Platform::TextCompositionStage::Started);
+    ASSERT_TRUE(started && started->applied);
+    expectCaret(8.0F, 15.0F);
+    assertOk(updater.setLayoutStyle(*edit, fixedSize(10.75F, 45.0F)));
+    expectCaret(8.75F, 15.0F);
+    EXPECT_EQ(updater.text(*edit).value(), "A中B");
+}
+
+TEST_F(UITextEditTest, MultilineNoWrapDistinguishesFullRowsFromOffscreenCarets)
+{
+    auto descriptor = UI::makeTextEditElement("AB\nC");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .advanceScale = 0.5F, .lineHeightScale = 1.5F};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    descriptor.textEditMultiline = {.enabled = true, .maximumVisualLines = 2};
+    const auto edit = updater.createElement(root.rootNodeId(), descriptor);
+    ASSERT_TRUE(edit);
+    assertOk(updater.setLayoutStyle(*edit, fixedSize(10.0F, 30.0F)));
+    focusWithTab(*edit);
+    assertOk(updater.setTextSelection(*edit, {0, 2}));
+    publishLayout();
+    const auto caret = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(caret);
+    EXPECT_FLOAT_EQ(caret->right(), 10.0F);
+    const auto paints = context->publication().committedPaint().entries();
+    ASSERT_FALSE(paints.empty());
+    EXPECT_EQ(paints.front().worldRect, (UI::UILogicalRect{0.0F, 0.0F, 10.0F, 15.0F}));
+
+    assertOk(updater.setLayoutStyle(*edit, fixedSize(1.0F, 30.0F)));
+    publishLayout();
+    EXPECT_FALSE(context->publication().committedTextInputCaretRect());
+    assertOk(updater.setTextSelection(*edit, {0, 0}));
+    publishLayout();
+    const auto narrow = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(narrow);
+    EXPECT_EQ(*narrow, (UI::UILogicalRect{0.0F, 0.0F, 1.0F, 15.0F}));
+}
+
 TEST_F(UITextEditTest, MultilineCaretIncludesContentAlignmentWhenRevealingTheLastRow)
 {
     auto descriptor = UI::makeTextEditElement("A中CDZ");

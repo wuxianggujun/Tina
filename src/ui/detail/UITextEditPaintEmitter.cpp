@@ -414,24 +414,27 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
         {
             const float caretX = textEditCaretHorizontalPosition(display.caret - line.beginCodepoint, fallback, scalars);
             float scrollX = 0.0F;
-            float caretWidth = CaretWidth;
-            if (!state.multilineEnabled)
+            const UILogicalRect& box = layout.contentPlacement.contentBox;
+            const float caretWidth = (std::min)(CaretWidth, box.width);
+            if (!state.multilineEnabled && box.width > 0.0F)
             {
-                const UILogicalRect& box = layout.contentPlacement.contentBox;
-                caretWidth = (std::min)(caretWidth, box.width);
-                if (box.width > 0.0F)
-                {
-                    const float inset = startX - box.x;
-                    const float caretInBox = inset + caretX;
-                    const float maxScroll = (std::max)(0.0F, inset + (std::max)(lineWidth, caretX) + caretWidth - box.width);
-                    // Keep the last published offset while the caret still fits.
-                    scrollX = std::clamp(state.scrollX, 0.0F, maxScroll);
-                    scrollX = (std::max)(scrollX, caretInBox + caretWidth - box.width);
-                    scrollX = (std::min)(scrollX, caretInBox);
-                    lineX -= scrollX;
-                }
+                const float inset = startX - box.x;
+                const float caretInBox = inset + caretX;
+                const float maxScroll = (std::max)(0.0F, inset + (std::max)(lineWidth, caretX) + caretWidth - box.width);
+                // Keep the last published offset while the caret still fits.
+                scrollX = std::clamp(state.scrollX, 0.0F, maxScroll);
+                scrollX = (std::max)(scrollX, caretInBox + caretWidth - box.width);
+                scrollX = (std::min)(scrollX, caretInBox);
+                lineX -= scrollX;
             }
-            caret = UITextEditCaretGeometry{{lineX + caretX, y, caretWidth, height}, layout.effectiveClip, scrollX};
+            float caretLeft = lineX + caretX;
+            // Fit the stroke inside a full row without shifting text or pinning
+            // offscreen insertion points to the edge of the viewport.
+            if (state.multilineEnabled && caretLeft <= box.right())
+            {
+                caretLeft = (std::min)(caretLeft, box.right() - caretWidth);
+            }
+            caret = UITextEditCaretGeometry{{caretLeft, y, caretWidth, height}, layout.effectiveClip, scrollX};
         }
         const UILogicalPoint runOrigin = followsGlyphRun ? UILogicalPoint{lineX, baselineY} : UILogicalPoint{};
         // Paint the caret last, but retain its own row's scrolled baseline.
