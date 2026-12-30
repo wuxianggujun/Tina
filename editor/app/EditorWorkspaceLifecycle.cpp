@@ -7,6 +7,7 @@
 #include <tina/ui/UIErrors.hpp>
 
 #include <algorithm>
+#include <utility>
 #include <variant>
 
 namespace Tina::EditorApp::WorkspaceInternal {
@@ -1504,9 +1505,6 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     if (auto status = updateSpriteAssetPickerSearch(*tree); !status) {
         return status;
     }
-    if (auto status = processInspectorFieldCommit(*tree); !status) {
-        return status;
-    }
     if (auto status = processPendingFileDrops(*tree); !status) {
         return status;
     }
@@ -1950,6 +1948,14 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     if (auto status = processViewportTileStroke(*tree); !status) {
         return status;
     }
+    // Resolve the document, hierarchy and viewport selection before checking
+    // the draft's owner. A Save from the same click must see the submitted edit.
+    if (auto status = processInspectorFieldCommit(*tree); !status) {
+        return status;
+    }
+    if (saveActionsRefreshPending_) {
+        if (auto status = refreshSaveActions(*tree); !status) return status;
+    }
     if (pendingAutoTransformInput_ && pendingEditorCommand_ == EditorCommand::ApplyTransform) {
         pendingAutoTransformInput_ = false;
         const char* automaticScale =
@@ -2003,7 +2009,8 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
             inspectorDragInput_.reset();
             inspectorRegionInput_.reset();
         });
-        if (auto status = executeEditorCommand(*tree); !status) {
+        const auto command = *std::exchange(pendingEditorCommand_, std::nullopt);
+        if (auto status = executeEditorCommand(*tree, command); !status) {
             return status;
         }
     }
@@ -2011,7 +2018,8 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
         !pendingEditorCommand_.has_value()) {
         queueEditorCommand(*pendingCommandPaletteRun_);
         pendingCommandPaletteRun_.reset();
-        if (auto status = executeEditorCommand(*tree); !status) {
+        const auto command = *std::exchange(pendingEditorCommand_, std::nullopt);
+        if (auto status = executeEditorCommand(*tree, command); !status) {
             return status;
         }
     }
@@ -2461,21 +2469,11 @@ auto EditorWorkspaceState::processEditorShortcuts(
     if (hierarchyRenameVisible_) {
         if (editorShortcutStarted(actions, EditorShortcutActions::Escape)) {
             pendingHierarchyRenameCancel_ = true;
-        } else if (editorShortcutStarted(actions, EditorShortcutActions::ConfirmRename)) {
-            pendingHierarchyRenameCommit_ = true;
         }
         return Tina::Core::success();
     }
     if (inspectorTools_.gesture && editorShortcutStarted(actions, EditorShortcutActions::Escape)) {
         inspectorTools_.gesture->cancelled = true;
-        return Tina::Core::success();
-    }
-    // Enter confirms the focused Inspector field in place, the same intent
-    // boundary a gizmo gets on pointer-up. Blur commits the same edit, so this
-    // is only the keyboard path, not the sole one.
-    if (inspectorFieldEdit_.field.hasValue() &&
-        editorShortcutStarted(actions, EditorShortcutActions::ConfirmRename)) {
-        pendingInspectorFieldCommit_ = true;
         return Tina::Core::success();
     }
 

@@ -61,12 +61,17 @@ Position/Rotation/Scale XYZ。viewport 多选时各字段独立显示 `Mixed`，
 `Mixed` 字段按 `std::nullopt` 保留每个对象自己的 canonical 值。一次多对象提交只调用一次 active document
 `replace()`，no-op 不发布 revision、command counter 或 dirty 状态。
 
-Inspector 不提供逐区段 Apply 按钮。数值字段的提交时机与 viewport gizmo 相同——gizmo 的用户意图边界是 pointer-up，
-文本字段的是**失去焦点或按 Enter**，两者都只发布一条 revision。实现读取只读的
-`PrimaryWindowUITreeUpdater::focusedNode()`（见 [公开 API](public-api.md)）：焦点离开某字段且文本与获得焦点时的
-baseline 不同就提交该字段所属的 group command，该 command 仍然把本组全部字段批成一次 `replace()`，因此 undo 粒度
-不变。正在编辑的字段不会被 canonical 刷新覆盖，否则 gizmo 提交或选择同步会静默丢弃用户输入；提交时若选择已改变
-（stable ID 或 viewport selection revision 不同）则丢弃该次意图，不把一个节点的文本写到另一个节点上。
+Inspector 的单行字段在**失去焦点或按 Enter（含小键盘）**时提交。编辑器通过
+`PrimaryWindowUITreeUpdater::focusedNode()` 检测失焦，通过字段自身的 `UITextSubmitEvent` 接收回车。
+同组字段一起校验，一次 `replace()` 最多发布一条 revision。回车成功后保留焦点与光标，后续失焦不会重复提交。
+提交前先同步活动文档和选择。若已切换项目、标签、文档修订或选中对象，旧输入不会写到新目标。
+Fx2D 字段属于效果文档，与场景中的选中对象无关。
+
+已有保存位置的文档在首次修改字段时即可点保存，改回原值会重新计算保存入口的可用状态。
+文档的 Modified 标记只反映已发布的内容。同一帧收到 Save 或 Save As 时先提交属性，再保存。
+回车或直接保存时若校验失败，编辑器保留输入供修正，并取消本次保存。普通失焦时无效输入恢复为文档值。
+父节点输入框与“应用父节点”按钮共用提交逻辑。不存在的父节点、循环父子关系和不允许的父节点类型
+都会显示拒绝原因，保留原层级与撤销历史。
 Transform Header 只保留 Reset：它是独立的 authoring 意图（写入 identity TRS），不是提交入口。Inspector Header 的
 Modified Badge 读取真实 document dirty，校验错误在下一行绑定当前 stable ID，切换对象后清除。字段提交、`Move X +1`、
 viewport transform gizmo、Undo、Redo 都接到 active document，每次成功 canonical command 后从同一份 bytes 实例化新的
@@ -450,6 +455,8 @@ Hierarchy、Project Assets、Create Node、资源选择器与 Command Palette �
 IME 组合期间暂停转发。Hierarchy 中 Enter 定位并聚焦当前树节点，筛选后仍选中场景根时定位到首个直接匹配项。
 Project Assets 中 Enter 按稳定 AssetId 打开选中资源。三个搜索对话框中 Enter 确认当前结果，重新打开时清空查询。
 资源选择器优先定位当前绑定。筛选隐藏它后需重新选择。确认前复核文档键、修订、目标节点以及 Catalog 中的资源 ID 和类型。
+Hierarchy 行内重命名由名称输入框接收 Enter 或小键盘 Enter，Escape 取消。切换文档或修订变化会取消旧输入。
+改名成功后，即使选中节点没有变化，也会同步刷新属性、撤销历史和保存状态。
 `S` / `D` 各自只注册一个共享 frame action：编辑态按 Ctrl 分派 Save / Duplicate，3D Playing 态分别作为
 后退 / 右移；按住 Ctrl / Alt、输入取消或非 Playing 状态时清空玩家输入。绑定表使用编译期唯一性检查，
 不放宽 EngineConfig 的同一 physical control 只能绑定一次的校验。

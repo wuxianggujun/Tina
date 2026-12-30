@@ -5618,6 +5618,49 @@ auto EditorWorkspaceState::buildSnackbarUi(
 auto EditorWorkspaceState::registerUiCallbacks(
     UiBuildContext& ui, UI::UINodeId rootNode) -> Tina::Core::Status
 {
+    // TextEdit consumes both Enter keys during input routing. Retain only the
+    // source node here. Document edits belong to updateUI, after input routing.
+    if (auto status = ui.tree.setTextSubmitCallback(
+            hierarchyRenameInput_, UI::UITextSubmitCallback{[this](const UI::UITextSubmitEvent& event) noexcept {
+                if (hierarchyRenameVisible_ && event.textEdit == hierarchyRenameInput_) {
+                    pendingHierarchyRenameCommit_ = true;
+                }
+            }}); !status) {
+        return status;
+    }
+    const auto bindInspectorField = [&](UI::UINodeId field) -> Tina::Core::Status {
+        const auto command = inspectorFieldCommitCommand(field);
+        if (!command) return Tina::Core::success(); // Read-only property.
+        if (auto status = ui.tree.setTextChangedCallback(
+                field, UI::UITextChangedCallback{[this, command = *command](const UI::UITextChangedEvent& event) noexcept {
+                    if (event.userInitiated) noteInspectorFieldChange(event, command);
+                }}); !status) {
+            return status;
+        }
+        return ui.tree.setTextSubmitCallback(
+            field, UI::UITextSubmitCallback{[this](const UI::UITextSubmitEvent& event) noexcept {
+                pendingInspectorFieldSubmit_ = event.textEdit;
+            }});
+    };
+    for (const auto field : inspectorTools_.fields) {
+        if (auto status = bindInspectorField(field); !status) return status;
+    }
+    for (const auto field : {inspectorParentStableId_, pointLightColorField_.textEdit}) {
+        if (auto status = bindInspectorField(field); !status) return status;
+    }
+    // Pointer-down can already have committed the field on blur. A release
+    // must not apply the restored parent ID over a rejection or a new selection.
+    if (auto status = ui.tree.setButtonAction(
+            reparentEntityButton_, UI::UIButtonActionCallback{[this](const UI::UIButtonActionEvent&) noexcept {
+                pendingInspectorFieldSubmit_ = inspectorParentStableId_;
+            }}); !status) {
+        return status;
+    }
+    for (const auto& section : nodePropertySections_) {
+        for (Tina::Core::usize index = 0; index < section.fieldCount; ++index) {
+            if (auto status = bindInspectorField(section.fields[index]); !status) return status;
+        }
+    }
     for (const auto button : {inspectorPath_.rootButton(), inspectorPath_.parentButton()}) {
         const bool root = button == inspectorPath_.rootButton();
         if (auto status = ui.tree.setButtonAction(
@@ -6048,7 +6091,6 @@ auto EditorWorkspaceState::registerUiCallbacks(
         std::pair{addEntityButton_, EditorCommand::SceneAdd},
         std::pair{duplicateEntityButton_, EditorCommand::SceneDuplicate},
         std::pair{deleteEntityButton_, EditorCommand::SceneDelete},
-        std::pair{reparentEntityButton_, EditorCommand::SceneReparent},
         std::pair{focusEntityButton_, EditorCommand::SceneFocus},
     };
     for (const auto& [button, command] : sceneCommandBindings) {

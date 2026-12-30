@@ -25,6 +25,16 @@ struct InspectorTarget final {
     Core::u32 project{};
     Core::u64 tabSwitches{};
     bool operator==(const InspectorTarget&) const = default;
+
+    // FX fields and a rename of an explicit hierarchy row belong to the
+    // document even if the viewport selection changes during input routing.
+    [[nodiscard]] InspectorTarget documentOnly() const noexcept
+    {
+        auto owner = *this;
+        owner.selection = 0U;
+        owner.entity = 0U;
+        return owner;
+    }
 };
 
 enum class InspectorToolAction : Core::u8 {

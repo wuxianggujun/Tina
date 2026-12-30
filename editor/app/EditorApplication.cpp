@@ -321,8 +321,6 @@ class EditorApplication final : public Tina::IGameApplication {
         editorShortcutBinding(Key::F7, EditorShortcutActions::Step),
         editorShortcutBinding(Key::F8, EditorShortcutActions::Stop),
         editorShortcutBinding(Key::Escape, EditorShortcutActions::Escape),
-        editorShortcutBinding(Key::Enter, EditorShortcutActions::ConfirmRename),
-        editorShortcutBinding(Key::KeypadEnter, EditorShortcutActions::ConfirmRename),
         editorShortcutBinding(Key::W, EditorShortcutActions::PlayerForward),
         editorShortcutBinding(Key::A, EditorShortcutActions::PlayerLeft),
         editorShortcutBinding(Key::S, EditorShortcutActions::PlayerBackward),

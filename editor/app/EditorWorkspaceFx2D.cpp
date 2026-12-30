@@ -88,7 +88,7 @@ auto EditorWorkspaceState::applyFx2DPropertyCommand(
         if (auto status = fx2DDocument_.replace(next); !status) {
             authoringFeedback_ = "Fx2D sprite assignment rejected: ";
             authoringFeedback_ += status.error().message;
-            ++counters_.inspectorRejectedTransactions;
+            recordInspectorRejection();
             return Tina::Core::success();
         }
         if (fx2DDocument_.revision() == revisionBefore) {
@@ -115,7 +115,7 @@ auto EditorWorkspaceState::applyFx2DPropertyCommand(
                     Tina::Core::CoreErrorCode::OutOfMemory,
                     "Fx2D rejection feedback allocation failed");
             }
-            ++counters_.inspectorRejectedTransactions;
+            recordInspectorRejection();
             return refreshAuthoringUi(tree);
         }
         return status;
@@ -388,7 +388,7 @@ auto EditorWorkspaceState::applyFx2DPropertyCommand(
     if (auto status = fx2DDocument_.replace(next); !status) {
         authoringFeedback_ = "Fx2D edit rejected: ";
         authoringFeedback_ += status.error().message;
-        ++counters_.inspectorRejectedTransactions;
+        recordInspectorRejection();
         return Tina::Core::success();
     }
     if (fx2DDocument_.revision() == revisionBefore) {
