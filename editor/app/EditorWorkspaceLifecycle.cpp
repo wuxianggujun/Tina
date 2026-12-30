@@ -80,6 +80,23 @@ namespace {
     return UI::UISnackbarTone::Success;
 }
 
+// Output keeps the full diagnostic, including both file paths on a rename
+// conflict. Fit only the transient notification to the host's UTF-8 budget.
+[[nodiscard]] std::string_view snackbarTextFor(
+    std::string_view feedback, std::array<char, UI::UISnackbarMaximumMessageBytes>& buffer) noexcept
+{
+    if (feedback.size() <= buffer.size()) return feedback;
+
+    constexpr std::string_view suffix = "... See Output.";
+    auto end = buffer.size() - suffix.size();
+    const auto context = feedback.substr(0, end).find(" [");
+    if (context != std::string_view::npos) end = context;
+    while (end > 0U && (static_cast<unsigned char>(feedback[end]) & 0xC0U) == 0x80U) --end;
+    feedback.copy(buffer.data(), end);
+    suffix.copy(buffer.data() + end, suffix.size());
+    return {buffer.data(), end + suffix.size()};
+}
+
 [[nodiscard]] bool logicalPointInRect(const UI::UILogicalRect& rect,
                                       double x, double y) noexcept
 {
@@ -1572,16 +1589,8 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
             return status;
         }
         pendingProjectAssetRemoveDialogFocus_ = false;
-    } else if (pendingProjectAssetRenameDialogFocus_) {
-        if (auto status = tree->requestFocus(projectAssetRenameInput_); !status) {
-            return status;
-        }
-        pendingProjectAssetRenameDialogFocus_ = false;
-    } else if (pendingProjectAssetFolderDialogFocus_) {
-        if (auto status = tree->requestFocus(projectAssetFolderInput_); !status) {
-            return status;
-        }
-        pendingProjectAssetFolderDialogFocus_ = false;
+    } else if (projectAssetNameEdit_) {
+        if (auto status = updateProjectAssetNameDialog(*tree, context); !status) return status;
     } else if (pendingPreferencesFocus_.hasValue()) {
         if (auto status = tree->requestFocus(pendingPreferencesFocus_); !status) {
             return status;
@@ -2418,6 +2427,12 @@ auto EditorWorkspaceState::processEditorShortcuts(
 
     // Enter belongs to the focused result, linked search edit or dialog button.
     // A global confirm would also run on IME submission or a focused Cancel.
+    if (projectAssetNameEdit_) {
+        if (editorShortcutStarted(actions, EditorShortcutActions::Escape)) {
+            projectAssetNameEdit_->keyboardCommand = EditorCommand::ProjectAssetNameCancel;
+        }
+        return Tina::Core::success();
+    }
     if (autosaveRestoreDialogVisible_) {
         if (editorShortcutStarted(actions, EditorShortcutActions::Escape)) {
             queue(EditorCommand::AutosaveKeepBackup);
@@ -2732,12 +2747,15 @@ auto EditorWorkspaceState::updateSnackbarUi(
         return Tina::Core::success();
     }
     const Tina::Core::MonotonicTimePoint now = snackbarClock_.now();
-    if (authoringFeedback_ != lastSnackbarFeedback_) {
+    if (authoringFeedback_.empty()) {
+        lastSnackbarFeedback_.clear();
+    } else if (authoringFeedback_ != lastSnackbarFeedback_) {
         const UI::UISnackbarTone tone = snackbarToneFor(authoringFeedback_);
         const bool offerUndo = tone == UI::UISnackbarTone::Success &&
                                authoringEnabled() && activeCanUndo();
+        std::array<char, UI::UISnackbarMaximumMessageBytes> summary;
         const UI::UISnackbarMessage message{
-            .text = authoringFeedback_,
+            .text = snackbarTextFor(authoringFeedback_, summary),
             .actionLabel = offerUndo
                                ? std::optional<std::string_view>{"Undo"}
                                : std::nullopt,

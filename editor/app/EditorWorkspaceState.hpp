@@ -2652,11 +2652,10 @@ enum class EditorCommand : u32 {
     CopyProjectAssetSourcePath,
     RevealProjectAssetDependencies,
     RenameSelectedProjectAsset,
+    RenameContextProjectAsset,
     NewProjectAssetFolder,
-    ProjectAssetRenameConfirm,
-    ProjectAssetRenameCancel,
-    ProjectAssetFolderConfirm,
-    ProjectAssetFolderCancel,
+    ProjectAssetNameConfirm,
+    ProjectAssetNameCancel,
     RemoveSelectedProjectAsset,
     ProjectAssetRemoveConfirm,
     ProjectAssetRemoveCancel,
@@ -3175,6 +3174,10 @@ inline constexpr u32 PreferencesCancelActionIndex = 0U;
 inline constexpr u32 PreferencesApplyActionIndex = 1U;
 inline constexpr u32 ProjectAssetDialogCancelActionIndex = 0U;
 inline constexpr u32 ProjectAssetDialogConfirmActionIndex = 1U;
+inline constexpr std::string_view ProjectAssetRenameHint =
+    "Keep the file extension. Renaming rebuilds the asset with the same ID.";
+inline constexpr std::string_view ProjectAssetFolderHint =
+    "Create a folder inside the project Source directory.";
 inline constexpr u32 HelpMainMenuIndex = 3U;
 inline constexpr u32 CommandPaletteCloseActionIndex = 0U;
 inline constexpr u32 CommandPaletteRunActionIndex = 1U;
@@ -3255,6 +3258,18 @@ struct ProjectAssetRemoveConfirmation final {
     Tina::Core::AssetId assetId{};
     std::string sourcePathUtf8{};
     bool confirming = false;
+};
+
+struct ProjectAssetNameEdit final {
+    enum class Feedback { Hint, Error, RestoreHint };
+    // Rename pins the original media path. New Folder pins the Source root.
+    Tina::Core::AssetId assetId{};
+    std::string sourcePathUtf8{};
+    UI::UINodeId input{};
+    std::optional<EditorCommand> keyboardCommand{};
+    Feedback feedback = Feedback::Hint;
+    bool focusPending = true;
+    bool composing = false;
 };
 
 enum class FileDropFeedbackState : u8 {
@@ -5208,17 +5223,13 @@ class EditorWorkspaceState final : public Tina::IGameState {
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status hideProjectAssetRemoveConfirmation(
         Tina::PrimaryWindowUITreeUpdater& tree);
-    [[nodiscard]] Tina::Core::Status showProjectAssetRenameDialog(
+    [[nodiscard]] Tina::Core::Status showProjectAssetNameDialog(
+        Tina::PrimaryWindowUITreeUpdater& tree, EditorCommand command);
+    [[nodiscard]] Tina::Core::Status updateProjectAssetNameDialog(
+        Tina::PrimaryWindowUITreeUpdater& tree, const Tina::UIUpdateContext& context);
+    [[nodiscard]] Tina::Core::Status hideProjectAssetNameDialog(
         Tina::PrimaryWindowUITreeUpdater& tree);
-    [[nodiscard]] Tina::Core::Status hideProjectAssetRenameDialog(
-        Tina::PrimaryWindowUITreeUpdater& tree);
-    [[nodiscard]] Tina::Core::Status confirmProjectAssetRename(
-        Tina::PrimaryWindowUITreeUpdater& tree);
-    [[nodiscard]] Tina::Core::Status showProjectAssetFolderDialog(
-        Tina::PrimaryWindowUITreeUpdater& tree);
-    [[nodiscard]] Tina::Core::Status hideProjectAssetFolderDialog(
-        Tina::PrimaryWindowUITreeUpdater& tree);
-    [[nodiscard]] Tina::Core::Status confirmProjectAssetFolder(
+    [[nodiscard]] Tina::Core::Status confirmProjectAssetName(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status captureRequestedRgbaFrame(
         Tina::PrimaryWindowUITreeUpdater& tree);
@@ -6340,9 +6351,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::optional<ProjectAssetRemoveConfirmation>
         pendingProjectAssetRemoveConfirmation_{};
     bool pendingProjectAssetRemoveDialogFocus_ = false;
-    std::optional<Tina::Core::AssetId> pendingProjectAssetRenameAssetId_{};
-    bool pendingProjectAssetRenameDialogFocus_ = false;
-    bool pendingProjectAssetFolderDialogFocus_ = false;
+    std::optional<ProjectAssetNameEdit> projectAssetNameEdit_{};
     std::array<UI::UIRoutedPointerListenerToken, 4>
         projectAssetPointerListeners_{};
     UI::UILogicalRect inspectorSpriteResourceRect_{};

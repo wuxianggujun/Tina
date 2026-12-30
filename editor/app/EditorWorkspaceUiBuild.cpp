@@ -5175,7 +5175,7 @@ auto EditorWorkspaceState::buildProjectAssetRenameDialogUi(
         parent,
         UI::UIDialogConfig{
             .title = "Rename Source File",
-            .body = "Rename the imported file and rebuild its Project Asset records. AssetId remains stable when the importer supports it.",
+            .body = ProjectAssetRenameHint,
             .actions = actions,
             .layout = editorDialogOverlayLayout(),
             .surfaceLayout = editorDialogSurfaceLayout(ui.productTheme),
@@ -5217,7 +5217,7 @@ auto EditorWorkspaceState::buildProjectAssetFolderDialogUi(
         parent,
         UI::UIDialogConfig{
             .title = "New Project Folder",
-            .body = "Create a folder inside the project Source directory.",
+            .body = ProjectAssetFolderHint,
             .actions = actions,
             .layout = editorDialogOverlayLayout(),
             .surfaceLayout = editorDialogSurfaceLayout(ui.productTheme),
@@ -6580,7 +6580,7 @@ auto EditorWorkspaceState::registerUiCallbacks(
     }
     const std::array projectAssetContextBindings{
         std::pair{projectAssetContextOpenItem_, EditorCommand::OpenSelectedProjectAsset},
-        std::pair{projectAssetContextRenameItem_, EditorCommand::RenameSelectedProjectAsset},
+        std::pair{projectAssetContextRenameItem_, EditorCommand::RenameContextProjectAsset},
         std::pair{projectAssetContextNewFolderItem_, EditorCommand::NewProjectAssetFolder},
         std::pair{projectAssetContextReimportItem_, EditorCommand::ReimportSelectedProjectAsset},
         std::pair{projectAssetContextLocateSourceItem_, EditorCommand::LocateProjectAssetSource},
@@ -6921,37 +6921,35 @@ auto EditorWorkspaceState::registerUiCallbacks(
         !status) {
         return status;
     }
-    if (auto status = ui.tree.setButtonAction(
-            projectAssetRenameDialog_.actions[ProjectAssetDialogConfirmActionIndex],
-            UI::UIButtonActionCallback{[this](const UI::UIButtonActionEvent&) noexcept {
-                queueEditorCommand(EditorCommand::ProjectAssetRenameConfirm);
-            }});
-        !status) {
-        return status;
-    }
-    if (auto status = ui.tree.setButtonAction(
-            projectAssetRenameDialog_.actions[ProjectAssetDialogCancelActionIndex],
-            UI::UIButtonActionCallback{[this](const UI::UIButtonActionEvent&) noexcept {
-                queueEditorCommand(EditorCommand::ProjectAssetRenameCancel);
-            }});
-        !status) {
-        return status;
-    }
-    if (auto status = ui.tree.setButtonAction(
-            projectAssetFolderDialog_.actions[ProjectAssetDialogConfirmActionIndex],
-            UI::UIButtonActionCallback{[this](const UI::UIButtonActionEvent&) noexcept {
-                queueEditorCommand(EditorCommand::ProjectAssetFolderConfirm);
-            }});
-        !status) {
-        return status;
-    }
-    if (auto status = ui.tree.setButtonAction(
-            projectAssetFolderDialog_.actions[ProjectAssetDialogCancelActionIndex],
-            UI::UIButtonActionCallback{[this](const UI::UIButtonActionEvent&) noexcept {
-                queueEditorCommand(EditorCommand::ProjectAssetFolderCancel);
-            }});
-        !status) {
-        return status;
+    for (const auto input : {projectAssetRenameInput_, projectAssetFolderInput_}) {
+        const auto& dialog = input == projectAssetRenameInput_ ? projectAssetRenameDialog_ : projectAssetFolderDialog_;
+        if (auto status = ui.tree.setTextChangedCallback(input, UI::UITextChangedCallback{
+                [this](const UI::UITextChangedEvent& event) noexcept {
+                    if (!event.userInitiated || !projectAssetNameEdit_ ||
+                        projectAssetNameEdit_->input != event.textEdit) return;
+                    // A later edit in this batch invalidates the earlier Enter.
+                    auto& edit = *projectAssetNameEdit_;
+                    edit.keyboardCommand.reset();
+                    if (edit.feedback == ProjectAssetNameEdit::Feedback::Error) {
+                        edit.feedback = ProjectAssetNameEdit::Feedback::RestoreHint;
+                    }
+                }}); !status) return status;
+        if (auto status = ui.tree.setTextSubmitCallback(input, UI::UITextSubmitCallback{
+                [this](const UI::UITextSubmitEvent& event) noexcept {
+                    if (projectAssetNameEdit_ && projectAssetNameEdit_->input == event.textEdit) {
+                        projectAssetNameEdit_->keyboardCommand = EditorCommand::ProjectAssetNameConfirm;
+                    }
+                }}); !status) return status;
+        for (const auto& [index, command] : {
+                 std::pair{ProjectAssetDialogConfirmActionIndex, EditorCommand::ProjectAssetNameConfirm},
+                 std::pair{ProjectAssetDialogCancelActionIndex, EditorCommand::ProjectAssetNameCancel}}) {
+            if (auto status = ui.tree.setButtonAction(dialog.actions[index], UI::UIButtonActionCallback{
+                    [this, input, command](const UI::UIButtonActionEvent&) noexcept {
+                        if (projectAssetNameEdit_ && projectAssetNameEdit_->input == input) {
+                            queueEditorCommand(command);
+                        }
+                    }}); !status) return status;
+        }
     }
     if (auto status = ui.tree.setButtonAction(
             commandPaletteDialog_.actions[CommandPaletteCloseActionIndex],

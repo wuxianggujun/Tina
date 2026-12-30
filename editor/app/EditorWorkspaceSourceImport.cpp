@@ -1148,7 +1148,8 @@ Core::Status EditorWorkspaceState::updateSourceWatch() try
         !authoringEnabled() || projectCatalogOperationPending() || projectBrowserUiRefreshPending_ ||
         previewAssetBindingsRefreshPending_ || pendingEditorCommand_ || inspectorTools_.gesture ||
         !pendingFileDrops_.empty() || committedPlacement_ || pendingDocumentTabActivation_ ||
-        pendingProjectAssetRemoveConfirmation_ || pendingDirtyCloseKey_ || pendingSceneDeleteConfirmation_) {
+        pendingProjectAssetRemoveConfirmation_ || projectAssetNameEdit_ ||
+        pendingDirtyCloseKey_ || pendingSceneDeleteConfirmation_) {
         return Core::success();
     }
     nextSourceWatchPoll_ = now + std::chrono::milliseconds{200};

@@ -303,7 +303,6 @@ auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) con
     case EditorCommand::ReimportSelectedProjectAsset:
     case EditorCommand::CopyProjectAssetId:
     case EditorCommand::CopyProjectAssetSourcePath:
-    case EditorCommand::RenameSelectedProjectAsset:
     case EditorCommand::RemoveSelectedProjectAsset:
     case EditorCommand::LocateProjectAssetSource:
         if (!observedProjectAssetSelectionIndex_.has_value()) {
@@ -319,11 +318,16 @@ auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) con
         if (temporaryProjectActive()) return {.enabled = false, .reason = "Save the project first"};
         [[fallthrough]];
     case EditorCommand::ScanSource:
+    case EditorCommand::RenameSelectedProjectAsset:
+    case EditorCommand::NewProjectAssetFolder:
         if (!activeProjectWorkspace_) return {.enabled = false, .reason = "Open a project first"};
         if (projectCatalogOperationPending()) return {.enabled = false, .reason = "Finish the current import"};
+        if (command == EditorCommand::RenameSelectedProjectAsset &&
+            !projectAssetSupportsSourceRename(projectAssets_.selectedAssetId().value_or(Core::AssetId{}))) {
+            return {.enabled = false, .reason = "Select a source texture or audio clip"};
+        }
         return {.enabled = true};
     case EditorCommand::ToggleAutoImport:
-    case EditorCommand::NewProjectAssetFolder:
     case EditorCommand::RefreshProjectCatalog:
     case EditorCommand::CreateProject:
     case EditorCommand::OpenProject:
@@ -344,7 +348,7 @@ bool EditorWorkspaceState::workspaceShortcutsBlocked() const noexcept
 {
     return commandPaletteOpen_ || preferencesOpen_ || pendingSceneAddRequest_ ||
            spriteAssetPickerVisible_ || pendingSceneDeleteConfirmation_ ||
-           pendingProjectAssetRemoveConfirmation_ || pendingDirtyCloseKey_ ||
+           pendingProjectAssetRemoveConfirmation_ || projectAssetNameEdit_ || pendingDirtyCloseKey_ ||
            autosaveRecoveryPending() || hierarchyRenameVisible_;
 }
 
@@ -354,16 +358,9 @@ auto EditorWorkspaceState::showCommandPalette(Tina::PrimaryWindowUITreeUpdater& 
     if (workspaceShortcutsBlocked()) {
         return Tina::Core::success();
     }
-    for (const auto modal : {projectAssetRenameDialog_.modal, projectAssetFolderDialog_.modal,
-                             aboutDialog_.modal}) {
-        auto open = tree.isDialogOpen(modal);
-        if (!open) {
-            return Tina::Core::failure(std::move(open.error()));
-        }
-        if (*open) {
-            return Tina::Core::success();
-        }
-    }
+    auto aboutOpen = tree.isDialogOpen(aboutDialog_.modal);
+    if (!aboutOpen) return Tina::Core::failure(std::move(aboutOpen.error()));
+    if (*aboutOpen) return Tina::Core::success();
     if (auto status = tree.setText(commandPaletteSearchInput_, {}); !status) {
         return status;
     }

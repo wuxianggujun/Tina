@@ -849,101 +849,153 @@ auto EditorWorkspaceState::hideProjectAssetRemoveConfirmation(
     return Tina::Core::success();
 }
 
-auto EditorWorkspaceState::showProjectAssetRenameDialog(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+auto EditorWorkspaceState::showProjectAssetNameDialog(
+    Tina::PrimaryWindowUITreeUpdater& tree, EditorCommand command) -> Core::Status
 {
-    const Tina::Core::AssetId assetId = projectAssetContextAssetId_
-        ? projectAssetContextAssetId_
-        : projectAssets_.selectedAssetId().value_or(Tina::Core::AssetId{});
-    const auto* asset = projectAssets_.inspectorSnapshot(assetId);
-    const auto* sourceUnit = sourceImportUnitForAsset(assetId);
-    if (asset == nullptr || sourceUnit == nullptr ||
-        !projectAssetSupportsSourceRename(assetId) ||
-        !activeProjectWorkspace_.has_value()) {
-        authoringFeedback_ =
-            "Select the source texture or audio clip to rename its file";
-        return Tina::Core::success();
-    }
-    const auto sourcePath = std::filesystem::u8path(
-        sourceUnit->sourcePathUtf8.begin(), sourceUnit->sourcePathUtf8.end());
-    const auto filename = sourcePath.filename();
-    if (filename.empty()) {
-        authoringFeedback_ = "Rename unavailable: the source file name is invalid";
-        return Tina::Core::success();
-    }
-    pendingProjectAssetRenameAssetId_ = assetId;
-    if (auto status = tree.setText(projectAssetRenameInput_, pathToUtf8(filename)); !status) {
-        pendingProjectAssetRenameAssetId_.reset();
-        return status;
-    }
-    if (auto status = tree.openDialog(projectAssetRenameDialog_.modal); !status) {
-        pendingProjectAssetRenameAssetId_.reset();
-        return status;
-    }
-    pendingProjectAssetRenameDialogFocus_ = true;
-    return Tina::Core::success();
-}
-
-auto EditorWorkspaceState::hideProjectAssetRenameDialog(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
-{
-    if (auto status = tree.dismissDialog(projectAssetRenameDialog_.modal); !status) {
-        return status;
-    }
-    pendingProjectAssetRenameAssetId_.reset();
-    pendingProjectAssetRenameDialogFocus_ = false;
-    return Tina::Core::success();
-}
-
-auto EditorWorkspaceState::confirmProjectAssetRename(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
-{
-    if (!pendingProjectAssetRenameAssetId_.has_value() ||
-        !activeProjectWorkspace_.has_value()) {
-        return hideProjectAssetRenameDialog(tree);
-    }
-    auto text = tree.text(projectAssetRenameInput_);
-    if (!text) {
-        return Tina::Core::failure(std::move(text.error()));
-    }
-    const Tina::Core::AssetId assetId = *pendingProjectAssetRenameAssetId_;
-    const auto* sourceUnit = sourceImportUnitForAsset(assetId);
-    const auto* mapping = sourceImportMappingForAsset(assetId);
-    if (sourceUnit == nullptr || mapping == nullptr ||
-        !projectAssetSupportsSourceRename(assetId) ||
-        sourceImportTransaction_.has_value()) {
-        authoringFeedback_ = "Rename cancelled: the source mapping is no longer available";
-        return hideProjectAssetRenameDialog(tree);
-    }
-    if (text->empty() || text->size() > 255U ||
-        text->find_first_of("\\/:\t\r\n") != std::string::npos ||
-        std::any_of(text->begin(), text->end(), [](unsigned char value) {
-            return value < 0x20U || value == 0x7fU;
-        }) ||
-        *text == "." || *text == ".." ||
-        !Tina::Core::isStrictUtf8WithoutNul(*text)) {
-        authoringFeedback_ =
-            "Rename rejected: enter one file name without path separators or control characters";
-        return tree.setText(projectAssetRenameInput_, *text);
+    if (projectAssetNameEdit_) return Core::success();
+    if (!activeProjectWorkspace_ || projectCatalogOperationPending()) {
+        authoringFeedback_ = activeProjectWorkspace_ ? "Finish the current import first" : "Open a project first";
+        return Core::success();
     }
     try {
-        const auto previousPath = std::filesystem::u8path(
-            sourceUnit->sourcePathUtf8.begin(), sourceUnit->sourcePathUtf8.end())
-            .lexically_normal();
-        const auto renamedFilename = std::filesystem::u8path(
-            text->begin(), text->end());
-        const auto renamedPath =
-            (previousPath.parent_path() / renamedFilename).lexically_normal();
-        const auto sourceRoot = std::filesystem::u8path(
-            activeProjectWorkspace_->sourceRootUtf8().begin(),
-            activeProjectWorkspace_->sourceRootUtf8().end()).lexically_normal();
+        ProjectAssetNameEdit edit;
+        if (command == EditorCommand::NewProjectAssetFolder) {
+            edit.input = projectAssetFolderInput_;
+            edit.sourcePathUtf8 = activeProjectWorkspace_->sourceRootUtf8();
+            if (auto status = tree.setText(edit.input, {}); !status) return status;
+        } else {
+            // A keyboard selection can differ from the last row used for a context menu.
+            edit.assetId = command == EditorCommand::RenameContextProjectAsset
+                ? projectAssetContextAssetId_ : projectAssets_.selectedAssetId().value_or(Core::AssetId{});
+            const auto* unit = sourceImportUnitForAsset(edit.assetId);
+            if (!unit || !projectAssets_.inspectorSnapshot(edit.assetId) ||
+                !projectAssetSupportsSourceRename(edit.assetId)) {
+                authoringFeedback_ = "Select the source texture or audio clip to rename its file";
+                return Core::success();
+            }
+            edit.input = projectAssetRenameInput_;
+            edit.sourcePathUtf8 = unit->sourcePathUtf8;
+            const auto filename = Core::Detail::pathFromUtf8Bytes(edit.sourcePathUtf8).filename();
+            const auto stemLength = Core::countStrictUtf8CodepointsWithoutNul(pathToUtf8(filename.stem()));
+            if (!stemLength || *stemLength == 0U || filename.extension().empty()) {
+                authoringFeedback_ = "Rename unavailable: the source file name is invalid";
+                return Core::success();
+            }
+            if (auto status = tree.setText(edit.input, pathToUtf8(filename)); !status) return status;
+            if (auto status = tree.setTextSelection(edit.input, {.anchorCodepoint = 0, .caretCodepoint = *stemLength});
+                !status) return status;
+        }
+        const auto& dialog = edit.assetId ? projectAssetRenameDialog_ : projectAssetFolderDialog_;
+        if (auto status = tree.openDialog(dialog.modal); !status) return status;
+        projectAssetNameEdit_ = std::move(edit);
+        return Core::success();
+    } catch (const std::bad_alloc&) {
+        return Core::failure(Core::CoreErrorCode::OutOfMemory, "Editor could not prepare the source name");
+    }
+}
+
+auto EditorWorkspaceState::updateProjectAssetNameDialog(
+    Tina::PrimaryWindowUITreeUpdater& tree, const Tina::UIUpdateContext& context) -> Core::Status
+{
+    auto& edit = *projectAssetNameEdit_;
+    if (edit.focusPending) {
+        if (auto status = tree.requestFocus(edit.input); !status) return status;
+        edit.focusPending = false;
+    }
+    if (edit.feedback == ProjectAssetNameEdit::Feedback::RestoreHint) {
+        const auto& dialog = edit.assetId ? projectAssetRenameDialog_ : projectAssetFolderDialog_;
+        if (auto status = tree.setText(dialog.body, edit.assetId ? ProjectAssetRenameHint : ProjectAssetFolderHint);
+            !status) return status;
+        edit.feedback = ProjectAssetNameEdit::Feedback::Hint;
+    }
+    // A platform may finish composition in the same frame as the key. Discard
+    // that key instead of submitting the old name or dismissing the dialog.
+    auto composing = context.imeCompositionActive();
+    if (!composing) return Core::failure(std::move(composing.error()));
+    const bool wasComposing = std::exchange(edit.composing, *composing);
+    const auto command = std::exchange(edit.keyboardCommand, std::nullopt);
+    if (command && !wasComposing && !*composing) queueEditorCommand(*command);
+    return Core::success();
+}
+
+auto EditorWorkspaceState::hideProjectAssetNameDialog(Tina::PrimaryWindowUITreeUpdater& tree) -> Core::Status
+{
+    if (!projectAssetNameEdit_) return Core::success();
+    const auto& edit = *projectAssetNameEdit_;
+    const auto& dialog = edit.assetId ? projectAssetRenameDialog_ : projectAssetFolderDialog_;
+    if (edit.feedback != ProjectAssetNameEdit::Feedback::Hint) {
+        if (auto status = tree.setText(dialog.body, edit.assetId ? ProjectAssetRenameHint : ProjectAssetFolderHint);
+            !status) return status;
+    }
+    if (auto status = tree.dismissDialog(dialog.modal); !status) return status;
+    projectAssetNameEdit_.reset();
+    return Core::success();
+}
+
+auto EditorWorkspaceState::confirmProjectAssetName(Tina::PrimaryWindowUITreeUpdater& tree) -> Core::Status
+{
+    if (!projectAssetNameEdit_) return Core::success();
+    auto& edit = *projectAssetNameEdit_;
+    const auto assetId = edit.assetId;
+    const auto* sourceUnit = assetId ? sourceImportUnitForAsset(assetId) : nullptr;
+    const bool sameTarget = assetId
+        ? sourceUnit && sourceUnit->sourcePathUtf8 == edit.sourcePathUtf8 && projectAssetSupportsSourceRename(assetId)
+        : activeProjectWorkspace_ && activeProjectWorkspace_->sourceRootUtf8() == edit.sourcePathUtf8;
+    if (!activeProjectWorkspace_ || !sameTarget) {
+        authoringFeedback_ = "Name change cancelled: the project or source changed";
+        return hideProjectAssetNameDialog(tree);
+    }
+    const auto reject = [&](std::string_view message) -> Core::Status {
+        const auto& dialog = assetId ? projectAssetRenameDialog_ : projectAssetFolderDialog_;
+        if (auto status = tree.setText(dialog.body, message); !status) return status;
+        edit.feedback = ProjectAssetNameEdit::Feedback::Error;
+        return tree.requestFocus(edit.input);
+    };
+    if (projectCatalogOperationPending()) return reject("Wait for the current import to finish and try again.");
+    auto text = tree.text(edit.input);
+    if (!text) return Core::failure(std::move(text.error()));
+    if (text->size() > (assetId ? 255U : 128U)) {
+        return reject(assetId ? "Use at most 255 UTF-8 bytes for the file name."
+                              : "Use at most 128 UTF-8 bytes for the folder name.");
+    }
+    if (!Core::Detail::isSafeRelativeContentPath(*text) || text->find('/') != std::string_view::npos ||
+        std::ranges::any_of(*text, [](unsigned char value) { return value < 0x20U || value == 0x7fU; })) {
+        return reject("Enter one name without path separators or control characters.");
+    }
+#if defined(_WIN32)
+    if (text->find_first_of("<>\"|?*") != std::string_view::npos || text->back() == ' ' || text->back() == '.') {
+        return reject("Choose a valid Windows name without a trailing space or period.");
+    }
+#endif
+    try {
+        const auto sourceRoot = Core::Detail::pathFromUtf8Bytes(
+            activeProjectWorkspace_->sourceRootUtf8()).lexically_normal();
+        const auto name = Core::Detail::pathFromUtf8Bytes(*text);
+        if (!assetId) {
+            const auto candidate = (sourceRoot / name).lexically_normal();
+            if (candidate == sourceRoot || !pathIsSameOrDescendant(candidate, sourceRoot)) {
+                return reject("Choose a folder name inside the Source directory.");
+            }
+            std::error_code error;
+            if (!std::filesystem::create_directory(candidate, error)) {
+                if (!error || error == std::errc::file_exists) return reject("That name is already in use.");
+                return reject("Cannot create the folder. Check the name and write permissions.");
+            }
+            if (auto status = hideProjectAssetNameDialog(tree); !status) return status;
+            return refreshProjectAssetCollection(tree, "Project Source folder created");
+        }
+        const auto previousPath = Core::Detail::pathFromUtf8Bytes(edit.sourcePathUtf8).lexically_normal();
+        if (name == previousPath.filename()) {
+            authoringFeedback_ = "Source file name unchanged";
+            return hideProjectAssetNameDialog(tree);
+        }
+        const auto renamedPath = (previousPath.parent_path() / name).lexically_normal();
         if (previousPath.empty() || !previousPath.is_absolute() ||
             previousPath == sourceRoot ||
             !pathIsSameOrDescendant(previousPath, sourceRoot) ||
             renamedPath == sourceRoot ||
             !pathIsSameOrDescendant(renamedPath, sourceRoot)) {
-            authoringFeedback_ = "Rename rejected: source path is outside the Source root";
-            return tree.setText(projectAssetRenameInput_, *text);
+            return reject("Choose a file name inside the Source directory.");
         }
         std::string previousExtension = pathToUtf8(previousPath.extension());
         std::string renamedExtension = pathToUtf8(renamedPath.extension());
@@ -956,136 +1008,51 @@ auto EditorWorkspaceState::confirmProjectAssetRename(
                            return static_cast<char>(std::tolower(value));
                        });
         if (previousExtension.empty() || previousExtension != renamedExtension) {
-            authoringFeedback_ =
-                "Rename rejected: the original file extension must remain unchanged";
-            return tree.setText(projectAssetRenameInput_, *text);
+            return reject("Keep the original file extension.");
         }
 
-        std::vector<Tina::EditorApp::Detail::EditorSourceImportUnit> intendedUnits =
-            sourceImportUnits_;
-        const auto unitIt = std::find_if(
-            intendedUnits.begin(), intendedUnits.end(),
-            [&sourceUnit](const auto& candidate) {
-                return candidate.sourcePathUtf8 == sourceUnit->sourcePathUtf8;
-            });
-        if (unitIt == intendedUnits.end()) {
-            return Tina::Core::failure(
-                Tina::Core::CoreErrorCode::Internal,
-                "Editor could not find the source-import unit selected for rename");
-        }
-        unitIt->sourcePathUtf8 = pathToUtf8(renamedPath);
-        unitIt->mediaAssetId = assetId;
-        if (auto status = startSourceImport(intendedUnits, {}, {.assetId = assetId, .newName = *text}); !status) {
-            if (auto rollback = rollbackSourceImportTransaction(); !rollback) {
-                return rollback;
-            }
-            return status;
-        }
+        // Catch known collisions before copying the import set. Only compare full
+        // paths for matching names. The transaction still checks the disk atomically.
+        const auto nameInUse = [&](const auto& unit) {
+            if (&unit == sourceUnit) return false;
+            const std::string_view path = unit.sourcePathUtf8;
+            const auto leaf = path.substr(path.find_last_of("/\\") + 1U);
+#if defined(_WIN32)
+            if (!pathComponentEquals(Core::Detail::pathFromUtf8Bytes(leaf), name)) return false;
+#else
+            if (leaf != *text) return false;
+#endif
+            return pathsReferToSameLocation(Core::Detail::pathFromUtf8Bytes(path), renamedPath);
+        };
+        if (std::ranges::any_of(sourceImportUnits_, nameInUse)) return reject("That name is already in use.");
+
+        // sourceImportUnitForAsset returns an element of sourceImportUnits_.
+        // Change only the worker's owned copy, then move it into preflight.
+        const auto index = static_cast<Core::usize>(sourceUnit - sourceImportUnits_.data());
+        SourceImportRetry request;
+        request.units = sourceImportUnits_;
+        request.units[index].sourcePathUtf8 = pathToUtf8(renamedPath);
+        request.units[index].mediaAssetId = assetId;
+        request.renameAssetId = assetId;
+        request.renameName.assign(*text);
+        if (auto status = startSourceImportPreflight(std::move(request), false); !status) return status;
         if (sourceImportState() ==
             Tina::EditorApp::Detail::EditorSourceImportServiceState::Running) {
             authoringFeedback_ =
                 "Renaming source file and rebuilding its Project Asset";
         }
-        if (auto status = hideProjectAssetRenameDialog(tree); !status) {
-            return status;
-        }
-        return refreshAuthoringUi(tree);
+        return hideProjectAssetNameDialog(tree);
     } catch (const std::bad_alloc&) {
         return Tina::Core::failure(
             Tina::Core::CoreErrorCode::OutOfMemory,
-            "Editor could not stage the source-file rename");
+            "Editor could not prepare the source name");
     } catch (const std::filesystem::filesystem_error& exception) {
         Tina::Core::Error error{
             Tina::Core::CoreErrorCode::Io,
-            "Editor could not prepare the source-file rename"};
+            "Editor could not prepare the source name"};
         error.setNativeCode(exception.code().value());
         return Tina::Core::failure(std::move(error));
     }
-}
-
-auto EditorWorkspaceState::showProjectAssetFolderDialog(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
-{
-    if (!activeProjectWorkspace_.has_value()) {
-        authoringFeedback_ = "New Folder unavailable: open a project first";
-        return Tina::Core::success();
-    }
-    if (auto status = tree.setText(projectAssetFolderInput_, {}); !status) {
-        return status;
-    }
-    if (auto status = tree.openDialog(projectAssetFolderDialog_.modal); !status) {
-        return status;
-    }
-    pendingProjectAssetFolderDialogFocus_ = true;
-    return Tina::Core::success();
-}
-
-auto EditorWorkspaceState::hideProjectAssetFolderDialog(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
-{
-    if (auto status = tree.dismissDialog(projectAssetFolderDialog_.modal); !status) {
-        return status;
-    }
-    pendingProjectAssetFolderDialogFocus_ = false;
-    return Tina::Core::success();
-}
-
-auto EditorWorkspaceState::confirmProjectAssetFolder(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
-{
-    if (!activeProjectWorkspace_.has_value()) {
-        return hideProjectAssetFolderDialog(tree);
-    }
-    auto text = tree.text(projectAssetFolderInput_);
-    if (!text) {
-        return Tina::Core::failure(std::move(text.error()));
-    }
-    const bool validComponent = !text->empty() && text->size() <= 128U &&
-        Tina::Core::isStrictUtf8WithoutNul(*text) &&
-        text->find_first_of("\\/:\t\r\n") == std::string::npos &&
-        *text != "." && *text != "..";
-    if (!validComponent) {
-        authoringFeedback_ = "Folder rejected: use one relative UTF-8 folder name";
-        return tree.setText(projectAssetFolderInput_, *text);
-    }
-    try {
-        const auto sourceRoot = std::filesystem::u8path(
-            activeProjectWorkspace_->sourceRootUtf8().begin(),
-            activeProjectWorkspace_->sourceRootUtf8().end()).lexically_normal();
-        const auto candidate = (sourceRoot /
-            std::filesystem::u8path(text->begin(), text->end())).lexically_normal();
-        if (!pathIsSameOrDescendant(candidate, sourceRoot) || candidate == sourceRoot) {
-            authoringFeedback_ = "Folder rejected: path escaped the Source root";
-            return tree.setText(projectAssetFolderInput_, *text);
-        }
-        std::error_code error;
-        const auto status = std::filesystem::symlink_status(candidate, error);
-        if (error && error != std::errc::no_such_file_or_directory) {
-            return Tina::Core::failure(Tina::Core::CoreErrorCode::Io,
-                                       "Editor could not inspect the new folder path");
-        }
-        if (!error && std::filesystem::exists(status) && !std::filesystem::is_directory(status)) {
-            authoringFeedback_ = "Folder rejected: a file already uses that name";
-            return tree.setText(projectAssetFolderInput_, *text);
-        }
-        error.clear();
-        if (!std::filesystem::create_directory(candidate, error) && error) {
-            Tina::Core::Error failure{Tina::Core::CoreErrorCode::Io,
-                                      "Editor could not create the Source folder"};
-            failure.setNativeCode(error.value());
-            return Tina::Core::failure(std::move(failure));
-        }
-    } catch (const std::filesystem::filesystem_error& exception) {
-        Tina::Core::Error failure{Tina::Core::CoreErrorCode::Io,
-                                  "Editor could not create the Source folder"};
-        failure.setNativeCode(exception.code().value());
-        return Tina::Core::failure(std::move(failure));
-    }
-    if (auto status = hideProjectAssetFolderDialog(tree); !status) {
-        return status;
-    }
-    return refreshProjectAssetCollection(
-        tree, "Project Source folder created");
 }
 
 namespace {
@@ -2846,22 +2813,15 @@ auto EditorWorkspaceState::executeEditorCommand(
         break;
     }
     case EditorCommand::RenameSelectedProjectAsset:
-        status = showProjectAssetRenameDialog(tree);
-        break;
+    case EditorCommand::RenameContextProjectAsset:
     case EditorCommand::NewProjectAssetFolder:
-        status = showProjectAssetFolderDialog(tree);
+        status = showProjectAssetNameDialog(tree, command);
         break;
-    case EditorCommand::ProjectAssetRenameConfirm:
-        status = confirmProjectAssetRename(tree);
+    case EditorCommand::ProjectAssetNameConfirm:
+        status = confirmProjectAssetName(tree);
         break;
-    case EditorCommand::ProjectAssetRenameCancel:
-        status = hideProjectAssetRenameDialog(tree);
-        break;
-    case EditorCommand::ProjectAssetFolderConfirm:
-        status = confirmProjectAssetFolder(tree);
-        break;
-    case EditorCommand::ProjectAssetFolderCancel:
-        status = hideProjectAssetFolderDialog(tree);
+    case EditorCommand::ProjectAssetNameCancel:
+        status = hideProjectAssetNameDialog(tree);
         break;
     case EditorCommand::ReimportSelectedProjectAsset:
         status = reimportProjectAsset(projectAssetContextAssetId_, false);
