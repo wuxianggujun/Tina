@@ -464,6 +464,41 @@ TEST_F(UITextEditTest, FailedPaintOnlyCommitKeepsPublishedMultilinePointerRow)
     EXPECT_GT(local->statistics().paintRevision, revision);
 }
 
+TEST_F(UITextEditTest, MultilinePointerUsesLiveGraphemeBoundariesBeforeRepublishingLayout)
+{
+    auto descriptor = UI::makeTextEditElement("中\nAB");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .advanceScale = 0.5F, .lineHeightScale = 1.5F};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    descriptor.textEditMultiline = {.enabled = true, .maximumVisualLines = 4};
+    const auto edit = updater.createElement(root.rootNodeId(), descriptor).value();
+    assertOk(updater.setLayoutStyle(edit, fixedSize(80.0F, 45.0F)));
+    publishLayout();
+
+    // The published second row starts at scalar 2, byte 4. Only its scalar
+    // position survives this equal-size replacement.
+    assertOk(updater.setText(edit, "A\n中B"));
+    auto down = context->input().routePointerInput(makePrimaryPointerDown(window, 1, 19.0F, 17.0F));
+    ASSERT_TRUE(down && down->consumed);
+    EXPECT_EQ(updater.textSelection(edit).value(), (UI::UITextSelection{4, 4}));
+
+    // While captured, the old row start falls inside a grapheme, then past EOF.
+    assertOk(updater.setText(edit, "Ae\u0301B"));
+    auto move = context->input().routePointerInput(
+        makePrimaryPointerInput(window, UI::UIRoutedPointerEventKind::Move, 2, 0.0F, 17.0F));
+    ASSERT_TRUE(move.has_value());
+    EXPECT_EQ(updater.textSelection(edit).value(), (UI::UITextSelection{4, 3}));
+    assertOk(updater.setText(edit, "猫"));
+    auto up = context->input().routePointerInput(
+        makePrimaryPointerInput(window, UI::UIRoutedPointerEventKind::ButtonUp, 3, 1.0F, 17.0F));
+    ASSERT_TRUE(up && up->consumed);
+    EXPECT_EQ(updater.textSelection(edit).value(), (UI::UITextSelection{1, 1}));
+    publishLayout();
+    const auto caret = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(caret.has_value());
+    EXPECT_FLOAT_EQ(caret->x, 5.0F);
+    EXPECT_FLOAT_EQ(caret->y, 0.0F);
+}
+
 TEST_F(UITextEditTest, SoftWrapPointerHitKeepsSharedBoundaryOnClickedRow)
 {
     UI::UIElementDescriptor descriptor = UI::makeTextEditElement("ABCD");

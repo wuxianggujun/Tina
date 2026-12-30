@@ -65,6 +65,27 @@ namespace {
                : fallbackAdvance;
 }
 
+// Consume the borrowed span before the next shape call. Wrapping changes the
+// visual positions of a row, especially for RTL text and ligatures.
+[[nodiscard]] Core::Result<std::span<const UITextScalarMetrics>> rowMetrics(
+    const UITextEditVisualLine& row, std::string_view rowText,
+    std::span<const UITextScalarMetrics> glyphs, const UITextEditNavigationFont& font)
+{
+    if (rowText.empty()) { return std::span<const UITextScalarMetrics>{}; }
+    if (font.rasterizer && font.face.hasValue())
+    {
+        auto style = font.style;
+        style.direction = row.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
+        auto shaped = font.rasterizer->shape(font.face, rowText, style);
+        if (!shaped) { return Core::failure(shaped.error()); }
+        return shaped->scalars;
+    }
+    const usize begin = row.beginScalarIndex;
+    const usize count = row.endCodepoint - row.beginCodepoint;
+    return begin <= glyphs.size() && count <= glyphs.size() - begin
+               ? glyphs.subspan(begin, count) : std::span<const UITextScalarMetrics>{};
+}
+
 } // namespace
 
 bool containsLineBreak(std::string_view text) noexcept
@@ -252,7 +273,8 @@ UITextEditVisualHit textEditHitFromVisualPosition(
     std::string_view text, float relativeX, float relativeY, float scrollY,
     const UITextEditVisualLayout& layout,
     std::span<const UITextEditVisualLine> lines, float fallbackAdvance,
-    std::span<const UITextScalarMetrics> glyphs) noexcept
+    UITextEditHitText textState, std::span<const UITextScalarMetrics> glyphs,
+    UITextEditNavigationFont font) noexcept
 {
     if (layout.lineCount == 0 || lines.size() < layout.lineCount ||
         !(std::isfinite(relativeY) && std::isfinite(scrollY) &&
@@ -277,29 +299,33 @@ UITextEditVisualHit textEditHitFromVisualPosition(
     {
         return {};
     }
-    const u32 count = line.endCodepoint - line.beginCodepoint;
-    if (count == 0)
+    usize lineBeginByte = line.beginByte;
+    usize lineEndByte = line.endByte;
+    u32 beginCodepoint = line.beginCodepoint;
+    if (textState == UITextEditHitText::PendingLayout)
     {
-        return {.codepoint = line.beginCodepoint};
+        // Preserve the committed row geometry, but advance both endpoints in
+        // one pass over live graphemes. An old row can now start past EOF.
+        usize byte = 0;
+        u32 scalar = 0;
+        UIGraphemeCluster cluster{};
+        while (scalar < line.beginCodepoint && nextGraphemeCluster(text, byte, scalar, cluster)) {}
+        lineBeginByte = byte;
+        beginCodepoint = scalar;
+        while (scalar < line.endCodepoint && nextGraphemeCluster(text, byte, scalar, cluster)) {}
+        lineEndByte = byte;
+        glyphs = {};
     }
-    const usize lineBeginGlyph = line.beginScalarIndex;
-    const std::span<const UITextScalarMetrics> lineGlyphs =
-        lineBeginGlyph <= glyphs.size() && count <= glyphs.size() - lineBeginGlyph
-            ? glyphs.subspan(lineBeginGlyph, count)
-            : std::span<const UITextScalarMetrics>{};
-    const usize lineBeginByte =
-        utf8ByteOffsetForCodepoint(text, line.beginCodepoint);
-    const usize lineEndByte =
-        utf8ByteOffsetForCodepoint(text, line.endCodepoint);
     if (lineBeginByte > lineEndByte || lineEndByte > text.size())
     {
-        return {.codepoint = line.beginCodepoint};
+        return {};
     }
+    if (lineBeginByte == lineEndByte) { return {.codepoint = beginCodepoint}; }
     const std::string_view lineText =
         text.substr(lineBeginByte, lineEndByte - lineBeginByte);
-    const u32 codepoint = line.beginCodepoint +
-                          textEditCodepointFromHorizontalPosition(
-                              lineText, relativeX, fallbackAdvance, lineGlyphs);
+    const auto metrics = rowMetrics(line, lineText, glyphs, font);
+    const u32 codepoint = beginCodepoint + textEditCodepointFromHorizontalPosition(
+        lineText, relativeX, fallbackAdvance, metrics ? *metrics : std::span<const UITextScalarMetrics>{});
     return {
         .codepoint = codepoint,
         .affinity = isTextEditSoftWrapBoundary(
@@ -565,31 +591,14 @@ Core::Result<UITextEditCommandPlan> planTextEditVisualCommand(
     const auto lineText = nextRow(line);
     if (needSource && currentLine > targetLine) { sourceText = nextRow(caretLine); }
 
-    const auto rowMetrics = [&](const UITextEditVisualLine& row, std::string_view rowText)
-        -> Core::Result<std::span<const UITextScalarMetrics>> {
-        if (rowText.empty()) { return std::span<const UITextScalarMetrics>{}; }
-        if (font.rasterizer && font.face.hasValue())
-        {
-            // Wrapping changes visual positions, especially for RTL and ligatures.
-            auto style = font.style;
-            style.direction = row.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
-            auto shaped = font.rasterizer->shape(font.face, rowText, style);
-            if (!shaped) { return Core::failure(shaped.error()); }
-            return shaped->scalars;
-        }
-        const usize begin = row.beginScalarIndex;
-        const usize count = row.endCodepoint - row.beginCodepoint;
-        return begin <= glyphs.size() && count <= glyphs.size() - begin
-                   ? glyphs.subspan(begin, count) : std::span<const UITextScalarMetrics>{};
-    };
     const u32 caretOffset = currentSelection.caretCodepoint - caretLine.beginCodepoint;
     if (needSource)
     {
-        const auto source = rowMetrics(caretLine, sourceText);
+        const auto source = rowMetrics(caretLine, sourceText, glyphs, font);
         if (!source) { return Core::failure(source.error()); }
         preferredX = textEditCaretHorizontalPosition(caretOffset, fallbackAdvance, *source);
     }
-    const auto target = rowMetrics(line, lineText);
+    const auto target = rowMetrics(line, lineText, glyphs, font);
     if (!target) { return Core::failure(target.error()); }
     if (!preferredX)
     {

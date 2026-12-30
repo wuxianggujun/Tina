@@ -11,6 +11,8 @@
 namespace Tina::Tests {
 namespace {
 
+using UI::Detail::UITextEditHitText;
+
 TEST(UITextEditModelTests, VisualCommandsUseRowsPreferredXAndLineBoundaries)
 {
     constexpr std::string_view Text = "AB\nX\nAB";
@@ -135,10 +137,10 @@ TEST(UITextEditModelTests, VisualHitAndNavigationUseDrawableGlyphOffsetsAfterLf)
     EXPECT_EQ(lines[1].endByte, 4U);
 
     EXPECT_EQ(UI::Detail::textEditHitFromVisualPosition(
-                  Text, 9.9F, 15.0F, 0.0F, layout, lines, 8.0F, glyphs).codepoint,
+                  Text, 9.9F, 15.0F, 0.0F, layout, lines, 8.0F, UITextEditHitText::MatchesLayout, glyphs).codepoint,
               2U);
     EXPECT_EQ(UI::Detail::textEditHitFromVisualPosition(
-                  Text, 10.0F, 15.0F, 0.0F, layout, lines, 8.0F, glyphs).codepoint,
+                  Text, 10.0F, 15.0F, 0.0F, layout, lines, 8.0F, UITextEditHitText::MatchesLayout, glyphs).codepoint,
               3U);
     const auto down = UI::Detail::planTextEditVisualCommand(
         Text, {.anchorCodepoint = 1, .caretCodepoint = 1},
@@ -157,6 +159,38 @@ TEST(UITextEditModelTests, VisualHitAndNavigationUseDrawableGlyphOffsetsAfterLf)
     EXPECT_EQ(lines[1].endByte, 3U);
 }
 
+TEST(UITextEditModelTests, ScrolledPointerHitRespectsUtf8RowsAndEmptyLines)
+{
+    constexpr std::string_view text = "中A中A\n\n猫B\n";
+    std::array<UI::Detail::UITextEditVisualLine, 5> lines{};
+    UI::Detail::UITextEditVisualLayout layout{};
+    ASSERT_TRUE(UI::Detail::buildTextEditVisualLayout(
+        text, 10, 15, 15, 5, UI::UITextEditWrapMode::SoftWrap, {}, lines, layout));
+    ASSERT_EQ(layout.lineCount, 5U);
+    const auto hit = [&](float scroll) {
+        return UI::Detail::textEditHitFromVisualPosition(
+            text, 5, 1, scroll, layout, lines, 5, UITextEditHitText::MatchesLayout).codepoint;
+    };
+    EXPECT_EQ(hit(15), 3U);
+    EXPECT_EQ(hit(30), 5U);
+    EXPECT_EQ(hit(45), 7U);
+    EXPECT_EQ(hit(layout.maximumScrollY), 9U);
+    lines[3].endByte = (std::numeric_limits<u32>::max)();
+    EXPECT_EQ(hit(45), 0U);
+}
+
+TEST(UITextEditModelTests, PendingPointerHitClampsRowEndAndEmptyRowToLiveGraphemes)
+{
+    std::array<UI::Detail::UITextEditVisualLine, 2> lines{};
+    UI::Detail::UITextEditVisualLayout layout{};
+    ASSERT_TRUE(UI::Detail::buildTextEditVisualLayout(
+        "AB\n", 100, 20, 10, 5, UI::UITextEditWrapMode::NoWrap, {}, lines, layout));
+    EXPECT_EQ(UI::Detail::textEditHitFromVisualPosition(
+        "Ae\u0301B", 20, 1, 0, layout, lines, 5, UITextEditHitText::PendingLayout).codepoint, 3U);
+    EXPECT_EQ(UI::Detail::textEditHitFromVisualPosition(
+        "", 20, 11, 0, layout, lines, 5, UITextEditHitText::PendingLayout).codepoint, 0U);
+}
+
 TEST(UITextEditModelTests, NavigationUsesLiveUtf8WhenPublishedRowBytesAreStale)
 {
     std::array<UI::Detail::UITextEditVisualLine, 2> lines{};
@@ -166,7 +200,7 @@ TEST(UITextEditModelTests, NavigationUsesLiveUtf8WhenPublishedRowBytesAreStale)
     // Same byte and scalar counts, but the second row now starts two bytes earlier.
     constexpr std::string_view live = "A\n中B";
     EXPECT_EQ(UI::Detail::textEditHitFromVisualPosition(
-        live, 16, 15, 0, layout, lines, 8).codepoint, 4U);
+        live, 16, 15, 0, layout, lines, 8, UITextEditHitText::PendingLayout).codepoint, 4U);
     const auto down = UI::Detail::planTextEditVisualCommand(
         live, {1, 1}, UI::UITextEditCommand::MoveDown, false, lines,
         UI::Detail::UITextEditCaretAffinity::Downstream, 16.0F, 8);
@@ -188,17 +222,17 @@ TEST(UITextEditModelTests, VisualHitTestingUsesRowAndGlyphMidpoints)
         glyphs, lines, layout));
     ASSERT_EQ(layout.lineCount, 3U);
     const auto firstRowHit = UI::Detail::textEditHitFromVisualPosition(
-        "ABC", 4.0F, 5.0F, 0.0F, layout, lines, 10.0F, glyphs);
+        "ABC", 4.0F, 5.0F, 0.0F, layout, lines, 10.0F, UITextEditHitText::MatchesLayout, glyphs);
     EXPECT_EQ(firstRowHit.codepoint, 0U);
     EXPECT_EQ(firstRowHit.affinity, UI::Detail::UITextEditCaretAffinity::Downstream);
 
     const auto secondRowEndHit = UI::Detail::textEditHitFromVisualPosition(
-        "ABC", 11.0F, 15.0F, 0.0F, layout, lines, 10.0F, glyphs);
+        "ABC", 11.0F, 15.0F, 0.0F, layout, lines, 10.0F, UITextEditHitText::MatchesLayout, glyphs);
     EXPECT_EQ(secondRowEndHit.codepoint, 2U);
     EXPECT_EQ(secondRowEndHit.affinity, UI::Detail::UITextEditCaretAffinity::Upstream);
 
     const auto finalRowHit = UI::Detail::textEditHitFromVisualPosition(
-        "ABC", 100.0F, 100.0F, 0.0F, layout, lines, 10.0F, glyphs);
+        "ABC", 100.0F, 100.0F, 0.0F, layout, lines, 10.0F, UITextEditHitText::MatchesLayout, glyphs);
     EXPECT_EQ(finalRowHit.codepoint, 3U);
     EXPECT_EQ(finalRowHit.affinity, UI::Detail::UITextEditCaretAffinity::Downstream);
 }

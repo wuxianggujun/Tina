@@ -28,7 +28,7 @@ struct UITextEditVisualLine final {
     // Glyph records omit LF, so visual consumers must not derive this from a
     // scalar offset when rows follow a hard line break.
     u32 beginScalarIndex = 0;
-    // Half-open range excluding LF. Only paint has the matching text snapshot.
+    // Half-open range excluding LF, valid only for the text used by layout.
     u32 beginByte = 0;
     u32 endByte = 0;
     float top = 0.0F;
@@ -53,6 +53,11 @@ struct UITextEditVisualHit final {
     UITextEditCaretAffinity affinity = UITextEditCaretAffinity::Downstream;
 };
 
+enum class UITextEditHitText : u8 {
+    MatchesLayout,
+    PendingLayout,
+};
+
 // Builds a fixed-capacity visual row layout. The output span is caller-owned;
 // false means invalid geometry, invalid UTF-8 accounting, or capacity exhaustion
 // and leaves no partially published layout for callers to consume.
@@ -66,7 +71,8 @@ struct UITextEditVisualHit final {
     std::string_view text, float relativeX, float relativeY, float scrollY,
     const UITextEditVisualLayout& layout,
     std::span<const UITextEditVisualLine> lines, float fallbackAdvance,
-    std::span<const UITextScalarMetrics> glyphs = {}) noexcept;
+    UITextEditHitText textState, std::span<const UITextScalarMetrics> glyphs = {},
+    UITextEditNavigationFont font = {}) noexcept;
 
 [[nodiscard]] bool isTextEditSoftWrapBoundary(
     std::span<const UITextEditVisualLine> lines, usize lineIndex,

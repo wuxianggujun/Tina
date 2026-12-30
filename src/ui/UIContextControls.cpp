@@ -591,37 +591,16 @@ namespace Tina::UI {
         const float relativeY = position.y - placement.origin.y;
         const WidgetTextState& textState = textStatesByIndex[textEdit.index()];
         const float fallbackAdvance = textState.style.logicalSize * textState.style.advanceScale;
-        std::span<const UITextScalarMetrics> glyphs{};
-        if (textRasterizer && textFace.hasValue())
-        {
-            const auto& visual = textEditVisualLayoutsByNodeIndex[textEdit.index()];
-            const auto& lines = textEditVisualLinesByNodeIndex[textEdit.index()];
-            if (visual.lineHeight > 0.0F && visual.lineCount <= lines.size())
-            {
-                const float rowValue = std::floor((relativeY + textEditScrollYByNodeIndex[textEdit.index()]) / visual.lineHeight);
-                const u32 row = static_cast<u32>(std::clamp(rowValue, 0.0F, static_cast<float>(visual.lineCount - 1U)));
-                const auto& line = lines[row];
-                const auto text = textViewFor(textEdit.index());
-                const usize begin = Detail::utf8ByteOffsetForCodepoint(text, line.beginCodepoint);
-                const usize end = Detail::utf8ByteOffsetForCodepoint(text, line.endCodepoint);
-                const auto slice = text.substr(begin, end - begin);
-                UITextStyle lineStyle = textState.style;
-                lineStyle.direction = line.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
-                auto shaped = textRasterizer->shape(textFace, slice, lineStyle);
-                if (shaped)
-                {
-                    const u32 codepoint = line.beginCodepoint + textEditCodepointFromHorizontalPosition(
-                        slice, relativeX, fallbackAdvance, shaped->scalars);
-                    return {codepoint, Detail::isTextEditSoftWrapBoundary(lines, row, codepoint)
-                        ? Detail::UITextEditCaretAffinity::Upstream : Detail::UITextEditCaretAffinity::Downstream};
-                }
-            }
-        }
+        // Text writes mark this node for measurement before changing storage.
+        // Paint-only changes and layout changes elsewhere keep its bytes valid.
+        const auto hitText = hasDirty(dirtyQueueStorage.flags(textEdit.index()), UIDirty::Measure)
+            ? Detail::UITextEditHitText::PendingLayout : Detail::UITextEditHitText::MatchesLayout;
         return Detail::textEditHitFromVisualPosition(
             textViewFor(textEdit.index()), relativeX, relativeY,
             textEditScrollYByNodeIndex[textEdit.index()],
             textEditVisualLayoutsByNodeIndex[textEdit.index()],
-            textEditVisualLinesByNodeIndex[textEdit.index()], fallbackAdvance, glyphs);
+            textEditVisualLinesByNodeIndex[textEdit.index()], fallbackAdvance, hitText,
+            {}, {textRasterizer.get(), textFace, textState.style});
     }
     const WidgetTextState& textState = textStatesByIndex[textEdit.index()];
     const u32 codepointCount = textState.metrics.codepointCount;
