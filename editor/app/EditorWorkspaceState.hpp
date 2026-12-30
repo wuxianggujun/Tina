@@ -2700,6 +2700,9 @@ enum class EditorCommand : u32 {
 struct QueuedEditorCommand final {
     EditorCommand command;
     Core::AssetId assetId{};
+    // Only the Snackbar action targets a particular edit. Toolbar and shortcut
+    // Undo continue to operate on the current document at dispatch time.
+    u64 snackbarUndoToken = 0;
 };
 
 // Keep 3D property routing explicit. These commands are intentionally adjacent
@@ -4634,6 +4637,9 @@ class EditorWorkspaceState final : public Tina::IGameState {
     void enqueueFileDrop(const Tina::Platform::FileDropEvent& drop) noexcept;
     [[nodiscard]] Tina::Core::Status refreshFileDropFeedbackUi(
         Tina::PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Core::Status stageUndoableFeedback();
+    [[nodiscard]] bool snackbarUndoAvailable(u64 token) const noexcept;
+    void requestSnackbarUndo() noexcept;
     [[nodiscard]] Tina::Core::Status updateSnackbarUi(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status processPendingMenuToggle(
@@ -6594,6 +6600,9 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::optional<UI::UISnackbarHost> snackbarHost_{};
     Tina::Core::SteadyMonotonicClock snackbarClock_{};
     std::string lastSnackbarFeedback_{};
+    std::optional<InspectorTarget> snackbarUndoTarget_{};
+    u64 snackbarUndoToken_ = 0;
+    bool snackbarUndoPending_ = false;
     u64 observedSnackbarRevision_ = 0;
     std::optional<u32> pendingSelectionStableId_{};
     std::optional<u64> observedProjectAssetSelectionIndex_{};

@@ -974,6 +974,7 @@ auto EditorWorkspaceState::processViewportGizmo(Tina::PrimaryWindowUITreeUpdater
         authoringFeedback_ =
             "Viewport transform committed as one document revision";
     }
+    if (auto status = stageUndoableFeedback(); !status) return status;
     return refreshAuthoringUi(tree);
 }
 

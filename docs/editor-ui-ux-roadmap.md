@@ -66,6 +66,7 @@ ListView、TreeView、VirtualGridView 和 DataGrid。
 - Project Assets 的导入 Activity 会显示 queued/Preparing/Copying/Cooking/Committing 等阶段；失败 Callout 提供 Retry 与 Open Output，并保持上一份 Catalog 可用。
 - Retry 保存并重放完整 intended units 与原始外部 UTF-8 path batch；首次拖放或导入失败后不会因临时 request 被消费而丢失重试输入。Running 导入提供 Cancel，owner thread 会 request-stop/join worker、清理 fresh stage 和 viewport drop intent、恢复既有资源状态并移除尚未进入旧 Catalog 的临时历史。
 - Snackbar 已用于短时 authoring feedback；Output 面板保留固定容量的 bounded history，并支持 All/Info/Warning/Error 筛选，不成为第二份业务状态。
+- Snackbar 的 Undo 绑定产生提示的项目、文档和修订。新编辑会使旧按钮失效，动画从场景的 Timeline 编辑时绑定实际修改的动画。
 - Output 已使用三列 DataGrid 发布 `Level | Context | Message` 稳定行、计数、Clear、选中详情和 Locate；只有历史项捕获到真实 AssetId、DocumentKey 或 scene stable ID 时才允许定位，双击和 Locate 按钮复用同一请求，不从日志文本猜测 ID。
 - Hierarchy 已支持 Node 拖放、inline rename、context menu 和 stable ID 选择；这与外部文件拖入是两条不同的输入链路。
 
@@ -342,6 +343,9 @@ Output DataGrid 使用 bounded history 的稳定 sequence 作为 row key，过�
 - 底栏以父容器内容宽度（逻辑像素）决定显示项。小于 1480 时收起选中项徽标，小于 1260 时再收起 Catalog，随后依次收起任务（1040）、帧率（780）和预览（660）。保留文档状态和面板按钮。帧率和帧耗时按显示精度变化时才重新格式化。Snackbar 底部额外留出状态栏高度和滑动距离。
 
 手动验收时，滚动 History 后切换场景节点，再撤销一次并创建不同名称的编辑，检查原重做分支已消失。用搜索隐藏某个资源，再从 Output 定位该资源，检查下一帧仍可见。播放后停止，检查 Grid/List 能再次切换。缩放窗口并触发带 Undo 的提示，检查状态栏按钮可点击、提示进出时无遮挡。
+
+在两个都有撤销历史的文档间切换，检查旧提示不能撤销新文档的编辑。连续两次修改同一属性，等新提示出现后点击 Undo，
+应只撤销第二次修改。再输入一个新值，直接点击上一次提示的 Undo 使输入框失焦，检查新值已提交且没有被撤销。
 
 ### 搜索与结果选择的人工验收
 

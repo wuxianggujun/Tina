@@ -326,8 +326,11 @@ Scene Delete `UIDialog` 使用显式 `560` logical px surface、两行正文与 
 背景上下文但不再压成近黑，默认焦点仍落在 destructive action，避免排版调整改变键盘确认语义。
 `Help > About Tina Editor` 使用同一 bounded `UIDialog` profile 显示应用信息；Modal 阻止输入穿透，默认焦点落在
 `Close`，关闭提交后恢复到 Help 菜单锚点，不再把 About 内容写入 Status Bar。
-Editor 的 authoring feedback 通过公共 `UISnackbarHost` 发布，并同步到用户主动打开的 Output 底部面板：成功编辑在当前 document 可撤销时提供 Undo action，
-warning/error 使用独立 tone bar；入退场只用 opacity 与 8 px visual offset，不请求 Focus。Snackbar 在普通 workspace
+编辑反馈通过 `UISnackbarHost` 显示，同时写入 Output。场景、动画、瓦片和特效编辑提交新修订后，提示中的
+`Undo` 只撤销这次编辑。仅改变选择不影响撤销。切换项目或文档、进入 Play、产生下一次修订后，旧按钮失效。
+点击和执行之间若 Inspector 因失焦提交了修改，旧请求会被丢弃。连续编辑即使提示文字相同，也只保留最新一次撤销机会。
+保存、复制、撤销、重做、跳转历史和未改动内容的操作不会给自己的提示附加撤销按钮。工具栏与快捷键仍操作当前文档的历史。
+警告和错误用不同颜色的提示条区分。入退场只用 opacity 与 8 px visual offset，不请求 Focus。Snackbar 在普通 workspace
 之后、Modal/Dialog 之前创建，确保 modal z-order 与 barrier 仍优先；message 在固定 surface 内使用 ellipsis，完整
 UTF-8 文本仍保留在 polite live-region semantics。Inspector 不再保留 `Authoring` 提示段或
 `Move X +1` 调试按钮；Snackbar 负责短时反馈，Output 只保留最多 64 条 presentation history，不成为第二份业务状态。Output 支持 All/Info/Warning/Error 过滤、计数、Clear、选中详情，以及只对真实 AssetId/DocumentKey/scene stable ID 开放的 Locate/双击定位；过滤使用稳定 sequence row key，不从消息字符串解析目标。Panel/Toolbar/Header/Search/Floating/Dialog 使用

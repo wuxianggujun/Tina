@@ -15,7 +15,6 @@ inline constexpr float InspectorTransformLabelWidth = 52.0F;
 inline constexpr float InspectorTransformAxisMinWidth = 52.0F;
 inline constexpr float InspectorTransformAxisMaxWidth = 96.0F;
 inline constexpr float InspectorTransformAxisLabelWidth = 12.0F;
-inline constexpr u64 SnackbarUndoActionToken = 1U;
 
 struct InspectorNodePropertyFieldRow final {
     std::string_view caption{};
@@ -6979,14 +6978,7 @@ auto EditorWorkspaceState::registerUiCallbacks(
             snackbarParts_.action,
             UI::UIButtonActionCallback{
                 [this](const UI::UIButtonActionEvent&) noexcept {
-                    if (!snackbarHost_.has_value()) {
-                        return;
-                    }
-                    const auto action = snackbarHost_->activateAction(
-                        snackbarClock_.now());
-                    if (action == SnackbarUndoActionToken) {
-                        queueEditorCommand(EditorCommand::Undo);
-                    }
+                    requestSnackbarUndo();
                 }});
         !status) {
         return status;

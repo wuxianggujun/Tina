@@ -447,6 +447,7 @@ auto EditorWorkspaceState::applyHierarchyRename(
     ++counters_.authoringEdits;
     if (auto status = validateRuntimePreview(); !status) return status;
     authoringFeedback_ = "Scene node renamed";
+    if (auto status = stageUndoableFeedback(); !status) return status;
     if (auto status = hideHierarchyRename(tree, true); !status) return status;
     if (auto status = refreshHierarchyTree(tree, renamedStableId); !status) return status;
     // A rename keeps the same selected key, so selection polling won't refresh
@@ -602,6 +603,7 @@ auto EditorWorkspaceState::processPendingHierarchyDrop(
     if (auto refresh = refreshHierarchyTree(tree, request.sourceStableId); !refresh) {
         return refresh;
     }
+    if (auto feedback = stageUndoableFeedback(); !feedback) return feedback;
     return refreshAuthoringUi(tree);
 }
 
@@ -702,6 +704,7 @@ auto EditorWorkspaceState::processPendingProjectAssetDrop(
         if (auto refresh = refreshHierarchyTree(tree, added->primaryStableId); !refresh) {
             return refresh;
         }
+        if (auto feedback = stageUndoableFeedback(); !feedback) return feedback;
         return revealInspectorNode(tree, added->primaryStableId);
     }
     if (request.target != ProjectAssetDropTarget::HierarchyNode &&
@@ -1212,14 +1215,19 @@ auto EditorWorkspaceState::executeEditorCommand(
             }
         }
     } historyLabelGuard{this};
-    if (const std::string_view label = historyLabelForCommand(command);
-        !label.empty()) {
+    std::optional<Editor::EditorDocumentKey> editOwner;
+    u64 editRevision = 0;
+    if (const auto label = historyLabelForCommand(command); !label.empty()) {
         // The Timeline can edit its owner while a scene tab is active. Do not
         // refresh the UI before the command has read the event input fields.
         if (command >= EditorCommand::AnimationAddFrame &&
             command <= EditorCommand::AnimationCycleMode) {
+            editOwner = spriteAnimationDocumentOwnerKey_;
+            editRevision = spriteAnimationDocument_.revision();
             spriteAnimationDocument_.setPendingHistoryLabel(label);
-        } else {
+        } else if (const auto* tab = documentTabs_.activeTab()) {
+            editOwner = tab->key;
+            editRevision = activeDocumentRevision();
             stageActiveDocumentHistoryLabel(label);
         }
     }
@@ -3144,6 +3152,7 @@ auto EditorWorkspaceState::executeEditorCommand(
             return hierarchyStatus;
         }
     }
+    bool activatedClip = false;
     if (animationDocumentChanged) {
         const auto owner = documentTabs_.find(spriteAnimationDocumentOwnerKey_);
         if (!owner) {
@@ -3151,10 +3160,17 @@ auto EditorWorkspaceState::executeEditorCommand(
                                        "Edited animation has no document tab");
         }
         if (*owner != documentTabs_.activeIndex()) {
-            return activateDocumentTab(tree, static_cast<u32>(*owner));
+            if (auto activated = activateDocumentTab(tree, static_cast<u32>(*owner)); !activated) return activated;
+            activatedClip = true;
         }
     }
-    return refreshAuthoringUi(tree);
+    // Only offer Undo for a new edit of the intended document. A no-op may
+    // succeed, and history navigation advances revisions without an edit.
+    if (const auto* tab = documentTabs_.activeTab();
+        tab && editOwner == tab->key && activeDocumentRevision() == editRevision + 1U) {
+        if (auto feedback = stageUndoableFeedback(); !feedback) return feedback;
+    }
+    return activatedClip ? Core::success() : refreshAuthoringUi(tree);
 }
 
 auto EditorWorkspaceState::requestSubtreeTemplateSavePath()

@@ -337,6 +337,7 @@ auto EditorWorkspaceState::processViewportTileStroke(
             Tina::Core::CoreErrorCode::OutOfMemory,
             "Editor tile brush feedback allocation failed");
     }
+    if (auto status = stageUndoableFeedback(); !status) return status;
     return refreshAuthoringUi(tree);
 }
 

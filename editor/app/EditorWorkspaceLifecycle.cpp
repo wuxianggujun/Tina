@@ -1998,8 +1998,12 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
             inspectorRegionInput_.reset();
         });
         const auto request = *std::exchange(pendingEditorCommand_, std::nullopt);
-        if (auto status = executeEditorCommand(*tree, request.command, request.assetId); !status) {
-            return status;
+        // The click was routed before tab activation and Inspector blur. Either
+        // can change which revision a plain Undo would remove in this frame.
+        if (!request.snackbarUndoToken || snackbarUndoAvailable(request.snackbarUndoToken)) {
+            if (auto status = executeEditorCommand(*tree, request.command, request.assetId); !status) {
+                return status;
+            }
         }
         // Hand off focus to the chosen action after the palette has closed.
         if (request.command == EditorCommand::CommandPaletteExecute && pendingEditorCommand_) {
@@ -2730,6 +2734,40 @@ auto EditorWorkspaceState::updateHierarchySearch(
     return tree.setTreeViewSelectedIndex(hierarchyTree_, selectedIndex);
 }
 
+auto EditorWorkspaceState::stageUndoableFeedback() -> Core::Status
+{
+    if (!snackbarHost_ || authoringFeedback_.empty() || !authoringEnabled() || !activeCanUndo()) {
+        return Core::success();
+    }
+    // Capture the edit at its commit site. Later feedback (e.g. Save on the
+    // same click as a field commit) must not inherit this action.
+    try {
+        lastSnackbarFeedback_ = authoringFeedback_;
+    } catch (const std::bad_alloc&) {
+        return Core::failure(Core::CoreErrorCode::OutOfMemory, "Editor could not capture edit feedback");
+    }
+    snackbarUndoTarget_ = inspectorTarget().documentOnly();
+    if (++snackbarUndoToken_ == 0U) ++snackbarUndoToken_;
+    snackbarUndoPending_ = true;
+    return Core::success();
+}
+
+bool EditorWorkspaceState::snackbarUndoAvailable(u64 token) const noexcept
+{
+    return token != 0U && token == snackbarUndoToken_ && snackbarUndoTarget_ &&
+           authoringEnabled() && activeCanUndo() && *snackbarUndoTarget_ == inspectorTarget().documentOnly();
+}
+
+void EditorWorkspaceState::requestSnackbarUndo() noexcept
+{
+    if (!snackbarHost_) return;
+    const auto current = snackbarHost_->presentation();
+    if (current.phase == UI::UISnackbarPhase::Exiting || !snackbarUndoAvailable(current.actionToken) ||
+        !queueEditorCommand(EditorCommand::Undo)) return;
+    pendingEditorCommand_->snackbarUndoToken = current.actionToken;
+    (void)snackbarHost_->activateAction(snackbarClock_.now());
+}
+
 auto EditorWorkspaceState::updateSnackbarUi(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
@@ -2737,38 +2775,41 @@ auto EditorWorkspaceState::updateSnackbarUi(
         return Tina::Core::success();
     }
     const Tina::Core::MonotonicTimePoint now = snackbarClock_.now();
-    if (authoringFeedback_.empty()) {
-        lastSnackbarFeedback_.clear();
-    } else if (authoringFeedback_ != lastSnackbarFeedback_) {
-        const UI::UISnackbarTone tone = snackbarToneFor(authoringFeedback_);
-        const bool offerUndo = tone == UI::UISnackbarTone::Success &&
-                               authoringEnabled() && activeCanUndo();
-        std::array<char, UI::UISnackbarMaximumMessageBytes> summary;
-        const UI::UISnackbarMessage message{
-            .text = snackbarTextFor(authoringFeedback_, summary),
-            .actionLabel = offerUndo
-                               ? std::optional<std::string_view>{"Undo"}
-                               : std::nullopt,
-            .actionToken = offerUndo ? u64{1} : u64{0},
-            .tone = tone,
-        };
-        const Tina::Core::Status enqueued = snackbarHost_->enqueue(message, now);
+    (void)snackbarHost_->update(now);
+    if (snackbarUndoTarget_ && !snackbarUndoAvailable(snackbarUndoToken_)) {
+        snackbarUndoTarget_.reset();
+        snackbarUndoPending_ = false;
+    }
+    const bool feedbackChanged = authoringFeedback_ != lastSnackbarFeedback_;
+    if (feedbackChanged) {
         try {
             lastSnackbarFeedback_ = authoringFeedback_;
         } catch (const std::bad_alloc&) {
-            return Tina::Core::failure(
-                Tina::Core::CoreErrorCode::OutOfMemory,
-                "Editor Snackbar feedback tracking allocation failed");
+            return Core::failure(Core::CoreErrorCode::OutOfMemory, "Editor Snackbar feedback tracking allocation failed");
         }
-        if (!enqueued &&
-            enqueued.error().code != UI::UIErrorCode::CapacityExceeded) {
-            return enqueued;
-        }
+        snackbarUndoPending_ = false;
     }
-    (void)snackbarHost_->update(now);
+    // If the fixed queue is full, keep only the latest edit pending. Avoid
+    // formatting a message or producing a capacity error on every busy frame.
+    if ((feedbackChanged || snackbarUndoPending_) && !authoringFeedback_.empty() &&
+        snackbarHost_->queuedCount() < snackbarHost_->config().queueCapacity) {
+        std::array<char, UI::UISnackbarMaximumMessageBytes> summary;
+        const UI::UISnackbarMessage message{
+            .text = snackbarTextFor(authoringFeedback_, summary),
+            .actionLabel = snackbarUndoPending_ ? std::optional<std::string_view>{"Undo"} : std::nullopt,
+            .actionToken = snackbarUndoPending_ ? snackbarUndoToken_ : 0U,
+            .tone = snackbarToneFor(authoringFeedback_),
+        };
+        if (auto enqueued = snackbarHost_->enqueue(message, now); !enqueued) return enqueued;
+        snackbarUndoPending_ = false;
+    }
 
-    const UI::UISnackbarPresentation presentation =
-        snackbarHost_->presentation();
+    auto presentation = snackbarHost_->presentation();
+    if (presentation.hasAction() && (!snackbarUndoTarget_ || presentation.actionToken != snackbarUndoToken_)) {
+        snackbarHost_->dismiss(now);
+        presentation = snackbarHost_->presentation();
+    }
+    if (!presentation.visible()) snackbarUndoTarget_.reset();
     if (presentation.revision == observedSnackbarRevision_) {
         return Tina::Core::success();
     }
@@ -2803,14 +2844,13 @@ auto EditorWorkspaceState::updateSnackbarUi(
         return status;
     }
     UI::UILayoutStyle actionLayout = snackbarActionLayout_;
-    actionLayout.visibility = presentation.hasAction()
-                                  ? UI::UIVisibility::Visible
-                                  : UI::UIVisibility::Collapsed;
+    const bool showAction = presentation.hasAction() && presentation.phase != UI::UISnackbarPhase::Exiting;
+    actionLayout.visibility = showAction ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
     if (auto status = tree.setLayoutStyle(snackbarParts_.action, actionLayout);
         !status) {
         return status;
     }
-    if (presentation.hasAction()) {
+    if (showAction) {
         if (auto status = tree.setText(
                 snackbarParts_.action, presentation.actionLabel);
             !status) {
