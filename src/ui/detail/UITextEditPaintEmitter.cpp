@@ -321,6 +321,9 @@ Core::Result<std::optional<UITextEditCaretGeometry>> UITextEditPaintEmitter::app
     const float scroll = state.multilineEnabled && std::isfinite(state.scrollY) ? state.scrollY : 0.0F;
     const usize selectedLine = caretLine(display, state.preeditActive ? UITextEditCaretAffinity::Downstream : state.caretAffinity);
     std::optional<UITextEditCaretGeometry> caret;
+    UILogicalPoint caretRunOrigin{};
+    const bool followsGlyphRun = hasRaster(state);
+    const auto pixelSnap = followsGlyphRun ? state.style.pixelSnap : UITextPixelSnap::None;
     DisplayLineCursor lineCursor;
     for (usize index = 0; index < display.lineCount; ++index)
     {
@@ -331,12 +334,14 @@ Core::Result<std::optional<UITextEditCaretGeometry>> UITextEditPaintEmitter::app
         const float y = startY + line.top - scroll;
         std::span<const UITextScalarMetrics> scalars{};
         float lineWidth = static_cast<float>(line.endCodepoint - line.beginCodepoint) * fallback;
-        if (hasRaster(state))
+        float baselineY = y;
+        if (followsGlyphRun)
         {
             auto batch = shape(lineState, text);
             if (!batch) { return Core::failure(batch.error()); }
             scalars = batch->scalars;
             lineWidth = batch->metrics.measuredSize.width;
+            baselineY += batch->baselineFromLineTop;
         }
         float lineX = startX;
         if (index == selectedLine)
@@ -362,12 +367,16 @@ Core::Result<std::optional<UITextEditCaretGeometry>> UITextEditPaintEmitter::app
             }
             caret = UITextEditCaretGeometry{{lineX + caretX, y, caretWidth, height}, layout.effectiveClip, scrollX};
         }
+        const UILogicalPoint runOrigin = followsGlyphRun ? UILogicalPoint{lineX, baselineY} : UILogicalPoint{};
+        // Paint the caret last, but retain its own row's scrolled baseline.
+        if (index == selectedLine) { caretRunOrigin = runOrigin; }
         bool exhausted = false;
         selectionRanges(text, line, display.selection, scalars, fallback, [&](float left, float right) {
             if (output.size() == output.capacity()) { exhausted = true; return; }
             output.push_back(UICommittedPaintEntry{.node = layout.node,
                 .worldRect = {lineX + left, y, right - left, height}, .effectiveClip = layout.effectiveClip,
-                .paintOrdinal = ordinal++, .solidFill = state.selectionColor, .kind = UICommittedPaintKind::SolidQuad});
+                .paintOrdinal = ordinal++, .solidFill = state.selectionColor, .kind = UICommittedPaintKind::SolidQuad,
+                .glyphRunOrigin = runOrigin, .glyphPixelSnap = pixelSnap, .followsGlyphRun = followsGlyphRun});
         });
         if (exhausted) { return Core::failure(UIErrorCode::CapacityExceeded, "Text selection paint budget exhausted"); }
         const usize beginByte = lineCursor.lineBeginByte;
@@ -383,7 +392,8 @@ Core::Result<std::optional<UITextEditCaretGeometry>> UITextEditPaintEmitter::app
         if (output.size() == output.capacity()) { return Core::failure(UIErrorCode::CapacityExceeded, "Text caret paint budget exhausted"); }
         output.push_back(UICommittedPaintEntry{.node = layout.node, .worldRect = caret->worldRect,
             .effectiveClip = caret->effectiveClip, .paintOrdinal = ordinal++, .solidFill = state.caretColor,
-            .kind = UICommittedPaintKind::SolidQuad});
+            .kind = UICommittedPaintKind::SolidQuad, .glyphRunOrigin = caretRunOrigin,
+            .glyphPixelSnap = pixelSnap, .followsGlyphRun = followsGlyphRun});
     }
     return caret;
 }

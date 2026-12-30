@@ -751,6 +751,10 @@ index，但所有编辑、删除、导航和替换位置都对齐无第三方依
 BiDi 由 UIFreetype 私有依赖处理，公开 map 不泄漏库类型。多行配置容量不足或 visual-row 构建失败时，authored state 可以暂存并重试；
 最后一次成功提交的 layout/paint/semantics snapshot 以及 route-visible visual rows、scroll 保持不变。
 
+使用字体的 TextEdit 将光标和选区发布为 `followsGlyphRun = true` 的 `UICommittedPaintEntry`。
+该标记仅用于无旋转、无圆角的 `SolidQuad`。渲染端按同一行的 `glyphRunOrigin` 和 `glyphPixelSnap`
+投影浮点顶点。普通矩形默认关闭该标记，沿用整数像素覆盖规则。
+
 `context.text().routeTextClipboardCommand(window, platformFrame, sourceSequence, UITextClipboardCommand, IClipboard&)`
 把 Copy/Cut/Paste 交给当前 committed text focus。剪贴板是必填引用而不是可选依赖：`UITextEditCommand`
 每一条都是 text+selection 的纯函数，剪贴板命令额外需要剪贴板，分成两个 enum 后漏传就是编译错误。

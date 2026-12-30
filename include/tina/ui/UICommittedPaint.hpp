@@ -52,8 +52,12 @@ struct UICommittedPaintEntry final {
     u32 atlasPage = 0;
     UIGlyphImageKind glyphImageKind = UIGlyphImageKind::Coverage;
     float glyphDistanceRange = 0.0F;
+    // Logical line origin at the baseline, shared by glyphs and TextEdit decorations.
     UILogicalPoint glyphRunOrigin{};
     UITextPixelSnap glyphPixelSnap = UITextPixelSnap::None;
+    // Axis-aligned, square-cornered SolidQuad only. Keep subpixel edges even
+    // when the run uses UITextPixelSnap::None.
+    bool followsGlyphRun = false;
     // Image entries retain only authoring identity and source geometry. Asset
     // resolution and frame pinning occur at the Runtime/Render boundary.
     UIImageSource imageSource{};

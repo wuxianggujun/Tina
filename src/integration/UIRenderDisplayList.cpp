@@ -264,6 +264,13 @@ struct TransientTransformRange final {
             return invalidInput(
                 "Committed UI paint kind and corner radii must be valid");
         }
+        if (entry.followsGlyphRun &&
+            (entry.kind != UI::UICommittedPaintKind::SolidQuad || !entry.cornerRadii.isZero() ||
+             entry.rotationRadians != 0.0F || !std::isfinite(entry.glyphRunOrigin.x) ||
+             !std::isfinite(entry.glyphRunOrigin.y) || entry.glyphPixelSnap > UI::UITextPixelSnap::RunOrigin))
+        {
+            return invalidInput("Text decorations require a valid run and a square-cornered, axis-aligned solid quad");
+        }
         if (!validLinePaint(entry))
         {
             return invalidInput(
@@ -540,7 +547,7 @@ struct ProjectedQuad final {
     };
 }
 
-[[nodiscard]] Core::Result<ProjectedQuad> projectGlyph(
+[[nodiscard]] Core::Result<ProjectedQuad> projectTextQuad(
     const UI::UICommittedPaintEntry& entry, const PixelProjection& projection)
 {
     const double originX = projection.viewportLeft + entry.glyphRunOrigin.x * projection.scaleX;
@@ -556,7 +563,7 @@ struct ProjectedQuad final {
     if (!std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) || !std::isfinite(y1) ||
         x0 < minimum || y0 < minimum || x1 >= maximum || y1 >= maximum)
     {
-        return Core::failure(Core::CoreErrorCode::InvalidArgument, "Glyph projection exceeds finite framebuffer coordinates");
+        return Core::failure(Core::CoreErrorCode::InvalidArgument, "Text projection exceeds finite framebuffer coordinates");
     }
     // The integer AABB encloses the FLOAT vertices actually sent to the GPU.
     // It must never replace those vertices (floor/ceil used to stretch glyphs).
@@ -570,7 +577,7 @@ struct ProjectedQuad final {
     const double boundsBottom = std::ceil(static_cast<double>(bottom));
     if (boundsRight > maximum || boundsBottom > maximum || boundsLeft < minimum || boundsTop < minimum)
     {
-        return Core::failure(Core::CoreErrorCode::InvalidArgument, "Glyph AABB exceeds framebuffer coordinate representation");
+        return Core::failure(Core::CoreErrorCode::InvalidArgument, "Text AABB exceeds framebuffer coordinate representation");
     }
     return ProjectedQuad{{static_cast<i32>(boundsLeft), static_cast<i32>(boundsTop),
                           static_cast<u32>(boundsRight - boundsLeft), static_cast<u32>(boundsBottom - boundsTop)},
@@ -1308,13 +1315,20 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         const bool solidLine = entry.kind == UI::UICommittedPaintKind::SolidLine;
         Render::UIPixelRect boundsValue{};
         std::optional<Render::UISolidQuadVertices> explicitVertices;
-        if (entry.kind == UI::UICommittedPaintKind::Glyph &&
+        if ((entry.kind == UI::UICommittedPaintKind::Glyph || entry.followsGlyphRun) &&
             entry.worldRect.width > 0.0F && entry.worldRect.height > 0.0F)
         {
-            auto projected = projectGlyph(transformedEntry, *projection);
+            auto projected = projectTextQuad(transformedEntry, *projection);
             if (!projected) { return Core::failure(projected.error()); }
-            boundsValue = projected->bounds;
-            explicitVertices = projected->vertices;
+            // A very narrow selection can collapse at float precision. Submit
+            // empty bounds for pruning instead of a degenerate explicit quad.
+            const auto& vertices = projected->vertices;
+            if (!entry.followsGlyphRun || (vertices.topLeft.x < vertices.topRight.x &&
+                                          vertices.topLeft.y < vertices.bottomLeft.y))
+            {
+                boundsValue = projected->bounds;
+                explicitVertices = vertices;
+            }
         }
         else if (solidLine)
         {
