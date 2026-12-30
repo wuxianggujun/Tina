@@ -618,13 +618,23 @@ auto EditorWorkspaceState::queueAutosaveRestoreScan() noexcept -> void
     }
 }
 
+auto EditorWorkspaceState::autosaveRestoreTargetDirty(
+    const Tina::Editor::EditorDocumentTabDesc& tab) const noexcept -> bool
+{
+    // Tab switches synchronize the outgoing document. The active document
+    // may have changed since its tab badge was last updated.
+    return &tab == documentTabs_.activeTab() ? activeTabDocumentDirty() : tab.dirty;
+}
+
 auto EditorWorkspaceState::processPendingAutosaveRestore(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
     if (!pendingAutosaveRestoreKey_.has_value() || autosaveRestoreDialogVisible_) {
         return Tina::Core::success();
     }
-    if (!documentTabs_.find(*pendingAutosaveRestoreKey_)) {
+    const auto index = documentTabs_.find(*pendingAutosaveRestoreKey_);
+    const auto* tab = index ? documentTabs_.tab(*index) : nullptr;
+    if (!tab) {
         pendingAutosaveRestoreKey_.reset();
         queueAutosaveRestoreScan();
         return Tina::Core::success();
@@ -638,6 +648,12 @@ auto EditorWorkspaceState::processPendingAutosaveRestore(
     auto dialogOpen = hasOpenWorkspaceDialog(tree);
     if (!dialogOpen) return Tina::Core::failure(std::move(dialogOpen.error()));
     if (*dialogOpen) return Tina::Core::success();
+    if (autosaveRestoreTargetDirty(*tab)) {
+        authoringFeedback_ = "Autosave kept because the document has unsaved changes";
+        pendingAutosaveRestoreKey_.reset();
+        queueAutosaveRestoreScan();
+        return Tina::Core::success();
+    }
     return showAutosaveRestoreModal(tree);
 }
 
@@ -690,10 +706,15 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
     }
     const auto key = *pendingAutosaveRestoreKey_;
     const auto tabIndex = documentTabs_.find(key);
+    const auto* tab = tabIndex ? documentTabs_.tab(*tabIndex) : nullptr;
     auto* session = findDocumentSession(key);
     const std::string stem = autosaveStem(key);
-    if (!tabIndex || !session || stem.empty()) {
+    if (!tab || !session || stem.empty()) {
         authoringFeedback_ = "Autosave restore skipped: document tab is no longer open";
+        return finishRestore();
+    }
+    if (autosaveRestoreTargetDirty(*tab)) {
+        authoringFeedback_ = "Autosave kept because the document has unsaved changes";
         return finishRestore();
     }
     std::error_code pathError;

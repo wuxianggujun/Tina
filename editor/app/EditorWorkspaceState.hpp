@@ -5185,6 +5185,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] std::error_code clearDocumentAutosave(Tina::Editor::EditorDocumentKey key) noexcept;
     [[nodiscard]] bool tryCleanupDocumentAutosave(Tina::Editor::EditorDocumentKey key) noexcept;
     void queueAutosaveRestoreScan() noexcept;
+    [[nodiscard]] bool autosaveRestoreTargetDirty(
+        const Tina::Editor::EditorDocumentTabDesc& tab) const noexcept;
     [[nodiscard]] Tina::Core::Status processPendingAutosaveRestore(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status showAutosaveRestoreModal(
