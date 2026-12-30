@@ -213,7 +213,7 @@ try {
 字形平移、选区覆盖和光标宽度。滚动后红色通道最多差 1 级，内容框外保持黑色。失焦后应恢复行首文字，
 选区和光标都消失。测试通过公开接口设置焦点和选区，未模拟鼠标或输入法。
 
-## 安装版 SDK 单行输入框指针拖选测试
+## 安装版 SDK 单行输入框拖选与输入法测试
 
 带 `UIFreetype` 的 Desktop SDK 可单独构建 `tina_sdk_text_drag_probe`。复用上一节的 CMake 配置，
 在同一个 PowerShell 窗口执行下列命令。这个测试使用思源黑体的等宽汉字，字号为 11.875 逻辑像素。
@@ -226,6 +226,8 @@ try {
     $env:TINA_UI_FONT_PATH = (Resolve-Path 'resources/fonts/SourceHanSansSC-Regular.otf').Path
     & "$build/Release/tina_sdk_text_drag_probe.exe"
     if ($LASTEXITCODE -ne 0) { throw 'TextEdit drag check failed' }
+    & "$build/Release/tina_sdk_text_drag_probe.exe" --ime
+    if ($LASTEXITCODE -ne 0) { throw 'TextEdit IME check failed' }
 } finally {
     $env:PATH, $env:TINA_UI_FONT_PATH = $savedPath, $savedFont
 }
@@ -236,8 +238,16 @@ try {
 反向拖出左侧，再次右拖并回到框内，最终在右侧松键。静止帧只推进 UI 时钟，分别检查停留
 49 毫秒和 50 毫秒的结果、反向重新计时、按已发布偏移命中以及松键后停止滚动。
 在 `updateUI` 读取选区，在 `submitFrame` 对照字形平移、选区两端、光标和平台收到的逻辑插入位置。
-100%、125%、150%、175%、200% 各提交 24 帧。比例由测试指定，覆盖到渲染指令提交为止，
-不操作系统鼠标，不创建原生窗口，不验证真实显示器切换、输入法窗口或 GPU 输出。
+默认模式每档提交 24 帧。
+
+加 `--ime` 时每档提交 11 帧。首帧记录“生命魔法背包装备技能书”的字形，缩窄后选中“背包”，
+预编辑“技”和“技能书”，在文字不变时移动组合光标并触发横向滚动。取消应恢复原选区和视口。
+再次预编辑后，按 Windows 后端的顺序在同一帧提交 `Ended` 和 `TextInputTransition`。
+正文只替换一次，确认时字形和光标保持原位，预编辑颜色消失。失焦后平台应收到空的插入位置。
+测试分别核对更新阶段的正文与选区、平台收到的逻辑光标矩形和绘制指令中的字形、选区与光标。
+
+两种模式都用受控平台帧模拟 100%、125%、150%、175%、200% 缩放，验证到渲染指令提交为止。
+不操作系统鼠标，不创建原生窗口，不验证真实显示器切换、系统输入法候选窗口或 GPU 输出。
 
 ## UI 细线读回测试
 

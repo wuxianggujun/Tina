@@ -26,6 +26,9 @@ constexpr u32 Anchor = 3, Visible = 4;
 constexpr float Start = Left + Anchor * Advance, Right = 148, Back = 4, Inside = Left + Advance;
 constexpr UI::UITextStyle Style{.logicalSize = Advance, .color = UI::rgb(0xFF0000),
                                 .pixelSnap = UI::UITextPixelSnap::RunOrigin};
+constexpr std::string_view Document = "生命魔法背包装备";
+constexpr std::u32string_view Original = U"生命魔法背包装备";
+constexpr std::u32string_view Reference = U"生命魔法背包装备技能书";
 
 // Absolute times on the UI clock. Unchanged positions emit no move event.
 // caret and first are the expected insertion point and first visible character
@@ -51,39 +54,104 @@ constexpr Step Steps[]{
     {690, Right, false, 7, 3}, {790, Right, false, 7, 3}, {800, Back, false, 7, 3},
 };
 
+// The IME replaces 背包 at [4,6). Keep input independent of the expected
+// composed line: cursor-only updates must move the caret even with identical bytes.
+using Stage = P::TextCompositionStage;
+enum class View { Wide, Selected, ShortPreview, Preview, Committed, Blurred };
+struct ImeStep {
+    std::optional<Stage> stage;
+    std::string_view text;
+    u32 cursor;
+    View view;
+    u32 caret, first;
+};
+constexpr ImeStep ImeSteps[]{
+    {{}, {}, 0, View::Wide, 0, 0},
+    {{}, {}, 0, View::Selected, 6, 2},
+    {Stage::Started, "技", 1, View::ShortPreview, 5, 2},
+    {Stage::Updated, "技能书", 1, View::Preview, 5, 2},
+    {Stage::Updated, "技能书", 3, View::Preview, 7, 3},
+    {Stage::Cancelled, {}, 0, View::Selected, 6, 2},
+    {Stage::Started, "技能书", 2, View::Preview, 6, 2},
+    {Stage::Updated, "技能书", 3, View::Preview, 7, 3},
+    {Stage::Ended, "技能书", 0, View::Committed, 7, 3},
+    {{}, {}, 0, View::Committed, 7, 3}, // No duplicate commit on an idle frame.
+    {{}, {}, 0, View::Blurred, 0, 0},
+};
+
 struct Probe final : Core::IMonotonicClock {
+    bool ime = false;
     P::WindowMetricsSnapshot metrics{};
     std::optional<P::TextInputPlacement> placement;
     usize step = 0, checked = 0;
 
+    usize frameCount() const { return ime ? std::size(ImeSteps) : std::size(Steps); }
+    int elapsedMs() const noexcept { return ime ? static_cast<int>(step) * 16 : Steps[step].ms; }
     Core::MonotonicTimePoint now() const noexcept override
     {
-        return Core::MonotonicTimePoint{} + std::chrono::milliseconds{Steps[step].ms};
+        return Core::MonotonicTimePoint{} + std::chrono::milliseconds{elapsedMs()};
     }
     Core::Error error(std::string_view reason) const
     {
         return Core::Error{Core::CoreErrorCode::Internal, std::format("{}px frame {} ({}ms): {}",
-            metrics.framebufferExtent.width, step, Steps[step].ms, reason)};
+            metrics.framebufferExtent.width, step, elapsedMs(), reason)};
     }
 };
 
-class PointerBackend final : public P::IPlatformBackend {
+class InputBackend final : public P::IPlatformBackend {
   public:
-    PointerBackend(Probe& probe, P::PlatformFrameBuilder builder) : probe_(probe), builder_(std::move(builder)) {}
+    InputBackend(Probe& probe, P::PlatformFrameBuilder builder) : probe_(probe), builder_(std::move(builder)) {}
     Core::Result<std::optional<P::WindowMetricsSnapshot>> initialPrimaryWindowMetrics() override
     {
         return probe_.metrics;
     }
     Core::Result<P::PlatformPollResult> pollFrame() override
     {
-        if (next_ == std::size(Steps)) return P::PlatformPollResult::Exit();
+        if (next_ == probe_.frameCount()) return P::PlatformPollResult::Exit();
         const usize i = next_++;
         probe_.step = i;
-        const auto& current = Steps[i];
-        const auto& previous = Steps[i ? i - 1 : 0];
         const auto& metrics = probe_.metrics;
         if (auto s = builder_.beginFrame({i + 1}); !s) return Core::failure(s.error());
         P::WindowInputSnapshot input{.window = metrics.window, .sourceMetricsRevision = metrics.revision};
+        if (auto s = probe_.ime ? appendIme(input, ImeSteps[i]) : appendPointer(input, i); !s)
+            return Core::failure(s.error());
+        auto frame = builder_.finishFrame();
+        if (!frame) return Core::failure(frame.error());
+        return P::PlatformPollResult::Continue(*frame);
+    }
+    Core::Status updateTextInputPlacement(std::optional<P::TextInputPlacement> placement) override
+    {
+        // Keep the latest value like a real backend. An unchanged hint can be reused.
+        probe_.placement = placement;
+        return Core::success();
+    }
+    Core::Status setPointerCaptureMode(P::PointerCaptureMode) override { return Core::success(); }
+    P::IClipboard* clipboard() noexcept override { return nullptr; }
+    P::IShellReveal* shellReveal() noexcept override { return nullptr; }
+    P::ISoftKeyboard* softKeyboard() noexcept override { return nullptr; }
+    void shutdown() noexcept override {}
+
+  private:
+    Core::Status appendIme(const P::WindowInputSnapshot& input, const ImeStep& step)
+    {
+        if (!builder_.setPrimaryWindowSnapshot(probe_.metrics, input)) return Core::failure(probe_.error("Bad snapshot"));
+        if (!step.stage) return Core::success();
+        // GLFW/IMM32 drains Ended and the actual commit as separate transitions in one frame.
+        const bool commit = *step.stage == Stage::Ended;
+        if (builder_.appendInputTransition(P::TextCompositionTransition{
+                .window = input.window, .preeditUtf8 = commit ? std::string_view{} : step.text,
+                .cursorCodepoint = step.cursor, .stage = *step.stage}) != P::FrameBatchAppendResult::Appended)
+            return Core::failure(probe_.error("Composition rejected"));
+        if (commit && builder_.appendInputTransition(P::TextInputTransition{
+                .window = input.window, .committedUtf8 = step.text}) != P::FrameBatchAppendResult::Appended)
+            return Core::failure(probe_.error("Commit rejected"));
+        return Core::success();
+    }
+    Core::Status appendPointer(P::WindowInputSnapshot& input, usize i)
+    {
+        const auto& metrics = probe_.metrics;
+        const auto& current = Steps[i];
+        const auto& previous = Steps[i ? i - 1 : 0];
         auto& mouse = input.pointers[P::PrimaryPointerId];
         mouse.logicalX = current.x;
         mouse.logicalY = Top + 6;
@@ -98,29 +166,16 @@ class PointerBackend final : public P::IPlatformBackend {
                 .window = metrics.window, .state = current.held ? P::DigitalTransition::Down : P::DigitalTransition::Up,
                 .logicalX = current.x, .logicalY = mouse.logicalY}) != P::FrameBatchAppendResult::Appended)
             return Core::failure(probe_.error("Button transition rejected"));
-        auto frame = builder_.finishFrame();
-        if (!frame) return Core::failure(frame.error());
-        return P::PlatformPollResult::Continue(*frame);
-    }
-    Core::Status updateTextInputPlacement(std::optional<P::TextInputPlacement> placement) override
-    {
-        probe_.placement = placement;
         return Core::success();
     }
-    Core::Status setPointerCaptureMode(P::PointerCaptureMode) override { return Core::success(); }
-    P::IClipboard* clipboard() noexcept override { return nullptr; }
-    P::IShellReveal* shellReveal() noexcept override { return nullptr; }
-    P::ISoftKeyboard* softKeyboard() noexcept override { return nullptr; }
-    void shutdown() noexcept override {}
-  private:
     Probe& probe_;
     P::PlatformFrameBuilder builder_;
     usize next_ = 0;
 };
 
-class DragState final : public IGameState {
+class EditState final : public IGameState {
   public:
-    explicit DragState(const Probe& probe) : probe_(probe) {}
+    explicit EditState(const Probe& probe) : probe_(probe) {}
     Core::Status onEnter(GameStateEnterContext& context) override
     {
         auto builder = context.primaryWindowUIRootBuilder();
@@ -130,7 +185,7 @@ class DragState final : public IGameState {
         root_ = std::move(*root);
         auto ui = builder->treeUpdater(root_);
         if (!ui) return Core::failure(ui.error());
-        auto field = UI::makeTextEditElement("生命魔法背包装备");
+        auto field = UI::makeTextEditElement(probe_.ime ? "生命魔法背包装备技能书" : Document);
         field.contentAlignment = {};
         field.visual = {.boxPaint = UI::makeSolidBox(UI::rgb(0))};
         field.textStyle = Style;
@@ -151,7 +206,28 @@ class DragState final : public IGameState {
         if (!i) return Core::success();
         auto ui = context.primaryWindowUITreeUpdater(root_);
         if (!ui) return Core::failure(ui.error());
-        if (i == 1) return ui->setLayoutStyle(edit_, narrow_);
+        if (i == 1)
+        {
+            if (auto s = ui->setLayoutStyle(edit_, narrow_); !s) return s;
+            if (!probe_.ime) return Core::success();
+            if (auto s = ui->setText(edit_, Document); !s) return s;
+            if (auto s = ui->requestFocus(edit_); !s) return s;
+            if (auto s = ui->setTextSelection(edit_, {4, 6}); !s) return s;
+        }
+        if (probe_.ime)
+        {
+            const View view = ImeSteps[i].view;
+            const bool committed = view == View::Committed || view == View::Blurred;
+            auto text = ui->text(edit_);
+            if (!text) return Core::failure(text.error());
+            if (*text != (committed ? "生命魔法技能书装备" : Document))
+                return Core::failure(probe_.error("Incorrect committed document during IME input"));
+            auto selection = ui->textSelection(edit_);
+            if (!selection) return Core::failure(selection.error());
+            if (*selection != (committed ? UI::UITextSelection{7, 7} : UI::UITextSelection{4, 6}))
+                return Core::failure(probe_.error("Incorrect document selection during IME input"));
+            return view == View::Blurred ? ui->clearFocus() : Core::success();
+        }
         // Input has been routed. Stationary auto-scroll runs later, during commit.
         auto selection = ui->textSelection(edit_);
         if (!selection) return Core::failure(selection.error());
@@ -171,13 +247,14 @@ class DragState final : public IGameState {
 
 bool nearPixel(double a, double b) { return std::abs(a - b) < .001; }
 
-class DragDevice final : public Render::IRenderDevice {
+class EditDevice final : public Render::IRenderDevice {
   public:
-    explicit DragDevice(Probe& probe) : probe_(probe) {}
+    explicit EditDevice(Probe& probe) : probe_(probe) {}
     Core::Result<Render::RenderFrameSubmission> submitFrame(const Render::RenderFrame& frame) override
     {
         const usize i = probe_.step;
         if (i != probe_.checked) return Core::failure(probe_.error("Skipped or repeated submission"));
+        if (!i && probe_.placement) return Core::failure(probe_.error("Unexpected initial placement"));
         const auto list = frame.primaryWindowUIDisplayList;
         if (!i)
         {
@@ -189,15 +266,28 @@ class DragDevice final : public Render::IRenderDevice {
                 if (cmd.kind != Render::UIDrawCommandKind::Glyph) continue;
                 if (index == glyphs_.size() || !cmd.vertices || cmd.atlasUv.empty() ||
                     std::ranges::find(glyphs_, cmd.atlasUv) != glyphs_.end())
-                    return Core::failure(probe_.error("Expected eight distinct CJK glyphs"));
+                    return Core::failure(probe_.error("Expected distinct CJK reference glyphs"));
                 glyphs_[index] = cmd.atlasUv;
                 origins_[index++] = cmd.vertices->topLeft;
             }
-            if (index != glyphs_.size()) return Core::failure(probe_.error("Incomplete wide reference"));
+            if (index != (probe_.ime ? Reference.size() : Original.size()))
+                return Core::failure(probe_.error("Incomplete wide reference"));
+        }
+        else if (probe_.ime)
+        {
+            const auto& step = ImeSteps[i];
+            std::u32string_view line = U"生命魔法技能书装备";
+            if (step.view == View::Selected) line = Original;
+            if (step.view == View::ShortPreview) line = U"生命魔法技装备";
+            const u32 anchor = step.view == View::Selected ? 4 : step.caret;
+            if (auto s = checkLine(list, line, step.first, step.caret, anchor, step.view); !s)
+                return Core::failure(s.error());
         }
         else if (i >= 2)
         {
-            if (auto s = checkDrag(list); !s) return Core::failure(s.error());
+            const auto& step = Steps[i];
+            if (auto s = checkLine(list, Original, step.first, step.caret, Anchor, View::Selected); !s)
+                return Core::failure(s.error());
         }
         ++probe_.checked;
         return Render::RenderFrameSubmission::Submitted(stats_.submitted++);
@@ -207,22 +297,26 @@ class DragDevice final : public Render::IRenderDevice {
     void shutdown() noexcept override {}
 
   private:
-    Core::Status checkDrag(Render::UIDisplayListView list) const
+    Core::Status checkLine(Render::UIDisplayListView list, std::u32string_view line,
+                           u32 first, u32 caretIndex, u32 anchorIndex, View view)
     {
-        const auto& step = Steps[probe_.step];
-        const float logical = Left - step.first * Advance;
+        const bool focused = view != View::Blurred;
+        const bool preview = view == View::ShortPreview || view == View::Preview;
+        const float logical = Left - first * Advance;
         const auto& placement = probe_.placement;
-        if (!placement || placement->window != probe_.metrics.window ||
-            !nearPixel(placement->caret.x, logical + step.caret * Advance) || !nearPixel(placement->caret.y, Top) ||
-            !nearPixel(placement->caret.width, Stroke) || !nearPixel(placement->caret.height, Advance * Style.lineHeightScale))
+        if (placement.has_value() != focused) return Core::failure(probe_.error("Missing or stale placement"));
+        const float height = Advance * Style.lineHeightScale;
+        if (placement && (placement->window != probe_.metrics.window ||
+            !nearPixel(placement->caret.x, logical + caretIndex * Advance) || !nearPixel(placement->caret.y, Top) ||
+            !nearPixel(placement->caret.width, Stroke) || !nearPixel(placement->caret.height, height)))
             return Core::failure(probe_.error("Incorrect logical text input placement"));
 
         const float scale = static_cast<float>(probe_.metrics.framebufferExtent.width) / probe_.metrics.logicalExtent.width;
         const float origin = std::round(logical * scale);
         const float shift = origin - std::round(Left * scale);
-        const float caret = origin + step.caret * Advance * scale;
-        const float anchor = origin + Anchor * Advance * scale;
-        std::array<bool, 8> seen{};
+        const float caret = origin + caretIndex * Advance * scale;
+        const float anchor = origin + anchorIndex * Advance * scale;
+        std::array<bool, Reference.size()> seen{};
         bool selected = false, cursor = false;
         for (const auto& cmd : list.commands())
         {
@@ -230,15 +324,24 @@ class DragDevice final : public Render::IRenderDevice {
             {
                 const auto it = std::ranges::find(glyphs_, cmd.atlasUv);
                 const auto index = static_cast<usize>(it - glyphs_.begin());
-                if (it == glyphs_.end() || seen[index] || !cmd.vertices || cursor ||
-                    !nearPixel(cmd.vertices->topLeft.x, origins_[index].x + shift) ||
+                if (it == glyphs_.end()) return Core::failure(probe_.error("Unrecognized glyph"));
+                // A replacement can move the suffix as well as the viewport.
+                const auto slot = line.find(Reference[index]);
+                if (slot == line.npos || seen[slot] || !cmd.vertices || cursor ||
+                    !nearPixel(cmd.vertices->topLeft.x, origins_[index].x + shift +
+                        (static_cast<float>(slot) - static_cast<float>(index)) * Advance * scale) ||
                     !nearPixel(cmd.vertices->topLeft.y, origins_[index].y))
                     return Core::failure(probe_.error("Glyph did not follow the scrolled run"));
-                seen[index] = true;
+                const bool inPreedit = preview && slot >= 4 && slot < line.size() - 2;
+                constexpr Render::UIPremultipliedRgba8 body{255, 0, 0, 255};
+                const bool tinted = cmd.color != body;
+                if (probe_.ime && (cmd.color.transparent() || tinted != inPreedit))
+                    return Core::failure(probe_.error("Wrong preedit tint range"));
+                seen[slot] = true;
             }
             else if (cmd.color == Render::UIPremultipliedRgba8{0, 255, 0, 255})
             {
-                if (selected || cursor || seen[step.first] || !cmd.vertices ||
+                if (selected || cursor || seen[first] || !cmd.vertices ||
                     !nearPixel(cmd.vertices->topLeft.x, std::min(anchor, caret)) ||
                     !nearPixel(cmd.vertices->topRight.x, std::max(anchor, caret)))
                     return Core::failure(probe_.error("Selection did not follow the scrolled run"));
@@ -249,20 +352,27 @@ class DragDevice final : public Render::IRenderDevice {
                 if (cursor || !cmd.vertices || !nearPixel(cmd.vertices->topLeft.x, caret) ||
                     !nearPixel(cmd.vertices->topRight.x, caret + Stroke * scale))
                     return Core::failure(probe_.error("Caret did not follow the scrolled run"));
+                // The baseline can snap by half a pixel, but horizontal edits must not move it.
+                const float y = cmd.vertices->topLeft.y;
+                if (std::abs(y - Top * scale) > .501F || !nearPixel(cmd.vertices->bottomLeft.y, y + height * scale) ||
+                    (caretY_ && !nearPixel(y, *caretY_)))
+                    return Core::failure(probe_.error("Caret moved vertically or changed height"));
+                caretY_ = y;
                 cursor = true;
             }
         }
-        for (u32 j = step.first; j < step.first + Visible; ++j)
+        for (u32 j = first; j < first + Visible; ++j)
             if (!seen[j]) return Core::failure(probe_.error("Missing visible glyph"));
-        if (!cursor || selected != (step.caret != Anchor))
+        if (cursor != focused || selected != (caretIndex != anchorIndex))
             return Core::failure(probe_.error("Missing or stale selection/caret"));
         return Core::success();
     }
     Probe& probe_;
     Render::RenderStatistics stats_{};
     // Retain values only. RenderFrame and its command and atlas views expire on return.
-    std::array<Render::UIPixelRect, 8> glyphs_{};
-    std::array<Render::UISubpixelPoint, 8> origins_{};
+    std::array<Render::UIPixelRect, Reference.size()> glyphs_{};
+    std::array<Render::UISubpixelPoint, Reference.size()> origins_{};
+    std::optional<float> caretY_;
 };
 
 class Application final : public IGameApplication {
@@ -270,19 +380,20 @@ class Application final : public IGameApplication {
     explicit Application(const Probe& probe) : probe_(probe) {}
     Core::Result<std::unique_ptr<IGameState>> createInitialState(GameStartupContext&) override
     {
-        return std::unique_ptr<IGameState>{std::make_unique<DragState>(probe_)};
+        return std::unique_ptr<IGameState>{std::make_unique<EditState>(probe_)};
     }
   private:
     const Probe& probe_;
 };
 
-Core::Status run(const Desktop::UiFontFile& font, u32 percent)
+Core::Status run(const Desktop::UiFontFile& font, u32 percent, bool ime)
 {
     auto pool = Core::GenerationPool<int, P::WindowRegistryTag>::Create(1);
     if (!pool) return Core::failure(pool.error());
     auto window = pool->tryEmplace(0);
     if (!window) return Core::failure(window.error());
     Probe probe;
+    probe.ime = ime;
     probe.metrics = {.window = *window, .logicalExtent = {160, 64},
                      .framebufferExtent = {160 * percent / 100, 64 * percent / 100},
                      .contentScale = {percent / 100.F, percent / 100.F},
@@ -299,11 +410,11 @@ Core::Status run(const Desktop::UiFontFile& font, u32 percent)
                 -> Core::Result<std::unique_ptr<P::IPlatformBackend>> {
                 auto builder = P::PlatformFrameBuilder::Create(params.frameCapacities);
                 if (!builder) return Core::failure(builder.error());
-                return std::unique_ptr<P::IPlatformBackend>{std::make_unique<PointerBackend>(probe, std::move(*builder))};
+                return std::unique_ptr<P::IPlatformBackend>{std::make_unique<InputBackend>(probe, std::move(*builder))};
             },
             .createRenderDevice = [&](const Render::RenderDeviceCreateParams&)
                 -> Core::Result<std::unique_ptr<Render::IRenderDevice>> {
-                return std::unique_ptr<Render::IRenderDevice>{std::make_unique<DragDevice>(probe)};
+                return std::unique_ptr<Render::IRenderDevice>{std::make_unique<EditDevice>(probe)};
             },
         },
         .createPrimaryWindowUIContext = [&](P::WindowId owner, const UI::UIContextCapacityConfig& capacities,
@@ -321,15 +432,22 @@ Core::Status run(const Desktop::UiFontFile& font, u32 percent)
     Application application(probe);
     auto exit = (*host)->run(application);
     if (!exit) return Core::failure(exit.error());
-    if (*exit != RunExitReason::PrimaryWindowRequestedClose || probe.checked != std::size(Steps))
-        return Core::failure(probe.error("Incomplete pointer sequence"));
-    std::cout << "scale=" << percent << "% frames=" << probe.checked << " dragFrames=" << probe.checked - 2 << '\n';
+    if (*exit != RunExitReason::PrimaryWindowRequestedClose || probe.checked != probe.frameCount())
+        return Core::failure(probe.error("Incomplete input sequence"));
+    std::cout << "scale=" << percent << "% frames=" << probe.checked
+              << (ime ? " imeFrames=" : " dragFrames=") << probe.checked - (ime ? 1 : 2) << '\n';
     return Core::success();
 }
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    const bool ime = argc == 2 && std::string_view{argv[1]} == "--ime";
+    if (argc != 1 && !ime)
+    {
+        std::cerr << "Usage: tina_sdk_text_drag_probe [--ime]\n";
+        return 1;
+    }
     auto font = Desktop::resolveUiFontBytes();
     if (!font || !font->bytes)
     {
@@ -338,7 +456,7 @@ int main()
     }
     for (const u32 percent : {100U, 125U, 150U, 175U, 200U})
     {
-        if (auto status = run(*font, percent); !status)
+        if (auto status = run(*font, percent, ime); !status)
         {
             std::cerr << status.error().message << '\n';
             return 1;
