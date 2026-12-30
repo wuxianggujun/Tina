@@ -176,21 +176,27 @@ inline constexpr std::array kCommandPaletteCatalog{
 } // namespace
 
 auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) const noexcept
-    -> EditorWorkspaceState::CommandPaletteAvailability
+    -> EditorWorkspaceState::CommandAvailability
 {
     if (playSessionActive() && !commandAllowedDuringPlay(command)) {
         return {.enabled = false, .reason = "Play session is active"};
     }
+    if (targetsProjectAsset(command)) {
+        if (!commandPaletteAsset_.id || commandPaletteAsset_.id != selectedProjectAssetTarget()) {
+            return {.enabled = false, .reason = "Select a visible Project Asset"};
+        }
+        return projectAssetCommandAvailability(command, commandPaletteAsset_);
+    }
     switch (command) {
     case EditorCommand::Undo:
         return activeCanUndo()
-                   ? CommandPaletteAvailability{.enabled = true}
-                   : CommandPaletteAvailability{
+                   ? CommandAvailability{.enabled = true}
+                   : CommandAvailability{
                          .enabled = false, .reason = "Nothing to undo"};
     case EditorCommand::Redo:
         return activeCanRedo()
-                   ? CommandPaletteAvailability{.enabled = true}
-                   : CommandPaletteAvailability{
+                   ? CommandAvailability{.enabled = true}
+                   : CommandAvailability{
                          .enabled = false, .reason = "Nothing to redo"};
     case EditorCommand::SaveAs:
         if (prefab2DEditingContext() && !temporaryProjectActive()) {
@@ -227,29 +233,29 @@ auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) con
         return {.enabled = true};
     case EditorCommand::SceneAdd:
         return sceneDocumentActive()
-                   ? CommandPaletteAvailability{.enabled = true}
-                   : CommandPaletteAvailability{
+                   ? CommandAvailability{.enabled = true}
+                   : CommandAvailability{
                          .enabled = false,
                          .reason = "Requires a World2D or World3D document"};
     case EditorCommand::ToggleCameraPreview:
         return workspaceMode_ == WorkspaceMode::World2D && authoringEnabled()
-                   ? CommandPaletteAvailability{.enabled = true}
-                   : CommandPaletteAvailability{
+                   ? CommandAvailability{.enabled = true}
+                   : CommandAvailability{
                          .enabled = false, .reason = "Requires the 2D workspace"};
     case EditorCommand::ViewportCyclePreset:
     case EditorCommand::ViewportPresetTop:
     case EditorCommand::ViewportPresetFront:
     case EditorCommand::ViewportPresetRight:
         return workspaceMode_ == WorkspaceMode::World3D
-                   ? CommandPaletteAvailability{.enabled = true}
-                   : CommandPaletteAvailability{
+                   ? CommandAvailability{.enabled = true}
+                   : CommandAvailability{
                          .enabled = false, .reason = "Requires the 3D workspace"};
     case EditorCommand::PlayPause:
     case EditorCommand::PlayStep:
     case EditorCommand::PlayStop:
         return playSessionActive()
-                   ? CommandPaletteAvailability{.enabled = true}
-                   : CommandPaletteAvailability{
+                   ? CommandAvailability{.enabled = true}
+                   : CommandAvailability{
                          .enabled = false, .reason = "Play session is not active"};
     case EditorCommand::PaintTile:
     case EditorCommand::EraseTile:
@@ -259,8 +265,8 @@ auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) con
     case EditorCommand::BakeNavigation2D:
     case EditorCommand::GenerateTileMapGameplay:
         return tileMapEditingContext()
-                   ? CommandPaletteAvailability{.enabled = true}
-                   : CommandPaletteAvailability{
+                   ? CommandAvailability{.enabled = true}
+                   : CommandAvailability{
                          .enabled = false, .reason = "Requires TileMap editing"};
     case EditorCommand::AnimationTogglePlayback:
     case EditorCommand::AnimationPreviousFrame:
@@ -271,15 +277,15 @@ auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) con
     case EditorCommand::AnimationCycleMode:
     case EditorCommand::AnimationCookPreview:
         return workspaceMode_ == WorkspaceMode::World2D
-                   ? CommandPaletteAvailability{.enabled = true}
-                   : CommandPaletteAvailability{
+                   ? CommandAvailability{.enabled = true}
+                   : CommandAvailability{
                          .enabled = false,
                          .reason = "Sprite animation is available in 2D"};
     case EditorCommand::FxPreviewPlay:
     case EditorCommand::FxPreviewRestart:
         return fxEditingContext()
-                   ? CommandPaletteAvailability{.enabled = true}
-                   : CommandPaletteAvailability{
+                   ? CommandAvailability{.enabled = true}
+                   : CommandAvailability{
                          .enabled = false, .reason = "Requires an open Fx2D document"};
     case EditorCommand::AudioPreviewPlay:
         if (const auto reason = audioPreviewBlockReason(); !reason.empty()) {
@@ -289,43 +295,22 @@ auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) con
             return {.enabled = false, .reason = "Audio preview is changing"};
         }
         return resolveAudioPreviewTarget().has_value()
-                   ? CommandPaletteAvailability{.enabled = true}
-                   : CommandPaletteAvailability{
+                   ? CommandAvailability{.enabled = true}
+                   : CommandAvailability{
                          .enabled = false,
                          .reason = "Select an AudioClip or AudioPlayer2D"};
     case EditorCommand::AudioPreviewStop:
         return canStopAudioPreview()
-                   ? CommandPaletteAvailability{.enabled = true}
-                   : CommandPaletteAvailability{
+                   ? CommandAvailability{.enabled = true}
+                   : CommandAvailability{
                          .enabled = false, .reason = "Audio preview is not playing"};
-    case EditorCommand::OpenSelectedProjectAsset:
-    case EditorCommand::InspectSelectedProjectAsset:
-    case EditorCommand::ReimportSelectedProjectAsset:
-    case EditorCommand::CopyProjectAssetId:
-    case EditorCommand::CopyProjectAssetSourcePath:
-    case EditorCommand::RemoveSelectedProjectAsset:
-    case EditorCommand::LocateProjectAssetSource:
-        if (!observedProjectAssetSelectionIndex_.has_value()) {
-            return {.enabled = false, .reason = "Select a Project Asset"};
-        }
-        if (command == EditorCommand::LocateProjectAssetSource &&
-            shellReveal_ == nullptr) {
-            return {.enabled = false,
-                    .reason = "This platform has no file-manager reveal"};
-        }
-        return {.enabled = true};
     case EditorCommand::PublishCatalog:
         if (temporaryProjectActive()) return {.enabled = false, .reason = "Save the project first"};
         [[fallthrough]];
     case EditorCommand::ScanSource:
-    case EditorCommand::RenameSelectedProjectAsset:
     case EditorCommand::NewProjectAssetFolder:
         if (!activeProjectWorkspace_) return {.enabled = false, .reason = "Open a project first"};
         if (projectCatalogOperationPending()) return {.enabled = false, .reason = "Finish the current import"};
-        if (command == EditorCommand::RenameSelectedProjectAsset &&
-            !projectAssetSupportsSourceRename(projectAssets_.selectedAssetId().value_or(Core::AssetId{}))) {
-            return {.enabled = false, .reason = "Select a source texture or audio clip"};
-        }
         return {.enabled = true};
     case EditorCommand::ToggleAutoImport:
     case EditorCommand::RefreshProjectCatalog:
@@ -364,6 +349,7 @@ auto EditorWorkspaceState::showCommandPalette(Tina::PrimaryWindowUITreeUpdater& 
     if (auto status = tree.setText(commandPaletteSearchInput_, {}); !status) {
         return status;
     }
+    commandPaletteAsset_ = projectAssetCommandTarget(selectedProjectAssetTarget());
     if (auto status = rebuildCommandPaletteResults(tree, {}); !status) {
         return status;
     }
@@ -386,6 +372,7 @@ auto EditorWorkspaceState::hideCommandPalette(Tina::PrimaryWindowUITreeUpdater& 
         return status;
     }
     commandPaletteOpen_ = false;
+    commandPaletteAsset_ = {};
     pendingCommandPaletteFocus_ = false;
     // Modal publication restores the opener or passes it to the next dialog.
     return Tina::Core::success();
@@ -593,10 +580,11 @@ auto EditorWorkspaceState::executeCommandPaletteSelection(
         authoringFeedback_ = "Command palette: the selected command is unavailable";
         return Tina::Core::success();
     }
+    const auto assetId = commandPaletteAsset_.id;
     if (auto status = hideCommandPalette(tree); !status) {
         return status;
     }
-    pendingCommandPaletteRun_ = command;
+    queueEditorCommand(command, assetId);
     return Tina::Core::success();
 }
 

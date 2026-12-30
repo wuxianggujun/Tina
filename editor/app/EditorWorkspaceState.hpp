@@ -2653,7 +2653,6 @@ enum class EditorCommand : u32 {
     CopyProjectAssetSourcePath,
     RevealProjectAssetDependencies,
     RenameSelectedProjectAsset,
-    RenameContextProjectAsset,
     NewProjectAssetFolder,
     ProjectAssetNameConfirm,
     ProjectAssetNameCancel,
@@ -2678,6 +2677,29 @@ enum class EditorCommand : u32 {
     CommandPaletteExecute,
     AudioPreviewPlay,
     AudioPreviewStop,
+};
+
+[[nodiscard]] constexpr bool targetsProjectAsset(EditorCommand command) noexcept
+{
+    switch (command) {
+    case EditorCommand::OpenSelectedProjectAsset:
+    case EditorCommand::InspectSelectedProjectAsset:
+    case EditorCommand::ReimportSelectedProjectAsset:
+    case EditorCommand::LocateProjectAssetSource:
+    case EditorCommand::CopyProjectAssetId:
+    case EditorCommand::CopyProjectAssetSourcePath:
+    case EditorCommand::RevealProjectAssetDependencies:
+    case EditorCommand::RenameSelectedProjectAsset:
+    case EditorCommand::RemoveSelectedProjectAsset:
+        return true;
+    default:
+        return false;
+    }
+}
+
+struct QueuedEditorCommand final {
+    EditorCommand command;
+    Core::AssetId assetId{};
 };
 
 // Keep 3D property routing explicit. These commands are intentionally adjacent
@@ -4632,7 +4654,11 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Status refreshLayoutDebuggerUi(
         Tina::UIUpdateContext& context,
         Tina::PrimaryWindowUITreeUpdater& tree);
-    bool queueEditorCommand(EditorCommand command) noexcept;
+    bool queueEditorCommand(EditorCommand command, std::optional<Core::AssetId> assetId = {}) noexcept;
+    [[nodiscard]] bool commandPending(EditorCommand command) const noexcept
+    {
+        return pendingEditorCommand_ && pendingEditorCommand_->command == command;
+    }
     void updateSearchConfirmation(EditorCommand command, EditorPickerUpdate update) noexcept;
     void queueViewportToolMode(ViewportToolMode mode) noexcept;
     [[nodiscard]] bool tileMapEditingContext() const noexcept;
@@ -5140,11 +5166,38 @@ class EditorWorkspaceState final : public Tina::IGameState {
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status refreshSceneAddModalUi(
         Tina::PrimaryWindowUITreeUpdater& tree);
-    struct CommandPaletteAvailability final {
+    struct CommandAvailability final {
         bool enabled = false;
         std::string_view reason{};
     };
-    [[nodiscard]] CommandPaletteAvailability commandPaletteAvailability(
+    // Catalog facts are stable for the lifetime of a menu. Busy state and
+    // platform capabilities are checked separately, including on activation.
+    struct ProjectAssetCommandTarget final {
+        Core::AssetId id{};
+        bool hasSourcePath = false;
+        bool mapped = false;
+        bool renameable = false;
+    };
+    [[nodiscard]] Core::AssetId selectedProjectAssetTarget() const noexcept;
+    [[nodiscard]] ProjectAssetCommandTarget projectAssetCommandTarget(Core::AssetId id) const noexcept;
+    [[nodiscard]] CommandAvailability projectAssetCommandAvailability(
+        EditorCommand command, const ProjectAssetCommandTarget& target) const noexcept;
+    [[nodiscard]] Core::Status updateProjectAssetContextMenu(PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] auto projectAssetContextBindings() const noexcept
+    {
+        return std::array{
+            std::pair{projectAssetContextInspectItem_, EditorCommand::InspectSelectedProjectAsset},
+            std::pair{projectAssetContextRenameItem_, EditorCommand::RenameSelectedProjectAsset},
+            std::pair{projectAssetContextNewFolderItem_, EditorCommand::NewProjectAssetFolder},
+            std::pair{projectAssetContextReimportItem_, EditorCommand::ReimportSelectedProjectAsset},
+            std::pair{projectAssetContextLocateSourceItem_, EditorCommand::LocateProjectAssetSource},
+            std::pair{projectAssetContextCopyAssetIdItem_, EditorCommand::CopyProjectAssetId},
+            std::pair{projectAssetContextCopySourcePathItem_, EditorCommand::CopyProjectAssetSourcePath},
+            std::pair{projectAssetContextRevealDependenciesItem_, EditorCommand::RevealProjectAssetDependencies},
+            std::pair{projectAssetContextRemoveItem_, EditorCommand::RemoveSelectedProjectAsset},
+        };
+    }
+    [[nodiscard]] CommandAvailability commandPaletteAvailability(
         EditorCommand command) const noexcept;
     [[nodiscard]] std::string_view commandPaletteRowLabel(
         Tina::Core::usize catalogIndex, std::string_view reason);
@@ -5233,11 +5286,11 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Status hideSceneDeleteConfirmation(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status showProjectAssetRemoveConfirmation(
-        Tina::PrimaryWindowUITreeUpdater& tree);
+        Tina::PrimaryWindowUITreeUpdater& tree, Core::AssetId assetId);
     [[nodiscard]] Tina::Core::Status hideProjectAssetRemoveConfirmation(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status showProjectAssetNameDialog(
-        Tina::PrimaryWindowUITreeUpdater& tree, EditorCommand command);
+        Tina::PrimaryWindowUITreeUpdater& tree, Core::AssetId assetId);
     [[nodiscard]] Tina::Core::Status updateProjectAssetNameDialog(
         Tina::PrimaryWindowUITreeUpdater& tree, const Tina::UIUpdateContext& context);
     [[nodiscard]] Tina::Core::Status hideProjectAssetNameDialog(
@@ -5251,7 +5304,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Status activateDocumentTab(
         Tina::PrimaryWindowUITreeUpdater& tree, u32 index);
     [[nodiscard]] Tina::Core::Status executeEditorCommand(
-        Tina::PrimaryWindowUITreeUpdater& tree, EditorCommand command);
+        Tina::PrimaryWindowUITreeUpdater& tree, EditorCommand command, Core::AssetId requestedAssetId = {});
     [[nodiscard]] Tina::Core::Status
     activateWorkspace(Tina::PrimaryWindowUITreeUpdater& tree, WorkspaceMode mode);
     [[nodiscard]] Tina::Core::Status
@@ -6040,6 +6093,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId dirtyClosePathInput_{};
     UI::UIDialogParts sceneDeleteDialog_{};
     UI::UIDialogParts projectAssetRemoveDialog_{};
+    UI::UINodeId projectAssetRemoveSource_{};
     UI::UIDialogParts projectAssetRenameDialog_{};
     UI::UINodeId projectAssetRenameInput_{};
     UI::UIDialogParts projectAssetFolderDialog_{};
@@ -6162,7 +6216,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UILayoutStyle viewportCameraPreviewLayout_{};
     UI::UINodeId viewportCameraPreviewLabel_{};
     UI::UINodeId projectAssetContextMenu_{};
-    UI::UINodeId projectAssetContextOpenItem_{};
+    UI::UINodeId projectAssetContextInspectItem_{};
     UI::UINodeId projectAssetContextInspectItem_{};
     UI::UINodeId projectAssetContextRenameItem_{};
     UI::UINodeId projectAssetContextNewFolderItem_{};
@@ -6289,7 +6343,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::string commandPaletteFilterUtf8_{};
     struct CommandPaletteRow final {
         Tina::Core::usize catalogIndex = 0U;
-        CommandPaletteAvailability availability{};
+        CommandAvailability availability{};
         std::string_view label{};
     };
     // Both catalog entries and availability reasons are literals. Keep every
@@ -6297,7 +6351,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::map<std::pair<Tina::Core::usize, std::string_view>, std::string> commandPaletteLabels_{};
     std::vector<CommandPaletteRow> commandPaletteRows_{};
     std::optional<u64> observedCommandPaletteSelectionIndex_{};
-    std::optional<EditorCommand> pendingCommandPaletteRun_{};
+    ProjectAssetCommandTarget commandPaletteAsset_{};
     // Owns the Create Node description text whenever it is composed rather than
     // borrowed from the template registry; setText copies, but the buffer must
     // still outlive the call.
@@ -6347,11 +6401,13 @@ class EditorWorkspaceState final : public Tina::IGameState {
         Tina::Platform::PrimaryPointerId;
     EditorDoubleClick<Tina::Core::AssetId> projectAssetClick_{};
     Tina::Core::AssetId projectAssetDragAssetId_{};
-    Tina::Core::AssetId projectAssetContextAssetId_{};
+    Core::AssetId pendingProjectAssetContextHit_{};
+    std::optional<ProjectAssetCommandTarget> projectAssetMenuTarget_{};
+    bool projectAssetMenuBusy_ = false;
+    bool dismissProjectAssetMenu_ = false;
     bool projectAssetDragActive_ = false;
     bool projectAssetPointerDownPreservedNodeInspector_ = false;
     UI::UILogicalPoint projectAssetDragStartPosition_{};
-    std::optional<Tina::Core::AssetId> pendingProjectAssetOpen_{};
     std::optional<ProjectAssetDropRequest> pendingProjectAssetDrop_{};
     bool preserveNodeInspectorOnProjectAssetSelection_ = false;
     std::optional<ProjectAssetRemoveConfirmation>
@@ -6599,7 +6655,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::optional<UI::UILogicalPoint> pendingLayoutDebugPickPoint_{};
     std::string layoutDebugPickFeedback_{};
     OutputFilter outputFilter_ = OutputFilter::All;
-    std::optional<EditorCommand> pendingEditorCommand_{};
+    std::optional<QueuedEditorCommand> pendingEditorCommand_{};
     std::optional<Tina::Editor::EditorDocumentKey> pendingDirtyCloseKey_{};
     bool pendingDirtyCloseDialogFocus_ = false;
     UI::UIDialogParts autosaveRestoreDialog_{};

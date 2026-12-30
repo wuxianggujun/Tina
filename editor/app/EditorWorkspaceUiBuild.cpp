@@ -4820,7 +4820,7 @@ auto EditorWorkspaceState::buildMenuOverlaysUi(
     }
     if (auto status = createMenuItem(
             projectAssetContextMenu_, "Select in Inspector", UI::UIMenuItemKind::Command,
-            projectAssetContextOpenItem_); !status) {
+            projectAssetContextInspectItem_); !status) {
         return status;
     }
     if (auto status = createMenuItem(
@@ -4869,7 +4869,7 @@ auto EditorWorkspaceState::buildMenuOverlaysUi(
         return status;
     }
     if (auto status = createMenuItem(
-            projectAssetContextMenu_, "Remove from intended set",
+            projectAssetContextMenu_, "Remove from Project...",
             UI::UIMenuItemKind::Command, projectAssetContextRemoveItem_);
         !status) {
         return status;
@@ -5143,8 +5143,8 @@ auto EditorWorkspaceState::buildProjectAssetRemoveDialogUi(
     auto dialog = ui.tree.buildDialog(
         parent,
         UI::UIDialogConfig{
-            .title = "Remove asset source?",
-            .body = "The source import unit and its generated Catalog assets will be removed.\nThis action can be undone by importing the source again.",
+            .title = "Remove this import?",
+            .body = "All assets from this import will leave the project.\nThe source file will stay on disk.",
             .actions = actions,
             .layout = editorDialogOverlayLayout(),
             .surfaceLayout = editorDialogSurfaceLayout(ui.productTheme),
@@ -5153,7 +5153,10 @@ auto EditorWorkspaceState::buildProjectAssetRemoveDialogUi(
         return Tina::Core::failure(std::move(dialog.error()));
     }
     projectAssetRemoveDialog_ = *dialog;
-    return Tina::Core::success();
+    auto source = ui.createLabel(dialog->content, {}, fillWidth(24.0F), ui.accentText);
+    if (!source) return Core::failure(std::move(source.error()));
+    projectAssetRemoveSource_ = *source;
+    return setSingleLineEllipsis(ui.tree, projectAssetRemoveSource_);
 }
 
 auto EditorWorkspaceState::buildProjectAssetRenameDialogUi(
@@ -6588,31 +6591,18 @@ auto EditorWorkspaceState::registerUiCallbacks(
     if (auto status = ui.tree.setButtonAction(
             openProjectAssetButton_,
             UI::UIButtonActionCallback{[this](const UI::UIButtonActionEvent&) noexcept {
-                if (queueEditorCommand(EditorCommand::OpenSelectedProjectAsset)) {
-                    pendingProjectAssetOpen_ = projectAssets_.selectedAssetId();
-                }
+                queueEditorCommand(EditorCommand::OpenSelectedProjectAsset);
             }});
         !status) {
         return status;
     }
-    const std::array projectAssetContextBindings{
-        std::pair{projectAssetContextOpenItem_, EditorCommand::OpenSelectedProjectAsset},
-        std::pair{projectAssetContextRenameItem_, EditorCommand::RenameContextProjectAsset},
-        std::pair{projectAssetContextNewFolderItem_, EditorCommand::NewProjectAssetFolder},
-        std::pair{projectAssetContextReimportItem_, EditorCommand::ReimportSelectedProjectAsset},
-        std::pair{projectAssetContextLocateSourceItem_, EditorCommand::LocateProjectAssetSource},
-        std::pair{projectAssetContextCopyAssetIdItem_, EditorCommand::CopyProjectAssetId},
-        std::pair{projectAssetContextCopySourcePathItem_, EditorCommand::CopyProjectAssetSourcePath},
-        std::pair{projectAssetContextRevealDependenciesItem_, EditorCommand::RevealProjectAssetDependencies},
-        std::pair{projectAssetContextRemoveItem_, EditorCommand::RemoveSelectedProjectAsset},
-    };
-    for (const auto& [item, command] : projectAssetContextBindings) {
+    for (const auto& [item, command] : projectAssetContextBindings()) {
         if (auto status = ui.tree.setButtonAction(
                 item,
                 UI::UIButtonActionCallback{
                     [this, command](const UI::UIButtonActionEvent&) noexcept {
-                        if (queueEditorCommand(command) && command == EditorCommand::OpenSelectedProjectAsset) {
-                            pendingProjectAssetOpen_ = projectAssetContextAssetId_;
+                        if (projectAssetMenuTarget_ && !pendingProjectAssetContextHit_) {
+                            queueEditorCommand(command, projectAssetMenuTarget_->id);
                         }
                     }});
             !status) {
