@@ -679,6 +679,36 @@ TEST_F(UITextEditTest, MultilinePaintAndPointerKeepTheSameRowsAcrossFocusAndScro
     EXPECT_FLOAT_EQ(caret->y, 0.0F);
 }
 
+TEST_F(UITextEditTest, FullyClippedTextCommitsCaretScrollWithoutEmittingQuads)
+{
+    // Keep a strip of padding hittable while all of the text is clipped.
+    auto panelStyle = fixedSize(3.0F, 15.0F);
+    panelStyle.clipDescendants = true;
+    const auto panel = updater.createElement(root.rootNodeId(), UI::makePanelElement(panelStyle)).value();
+    auto descriptor = UI::makeTextEditElement("A\nB\nC");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .advanceScale = 0.5F, .lineHeightScale = 1.5F};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    descriptor.textEditMultiline = {.enabled = true, .maximumVisualLines = 4, .verticalScrollEnabled = true};
+    const auto edit = updater.createElement(panel, descriptor).value();
+    auto style = fixedSize(80.0F, 15.0F);
+    style.placement = UI::UILayoutPlacement::Overlay;
+    style.padding.left = 4.0F;
+    assertOk(updater.setLayoutStyle(edit, style));
+    focusWithTab(edit);
+    assertOk(updater.setTextSelection(edit, {5, 5}));
+    publishLayout();
+    EXPECT_FALSE(context->publication().committedTextInputCaretRect());
+    EXPECT_TRUE(context->publication().committedPaint().entries().empty());
+
+    // Defocus before exposing the content, so a new caret follow cannot mask a lost offset.
+    assertOk(context->input().clearFocus());
+    assertOk(updater.setLayoutStyle(panel, fixedSize(80.0F, 15.0F)));
+    publishLayout();
+    const auto click = context->input().routePointerInput(makePrimaryPointerDown(window, 1, 4.0F, 2.0F));
+    ASSERT_TRUE(click && click->consumed);
+    EXPECT_EQ(updater.textSelection(edit).value(), (UI::UITextSelection{4, 4}));
+}
+
 TEST_F(UITextEditTest, SingleLineDragScrollsAcrossWholeGraphemesAndStopsAtTheViewportEdges)
 {
     using namespace std::chrono_literals;
