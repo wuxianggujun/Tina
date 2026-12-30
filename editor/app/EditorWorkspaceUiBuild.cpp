@@ -1383,7 +1383,7 @@ auto EditorWorkspaceState::buildLeftDockUi(
         return status;
     }
 
-    sourceImportDetailsLayout_ = fillWidth(128.0F);
+    sourceImportDetailsLayout_ = fillWidth(SourceImportGridHeight);
     sourceImportDetailsLayout_.visibility =
         sourceImportExpanded_ ? UI::UIVisibility::Visible
                               : UI::UIVisibility::Collapsed;
@@ -1394,31 +1394,35 @@ auto EditorWorkspaceState::buildLeftDockUi(
         return status;
     }
 
-    // Keep the records viewport bounded. A percentage-height DataGrid inside
-    // the Auto-sized import section can resolve against the whole left dock,
-    // exceeding the fixed materialized-row pool when the section is expanded.
-    UI::UILayoutStyle sourceImportGridStyle = fillWidth(128.0F);
-    sourceImportGridStyle.minMax.minHeight = UI::UILayoutLength::Px(96.0F);
+    // Keep both heights bounded inside the Auto-sized import section.
+    UI::UILayoutStyle sourceImportGridLayout = fillWidth(SourceImportGridHeight);
+    sourceImportGridLayout.minMax.minHeight = UI::UILayoutLength::Px(96.0F);
+    const UI::UIDataGridStyle sourceImportGridStyle{
+        .columnHeaderHeight = ui.productTheme.controls.buttonHeight,
+        .rowHeight = ui.productTheme.controls.listRowHeight,
+        .overscanRows = 1U,
+        .scrollBarVisibility = UI::UIScrollBarVisibility::Auto,
+        .wheelStep = ui.productTheme.controls.listRowHeight,
+    };
+    // The body is tallest without a horizontal bar. A partial top row can
+    // expose one extra row at the bottom, before overscan on both sides.
+    const float maxBodyHeight = (std::max)(
+        0.0F, SourceImportGridHeight - sourceImportGridStyle.columnHeaderHeight);
+    const u32 sourceImportRowCapacity =
+        static_cast<u32>(std::ceil(maxBodyHeight / sourceImportGridStyle.rowHeight)) +
+        1U + 2U * sourceImportGridStyle.overscanRows;
     auto sourceImportGrid = ui.tree.createElement(
         sourceImportDetails_, UI::makeDataGridElement(
                   {
                       .columnCapacity = SourceImportColumnCapacity,
-                      .materializedRowCapacity = SourceImportMaterializedCapacity,
+                      .materializedRowCapacity = sourceImportRowCapacity,
                   },
-                  sourceImportGridStyle));
+                  sourceImportGridLayout));
     if (!sourceImportGrid) {
         return Tina::Core::failure(std::move(sourceImportGrid.error()));
     }
     sourceImportGrid_ = *sourceImportGrid;
-    if (auto status = ui.tree.setDataGridStyle(
-            sourceImportGrid_,
-            UI::UIDataGridStyle{
-                .columnHeaderHeight = ui.productTheme.controls.buttonHeight,
-                .rowHeight = ui.productTheme.controls.listRowHeight,
-                .overscanRows = 1,
-                .scrollBarVisibility = UI::UIScrollBarVisibility::Auto,
-                .wheelStep = ui.productTheme.controls.listRowHeight,
-            });
+    if (auto status = ui.tree.setDataGridStyle(sourceImportGrid_, sourceImportGridStyle);
         !status) {
         return status;
     }

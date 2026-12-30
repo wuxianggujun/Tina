@@ -588,7 +588,9 @@ Editor source import 已完成产品接线。自动化入口使用 strict UTF-8 
 外部 PNG/JPEG 与 WAV/FLAC/MP3/Ogg Vorbis/Opus 在整批预检成功后分别安全复制到 `Source/Imported/Images/` 与 `Source/Imported/Audio/`。左侧 `Source Imports`
 使用三列 DataGrid 显示完整 intended set：`Kind` 固定 88 logical px，显示 Catalog/glTF/Texture/Audio/Audio stream；`Source`
 当前约 190 logical px，显示完整 UTF-8 source path。`Status` 区分排队、导入、等待、提交、未保存和失败，已提交的来源行显示 `Imported`。
-DataGrid 使用固定 3 列、5 行 materialized pool、128 logical px bounded viewport 和双轴滚动。首次展开时没有选中项。
+DataGrid 固定 3 列，高度为 128 个逻辑像素，支持双轴滚动。创建时按无横向滚动条时的最大表体高度和主题行高计算行池容量，
+向上取整后再为首尾同时露出部分内容多留 1 行，并加上两端的预加载行。当前紧凑主题最多显示 5 行，上下各预加载 1 行，
+共预留 7 行，容量与导入记录总数无关。首次展开时没有选中项。
 导入进度更新保留当前单元格。替换清单时，编辑器按类型和完整源路径找回原记录及选中列，编辑器内改名会跟随新路径。
 移除当前记录或切换项目后清空选择。同一帧换行或替换清单会取消旧的移除请求。非空集合只常驻显示带数量 Badge 的标题栏，记录表默认
 `Collapsed`，用户通过 ChevronRight/ChevronDown 手动展开或收起，收起时 `Remove` 禁用，切换项目后恢复默认收起；百分比高度
