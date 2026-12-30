@@ -996,15 +996,15 @@ Core::Status UIContext::Impl::appendTextGlyphPaints(std::pmr::vector<UICommitted
         textPaintScratch, output, textLayoutEntry, nextPaintOrdinal, state, /*reuseCountedPreedit=*/true);
     if (!appended) { return Core::failure(appended.error()); }
     const auto& caretGeometry = appended->caret;
-    // Preedit rows only exist in paint scratch. Keep their temporary offset
-    // out of the committed document so cancellation restores the same view.
+    // Preedit only exists in paint scratch. Keep its temporary offsets out of
+    // the document viewport so cancellation restores the same view.
     if (state.followCaretY && !state.preeditActive)
     {
         candidateTextInputScrollY = {layoutEntry.node, appended->scrollY};
     }
     if (state.focused)
     {
-        const float documentX = state.multilineEnabled && state.preeditActive ? state.scrollX : appended->scrollX;
+        const float documentX = state.preeditActive ? state.scrollX : appended->scrollX;
         candidateTextInputScrollX = {layoutEntry.node, appended->scrollX, documentX};
     }
     if (caretGeometry.has_value() && caretGeometry->effectiveClip.width > 0.0F &&

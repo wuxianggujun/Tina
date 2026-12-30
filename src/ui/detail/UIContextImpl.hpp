@@ -263,7 +263,7 @@ struct UIContext::Impl final {
     struct TextInputHorizontalScroll final {
         UINodeId node{};
         float offset = 0.0F;
-        // Multiline IME previews may move the painted viewport temporarily.
+        // IME previews may move the painted viewport temporarily.
         float documentOffset = 0.0F;
     };
     TextInputHorizontalScroll committedTextInputScrollX{};

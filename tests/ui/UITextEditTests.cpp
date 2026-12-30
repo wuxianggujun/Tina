@@ -1734,6 +1734,64 @@ TEST_F(UITextEditTest, PaintPublishesSelectionPreeditAndCaretAtTheEditPosition)
     EXPECT_EQ(*context->publication().committedTextInputCaretRect(), preeditCaret->worldRect);
 }
 
+TEST_F(UITextEditTest, SingleLineImeRestoresViewportOnCancelAndKeepsPreviewPositionOnCommit)
+{
+    auto descriptor = UI::makeTextEditElement("ABCDE");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .advanceScale = 0.5F, .lineHeightScale = 1.5F};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    const auto edit = updater.createElement(root.rootNodeId(), descriptor).value();
+    assertOk(updater.setLayoutStyle(edit, fixedSize(15.0F, 15.0F)));
+    focusWithTab(edit);
+
+    const auto expectFirstGlyphX = [&](usize glyphCount, float x) {
+        const auto entries = context->publication().committedPaint().entries();
+        ASSERT_EQ(entries.size(), glyphCount + 1); // Text and the caret.
+        EXPECT_EQ(entries.front().node, edit);
+        EXPECT_FLOAT_EQ(entries.front().worldRect.x, x);
+    };
+    // Start with a scrolled document and a caret that still fits after moving left.
+    assertOk(updater.setTextSelection(edit, {4, 4}));
+    publishLayout();
+    assertOk(updater.setTextSelection(edit, {2, 2}));
+    publishLayout();
+    expectFirstGlyphX(5, -7.0F);
+    const auto originalCaret = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(originalCaret);
+
+    using Stage = Platform::TextCompositionStage;
+    constexpr Platform::PlatformFrameId Frame{2};
+    const auto compose = [&](u64 sequence, std::string_view text, u32 cursor, Stage stage) {
+        const auto result = context->text().routeTextComposition(window, Frame, sequence, text, cursor, stage);
+        ASSERT_TRUE(result && result->applied);
+    };
+    compose(1, "xyz", 3, Stage::Started);
+    publishLayout();
+    expectFirstGlyphX(8, -12.0F);
+    EXPECT_EQ(updater.text(edit).value(), "ABCDE");
+
+    compose(2, "", 0, Stage::Cancelled);
+    publishLayout();
+    expectFirstGlyphX(5, -7.0F);
+    EXPECT_EQ(context->publication().committedTextInputCaretRect(), originalCaret);
+    EXPECT_EQ(updater.text(edit).value(), "ABCDE");
+    EXPECT_EQ(updater.textSelection(edit).value(), (UI::UITextSelection{2, 2}));
+
+    compose(3, "xyz", 3, Stage::Started);
+    publishLayout();
+    expectFirstGlyphX(8, -12.0F);
+    const auto previewCaret = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(previewCaret);
+    // Windows emits Ended before the committed input in the same frame.
+    compose(4, "", 0, Stage::Ended);
+    const auto committed = context->text().routeTextInput(window, Frame, 5, "xyz");
+    ASSERT_TRUE(committed && committed->applied);
+    publishLayout();
+    expectFirstGlyphX(8, -12.0F);
+    EXPECT_EQ(context->publication().committedTextInputCaretRect(), previewCaret);
+    EXPECT_EQ(updater.text(edit).value(), "ABxyzCDE");
+    EXPECT_EQ(updater.textSelection(edit).value(), (UI::UITextSelection{5, 5}));
+}
+
 TEST_F(UITextEditTest, CommittedCaretClearsForFocusVisibilityCollapseAndFullClip)
 {
     const UI::UINodeId textEdit = createTextEdit(80.0F, 24.0F);
