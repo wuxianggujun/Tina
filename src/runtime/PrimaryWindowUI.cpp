@@ -201,6 +201,15 @@ Core::Result<bool> PrimaryWindowUITreeUpdater::isAlive(UI::UINodeId node) const
     return m_state->isAlive(m_epoch, m_phase, m_updater, node);
 }
 
+Core::Result<bool> PrimaryWindowUITreeUpdater::hasCommittedLayout(UI::UINodeId node) const
+{
+    if (m_state == nullptr)
+    {
+        return expiredFacade<bool>("PrimaryWindowUITreeUpdater::hasCommittedLayout");
+    }
+    return m_state->hasCommittedLayout(m_epoch, m_phase, m_updater, node);
+}
+
 Core::Result<UI::UILogicalRect> PrimaryWindowUITreeUpdater::committedLayoutRect(UI::UINodeId node) const
 {
     if (m_state == nullptr)
@@ -438,6 +447,192 @@ PrimaryWindowUITreeUpdater::buildNumberField(
             "PrimaryWindowUITreeUpdater::buildNumberField");
     }
     return m_state->buildNumberField(m_epoch, m_phase, m_updater, parent, config);
+}
+
+Core::Result<UI::UINodeId> PrimaryWindowUITreeUpdater::buildShortcutField(
+    UI::UINodeId parent, UI::UIShortcut value, UI::UILayoutStyle layout)
+{
+    constexpr std::string_view operation = "PrimaryWindowUITreeUpdater::buildShortcutField";
+    if (!m_state) return expiredFacade<UI::UINodeId>(operation);
+    return m_state->applyControl(m_epoch, m_phase, operation, [&] {
+        return m_updater.buildShortcutField(parent, value, layout);
+    });
+}
+
+Core::Result<UI::UIShortcut> PrimaryWindowUITreeUpdater::shortcutValue(
+    UI::UINodeId field)
+{
+    constexpr std::string_view operation = "PrimaryWindowUITreeUpdater::shortcutValue";
+    if (!m_state) return expiredFacade<UI::UIShortcut>(operation);
+    return m_state->applyControl(m_epoch, m_phase, operation, [&] {
+        return m_updater.shortcutValue(field);
+    });
+}
+
+Core::Status PrimaryWindowUITreeUpdater::setShortcutValue(
+    UI::UINodeId field, UI::UIShortcut value)
+{
+    constexpr std::string_view operation = "PrimaryWindowUITreeUpdater::setShortcutValue";
+    if (!m_state) return expiredFacade<void>(operation);
+    return m_state->applyControl(m_epoch, m_phase, operation, [&] {
+        return m_updater.setShortcutValue(field, value);
+    });
+}
+
+Core::Result<UI::UIBreadcrumbParts> PrimaryWindowUITreeUpdater::buildBreadcrumb(
+    UI::UINodeId parent, const UI::UIBreadcrumbConfig& config)
+{
+    constexpr std::string_view operation = "PrimaryWindowUITreeUpdater::buildBreadcrumb";
+    if (!m_state) return expiredFacade<UI::UIBreadcrumbParts>(operation);
+    return m_state->applyControl(m_epoch, m_phase, operation, [&] {
+        return UI::buildBreadcrumb(m_updater, parent, config);
+    });
+}
+
+Core::Status PrimaryWindowUITreeUpdater::buildPropertyGrid(
+    UI::UIPropertyGrid& grid, UI::UINodeId parent, std::span<const UI::UIProperty> rows,
+        UI::UILayoutStyle layout, float labelWidth)
+{
+    constexpr std::string_view operation = "PrimaryWindowUITreeUpdater::buildPropertyGrid";
+    if (!m_state) return expiredFacade<void>(operation);
+    return m_state->applyControl(m_epoch, m_phase, operation, [&] {
+        return grid.build(m_updater, parent, rows, layout, labelWidth);
+    });
+}
+
+Core::Status PrimaryWindowUITreeUpdater::buildVectorField(
+    UI::UIPropertyGrid& grid, UI::UINodeId parent,
+        const UI::UIVectorFieldConfig& config, UI::UILayoutStyle layout)
+{
+    constexpr std::string_view operation = "PrimaryWindowUITreeUpdater::buildVectorField";
+    if (!m_state) return expiredFacade<void>(operation);
+    return m_state->applyControl(m_epoch, m_phase, operation, [&] {
+        return grid.buildVectorField(m_updater, parent, config, layout);
+    });
+}
+
+Core::Status PrimaryWindowUITreeUpdater::buildDragNumberField(
+    UI::UIPropertyGrid& grid, UI::UINodeId parent,
+        const UI::UIDragNumberFieldConfig& config, UI::UILayoutStyle layout)
+{
+    constexpr std::string_view operation = "PrimaryWindowUITreeUpdater::buildDragNumberField";
+    if (!m_state) return expiredFacade<void>(operation);
+    return m_state->applyControl(m_epoch, m_phase, operation, [&] {
+        return grid.buildDragNumberField(m_updater, parent, config, layout);
+    });
+}
+
+Core::Status PrimaryWindowUITreeUpdater::setPropertyValue(
+    UI::UIPropertyGrid& grid, u64 key, u8 axis, float value)
+{
+    constexpr std::string_view operation = "PrimaryWindowUITreeUpdater::setPropertyValue";
+    if (!m_state) return expiredFacade<void>(operation);
+    return m_state->applyControl(m_epoch, m_phase, operation, [&] {
+        return grid.setValue(m_updater, key, axis, value);
+    });
+}
+
+Core::Status PrimaryWindowUITreeUpdater::commitPropertyText(
+    UI::UIPropertyGrid& grid, u64 key, u8 axis)
+{
+    constexpr std::string_view operation = "PrimaryWindowUITreeUpdater::commitPropertyText";
+    if (!m_state) return expiredFacade<void>(operation);
+    return m_state->applyControl(m_epoch, m_phase, operation, [&] {
+        return grid.commitText(m_updater, key, axis);
+    });
+}
+
+Core::Status PrimaryWindowUITreeUpdater::buildDockLayout(
+    UI::UIDockLayout& dock, UI::UINodeId parent,
+        std::span<const UI::UIDockPanel> panels, UI::UILogicalSize size)
+{
+    constexpr std::string_view operation = "PrimaryWindowUITreeUpdater::buildDockLayout";
+    if (!m_state) return expiredFacade<void>(operation);
+    return m_state->applyControl(m_epoch, m_phase, operation, [&] {
+        return dock.build(m_updater, parent, panels, size);
+    });
+}
+
+Core::Status PrimaryWindowUITreeUpdater::buildTrackEditor(
+    UI::UITrackEditor& track, UI::UINodeId parent,
+        const UI::UITrackConfig& config)
+{
+    constexpr std::string_view operation = "PrimaryWindowUITreeUpdater::buildTrackEditor";
+    if (!m_state) return expiredFacade<void>(operation);
+    return m_state->applyControl(m_epoch, m_phase, operation, [&] {
+        return track.build(m_updater, parent, config);
+    });
+}
+
+Core::Status PrimaryWindowUITreeUpdater::buildZoomCanvas(
+    UI::UIZoomCanvas& canvas, UI::UINodeId parent,
+        const UI::UIZoomCanvasConfig& config)
+{
+    constexpr std::string_view operation = "PrimaryWindowUITreeUpdater::buildZoomCanvas";
+    if (!m_state) return expiredFacade<void>(operation);
+    return m_state->applyControl(m_epoch, m_phase, operation, [&] {
+        return canvas.build(m_updater, parent, config);
+    });
+}
+
+Core::Status PrimaryWindowUITreeUpdater::addGraphNode(
+    UI::UIZoomCanvas& canvas, UI::UIGraphNode node, std::string_view title)
+{
+    constexpr std::string_view operation = "PrimaryWindowUITreeUpdater::addGraphNode";
+    if (!m_state) return expiredFacade<void>(operation);
+    return m_state->applyControl(m_epoch, m_phase, operation, [&] {
+        return canvas.addNode(m_updater, node, title);
+    });
+}
+
+Core::Status PrimaryWindowUITreeUpdater::removeGraphNode(
+    UI::UIZoomCanvas& canvas, u64 key)
+{
+    constexpr std::string_view operation = "PrimaryWindowUITreeUpdater::removeGraphNode";
+    if (!m_state) return expiredFacade<void>(operation);
+    return m_state->applyControl(m_epoch, m_phase, operation, [&] {
+        return canvas.removeNode(m_updater, key);
+    });
+}
+
+Core::Status PrimaryWindowUITreeUpdater::syncControl(
+    UI::UIDockLayout& control)
+{
+    constexpr std::string_view operation = "PrimaryWindowUITreeUpdater::syncControl";
+    if (!m_state) return expiredFacade<void>(operation);
+    return m_state->applyControl(m_epoch, m_phase, operation, [&] {
+        return control.sync(m_updater);
+    });
+}
+
+Core::Status PrimaryWindowUITreeUpdater::syncControl(
+    UI::UIPropertyGrid& control)
+{
+    constexpr std::string_view operation = "PrimaryWindowUITreeUpdater::syncControl";
+    if (!m_state) return expiredFacade<void>(operation);
+    return m_state->applyControl(m_epoch, m_phase, operation, [&] {
+        return control.sync(m_updater);
+    });
+}
+
+Core::Status PrimaryWindowUITreeUpdater::syncControl(
+    UI::UITrackEditor& control)
+{
+    constexpr std::string_view operation = "PrimaryWindowUITreeUpdater::syncControl";
+    if (!m_state) return expiredFacade<void>(operation);
+    return m_state->applyControl(m_epoch, m_phase, operation, [&] {
+        return control.sync(m_updater);
+    });
+}
+
+Core::Status PrimaryWindowUITreeUpdater::syncControl(
+    UI::UIZoomCanvas& control)
+{
+    constexpr std::string_view operation = "PrimaryWindowUITreeUpdater::syncControl";
+    if (!m_state) return expiredFacade<void>(operation);
+    return m_state->applyControl(m_epoch, m_phase, operation, [&] {
+        return control.sync(m_updater);
+    });
 }
 
 Core::Result<UI::UICollapsibleSectionParts>
@@ -1593,13 +1788,14 @@ Core::Result<UI::UIListViewMetrics> PrimaryWindowUITreeUpdater::listViewMetrics(
     return m_state->listViewMetrics(m_epoch, m_phase, m_updater, listView);
 }
 
-Core::Status PrimaryWindowUITreeUpdater::setListViewSelectedIndex(UI::UINodeId listView, u64 logicalIndex)
+Core::Status PrimaryWindowUITreeUpdater::setListViewSelectedIndex(UI::UINodeId listView, u64 logicalIndex,
+    UI::UISelectionMode mode)
 {
     if (m_state == nullptr)
     {
         return expiredFacade<void>("PrimaryWindowUITreeUpdater::setListViewSelectedIndex");
     }
-    return m_state->setListViewSelectedIndex(m_epoch, m_phase, m_updater, listView, logicalIndex);
+    return m_state->setListViewSelectedIndex(m_epoch, m_phase, m_updater, listView, logicalIndex, mode);
 }
 
 Core::Status PrimaryWindowUITreeUpdater::clearListViewSelection(UI::UINodeId listView)
@@ -1959,13 +2155,14 @@ Core::Result<UI::UINodeId> PrimaryWindowUITreeUpdater::treeViewMaterializedItemN
         m_epoch, m_phase, m_updater, treeView, logicalIndex);
 }
 
-Core::Status PrimaryWindowUITreeUpdater::setTreeViewSelectedIndex(UI::UINodeId treeView, u64 logicalIndex)
+Core::Status PrimaryWindowUITreeUpdater::setTreeViewSelectedIndex(UI::UINodeId treeView, u64 logicalIndex,
+    UI::UISelectionMode mode)
 {
     if (m_state == nullptr)
     {
         return expiredFacade<void>("PrimaryWindowUITreeUpdater::setTreeViewSelectedIndex");
     }
-    return m_state->setTreeViewSelectedIndex(m_epoch, m_phase, m_updater, treeView, logicalIndex);
+    return m_state->setTreeViewSelectedIndex(m_epoch, m_phase, m_updater, treeView, logicalIndex, mode);
 }
 
 Core::Status PrimaryWindowUITreeUpdater::clearTreeViewSelection(UI::UINodeId treeView)

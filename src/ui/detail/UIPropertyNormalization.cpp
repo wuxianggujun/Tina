@@ -621,15 +621,19 @@ normalizeListViewStyle(UIListViewStyle style)
     if (!(std::isfinite(style.rowHeight) && style.rowHeight > 0.0F) ||
         !isValidScrollBarVisibility(style.scrollBarVisibility) ||
         !(std::isfinite(style.wheelStep) && style.wheelStep > 0.0F) ||
+        !(std::isfinite(style.iconExtent) && style.iconExtent > 0.0F) ||
+        !(std::isfinite(style.iconGap) && style.iconGap >= 0.0F) ||
         (style.rowTextOverflow != UITextOverflow::Clip &&
          style.rowTextOverflow != UITextOverflow::Ellipsis))
     {
         return Core::failure(
             UIErrorCode::InvalidControlValue,
-            "UI ListView row height/wheel step must be finite and positive, visibility must be valid, and row text overflow must be Clip or Ellipsis");
+            "UI ListView requires valid row, scroll, icon and text overflow settings");
     }
     style.rowHeight = normalizeFloat(style.rowHeight);
     style.wheelStep = normalizeFloat(style.wheelStep);
+    style.iconExtent = normalizeFloat(style.iconExtent);
+    style.iconGap = normalizeFloat(style.iconGap);
     return style;
 }
 
@@ -677,17 +681,23 @@ normalizeTreeViewStyle(UITreeViewStyle style)
         !(std::isfinite(style.indentation) && style.indentation >= 0.0F) ||
         !(std::isfinite(style.disclosureExtent) &&
           style.disclosureExtent > 0.0F) ||
-        !(std::isfinite(style.disclosureGap) && style.disclosureGap >= 0.0F))
+        !(std::isfinite(style.disclosureGap) && style.disclosureGap >= 0.0F) ||
+        !(std::isfinite(style.iconExtent) && style.iconExtent > 0.0F) ||
+        !(std::isfinite(style.iconGap) && style.iconGap >= 0.0F) ||
+        (style.rowTextOverflow != UITextOverflow::Clip &&
+         style.rowTextOverflow != UITextOverflow::Ellipsis))
     {
         return Core::failure(
             UIErrorCode::InvalidControlValue,
-            "UI TreeView row, scroll, indentation, and disclosure metrics must be finite and valid");
+            "UI TreeView requires valid row, scroll, indentation, disclosure, icon and text overflow settings");
     }
     style.rowHeight = normalizeFloat(style.rowHeight);
     style.wheelStep = normalizeFloat(style.wheelStep);
     style.indentation = normalizeFloat(style.indentation);
     style.disclosureExtent = normalizeFloat(style.disclosureExtent);
     style.disclosureGap = normalizeFloat(style.disclosureGap);
+    style.iconExtent = normalizeFloat(style.iconExtent);
+    style.iconGap = normalizeFloat(style.iconGap);
     return style;
 }
 

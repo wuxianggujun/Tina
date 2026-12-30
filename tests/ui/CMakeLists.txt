@@ -19,6 +19,7 @@ add_executable(tina_ui_tests
     UIVirtualStickTests.cpp
     UIContextLifetimeControlTests.cpp
     UIComponentProfileTests.cpp
+    UIEditingControlTests.cpp
     UIDialogTests.cpp
     UIDefaultActionPressStateTests.cpp
     UIElementContractResolverTests.cpp
@@ -71,6 +72,7 @@ add_executable(tina_ui_tests
     UIPointerRoutePathTests.cpp
     UIPointerCaptureTests.cpp
 
+    UIDirtyQueueStorageTests.cpp
     UIDirtySubtreeTests.cpp
     UILayoutTestSupport.hpp
     UILayoutLifecycleTests.cpp
@@ -118,6 +120,15 @@ add_executable(tina_ui_tests
     header_isolation/UIScrollViewHeader.cpp
     header_isolation/UIListViewHeader.cpp
     header_isolation/UITreeViewHeader.cpp
+    header_isolation/UITilePaletteHeader.cpp
+    header_isolation/UIControlBindingHeader.cpp
+    header_isolation/UIDockLayoutHeader.cpp
+    header_isolation/UIDragDropHeader.cpp
+    header_isolation/UIPropertyGridHeader.cpp
+    header_isolation/UISelectionHeader.cpp
+    header_isolation/UIShortcutHeader.cpp
+    header_isolation/UITrackEditorHeader.cpp
+    header_isolation/UIZoomCanvasHeader.cpp
     header_isolation/UIVirtualGridViewHeader.cpp
     header_isolation/UIVirtualStickHeader.cpp
     header_isolation/UIDropdownHeader.cpp

@@ -768,6 +768,47 @@ TEST(UIStyleContextTests, ControlPaintOverridesSuppressStylesheetEvenAtExistingV
     EXPECT_EQ(findPaintEntry(context->publication().committedPaint(), *textEdit), nullptr);
 }
 
+TEST(UIStyleContextTests, EqualRadioPaintSuppressesStylesheetOnlyAfterSuccessfulInvalidation)
+{
+    auto capacities = styleTestCapacity();
+    capacities.dirtyQueueCapacity = 1;
+    auto context = createStyleContext(capacities);
+    ASSERT_NE(context, nullptr);
+    const std::array rules{UI::UIStyleBoxFillRule{
+        .role = UI::UIStyleRoleId::RadioButton,
+        .color = UI::rgb(0xAA3311),
+    }};
+    assertOk(context->style().installStyleSheet(rules));
+    auto root = createStyleRoot(*context);
+    auto updater = context->authoring().treeUpdater(root);
+    ASSERT_TRUE(updater.has_value());
+    const auto radio = UI::makeRadioButtonElement({}, fixedSize(30.0F, 20.0F));
+    const auto first = updater->createElement(root.rootNodeId(), radio);
+    const auto second = updater->createElement(root.rootNodeId(), radio);
+    ASSERT_TRUE(first.has_value());
+    ASSERT_TRUE(second.has_value());
+    const auto publish = [&] { assertOk(context->publication().commitLayout({100.0F, 80.0F})); };
+    publish();
+    ASSERT_EQ(context->publication().committedPaint().size(), 2U);
+    const auto before = context->statistics();
+
+    assertOk(updater->setRadioButtonPaint(*first, {}));
+    const auto rejected = updater->setRadioButtonPaint(*second, {});
+    ASSERT_FALSE(rejected.has_value());
+    EXPECT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
+    publish();
+    EXPECT_EQ(findPaintEntry(context->publication().committedPaint(), *first), nullptr);
+    EXPECT_NE(findPaintEntry(context->publication().committedPaint(), *second), nullptr);
+
+    assertOk(updater->setRadioButtonPaint(*second, {}));
+    publish();
+    EXPECT_EQ(context->publication().committedPaint().size(), 0U);
+    EXPECT_EQ(context->statistics().paintRevision, before.paintRevision + 2);
+    EXPECT_EQ(context->statistics().semanticsRevision, before.semanticsRevision);
+    assertOk(updater->setRadioButtonPaint(*second, {}));
+    EXPECT_FALSE(context->statistics().paintDirty);
+}
+
 TEST(UIStyleContextTests, StylesheetImageTintTokenDrivesPaintAndLocalOverride)
 {
     auto capacities = styleTestCapacity();

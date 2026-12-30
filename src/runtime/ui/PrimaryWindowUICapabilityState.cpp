@@ -468,6 +468,22 @@ Core::Result<bool> PrimaryWindowUICapabilityState::isAlive(u64 epoch, PrimaryWin
     return updater.isAlive(node);
 }
 
+Core::Result<bool> PrimaryWindowUICapabilityState::hasCommittedLayout(u64 epoch, PrimaryWindowUIPhase phase,
+                                                                    const UI::UITreeUpdater& updater, UI::UINodeId node)
+{
+    constexpr std::string_view Operation = "PrimaryWindowUITreeUpdater::hasCommittedLayout";
+    if (Core::Status status = validate(epoch, phase, true, Operation); !status)
+    {
+        return Core::failure(std::move(status.error()));
+    }
+    auto published = updater.hasCommittedLayout(node);
+    if (!published)
+    {
+        return Core::failure(rememberFirstError(std::move(published.error()), Operation));
+    }
+    return *published;
+}
+
 Core::Result<UI::UILogicalRect>
 PrimaryWindowUICapabilityState::committedLayoutRect(u64 epoch, PrimaryWindowUIPhase phase,
                                                     const UI::UITreeUpdater& updater, UI::UINodeId node)
@@ -3089,14 +3105,15 @@ PrimaryWindowUICapabilityState::listViewMetrics(u64 epoch, PrimaryWindowUIPhase 
 
 Core::Status PrimaryWindowUICapabilityState::setListViewSelectedIndex(u64 epoch, PrimaryWindowUIPhase phase,
                                                                       UI::UITreeUpdater& updater,
-                                                                      UI::UINodeId listView, u64 logicalIndex)
+                                                                      UI::UINodeId listView, u64 logicalIndex,
+                                                                      UI::UISelectionMode mode)
 {
     constexpr std::string_view Operation = "PrimaryWindowUITreeUpdater::setListViewSelectedIndex";
     if (Core::Status status = validate(epoch, phase, true, Operation); !status)
     {
         return status;
     }
-    Core::Status status = updater.setListViewSelectedIndex(listView, logicalIndex);
+    Core::Status status = updater.setListViewSelectedIndex(listView, logicalIndex, mode);
     if (!status)
     {
         return Core::failure(rememberFirstError(std::move(status.error()), Operation));
@@ -3677,14 +3694,15 @@ PrimaryWindowUICapabilityState::treeViewMaterializedItemNode(
 
 Core::Status PrimaryWindowUICapabilityState::setTreeViewSelectedIndex(u64 epoch, PrimaryWindowUIPhase phase,
                                                                       UI::UITreeUpdater& updater,
-                                                                      UI::UINodeId treeView, u64 logicalIndex)
+                                                                      UI::UINodeId treeView, u64 logicalIndex,
+                                                                      UI::UISelectionMode mode)
 {
     constexpr std::string_view Operation = "PrimaryWindowUITreeUpdater::setTreeViewSelectedIndex";
     if (Core::Status status = validate(epoch, phase, true, Operation); !status)
     {
         return status;
     }
-    Core::Status status = updater.setTreeViewSelectedIndex(treeView, logicalIndex);
+    Core::Status status = updater.setTreeViewSelectedIndex(treeView, logicalIndex, mode);
     if (!status)
     {
         return Core::failure(rememberFirstError(std::move(status.error()), Operation));

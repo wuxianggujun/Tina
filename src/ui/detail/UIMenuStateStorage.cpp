@@ -8,7 +8,8 @@ namespace Tina::UI::Detail {
 UIMenuStateStorage::UIMenuStateStorage(usize menuCapacity,
                                        usize menuItemCapacity,
                                        std::pmr::memory_resource& resource)
-    : menus_(menuCapacity, resource), items_(menuItemCapacity, resource)
+    : menus_(menuCapacity, resource), items_(menuItemCapacity, resource),
+      anchors_(menuCapacity, resource)
 {}
 
 usize UIMenuStateStorage::capacity() const noexcept
@@ -44,11 +45,6 @@ bool UIMenuStateStorage::containsMenu(UINodeId menu) const noexcept
 bool UIMenuStateStorage::containsMenuItem(UINodeId item) const noexcept
 {
     return items_.contains(item);
-}
-
-MenuState* UIMenuStateStorage::tryMenu(UINodeId menu) noexcept
-{
-    return const_cast<MenuState*>(std::as_const(*this).tryMenu(menu));
 }
 
 const MenuState* UIMenuStateStorage::tryMenu(UINodeId menu) const noexcept
@@ -97,31 +93,20 @@ bool UIMenuStateStorage::initializeMenuItem(
 
 void UIMenuStateStorage::resetNode(u32 nodeIndex) noexcept
 {
-    const MenuState* menuState = menus_.tryGetByIndex(nodeIndex);
-    const UINodeId menu = menuState != nullptr ? menuState->node : UINodeId{};
-    if (menu.hasValue())
+    // Slot reset targets any generation. Menu, item and ordinary anchor are
+    // mutually exclusive roles (see validateMenuAnchor).
+    if (const auto* menu = menus_.tryGetByIndex(nodeIndex))
     {
-        static_cast<void>(unlinkMenu(menu));
-        static_cast<void>(unlinkSubmenuMenu(menu));
+        static_cast<void>(releaseNode(menu->node));
     }
-    const MenuItemState* itemState = items_.tryGetByIndex(nodeIndex);
-    const UINodeId item = itemState != nullptr ? itemState->node : UINodeId{};
-    if (item.hasValue())
+    else if (const auto* item = items_.tryGetByIndex(nodeIndex))
     {
-        static_cast<void>(unlinkSubmenuItem(item));
+        static_cast<void>(releaseNode(item->node));
     }
-    for (MenuState& candidate : menus_.states())
+    else if (const auto* link = anchors_.tryGetByIndex(nodeIndex))
     {
-        if (candidate.anchor.hasValue() && candidate.anchor.index() == nodeIndex)
-        {
-            const UINodeId anchoredMenu = candidate.node;
-            candidate.anchor = {};
-            static_cast<void>(close(anchoredMenu));
-            break;
-        }
+        static_cast<void>(unlinkMenu(link->menu));
     }
-    static_cast<void>(menus_.eraseByIndex(nodeIndex));
-    static_cast<void>(items_.eraseByIndex(nodeIndex));
 }
 
 bool UIMenuStateStorage::releaseNode(UINodeId node) noexcept
@@ -130,43 +115,35 @@ bool UIMenuStateStorage::releaseNode(UINodeId node) noexcept
     {
         return false;
     }
-    const bool related = containsMenu(node) || containsMenuItem(node) ||
-                         menuForAnchor(node).hasValue() ||
-                         submenuForItem(node).hasValue();
-    resetNode(node.index());
-    return related;
-}
-
-bool UIMenuStateStorage::hasRelationship(UINodeId menu,
-                                        UINodeId anchor) const noexcept
-{
-    const MenuState* state = tryMenu(menu);
-    return state != nullptr && anchor.hasValue() && state->anchor == anchor &&
-           menuForAnchor(anchor) == menu;
+    if (containsMenu(node))
+    {
+        static_cast<void>(unlinkMenu(node));
+        static_cast<void>(unlinkSubmenuMenu(node));
+        return menus_.erase(node);
+    }
+    if (containsMenuItem(node))
+    {
+        static_cast<void>(unlinkSubmenuItem(node));
+        return items_.erase(node);
+    }
+    if (const UINodeId menu = menuForAnchor(node); menu.hasValue())
+    {
+        static_cast<void>(unlinkMenu(menu));
+        return true;
+    }
+    return false;
 }
 
 UINodeId UIMenuStateStorage::menuForAnchor(UINodeId anchor) const noexcept
 {
-    if (!anchor.hasValue())
-    {
-        return {};
-    }
-    for (const MenuState& state : menus_.states())
-    {
-        if (state.anchor == anchor)
-        {
-            return state.node;
-        }
-    }
-    return {};
+    const AnchorLink* link = anchors_.tryGet(anchor);
+    return link != nullptr ? link->menu : UINodeId{};
 }
 
 UINodeId UIMenuStateStorage::anchorForMenu(UINodeId menu) const noexcept
 {
     const MenuState* state = tryMenu(menu);
-    return state != nullptr && hasRelationship(menu, state->anchor)
-               ? state->anchor
-               : UINodeId{};
+    return state != nullptr ? state->anchor : UINodeId{};
 }
 
 void UIMenuStateStorage::linkAnchorValidated(UINodeId menu,
@@ -176,39 +153,37 @@ void UIMenuStateStorage::linkAnchorValidated(UINodeId menu,
     assert(!parentItemForMenu(menu).hasValue());
     assert(anchor.hasValue());
     static_cast<void>(unlinkMenu(menu));
-    static_cast<void>(unlinkAnchor(anchor));
-    MenuState* state = tryMenu(menu);
+    if (const UINodeId previous = menuForAnchor(anchor); previous.hasValue())
+    {
+        static_cast<void>(unlinkMenu(previous));
+    }
+    MenuState* state = menus_.tryGet(menu);
     assert(state != nullptr);
+    // Each menu owns at most one link. Unlinking first guarantees a slot
+    // even when every menu was anchored before this mutation.
+    const bool inserted = anchors_.insertOrAssign({.node = anchor, .menu = menu});
+    assert(inserted);
+    static_cast<void>(inserted);
     state->anchor = anchor;
     clearInvocationAnchorRect(menu);
 }
 
 UINodeId UIMenuStateStorage::unlinkMenu(UINodeId menu) noexcept
 {
-    MenuState* state = tryMenu(menu);
+    MenuState* state = menus_.tryGet(menu);
     if (state == nullptr)
     {
         return {};
     }
     const UINodeId anchor = state->anchor;
+    if (anchor.hasValue())
+    {
+        assert(menuForAnchor(anchor) == menu);
+        static_cast<void>(anchors_.erase(anchor));
+    }
     state->anchor = {};
     static_cast<void>(close(menu));
     return anchor;
-}
-
-UINodeId UIMenuStateStorage::unlinkAnchor(UINodeId anchor) noexcept
-{
-    if (!anchor.hasValue())
-    {
-        return {};
-    }
-    const UINodeId menu = menuForAnchor(anchor);
-    if (MenuState* state = tryMenu(menu); state != nullptr && state->anchor == anchor)
-    {
-        state->anchor = {};
-        static_cast<void>(close(menu));
-    }
-    return menu;
 }
 
 bool UIMenuStateStorage::hasSubmenuRelationship(
@@ -248,7 +223,7 @@ void UIMenuStateStorage::linkSubmenuValidated(
     assert(containsMenuItem(item));
     assert(containsMenu(submenu));
     MenuItemState* itemState = tryItem(item);
-    MenuState* menuState = tryMenu(submenu);
+    MenuState* menuState = menus_.tryGet(submenu);
     assert(itemState != nullptr && menuState != nullptr);
     assert(itemState->config.kind == UIMenuItemKind::Submenu);
     assert(!anchorForMenu(submenu).hasValue());
@@ -267,7 +242,7 @@ UINodeId UIMenuStateStorage::unlinkSubmenuItem(UINodeId item) noexcept
         return {};
     }
     const UINodeId submenu = itemState->submenu;
-    if (MenuState* menuState = tryMenu(submenu);
+    if (MenuState* menuState = menus_.tryGet(submenu);
         menuState != nullptr && menuState->parentItem == item)
     {
         static_cast<void>(close(submenu));
@@ -279,7 +254,7 @@ UINodeId UIMenuStateStorage::unlinkSubmenuItem(UINodeId item) noexcept
 
 UINodeId UIMenuStateStorage::unlinkSubmenuMenu(UINodeId submenu) noexcept
 {
-    MenuState* menuState = tryMenu(submenu);
+    MenuState* menuState = menus_.tryGet(submenu);
     if (menuState == nullptr)
     {
         return {};
@@ -315,20 +290,9 @@ UILogicalRect UIMenuStateStorage::invocationAnchorRect(UINodeId menu) const noex
                : UILogicalRect{};
 }
 
-void UIMenuStateStorage::setInvocationAnchorRectValidated(
-    UINodeId menu, UILogicalRect rect) noexcept
-{
-    assert(containsMenu(menu));
-    assert(!parentItemForMenu(menu).hasValue());
-    MenuState* state = tryMenu(menu);
-    assert(state != nullptr);
-    state->invocationAnchorRect = rect;
-    state->hasInvocationAnchorRect = true;
-}
-
 void UIMenuStateStorage::clearInvocationAnchorRect(UINodeId menu) noexcept
 {
-    if (MenuState* state = tryMenu(menu); state != nullptr)
+    if (MenuState* state = menus_.tryGet(menu); state != nullptr)
     {
         state->invocationAnchorRect = {};
         state->hasInvocationAnchorRect = false;
@@ -338,26 +302,7 @@ void UIMenuStateStorage::clearInvocationAnchorRect(UINodeId menu) noexcept
 bool UIMenuStateStorage::isOpen(UINodeId menu) const noexcept
 {
     const MenuState* state = tryMenu(menu);
-    return state != nullptr && state->open && isInActiveChain(menu);
-}
-
-bool UIMenuStateStorage::isInActiveChain(UINodeId menu) const noexcept
-{
-    if (!containsMenu(menu))
-    {
-        return false;
-    }
-    UINodeId current = activeMenu();
-    usize visited = 0;
-    while (current.hasValue() && visited++ < menus_.capacity())
-    {
-        if (current == menu)
-        {
-            return true;
-        }
-        current = parentMenu(current);
-    }
-    return false;
+    return state != nullptr && state->open;
 }
 
 UINodeId UIMenuStateStorage::rootMenu() const noexcept
@@ -380,17 +325,16 @@ UINodeId UIMenuStateStorage::rootMenu() const noexcept
 
 UINodeId UIMenuStateStorage::activeMenu() const noexcept
 {
-    const MenuState* state = tryMenu(activeMenu_);
-    return state != nullptr && state->open ? activeMenu_ : UINodeId{};
+    return isOpen(activeMenu_) ? activeMenu_ : UINodeId{};
 }
 
 UINodeId UIMenuStateStorage::activeChildMenu(UINodeId menu) const noexcept
 {
-    if (!isInActiveChain(menu) || activeMenu() == menu)
+    UINodeId child = activeMenu();
+    if (child == menu || !isOpen(menu))
     {
         return {};
     }
-    UINodeId child = activeMenu();
     UINodeId parent = parentMenu(child);
     usize visited = 0;
     while (parent.hasValue() && parent != menu &&
@@ -402,89 +346,63 @@ UINodeId UIMenuStateStorage::activeChildMenu(UINodeId menu) const noexcept
     return parent == menu ? child : UINodeId{};
 }
 
-UINodeId UIMenuStateStorage::openRootValidated(UINodeId menu) noexcept
+void UIMenuStateStorage::closeBranchValidated(
+    std::span<const UINodeId> branch, UINodeId retained) noexcept
 {
-    assert(containsMenu(menu));
-    assert(!parentItemForMenu(menu).hasValue());
-    const UINodeId previous = rootMenu();
-    if (previous.hasValue() && previous != menu)
+    assert(branch.empty() ? activeMenu_ == retained : branch.back() == activeMenu_);
+    assert(branch.empty() || parentMenu(branch.front()) == retained);
+    for (auto it = branch.rbegin(); it != branch.rend(); ++it)
     {
-        static_cast<void>(close(previous));
-    } else if (const UINodeId activeChild = activeChildMenu(menu);
-               activeChild.hasValue())
-    {
-        static_cast<void>(close(activeChild));
+        MenuState* state = menus_.tryGet(*it);
+        assert(state != nullptr && state->open);
+        state->close();
     }
-    MenuState* state = tryMenu(menu);
-    assert(state != nullptr);
-    state->open = true;
-    activeMenu_ = menu;
-    return previous != menu ? previous : UINodeId{};
+    assert(!retained.hasValue() || isOpen(retained));
+    activeMenu_ = retained;
 }
 
-UINodeId UIMenuStateStorage::openSubmenuValidated(UINodeId menu) noexcept
+void UIMenuStateStorage::openValidated(
+    UINodeId menu, const UILogicalRect* invocation) noexcept
 {
-    assert(containsMenu(menu));
-    clearInvocationAnchorRect(menu);
-    const UINodeId parent = parentMenu(menu);
-    assert(isOpen(parent));
-    if (isInActiveChain(menu))
-    {
-        return {};
-    }
-    const UINodeId previousChild = activeChildMenu(parent);
-    if (previousChild.hasValue())
-    {
-        static_cast<void>(close(previousChild));
-    }
-    MenuState* state = tryMenu(menu);
+    assert(activeMenu_ == menu || activeMenu_ == parentMenu(menu));
+    MenuState* state = menus_.tryGet(menu);
     assert(state != nullptr);
+    assert(invocation == nullptr || !state->parentItem.hasValue());
+    state->invocationAnchorRect = invocation != nullptr ? *invocation : UILogicalRect{};
+    state->hasInvocationAnchorRect = invocation != nullptr;
     state->open = true;
     activeMenu_ = menu;
-    return previousChild;
 }
 
 bool UIMenuStateStorage::close(UINodeId menu) noexcept
 {
-    MenuState* state = tryMenu(menu);
-    if (state == nullptr)
+    if (!isOpen(menu))
     {
-        return false;
-    }
-    const bool changed = state->open || isInActiveChain(menu);
-    if (!isInActiveChain(menu))
-    {
-        state->open = false;
         clearInvocationAnchorRect(menu);
-        return changed;
+        return false;
     }
     UINodeId current = activeMenu();
     UINodeId nextActive{};
     usize visited = 0;
     while (current.hasValue() && visited++ < menus_.capacity())
     {
-        MenuState* currentState = tryMenu(current);
+        MenuState* currentState = menus_.tryGet(current);
         if (currentState == nullptr)
         {
             activeMenu_ = {};
             break;
         }
-        currentState->open = false;
-        currentState->invocationAnchorRect = {};
-        currentState->hasInvocationAnchorRect = false;
+        currentState->close();
         const UINodeId parent = parentMenu(current);
         if (current == menu)
         {
-            const MenuState* parentState = tryMenu(parent);
-            nextActive = parentState != nullptr && parentState->open
-                             ? parent
-                             : UINodeId{};
+            nextActive = isOpen(parent) ? parent : UINodeId{};
             break;
         }
         current = parent;
     }
     activeMenu_ = nextActive;
-    return changed;
+    return true;
 }
 
 bool UIMenuStateStorage::itemChecked(UINodeId item) const noexcept

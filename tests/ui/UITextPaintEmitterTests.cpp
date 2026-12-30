@@ -162,15 +162,16 @@ class WideAdvanceRasterizer final : public UI::IUITextRasterizer {
     [[nodiscard]] Core::Result<UI::UITextRasterBatch> raster(
         UI::UIFontFaceId face, std::string_view utf8, UI::UITextStyle style, UI::UITextRasterScale = {}) override
     {
-        if (utf8 != "AB" && utf8 != "A" && utf8 != "B")
+        if (utf8 != "AB" && utf8 != "A" && utf8 != "B" && utf8 != " B")
         {
             return Core::failure(UI::UIErrorCode::InvalidText,
-                                 "Wide advance rasterizer accepts only AB");
+                                 "Unsupported wide advance test text");
         }
         auto metrics = measure(face, utf8, style);
         const usize begin = utf8 == "B" ? 1U : 0U;
         m_glyphs[begin].originX = 0.0F;
-        if (utf8 == "AB") { m_glyphs[1].originX = 8.0F; }
+        m_glyphs[0].width = utf8 == " B" ? 0U : 1U;
+        if (utf8.size() == 2) { m_glyphs[1].originX = 8.0F; }
         return UI::UITextRasterBatch{
             .metrics = *metrics,
             .baselineFromLineTop = 10.0F,
@@ -320,6 +321,61 @@ TEST_F(UITextPaintEmitterTests, UsesRasterBaselineToKeepDescenderInsideLineBox)
     EXPECT_EQ(output[0].kind, UI::UICommittedPaintKind::Glyph);
     EXPECT_FLOAT_EQ(output[0].worldRect.y, 21.0F);
     EXPECT_LE(output[0].worldRect.bottom(), layoutEntry.effectiveClip.bottom());
+}
+
+TEST_F(UITextPaintEmitterTests, TightPaintBudgetRejectsBeforeAtlasWritesAndAllowsTintedRetry)
+{
+    WideAdvanceRasterizer rasterizer;
+    auto atlas = UI::UIGlyphAtlas::Create({.width = 16, .height = 16, .maxGlyphs = 2});
+    ASSERT_TRUE(atlas);
+    const UI::Detail::UITextPaintRasterSource source{&rasterizer, {0, 1}, atlas->get()};
+    std::pmr::vector<UI::UICommittedPaintEntry> output;
+    output.reserve(2);
+    output.resize(output.capacity() - 1);
+    output.front().paintOrdinal = 6;
+    const usize prefix = output.size();
+    u32 ordinal = 7;
+    UI::Detail::UITextPaintCursor cursor{.x = 2.0F, .y = 3.0F, .baseX = 2.0F};
+
+    const auto status = UI::Detail::UITextPaintEmitter::append(scratch, output, {}, ordinal,
+        "AB", testStyle(), testColor(), cursor.x, cursor.y, source, &cursor);
+    ASSERT_FALSE(status);
+    EXPECT_EQ(status.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ((*atlas)->statistics().glyphCount, 0U);
+    ASSERT_EQ(output.size(), prefix);
+    EXPECT_EQ(output.front().paintOrdinal, 6U);
+    EXPECT_EQ(ordinal, 7U);
+    EXPECT_FLOAT_EQ(cursor.x, 2.0F);
+    EXPECT_FLOAT_EQ(cursor.y, 3.0F);
+
+    // Only the preedit range is opaque. Both glyphs still contribute to the cursor.
+    ASSERT_TRUE(UI::Detail::UITextPaintEmitter::append(scratch, output, {}, ordinal,
+        "AB", testStyle(), {}, cursor.x, cursor.y, source, &cursor, 0, UI::UITextWrapMode::NoWrap,
+        {}, {.byteBegin = 1, .byteEnd = 2, .color = testColor()}));
+    ASSERT_EQ(output.size(), prefix + 1);
+    EXPECT_EQ(output.back().paintOrdinal, 7U);
+    EXPECT_EQ(output.back().solidFill, testColor());
+    EXPECT_FLOAT_EQ(output.back().worldRect.x, 10.0F);
+    EXPECT_FLOAT_EQ(cursor.x, 18.0F);
+    EXPECT_EQ(ordinal, 8U);
+    EXPECT_EQ((*atlas)->statistics().glyphCount, 1U);
+}
+
+TEST_F(UITextPaintEmitterTests, FullPaintBufferAcceptsZeroWidthAndTransparentGlyphs)
+{
+    WideAdvanceRasterizer rasterizer;
+    auto atlas = UI::UIGlyphAtlas::Create({.width = 16, .height = 16, .maxGlyphs = 2});
+    ASSERT_TRUE(atlas);
+    std::pmr::vector<UI::UICommittedPaintEntry> output;
+    u32 ordinal = 4;
+    UI::Detail::UITextPaintCursor cursor{};
+    ASSERT_TRUE(UI::Detail::UITextPaintEmitter::append(scratch, output, {}, ordinal,
+        " B", testStyle(), testColor(), 0, 0, {&rasterizer, {0, 1}, atlas->get()}, &cursor,
+        0, UI::UITextWrapMode::NoWrap, {}, {.byteBegin = 1, .byteEnd = 2, .color = {}}));
+    EXPECT_TRUE(output.empty());
+    EXPECT_EQ(ordinal, 4U);
+    EXPECT_EQ((*atlas)->statistics().glyphCount, 0U);
+    EXPECT_FLOAT_EQ(cursor.x, 16.0F);
 }
 
 TEST_F(UITextPaintEmitterTests, AtlasExhaustionRollsBackPaintAndReportsErrorInsteadOfDrawingBoxes)

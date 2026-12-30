@@ -3,6 +3,7 @@
 #include <tina/runtime/PrimaryWindowUI.hpp>
 #include <tina/ui/UIContextConfig.hpp>
 #include <tina/ui/UIContextStatistics.hpp>
+#include <tina/ui/UIErrors.hpp>
 #include <tina/ui/UILayoutDebugger.hpp>
 
 #include <optional>
@@ -74,6 +75,8 @@ class PrimaryWindowUICapabilityState final {
     [[nodiscard]] Core::Result<UI::UIRootOwner> createRoot(u64 epoch);
     [[nodiscard]] Core::Result<bool> isAlive(u64 epoch, PrimaryWindowUIPhase phase, const UI::UITreeUpdater& updater,
                                              UI::UINodeId node);
+    [[nodiscard]] Core::Result<bool> hasCommittedLayout(u64 epoch, PrimaryWindowUIPhase phase,
+                                                        const UI::UITreeUpdater& updater, UI::UINodeId node);
     [[nodiscard]] Core::Result<UI::UILogicalRect>
     committedLayoutRect(u64 epoch, PrimaryWindowUIPhase phase, const UI::UITreeUpdater& updater,
                         UI::UINodeId node);
@@ -442,7 +445,7 @@ class PrimaryWindowUICapabilityState final {
     listViewMetrics(u64 epoch, PrimaryWindowUIPhase phase, const UI::UITreeUpdater& updater, UI::UINodeId listView);
     [[nodiscard]] Core::Status setListViewSelectedIndex(u64 epoch, PrimaryWindowUIPhase phase,
                                                         UI::UITreeUpdater& updater, UI::UINodeId listView,
-                                                        u64 logicalIndex);
+                                                        u64 logicalIndex, UI::UISelectionMode mode);
     [[nodiscard]] Core::Status clearListViewSelection(u64 epoch, PrimaryWindowUIPhase phase,
                                                       UI::UITreeUpdater& updater, UI::UINodeId listView);
     [[nodiscard]] Core::Result<UI::UIListViewSelection>
@@ -562,7 +565,7 @@ class PrimaryWindowUICapabilityState final {
         UI::UINodeId treeView, u64 logicalIndex);
     [[nodiscard]] Core::Status setTreeViewSelectedIndex(u64 epoch, PrimaryWindowUIPhase phase,
                                                         UI::UITreeUpdater& updater, UI::UINodeId treeView,
-                                                        u64 logicalIndex);
+                                                        u64 logicalIndex, UI::UISelectionMode mode);
     [[nodiscard]] Core::Status clearTreeViewSelection(u64 epoch, PrimaryWindowUIPhase phase,
                                                       UI::UITreeUpdater& updater, UI::UINodeId treeView);
     [[nodiscard]] Core::Result<UI::UITreeViewSelection>
@@ -696,6 +699,20 @@ class PrimaryWindowUICapabilityState final {
                              UI::UIRoutedPointerListenerDesc descriptor, UI::UIRoutedPointerCallback callback);
     [[nodiscard]] Core::Status destroy(u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
                                        UI::UINodeId node);
+
+    template<class Operation>
+    [[nodiscard]] auto applyControl(u64 epoch, PrimaryWindowUIPhase phase, std::string_view name,
+                                     Operation&& operation) -> decltype(operation())
+    {
+        if (auto status = validate(epoch, phase, true, name); !status)
+            return Core::failure(std::move(status.error()));
+        if (buildTransaction_)
+            return Core::failure(rememberFirstError(Core::Error{UI::UIErrorCode::BuildTransactionInProgress,
+                "A primary-window UI build transaction is already active"}, name));
+        auto result = operation();
+        if (!result) return Core::failure(rememberFirstError(std::move(result.error()), name));
+        return result;
+    }
 
   private:
     struct ImageResolverSlot final {

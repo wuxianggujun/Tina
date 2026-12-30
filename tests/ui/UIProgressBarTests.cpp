@@ -254,6 +254,89 @@ TEST_F(UIProgressBarTest, RangeAndValueChangesPublishUpdatedSemanticsRevision)
         valuedView.semanticsRevision());
 }
 
+TEST_F(UIProgressBarTest, FillColorReusesSemanticsAndPreservesValueAndRangeChanges)
+{
+    const auto bar = createProgressBar();
+    ASSERT_TRUE(bar.hasValue());
+    assertOk(updater.setProgressBarValue(bar, 0.5F));
+    publishLayout();
+    const auto before = context->statistics();
+    const UI::UIProgressBarPaint red{.fillColor = UI::rgba8(200, 20, 40, 128)};
+    const UI::UIProgressBarPaint green{.fillColor = UI::rgb(0x28CB70)};
+    const auto checkFill = [&](const UI::UIProgressBarPaint& paint, float width) {
+        const auto entries = context->publication().committedPaint().entries();
+        ASSERT_EQ(entries.size(), 1U);
+        EXPECT_EQ(entries.front().node, bar);
+        EXPECT_EQ(entries.front().solidFill, UI::premultiply(paint.fillColor));
+        EXPECT_FLOAT_EQ(entries.front().worldRect.width, width);
+    };
+
+    assertOk(updater.setProgressBarPaint(bar, red));
+    publishLayout();
+    checkFill(red, 60.0F);
+    const auto tinted = context->statistics();
+    EXPECT_EQ(tinted.paintRevision, before.paintRevision + 1U);
+    EXPECT_EQ(tinted.layoutRevision, before.layoutRevision);
+    EXPECT_EQ(tinted.hitRevision, before.hitRevision);
+    EXPECT_EQ(tinted.semanticsRevision, before.semanticsRevision);
+    EXPECT_EQ(tinted.pmrAllocationCount, before.pmrAllocationCount);
+    assertOk(updater.setProgressBarPaint(bar, red));
+    EXPECT_FALSE(context->statistics().paintDirty);
+
+    assertOk(updater.setProgressBarPaint(bar, green));
+    assertOk(updater.setProgressBarValue(bar, 0.75F));
+    publishLayout();
+    checkFill(green, 90.0F);
+    EXPECT_EQ(context->statistics().semanticsRevision, before.semanticsRevision + 1U);
+    const auto* valued = findSemanticsEntry(context->publication().committedSemantics(), bar);
+    ASSERT_NE(valued, nullptr);
+    EXPECT_FLOAT_EQ(valued->value, 0.75F);
+
+    assertOk(updater.setProgressBarRange(bar, 0.0F, 3.0F));
+    assertOk(updater.setProgressBarPaint(bar, red));
+    publishLayout();
+    checkFill(red, 30.0F);
+    EXPECT_EQ(context->statistics().semanticsRevision, before.semanticsRevision + 2U);
+    const auto* ranged = findSemanticsEntry(context->publication().committedSemantics(), bar);
+    ASSERT_NE(ranged, nullptr);
+    EXPECT_FLOAT_EQ(ranged->maxValue, 3.0F);
+    EXPECT_FLOAT_EQ(ranged->value, 0.75F);
+}
+
+TEST_F(UIProgressBarTest, RejectedFillChangePreservesThemeBindingUntilRetry)
+{
+    auto limited = UI::UIContext::Create(window, {.nodeCapacity = 4, .rootCapacity = 1, .dirtyQueueCapacity = 1});
+    ASSERT_TRUE(limited.has_value());
+    auto owner = createRoot(**limited);
+    auto tree = createUpdater(**limited, owner);
+    const auto descriptor = UI::makeProgressBarElement(fixedSize(120.0F, 20.0F));
+    const auto first = tree.createElement(owner.rootNodeId(), descriptor);
+    const auto second = tree.createElement(owner.rootNodeId(), descriptor);
+    ASSERT_TRUE(first && second);
+    const auto publish = [&] { assertOk((*limited)->publication().commitLayout({200.0F, 60.0F})); };
+    publish();
+    const auto before = (*limited)->statistics();
+    const auto original = tree.progressBarPaint(*second).value();
+    const UI::UIProgressBarPaint custom{.fillColor = UI::rgb(0x22AACC)};
+    assertOk(tree.setProgressBarPaint(*first, custom));
+    const auto rejected = tree.setProgressBarPaint(*second, custom);
+    ASSERT_FALSE(rejected.has_value());
+    EXPECT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(tree.progressBarPaint(*second).value(), original);
+    publish();
+    EXPECT_EQ((*limited)->statistics().semanticsRevision, before.semanticsRevision);
+
+    auto theme = (*limited)->style().productTheme();
+    theme.colors.primary = UI::rgb(0xCC5522);
+    assertOk((*limited)->style().setProductTheme(theme));
+    EXPECT_EQ(tree.progressBarPaint(*first).value(), custom);
+    EXPECT_EQ(tree.progressBarPaint(*second).value().fillColor, theme.colors.primary);
+    publish();
+    assertOk(tree.setProgressBarPaint(*second, custom));
+    publish();
+    EXPECT_EQ(tree.progressBarPaint(*second).value(), custom);
+}
+
 TEST_F(UIProgressBarTest, TrackAndFillPublishDeterministicGeometry)
 {
     const UI::UINodeId progressBar = createProgressBar(120.0F, 20.0F);

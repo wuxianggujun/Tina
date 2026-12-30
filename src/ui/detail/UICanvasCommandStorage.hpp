@@ -38,6 +38,11 @@ class UICanvasCommandStorage final {
     [[nodiscard]] Core::Status replace(u32 nodeIndex, std::span<const UICanvasCommand> commands);
     void release(u32 nodeIndex) noexcept;
 
+    [[nodiscard]] bool hasCommands(u32 nodeIndex) const noexcept
+    {
+        return nodeIndex < statesByNodeIndex_.size() && statesByNodeIndex_[nodeIndex].count != 0;
+    }
+
     template <typename Visitor>
     void forEach(u32 nodeIndex, Visitor&& visitor) const
         noexcept(noexcept(std::forward<Visitor>(visitor)(std::declval<const UICanvasCommand&>())))

@@ -1102,7 +1102,9 @@ namespace Tina::UI {
         return Core::failure(modality.error());
     }
 
-    const auto [menu, anchor] = contextMenuForTarget(defaultActionFocus());
+    const auto& entries = committedHitBuffers[publishedHitBufferIndex];
+    const u32 focusIndex = findHitEntryIndex(defaultActionFocus(), entries, hitEntryIndexByNodeIndex);
+    const auto [menu, anchor] = contextMenuFromCommittedHit(focusIndex, entries);
     if (!menu.hasValue())
     {
         return UIMenuInvocationResult{};
@@ -1168,9 +1170,7 @@ namespace Tina::UI {
     {
         return dirty;
     }
-    const u32 index = scrollView.index();
-    dirtyQueueStorage.flags(index) |=
-        UIDirty::Arrange | UIDirty::Composite | UIDirty::Paint | UIDirty::Semantics;
+    dirtyQueueStorage.enqueue(scrollView, UIDirty::Arrange | UIDirty::Composite | UIDirty::Paint | UIDirty::Semantics);
     phaseDirty |= PhaseLayout | PhaseHit | PhasePaint | PhaseSemantics;
     return Core::success();
 }
@@ -2029,7 +2029,8 @@ namespace Tina::UI {
     }
     const bool layoutChanged = state.thickness != normalized->thickness ||
                                state.minThumbExtent != normalized->minThumbExtent;
-    Core::Status dirty = layoutChanged ? markLayoutStyleDirty(scrollView) : markPaintDirty(scrollView);
+    Core::Status dirty = layoutChanged ? markLayoutStyleDirty(scrollView)
+                                       : markPaintDirtyBatch({scrollView}, PaintInvalidation::VisualOnly);
     if (!dirty)
     {
         return dirty;

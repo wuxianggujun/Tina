@@ -1,4 +1,5 @@
 #include "detail/UIContextImpl.hpp"
+#include "detail/UISelectionWriter.hpp"
 
 namespace Tina::UI {
 
@@ -238,6 +239,7 @@ UIContext::Impl::flowInputDeviceState(UIFlowLocalUserId localUser) const
 
     dropdownCommandPressLatch.clear();
     listViewCommandPressLatch.clear();
+    if (!gamepad.has_value()) shortcutKeys.reset();
     virtualGridViewCommandPressLatch.clear();
     dataGridCommandPressLatch.clear();
     treeViewCommandPressLatch.clear();
@@ -1055,7 +1057,7 @@ UIContext::Impl::routeDefaultActionRelease(Platform::PlatformFrameId platformFra
 [[nodiscard]] UINodeId UIContext::Impl::activeFocusScope() const noexcept
 {
     const auto& entries = committedHitBuffers[publishedHitBufferIndex];
-    const u32 focusEntryIndex = findHitEntryIndex(defaultActionFocus(), entries);
+    const u32 focusEntryIndex = findHitEntryIndex(defaultActionFocus(), entries, hitEntryIndexByNodeIndex);
     if (focusEntryIndex < entries.size())
     {
         const u32 scopeEntryIndex = entries[focusEntryIndex].focusScopeEntryIndex;
@@ -1082,7 +1084,7 @@ UIContext::Impl::routeDefaultActionRelease(Platform::PlatformFrameId platformFra
     const UINodeId capture = pointer == activePointerState
                                  ? capturedPointerNode
                                  : pointerInteractionStates[pointer].capturedPointerNode;
-    return isPointerCaptureCandidate(capture, entries, committedActiveModalEntryIndex)
+    return pointerCaptureEntryIndex(capture, entries, committedActiveModalEntryIndex) != InvalidUIHitEntryIndex
                ? capture
                : UINodeId{};
 }
@@ -1178,60 +1180,36 @@ UIContext::Impl::routeDefaultActionRelease(Platform::PlatformFrameId platformFra
             return fail(Core::CoreErrorCode::Internal, "UI Dropdown is missing Select behavior state");
         }
         const bool next = command == UIDropdownCommand::NextItem;
-        u32 firstCandidate = InvalidUIHitEntryIndex;
-        u32 lastCandidate = InvalidUIHitEntryIndex;
-        u32 previousCandidate = InvalidUIHitEntryIndex;
-        u32 nextCandidate = InvalidUIHitEntryIndex;
-        u32 selectedCandidate = InvalidUIHitEntryIndex;
-        bool currentFound = false;
-        for (u32 entryIndex = 0; entryIndex < entries.size(); ++entryIndex)
+        const auto isOption = [&](u32 index) noexcept {
+            return Detail::hitEntryAllowsPointerInteraction(index, entries, committedActiveModalEntryIndex) &&
+                   hasBehavior(entries[index].behaviors, UIElementBehavior::SelectOption) &&
+                   dropdownForItem(entries[index].node) == dropdown && isNodeEnabled(entries[index].node);
+        };
+        const u32 current = findHitEntryIndex(defaultActionFocusButton, entries, hitEntryIndexByNodeIndex);
+        const bool hasCurrent = isOption(current);
+        u32 targetEntryIndex = InvalidUIHitEntryIndex;
+        if (!hasCurrent)
         {
-            const UICommittedHitEntry& entry = entries[entryIndex];
-            if (!contains(entry.node) || !hasBehavior(entry.behaviors, UIElementBehavior::SelectOption) ||
-                dropdownForItem(entry.node) != dropdown || !isNodeEnabled(entry.node) ||
-                entry.policy != UIPointerHitPolicy::Targetable ||
-                !hitEntryAllowedByModal(entry, committedActiveModalEntryIndex))
+            const u32 selected = findHitEntryIndex(select->selectedOption, entries, hitEntryIndexByNodeIndex);
+            if (isOption(selected))
             {
-                continue;
-            }
-            if (firstCandidate == InvalidUIHitEntryIndex)
-            {
-                firstCandidate = entryIndex;
-            }
-            lastCandidate = entryIndex;
-            if (entry.node == select->selectedOption)
-            {
-                selectedCandidate = entryIndex;
-            }
-            if (currentFound && nextCandidate == InvalidUIHitEntryIndex)
-            {
-                nextCandidate = entryIndex;
-            }
-            if (entry.node == defaultActionFocusButton)
-            {
-                currentFound = true;
-            } else if (!currentFound)
-            {
-                previousCandidate = entryIndex;
+                targetEntryIndex = selected;
             }
         }
-
-        u32 targetEntryIndex = InvalidUIHitEntryIndex;
-        if (!currentFound)
+        if (targetEntryIndex == InvalidUIHitEntryIndex)
         {
-            targetEntryIndex = selectedCandidate != InvalidUIHitEntryIndex
-                                   ? selectedCandidate
-                                   : (next ? firstCandidate : lastCandidate);
-        } else if (next)
-        {
-            targetEntryIndex = nextCandidate != InvalidUIHitEntryIndex
-                                   ? nextCandidate
-                                   : findHitEntryIndex(defaultActionFocusButton, entries);
-        } else
-        {
-            targetEntryIndex = previousCandidate != InvalidUIHitEntryIndex
-                                   ? previousCandidate
-                                   : findHitEntryIndex(defaultActionFocusButton, entries);
+            // Search only the requested side, without wrapping at the ends of the popup.
+            u32 first = hasCurrent && next ? current + 1 : 0;
+            u32 end = hasCurrent && !next ? current : static_cast<u32>(entries.size());
+            while (first < end)
+            {
+                const u32 index = next ? first++ : --end;
+                if (isOption(index))
+                {
+                    targetEntryIndex = index;
+                    break;
+                }
+            }
         }
 
         bool changed = false;
@@ -1255,45 +1233,38 @@ UIContext::Impl::routeDefaultActionRelease(Platform::PlatformFrameId platformFra
         };
     }
 
-    const u32 dropdownEntryIndex = findHitEntryIndex(dropdown, entries);
-    u32 firstCandidate = InvalidUIHitEntryIndex;
-    u32 lastCandidate = InvalidUIHitEntryIndex;
-    u32 previousCandidate = InvalidUIHitEntryIndex;
-    u32 nextCandidate = InvalidUIHitEntryIndex;
+    const u32 dropdownEntryIndex = findHitEntryIndex(dropdown, entries, hitEntryIndexByNodeIndex);
+    UINodeId exitFocus = dropdown;
     if (dropdownEntryIndex < entries.size())
     {
         const u32 scopeEntryIndex = entries[dropdownEntryIndex].focusScopeEntryIndex;
-        for (u32 entryIndex = 0; entryIndex < entries.size(); ++entryIndex)
+        const bool exitNext = command == UIDropdownCommand::ExitNext;
+        const u32 count = static_cast<u32>(entries.size());
+        // Tab leaves the composite relative to its trigger, even when an option has focus.
+        u32 cursor = dropdownEntryIndex;
+        for (u32 visited = 1; visited < count; ++visited)
         {
-            const UICommittedHitEntry& entry = entries[entryIndex];
-            if (!contains(entry.node) || entry.node == dropdown || isNodeWithinSubtree(popup, entry.node) ||
-                !isNodeEnabled(entry.node) || entry.policy != UIPointerHitPolicy::Targetable ||
-                !hasBehavior(entry.behaviors, UIElementBehavior::Focusable) ||
-                !hitEntryAllowedByModal(entry, committedActiveModalEntryIndex) ||
-                !hitEntryIsWithinScope(entryIndex, scopeEntryIndex, entries))
+            if (exitNext)
+            {
+                cursor = cursor == count - 1 ? 0 : cursor + 1;
+            } else
+            {
+                cursor = cursor == 0 ? count - 1 : cursor - 1;
+            }
+            if (!Detail::hitEntryAllowsKeyboardFocus(cursor, entries, committedActiveModalEntryIndex) ||
+                !hitEntryIsWithinScope(cursor, scopeEntryIndex, entries))
             {
                 continue;
             }
-            if (firstCandidate == InvalidUIHitEntryIndex)
+            const UINodeId candidate = entries[cursor].node;
+            if (isNodeEnabled(candidate) && !isNodeWithinSubtree(popup, candidate))
             {
-                firstCandidate = entryIndex;
-            }
-            lastCandidate = entryIndex;
-            if (entryIndex < dropdownEntryIndex)
-            {
-                previousCandidate = entryIndex;
-            } else if (entryIndex > dropdownEntryIndex && nextCandidate == InvalidUIHitEntryIndex)
-            {
-                nextCandidate = entryIndex;
+                exitFocus = candidate;
+                break;
             }
         }
     }
 
-    const bool exitNext = command == UIDropdownCommand::ExitNext;
-    const u32 exitEntryIndex = exitNext
-                                   ? (nextCandidate != InvalidUIHitEntryIndex ? nextCandidate : firstCandidate)
-                                   : (previousCandidate != InvalidUIHitEntryIndex ? previousCandidate : lastCandidate);
-    const UINodeId exitFocus = exitEntryIndex < entries.size() ? entries[exitEntryIndex].node : dropdown;
     const UINodeId previousFocus = defaultActionFocusButton;
     releaseRouteDirtyQueueReservations();
     auto reservationCleanup = Core::makeScopeExit([this]() noexcept { releaseRouteDirtyQueueReservations(); });
@@ -1347,7 +1318,7 @@ UINodeId UIContext::Impl::collectionNavigationFocus(BuiltinElementKind kind) con
 }
 
 [[nodiscard]] Core::Result<UIListViewCommandResult> UIContext::Impl::routeListViewCommand(UIListViewCommand command,
-                                                                         bool pressed)
+    bool pressed, UISelectionMode mode)
 {
     if (Core::Status ownerThread = ensureOwnerThread(); !ownerThread)
     {
@@ -1406,7 +1377,7 @@ UINodeId UIContext::Impl::collectionNavigationFocus(BuiltinElementKind kind) con
         {
             return consumeWithoutChange();
         }
-        auto resolved = resolveListViewLogicalItem(listView, state.selection.logicalIndex);
+        auto resolved = resolveListViewLogicalItem(listView, state.selection.logicalIndex, itemCount);
         if (!resolved)
         {
             return Core::failure(resolved.error());
@@ -1471,7 +1442,7 @@ UINodeId UIContext::Impl::collectionNavigationFocus(BuiltinElementKind kind) con
     bool found = false;
     for (u64 visited = 0; visited < itemCount; ++visited)
     {
-        auto resolved = resolveListViewLogicalItem(listView, candidate);
+        auto resolved = resolveListViewLogicalItem(listView, candidate, itemCount);
         if (!resolved)
         {
             return Core::failure(resolved.error());
@@ -1504,14 +1475,17 @@ UINodeId UIContext::Impl::collectionNavigationFocus(BuiltinElementKind kind) con
     }
 
     const UIListViewSelection nextSelection{.key = descriptor.key, .logicalIndex = candidate};
-    const bool changed = state.selection != nextSelection;
-    if (changed)
+    bool changed = state.selection != nextSelection;
+    if (changed || state.dataSource.multiSelection != nullptr)
     {
         if (Core::Status dirty = markPaintDirty(listView); !dirty)
         {
             return Core::failure(dirty.error());
         }
-        state.selection = nextSelection;
+        auto applied = Detail::UISelectionWriter::apply(state, nextSelection, mode);
+        if (!applied && applied.error().code == UIErrorCode::CapacityExceeded) return consumeWithoutChange();
+        if (!applied) return Core::failure(applied.error());
+        changed = *applied;
     }
     const UINodeId updaterRoot = idForIndex(focusRecord->rootIndex);
     if (Core::Status revealed = scrollListViewToIndexFromUpdater(
@@ -1621,7 +1595,7 @@ UIContext::Impl::routeVirtualGridViewCommand(UIVirtualGridViewCommand command, b
         if (state.selection.hasValue() && state.selection.logicalIndex < itemCount)
         {
             auto resolved = resolveVirtualGridViewLogicalItem(
-                virtualGridView, state.selection.logicalIndex);
+                virtualGridView, state.selection.logicalIndex, itemCount);
             if (!resolved)
             {
                 return Core::failure(resolved.error());
@@ -1670,7 +1644,7 @@ UIContext::Impl::routeVirtualGridViewCommand(UIVirtualGridViewCommand command, b
     for (u64 visited = 0; visited < itemCount; ++visited)
     {
         auto resolved = resolveVirtualGridViewLogicalItem(
-            virtualGridView, candidateIndex);
+            virtualGridView, candidateIndex, itemCount);
         if (!resolved)
         {
             return Core::failure(resolved.error());
@@ -2108,7 +2082,8 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
         alignment);
 }
 
-[[nodiscard]] Core::Result<UITreeViewCommandResult> UIContext::Impl::routeTreeViewCommand(UITreeViewCommand command, bool pressed)
+[[nodiscard]] Core::Result<UITreeViewCommandResult> UIContext::Impl::routeTreeViewCommand(UITreeViewCommand command,
+    bool pressed, UISelectionMode mode)
 {
     if (Core::Status ownerThread = ensureOwnerThread(); !ownerThread)
     {
@@ -2166,11 +2141,12 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
     u64 selectedIndex = 0;
     UITreeViewItemDescriptor selectedDescriptor{};
     bool hasSelectedItem = false;
-    if (state.selection.hasValue())
+    if (state.selection.hasValue() && itemCount != 0 &&
+        command != UITreeViewCommand::FirstItem && command != UITreeViewCommand::LastItem)
     {
         if (state.selection.logicalIndex < itemCount)
         {
-            auto resolved = resolveTreeViewLogicalItem(treeView, state.selection.logicalIndex);
+            auto resolved = resolveTreeViewLogicalItem(treeView, state.selection.logicalIndex, itemCount);
             if (!resolved)
             {
                 return Core::failure(resolved.error());
@@ -2182,11 +2158,34 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
                 hasSelectedItem = true;
             }
         }
-        if (!hasSelectedItem)
+        if (!hasSelectedItem && state.dataSource.findVisibleIndex != nullptr)
+        {
+            const auto index = state.dataSource.findVisibleIndex(state.dataSource.state, state.selection.key);
+            if (index)
+            {
+                auto resolved = resolveTreeViewLogicalItem(treeView, *index, itemCount);
+                if (!resolved)
+                {
+                    return Core::failure(resolved.error());
+                }
+                if (resolved->key != state.selection.key)
+                {
+                    return fail(UIErrorCode::InvalidControlValue, "UI TreeView reverse lookup returned a different key");
+                }
+                selectedIndex = *index;
+                selectedDescriptor = *resolved;
+                hasSelectedItem = true;
+            }
+        }
+        else if (!hasSelectedItem)
         {
             for (u64 logicalIndex = 0; logicalIndex < itemCount; ++logicalIndex)
             {
-                auto resolved = resolveTreeViewLogicalItem(treeView, logicalIndex);
+                if (logicalIndex == state.selection.logicalIndex)
+                {
+                    continue;
+                }
+                auto resolved = resolveTreeViewLogicalItem(treeView, logicalIndex, itemCount);
                 if (!resolved)
                 {
                     return Core::failure(resolved.error());
@@ -2213,6 +2212,7 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
         state.pendingActivation = {.key = selectedDescriptor.key,
                                    .logicalIndex = selectedIndex,
                                    .level = selectedDescriptor.level};
+        state.selection = state.pendingActivation;
         treeViewCommandPressLatch.latch(command);
         return UITreeViewCommandResult{
             .consumed = true,
@@ -2304,7 +2304,7 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
                                               command == UITreeViewCommand::PreviousPage));
         for (u64 visited = 0; visited < itemCount; ++visited)
         {
-            auto resolved = resolveTreeViewLogicalItem(treeView, candidate);
+            auto resolved = resolveTreeViewLogicalItem(treeView, candidate, itemCount);
             if (!resolved)
             {
                 return Core::failure(resolved.error());
@@ -2341,7 +2341,7 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
         u32 ancestorLevel = selectedDescriptor.level;
         for (u64 logicalIndex = selectedIndex; logicalIndex-- > 0;)
         {
-            auto resolved = resolveTreeViewLogicalItem(treeView, logicalIndex);
+            auto resolved = resolveTreeViewLogicalItem(treeView, logicalIndex, itemCount);
             if (!resolved)
             {
                 return Core::failure(resolved.error());
@@ -2373,7 +2373,7 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
         const u64 childLevel = static_cast<u64>(selectedDescriptor.level) + 1;
         for (u64 logicalIndex = selectedIndex + 1; logicalIndex < itemCount; ++logicalIndex)
         {
-            auto resolved = resolveTreeViewLogicalItem(treeView, logicalIndex);
+            auto resolved = resolveTreeViewLogicalItem(treeView, logicalIndex, itemCount);
             if (!resolved)
             {
                 return Core::failure(resolved.error());
@@ -2406,14 +2406,17 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
         .logicalIndex = candidate,
         .level = candidateDescriptor.level,
     };
-    const bool changed = state.selection != nextSelection;
-    if (changed)
+    bool changed = state.selection != nextSelection;
+    if (changed || state.dataSource.multiSelection != nullptr)
     {
         if (Core::Status dirty = markPaintDirty(treeView); !dirty)
         {
             return Core::failure(dirty.error());
         }
-        state.selection = nextSelection;
+        auto applied = Detail::UISelectionWriter::apply(state, nextSelection, mode);
+        if (!applied && applied.error().code == UIErrorCode::CapacityExceeded) return consumeWithoutChange();
+        if (!applied) return Core::failure(applied.error());
+        changed = *applied;
     }
     if (Core::Status revealed =
             scrollTreeViewToIndexFromUpdater(updaterRoot, treeView, candidate, UITreeViewScrollAlignment::Nearest);
@@ -2490,49 +2493,38 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
 
     const auto& entries = committedHitBuffers[publishedHitBufferIndex];
     u32 scopeEntryIndex = committedActiveModalEntryIndex;
-    const u32 currentFocusEntryIndex = findHitEntryIndex(defaultActionFocusButton, entries);
+    const u32 currentFocusEntryIndex = findHitEntryIndex(defaultActionFocusButton, entries, hitEntryIndexByNodeIndex);
     if (currentFocusEntryIndex < entries.size() &&
         entries[currentFocusEntryIndex].focusScopeEntryIndex < entries.size())
     {
         scopeEntryIndex = entries[currentFocusEntryIndex].focusScopeEntryIndex;
     }
 
-    u32 firstCandidateEntryIndex = InvalidUIHitEntryIndex;
-    u32 lastCandidateEntryIndex = InvalidUIHitEntryIndex;
-    u32 previousCandidateEntryIndex = InvalidUIHitEntryIndex;
-    u32 nextCandidateEntryIndex = InvalidUIHitEntryIndex;
-    bool currentFocusFound = false;
-    usize candidateCount = 0;
-    for (u32 entryIndex = 0; entryIndex < entries.size(); ++entryIndex)
+    const auto isCandidate = [&](u32 index) noexcept {
+        return Detail::hitEntryAllowsKeyboardFocus(index, entries, committedActiveModalEntryIndex) &&
+               hitEntryIsWithinScope(index, scopeEntryIndex, entries) && isNodeEnabled(entries[index].node);
+    };
+    // Start at the corresponding edge when there is no eligible current focus.
+    // Otherwise visit the current node last so a single candidate still consumes Tab.
+    const u32 count = static_cast<u32>(entries.size());
+    u32 cursor = isCandidate(currentFocusEntryIndex) ? currentFocusEntryIndex : InvalidUIHitEntryIndex;
+    UINodeId nextFocus{};
+    for (u32 visited = 0; visited < count; ++visited)
     {
-        const UICommittedHitEntry& entry = entries[entryIndex];
-        if (!contains(entry.node) || !isNodeEnabled(entry.node) || entry.policy != UIPointerHitPolicy::Targetable ||
-            !hasBehavior(entry.behaviors, UIElementBehavior::Focusable) ||
-            !hitEntryAllowedByModal(entry, committedActiveModalEntryIndex) ||
-            !hitEntryIsWithinScope(entryIndex, scopeEntryIndex, entries))
+        if (reverse)
         {
-            continue;
+            cursor = cursor == 0 || cursor >= count ? count - 1 : cursor - 1;
+        } else
+        {
+            cursor = cursor >= count - 1 ? 0 : cursor + 1;
         }
-
-        ++candidateCount;
-        if (firstCandidateEntryIndex == InvalidUIHitEntryIndex)
+        if (isCandidate(cursor))
         {
-            firstCandidateEntryIndex = entryIndex;
-        }
-        lastCandidateEntryIndex = entryIndex;
-        if (currentFocusFound && nextCandidateEntryIndex == InvalidUIHitEntryIndex)
-        {
-            nextCandidateEntryIndex = entryIndex;
-        }
-        if (entry.node == defaultActionFocusButton)
-        {
-            currentFocusFound = true;
-        } else if (!currentFocusFound)
-        {
-            previousCandidateEntryIndex = entryIndex;
+            nextFocus = entries[cursor].node;
+            break;
         }
     }
-    if (candidateCount == 0)
+    if (!nextFocus.hasValue())
     {
         if (Core::Status cleared = applyExplicitFocus({}); !cleared)
         {
@@ -2541,14 +2533,6 @@ UIContext::Impl::dataGridSelection(UINodeId dataGrid) const
         return UIDefaultFocusStepResult{};
     }
 
-    const u32 nextEntryIndex =
-        currentFocusFound
-            ? (reverse ? (previousCandidateEntryIndex != InvalidUIHitEntryIndex ? previousCandidateEntryIndex
-                                                                                : lastCandidateEntryIndex)
-                       : (nextCandidateEntryIndex != InvalidUIHitEntryIndex ? nextCandidateEntryIndex
-                                                                            : firstCandidateEntryIndex))
-            : (reverse ? lastCandidateEntryIndex : firstCandidateEntryIndex);
-    const UINodeId nextFocus = entries[nextEntryIndex].node;
     const bool moved = !defaultActionFocusButton.hasValue() || defaultActionFocusButton != nextFocus;
     if (Core::Status focused = applyNavigationFocus(nextFocus); !focused)
     {
@@ -2693,24 +2677,26 @@ UIContext::Impl::routeFocusNavigation(UIFocusNavigationDirection direction, bool
 
     const auto& entries = committedHitBuffers[publishedHitBufferIndex];
     u32 scopeEntryIndex = committedActiveModalEntryIndex;
-    const u32 currentFocusEntryIndex = findHitEntryIndex(currentFocus, entries);
+    const u32 currentFocusEntryIndex = findHitEntryIndex(currentFocus, entries, hitEntryIndexByNodeIndex);
     if (currentFocusEntryIndex < entries.size() &&
         entries[currentFocusEntryIndex].focusScopeEntryIndex < entries.size())
     {
         scopeEntryIndex = entries[currentFocusEntryIndex].focusScopeEntryIndex;
     }
-    const auto isCandidate = [&](u32 entryIndex) noexcept {
-        const UICommittedHitEntry& entry = entries[entryIndex];
-        const NodeRecord* record = nodes.tryGet(entry.node.storageId());
-        return contains(entry.node) && isNodeEnabled(entry.node) &&
-               record != nullptr && !isCompositeFocusItem(record->kind) &&
-               entry.policy == UIPointerHitPolicy::Targetable &&
-               hasBehavior(entry.behaviors, UIElementBehavior::Focusable) &&
-               hitEntryAllowedByModal(entry, committedActiveModalEntryIndex) &&
-               hitEntryIsWithinScope(entryIndex, scopeEntryIndex, entries);
+    const auto allowsFocus = [&](u32 index) noexcept {
+        return Detail::hitEntryAllowsKeyboardFocus(index, entries, committedActiveModalEntryIndex);
+    };
+    const auto isCandidate = [&](u32 index) noexcept {
+        const UINodeId node = entries[index].node;
+        if (!hitEntryIsWithinScope(index, scopeEntryIndex, entries) || !isNodeEnabled(node))
+        {
+            return false;
+        }
+        const NodeRecord* record = nodes.tryGet(node.storageId());
+        return record != nullptr && !isCompositeFocusItem(record->kind);
     };
     const u32 nextEntryIndex =
-        findFocusNavigationCandidate(entries, currentFocusEntryIndex, direction, isCandidate);
+        findFocusNavigationCandidate(entries, currentFocusEntryIndex, direction, allowsFocus, isCandidate);
     if (nextEntryIndex == InvalidUIHitEntryIndex)
     {
         return UIDefaultFocusStepResult{

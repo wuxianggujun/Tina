@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <utility>
+#include <vector>
 
 namespace Tina::Tests {
 namespace {
@@ -220,6 +221,35 @@ TEST(UIDirtySubtreeTest, ReusesCleanSiblingSubtreeAfterLeafStyleMutation)
     }
 }
 
+TEST(UIDirtySubtreeTest, PaintOnlyMaskDoesNotInvalidateIncrementalLayoutOrLoseCleanPaint)
+{
+    LayoutFixture fixture = makeFixture();
+    ASSERT_NE(fixture.context, nullptr);
+    auto updater = fixture.context->authoring().treeUpdater(fixture.root);
+    ASSERT_TRUE(updater.has_value());
+    constexpr UI::UILogicalSize viewport{200.0F, 100.0F};
+    assertOk(updater->setBoxPaint(fixture.rightLeaf, solidFill(10, 20, 30)));
+    assertOk(updater->setBoxPaint(fixture.leftLeaf, solidFill(40, 50, 60)));
+    assertOk(fixture.context->publication().commitLayout(viewport));
+    EXPECT_EQ(fixture.context->statistics().lastLayoutPassCount, 0U);
+    const auto before = fixture.context->publication().committedPaint();
+    ASSERT_EQ(before.size(), 2U);
+    ASSERT_EQ(before.entries()[1].node, fixture.rightLeaf);
+    const auto rightRect = before.entries()[1].worldRect;
+
+    assertOk(updater->setLayoutStyle(fixture.leftLeaf, fixedSize(36.0F, 10.0F)));
+    assertOk(fixture.context->publication().commitLayout(viewport));
+    const auto stats = fixture.context->statistics();
+    EXPECT_EQ(stats.lastLayoutMeasuredNodeCount, 3U);
+    EXPECT_EQ(stats.lastLayoutArrangedNodeCount, 3U);
+    const auto after = fixture.context->publication().committedPaint();
+    ASSERT_EQ(after.size(), 2U);
+    EXPECT_EQ(after.entries()[0].node, fixture.leftLeaf);
+    EXPECT_EQ(after.entries()[0].worldRect.width, 36.0F);
+    EXPECT_EQ(after.entries()[1].node, fixture.rightLeaf);
+    EXPECT_EQ(after.entries()[1].worldRect, rightRect);
+}
+
 TEST(UIDirtySubtreeTest, ViewportConstraintChangeForcesCompleteLayoutPass)
 {
     LayoutFixture fixture = makeFixture();
@@ -296,6 +326,13 @@ TEST(UIDirtySubtreeTest, RecomputesAutoAncestorAfterLeafStyleMutation)
     UI::UILayoutStyle autoBranchStyle;
     assertOk(updater.setLayoutStyle(fixture.root.rootNodeId(), rootStyle));
     assertOk(updater.setLayoutStyle(fixture.left, autoBranchStyle));
+    // The edited subtree is already covered when Measure reaches its Auto
+    // parent. Its next sibling and that sibling's child still have to move.
+    ASSERT_TRUE(updater.createElement(fixture.leftLeaf, UI::makePanelElement(fixedSize(4.0F, 4.0F))));
+    const auto tail = updater.createElement(fixture.left, UI::makePanelElement(fixedSize(12.0F, 6.0F)));
+    ASSERT_TRUE(tail);
+    const auto tailChild = updater.createElement(*tail, UI::makePanelElement(fixedSize(6.0F, 3.0F)));
+    ASSERT_TRUE(tailChild);
     assertOk(fixture.context->publication().commitLayout({.width = 200.0F, .height = 100.0F}));
 
     const UI::UICommittedLayoutEntry* initialBranch =
@@ -305,7 +342,7 @@ TEST(UIDirtySubtreeTest, RecomputesAutoAncestorAfterLeafStyleMutation)
     ASSERT_NE(initialBranch, nullptr);
     ASSERT_NE(initialFollowingBranch, nullptr);
     EXPECT_EQ(initialBranch->worldRect.width, 20.0F);
-    EXPECT_EQ(initialBranch->worldRect.height, 10.0F);
+    EXPECT_EQ(initialBranch->worldRect.height, 16.0F);
     const float initialFollowingBranchY = initialFollowingBranch->worldRect.y;
 
     assertOk(updater.setLayoutStyle(fixture.leftLeaf, fixedSize(36.0F, 24.0F)));
@@ -313,10 +350,8 @@ TEST(UIDirtySubtreeTest, RecomputesAutoAncestorAfterLeafStyleMutation)
 
     const UI::UIContextStatistics statistics = fixture.context->statistics();
     EXPECT_EQ(statistics.lastLayoutPassCount, 1U);
-    EXPECT_LT(statistics.lastLayoutMeasuredNodeCount, 5U);
-    // The following flex sibling moves when the auto branch grows, so its
-    // subtree must be arranged even though it does not need remeasurement.
-    EXPECT_EQ(statistics.lastLayoutArrangedNodeCount, 5U);
+    EXPECT_EQ(statistics.lastLayoutMeasuredNodeCount, 4U);
+    EXPECT_EQ(statistics.lastLayoutArrangedNodeCount, 8U);
 
     const UI::UICommittedLayoutEntry* branch =
         findEntry(fixture.context->publication().committedLayout(), fixture.left);
@@ -325,8 +360,27 @@ TEST(UIDirtySubtreeTest, RecomputesAutoAncestorAfterLeafStyleMutation)
     ASSERT_NE(branch, nullptr);
     ASSERT_NE(followingBranch, nullptr);
     EXPECT_EQ(branch->worldRect.width, 36.0F);
-    EXPECT_EQ(branch->worldRect.height, 24.0F);
+    EXPECT_EQ(branch->worldRect.height, 30.0F);
     EXPECT_GT(followingBranch->worldRect.y, initialFollowingBranchY);
+    const auto incremental = fixture.context->publication().committedLayout();
+    const auto* moved = findEntry(incremental, *tailChild);
+    ASSERT_NE(moved, nullptr);
+    EXPECT_EQ(moved->worldRect.y, 24.0F);
+
+    // The fixed root stays inside both viewports. Widening the viewport
+    // forces a full traversal without changing the expected geometry.
+    const std::vector<UI::UICommittedLayoutEntry> saved(incremental.begin(), incremental.end());
+    ASSERT_TRUE(fixture.context->publication().commitLayout({.width = 201.0F, .height = 100.0F}));
+    EXPECT_EQ(fixture.context->statistics().lastLayoutMeasuredNodeCount, 8U);
+    const auto full = fixture.context->publication().committedLayout().entries();
+    ASSERT_EQ(saved.size(), full.size());
+    for (usize index = 0; index < full.size(); ++index) {
+        EXPECT_EQ(saved[index].node, full[index].node);
+        EXPECT_EQ(saved[index].localRect, full[index].localRect);
+        EXPECT_EQ(saved[index].worldRect, full[index].worldRect);
+        EXPECT_EQ(saved[index].effectiveClip, full[index].effectiveClip);
+        EXPECT_EQ(saved[index].effectiveVisibility, full[index].effectiveVisibility);
+    }
 }
 
 TEST(UIDirtySubtreeTest, CollapsingSubtreeMatchesFullRebuildAndKeepsSiblingClean)
@@ -376,26 +430,50 @@ TEST(UIDirtySubtreeTest, FailedPaintCandidateDisablesReuseForNextLayout)
     auto updaterResult = fixture.context->authoring().treeUpdater(fixture.root);
     ASSERT_TRUE(updaterResult.has_value());
     UI::UITreeUpdater updater = std::move(*updaterResult);
+    const auto sibling = updater.createElement(fixture.left, UI::makePanelElement(fixedSize(20.0F, 10.0F)));
+    ASSERT_TRUE(sibling);
+    constexpr UI::UILogicalSize viewport{200.0F, 100.0F};
+    ASSERT_TRUE(fixture.context->publication().commitLayout(viewport));
+
     assertOk(updater.setLayoutStyle(fixture.leftLeaf, fixedSize(36.0F, 10.0F)));
+    assertOk(updater.setLayoutStyle(*sibling, fixedSize(42.0F, 10.0F)));
+    EXPECT_EQ(fixture.context->statistics().dirtyQueuePendingCount, 4U);
     assertOk(updater.setBoxPaint(fixture.left, solidFill(10, 20, 30)));
     assertOk(updater.setBoxPaint(fixture.right, solidFill(40, 50, 60)));
 
     const u64 publishedLayoutRevision = fixture.context->publication().committedLayout().layoutRevision();
-    const Core::Status rejected =
-        fixture.context->publication().commitLayout({.width = 200.0F, .height = 100.0F});
+    const Core::Status rejected = fixture.context->publication().commitLayout(viewport);
     ASSERT_FALSE(rejected.has_value());
     EXPECT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
     EXPECT_EQ(
         fixture.context->publication().committedLayout().layoutRevision(),
         publishedLayoutRevision);
+    const auto* previous = findEntry(fixture.context->publication().committedLayout(), *sibling);
+    ASSERT_NE(previous, nullptr);
+    EXPECT_EQ(previous->worldRect.width, 20.0F);
 
     assertOk(updater.setBoxPaint(fixture.right, {}));
-    assertOk(fixture.context->publication().commitLayout({.width = 200.0F, .height = 100.0F}));
+    ASSERT_TRUE(fixture.context->publication().commitLayout(viewport));
 
+    // A full retry must also visit the two nodes in the clean right branch.
     const UI::UIContextStatistics statistics = fixture.context->statistics();
     EXPECT_EQ(statistics.lastLayoutPassCount, 1U);
-    EXPECT_EQ(statistics.lastLayoutMeasuredNodeCount, 5U);
-    EXPECT_EQ(statistics.lastLayoutArrangedNodeCount, 5U);
+    EXPECT_EQ(statistics.lastLayoutMeasuredNodeCount, 6U);
+    EXPECT_EQ(statistics.lastLayoutArrangedNodeCount, 6U);
+    const auto* retried = findEntry(fixture.context->publication().committedLayout(), *sibling);
+    ASSERT_NE(retried, nullptr);
+    EXPECT_EQ(retried->worldRect.width, 42.0F);
+
+    // After the full retry, a new path through the shared root must leave
+    // the other branch reusable again.
+    assertOk(updater.setLayoutStyle(fixture.leftLeaf, fixedSize(48.0F, 10.0F)));
+    ASSERT_TRUE(fixture.context->publication().commitLayout(viewport));
+    const auto next = fixture.context->statistics();
+    EXPECT_EQ(next.lastLayoutMeasuredNodeCount, 3U);
+    EXPECT_EQ(next.lastLayoutArrangedNodeCount, 3U);
+    const auto* changed = findEntry(fixture.context->publication().committedLayout(), fixture.leftLeaf);
+    ASSERT_NE(changed, nullptr);
+    EXPECT_EQ(changed->worldRect.width, 48.0F);
 }
 
 TEST(UIDirtySubtreeTest, PhaseDirtyStatsTrackStructureLayoutHitPaintAndSemantics)
@@ -431,17 +509,18 @@ TEST(UIDirtySubtreeTest, PhaseDirtyStatsTrackStructureLayoutHitPaintAndSemantics
     EXPECT_TRUE(afterPaint.layoutDirty);
     EXPECT_TRUE(afterPaint.hitDirty);
     EXPECT_TRUE(afterPaint.paintDirty);
-    EXPECT_TRUE(afterPaint.semanticsDirty);
+    // Layout already requires a semantic snapshot at commit. Box paint adds only Paint.
+    EXPECT_FALSE(afterPaint.semanticsDirty);
 
-    auto panelResult = updater.createElement(fixture.root.rootNodeId(), UI::makePanelElement());
-    ASSERT_TRUE(panelResult.has_value());
+    auto checkbox = updater.createElement(fixture.root.rootNodeId(), UI::makeCheckboxElement());
+    ASSERT_TRUE(checkbox.has_value());
+    assertOk(updater.setChecked(*checkbox, true));
     UI::UIContextStatistics afterStructure = fixture.context->statistics();
     EXPECT_TRUE(afterStructure.structureDirty);
     EXPECT_TRUE(afterStructure.layoutDirty);
     EXPECT_TRUE(afterStructure.hitDirty);
     EXPECT_TRUE(afterStructure.paintDirty);
     EXPECT_TRUE(afterStructure.semanticsDirty);
-    static_cast<void>(*panelResult);
 
     assertOk(fixture.context->publication().commitStructure());
     UI::UIContextStatistics afterStructureCommit = fixture.context->statistics();
@@ -459,6 +538,10 @@ TEST(UIDirtySubtreeTest, PhaseDirtyStatsTrackStructureLayoutHitPaintAndSemantics
     EXPECT_FALSE(afterLayoutCommit.paintDirty);
     EXPECT_FALSE(afterLayoutCommit.semanticsDirty);
     EXPECT_EQ(afterLayoutCommit.dirtyQueuePendingCount, 0U);
+    const auto semantics = fixture.context->publication().committedSemantics();
+    ASSERT_EQ(semantics.size(), 1U);
+    EXPECT_EQ(semantics.entries().front().node, *checkbox);
+    EXPECT_TRUE(semantics.entries().front().checked);
 }
 
 // UIDirty declares 11 of the 16 bits in its u16, so it keeps a masked operator~ instead

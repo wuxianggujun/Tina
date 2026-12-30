@@ -28,6 +28,26 @@ enum class UICommittedImageBoundsProjection : u8 {
     SharedBoundary,
 };
 
+// For a border edge, worldRect is the entire outer box. Projecting the
+// original box avoids reconstructing its far edge from rounded float strips.
+enum class UICommittedBorderEdge : u8 {
+    None = 0,
+    Top,
+    Left,
+    Bottom,
+    Right,
+};
+
+// Grid backgrounds (including their borders) and rules share the cell box.
+// A rounded inner fill retains its inset rect and follows its outer border.
+// The bottom rule owns the intersection so translucent rules blend once.
+enum class UICommittedGridPart : u8 {
+    None = 0,
+    Background,
+    Right,
+    Bottom,
+};
+
 struct UICommittedPaintEntry final {
     UINodeId node{};
     UINodeId root{};
@@ -51,13 +71,13 @@ struct UICommittedPaintEntry final {
     u32 atlasHeight = 0;
     u32 atlasPage = 0;
     UIGlyphImageKind glyphImageKind = UIGlyphImageKind::Coverage;
-    float glyphDistanceRange = 0.0F;
-    // Logical line origin at the baseline, shared by glyphs and TextEdit decorations.
-    UILogicalPoint glyphRunOrigin{};
     UITextPixelSnap glyphPixelSnap = UITextPixelSnap::None;
     // Axis-aligned, square-cornered SolidQuad only. Keep subpixel edges even
     // when the run uses UITextPixelSnap::None.
     bool followsGlyphRun = false;
+    float glyphDistanceRange = 0.0F;
+    // Logical line origin at the baseline, shared by glyphs and TextEdit decorations.
+    UILogicalPoint glyphRunOrigin{};
     // Image entries retain only authoring identity and source geometry. Asset
     // resolution and frame pinning occur at the Runtime/Render boundary.
     UIImageSource imageSource{};
@@ -77,6 +97,14 @@ struct UICommittedPaintEntry final {
     float rotationRadians = 0.0F;
     UILogicalPoint rotationPivot{};
     Core::BlendMode blendMode = Core::BlendMode::PremultipliedAlpha;
+    UICommittedBorderEdge borderEdge = UICommittedBorderEdge::None;
+    UICommittedGridPart gridPart = UICommittedGridPart::None;
+    // Logical thickness of a square border edge. Zero for all other paint.
+    float borderWidth = 0.0F;
+    // Positive only for the inner fill immediately following its rounded
+    // border SolidQuad. Keep the authored inset even when worldRect lost
+    // precision so the pair can share the same projected outer edges.
+    float roundedBorderInset = 0.0F;
 };
 
 // Owner-thread borrowed paint/composite snapshot. It is invalidated by the

@@ -2,8 +2,10 @@
 
 #include "detail/UILayoutPrimitives.hpp"
 
+#include <array>
 #include <cmath>
 #include <limits>
+#include <vector>
 
 namespace Tina::Tests {
 namespace {
@@ -72,6 +74,55 @@ TEST(UILayoutPrimitivesTest, PaintLayerOrdersContentBelowModalPopupAndTooltip)
     EXPECT_EQ(UI::Detail::combinePaintLayer(Layer::Content, Layer::Popup), Layer::Popup);
     EXPECT_EQ(UI::Detail::combinePaintLayer(Layer::Popup, Layer::Tooltip), Layer::Tooltip);
     EXPECT_EQ(UI::Detail::combinePaintLayer(Layer::Tooltip, Layer::Popup), Layer::Tooltip);
+}
+
+TEST(UILayoutPrimitivesTests, PaintOrderScansPreorderOnceAndFollowsOnlyCurrentLayerLinks)
+{
+    using Layer = UI::Detail::UIPaintLayer;
+    constexpr u32 count = 4096;
+    std::vector<UI::Detail::LayoutScratchState> scratch(count);
+    std::vector<u32> order(count);
+    for (u32 i = 0; i < count; ++i)
+    {
+        order[i] = count - 1U - i;
+    }
+    std::vector<u32> emitted;
+    emitted.reserve(count);
+    usize accesses = 0;
+    usize menuChecks = 0;
+    const auto visit = [&](std::span<const u32> preorder) {
+        emitted.clear();
+        accesses = menuChecks = 0;
+        UI::Detail::visitLayoutInPaintOrder(preorder,
+            [&](u32 index) -> auto& { ++accesses; return scratch[index]; },
+            [&](u32 index) { emitted.push_back(index); },
+            [&](u32) { ++menuChecks; return false; }, [] {});
+    };
+    visit({});
+    EXPECT_EQ(accesses, 0U);
+    EXPECT_TRUE(emitted.empty());
+    visit(order);
+    EXPECT_EQ(accesses, count);
+    EXPECT_EQ(menuChecks, 0U);
+    EXPECT_EQ(emitted, order);
+
+    // Widely separated elevated entries must not trigger scans of the gaps.
+    scratch[4095].paintLayer = scratch[0].paintLayer = Layer::Tooltip;
+    scratch[4094].paintLayer = scratch[1].paintLayer = Layer::Popup;
+    scratch[4093].paintLayer = scratch[2].paintLayer = Layer::Modal;
+    visit(order);
+    EXPECT_EQ(accesses, count + 6U); // One write and one read per link.
+    EXPECT_EQ(menuChecks, 2U);
+    std::vector<u32> expected(order.begin() + 3, order.end() - 3);
+    expected.insert(expected.end(), {4093, 2, 4094, 1, 4095, 0});
+    EXPECT_EQ(emitted, expected);
+
+    // The old heads become singletons. Their stale links now point at holes.
+    const std::array sparse{4095U, 4094U, 4093U, 4U};
+    visit(sparse);
+    EXPECT_EQ(accesses, sparse.size());
+    EXPECT_EQ(menuChecks, 1U);
+    EXPECT_EQ(emitted, (std::vector<u32>{4, 4093, 4094, 4095}));
 }
 
 TEST(UILayoutPrimitivesTests, ResolvesAndClampsAxisSpecificOuterSizes)
@@ -339,6 +390,122 @@ TEST(UILayoutPrimitivesTests, WorkMaskPublishesOnlyRequestedCompletionBits)
     EXPECT_TRUE(UI::Detail::hasLayoutWork(Work, UI::Detail::LayoutWorkArrange));
     EXPECT_EQ(UI::Detail::layoutSubtreeCompletionMask(Work), Completion);
     EXPECT_EQ(UI::Detail::layoutSubtreeCompletionMask(0), 0U);
+}
+
+struct LayoutLinks final {
+    static constexpr u32 End = (std::numeric_limits<u32>::max)();
+    u32 parentIndex = End;
+    u32 firstChildIndex = End;
+    u32 nextSiblingIndex = End;
+};
+
+TEST(UILayoutPrimitivesTests, CoveredBranchesSkipDescendantsButKeepSiblingsAndMeasureUpgrades)
+{
+    // 0 -> [1, 6], 1 -> 2 -> [3, 5], 3 -> 4, 6 -> 7. Root 8 is separate.
+    constexpr u32 End = LayoutLinks::End;
+    constexpr std::array<LayoutLinks, 9> tree{{
+        {End, 1, 8}, {0, 2, 6}, {1, 3}, {2, 4, 5}, {3}, {2}, {0, 7}, {6}, {},
+    }};
+    constexpr u8 Arrange = UI::Detail::LayoutWorkArrange;
+    constexpr u8 Both = Arrange | UI::Detail::LayoutWorkMeasure;
+    constexpr u8 Path = UI::Detail::LayoutWorkArrangePathComplete;
+    constexpr u8 Scheduled = Arrange | UI::Detail::LayoutWorkArrangeComplete;
+    constexpr u8 Full = Scheduled | UI::Detail::LayoutWorkMeasure | UI::Detail::LayoutWorkMeasureComplete;
+    std::array<u8, tree.size()> work{Arrange | Path, Arrange | Path, Arrange | Path, 0, 0, 0, Arrange};
+    std::array<usize, tree.size()> reads{};
+    const auto record = [&](u32 index) noexcept {
+        ++reads[index];
+        return &tree[index];
+    };
+
+    UI::Detail::markLayoutSubtreeWork(work, 3, Arrange, record);
+    EXPECT_EQ(work[4], Scheduled);
+    EXPECT_EQ(work[5], 0U);
+    reads.fill(0);
+    UI::Detail::markLayoutSubtreeWork(work, 0, Arrange, record);
+    EXPECT_EQ(reads[4], 0U);
+    EXPECT_EQ(work, (std::array<u8, 9>{Scheduled | Path, Scheduled | Path, Scheduled | Path,
+                                      Scheduled, Scheduled, Scheduled, Scheduled, Scheduled, 0}));
+
+    reads.fill(0);
+    UI::Detail::markLayoutSubtreeWork(work, 0, Arrange, record);
+    UI::Detail::markLayoutSubtreeWork(work, 3, Arrange, record);
+    EXPECT_EQ(reads, (std::array<usize, 9>{}));
+    UI::Detail::markLayoutSubtreeWork(work, 6, Both, record);
+    reads.fill(0);
+    UI::Detail::markLayoutSubtreeWork(work, 0, Both, record);
+    EXPECT_EQ(reads[4], 1U);
+    EXPECT_EQ(reads[7], 0U);
+    EXPECT_EQ(reads[8], 0U);
+    EXPECT_EQ(work, (std::array<u8, 9>{Full | Path, Full | Path, Full | Path, Full, Full, Full, Full, Full, 0}));
+}
+
+TEST(UILayoutPrimitivesTests, BottomUpSizeChangesReadOnlyEachRootAndItsCoveredChild)
+{
+    constexpr u32 Depth = 50'000;
+    std::vector<LayoutLinks> chain(Depth);
+    for (u32 index = 1; index < Depth; ++index)
+    {
+        chain[index - 1U].firstChildIndex = index;
+        chain[index].parentIndex = index - 1U;
+    }
+    std::array<u8, Depth> work{};
+    work.fill(UI::Detail::LayoutWorkMeasure | UI::Detail::LayoutWorkArrange);
+    usize reads = 0;
+    const auto record = [&](u32 index) noexcept {
+        ++reads;
+        return &chain[index];
+    };
+    // Measure visits the leaf first, then every Auto ancestor changes size.
+    for (u32 end = Depth; end > 0; --end)
+    {
+        UI::Detail::markLayoutSubtreeWork(work, end - 1U, UI::Detail::LayoutWorkArrange, record);
+    }
+    EXPECT_EQ(reads, 2U * Depth - 1U);
+    EXPECT_TRUE(UI::Detail::hasLayoutWork(work.front(), UI::Detail::LayoutWorkArrangeComplete));
+    EXPECT_FALSE(UI::Detail::hasLayoutWork(work.back(), UI::Detail::LayoutWorkMeasureComplete));
+}
+
+TEST(UILayoutPrimitivesTests, ArrangePathsShareAncestorsIndependentlyOfSubtreeWork)
+{
+    constexpr u32 End = (std::numeric_limits<u32>::max)();
+    constexpr std::array<u32, 6> Parents{End, 0, 1, 2, 1, 0};
+    constexpr u8 Arrange = UI::Detail::LayoutWorkArrange;
+    constexpr u8 FullSubtree = Arrange | UI::Detail::LayoutWorkMeasure |
+                               UI::Detail::LayoutWorkArrangeComplete | UI::Detail::LayoutWorkMeasureComplete;
+    std::array<u8, Parents.size()> work{0, Arrange, FullSubtree, FullSubtree, 0, 0};
+    std::array<usize, Parents.size()> reads{};
+    const auto parent = [&](u32 index) noexcept {
+        ++reads[index];
+        return Parents[index];
+    };
+
+    UI::Detail::markLayoutArrangePath(work, 3, parent);
+    EXPECT_EQ(reads, (std::array<usize, 6>{1, 1, 1, 1, 0, 0}));
+    UI::Detail::markLayoutArrangePath(work, 4, parent);
+    UI::Detail::markLayoutArrangePath(work, 2, parent);
+    UI::Detail::markLayoutArrangePath(work, 3, parent);
+    EXPECT_EQ(reads, (std::array<usize, 6>{1, 1, 1, 1, 1, 0}));
+    constexpr u8 Path = Arrange | UI::Detail::LayoutWorkArrangePathComplete;
+    EXPECT_EQ(work, (std::array<u8, 6>{Path, Path, FullSubtree | Path, FullSubtree | Path, Path, 0}));
+}
+
+TEST(UILayoutPrimitivesTests, InheritedChangesReadEachParentOnceOnADeepChain)
+{
+    constexpr u32 Depth = 50'000;
+    std::array<u8, Depth> work{};
+    usize reads = 0;
+    const auto parent = [&](u32 index) noexcept {
+        ++reads;
+        return index == 0 ? (std::numeric_limits<u32>::max)() : index - 1U;
+    };
+    // A direct style edit is followed by inherited input changes in preorder.
+    UI::Detail::markLayoutArrangePath(work, 0, parent);
+    for (u32 index = 0; index < Depth; ++index)
+    {
+        UI::Detail::markLayoutArrangePath(work, index, parent);
+    }
+    EXPECT_EQ(reads, Depth);
 }
 
 } // namespace

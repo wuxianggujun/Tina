@@ -698,11 +698,21 @@ void UIContext::Impl::setResolvedImageTintTokenDependency(u32 nodeIndex, UIStyle
                                      deriveStyleState(idForIndex(nodeIndex), nodeIndex));
 }
 
-[[nodiscard]] UIBoxPaint UIContext::Impl::resolvedBoxChrome(UINodeId node, u32 nodeIndex) const noexcept
+[[nodiscard]] UIBoxPaint UIContext::Impl::resolvedBoxChrome(
+    UINodeId node, const MotionPresentation& motion) const noexcept
 {
-    // Motion presentation (border/radius/visual offset) is applied first;
-    // button pressed/focus-visible chrome may still override for interaction feedback.
-    UIBoxPaint chrome = presentationBoxPaint(node, nodeIndex);
+    // Pressed/focus-visible feedback can override the animated border.
+    const u32 nodeIndex = node.index();
+    UIBoxPaint chrome = boxPaintsByIndex[nodeIndex];
+    if (motion.hasBorderColor)
+    {
+        chrome.borderLight = motion.borderColor;
+        chrome.borderDark = motion.borderColor;
+    }
+    if (motion.hasCornerRadius)
+    {
+        chrome.cornerRadii = UILogicalCornerRadii::uniform(motion.cornerRadius);
+    }
     const NodeRecord* record = recordByIndex(nodeIndex);
     if (record == nullptr || !isCandidateNodeEnabled(node))
     {
@@ -838,9 +848,11 @@ void UIContext::Impl::setResolvedImageTintTokenDependency(u32 nodeIndex, UIStyle
         return {};
     }
     const UIListViewPaint& paint = listViewStatesByNodeIndex[listView.index()].paint;
+    const bool primary = listViewStatesByNodeIndex[listView.index()].selection.key == listViewItemStatesByNodeIndex[item.index()].key;
     return resolvedCollectionSelectionColor(
         item, listView, paint.selectedItemBackgroundColor, paint.hoveredSelectedItemBackgroundColor,
-        paint.focusedSelectedItemBackgroundColor, paint.pressedSelectedItemBackgroundColor);
+        primary ? paint.focusedSelectedItemBackgroundColor : paint.selectedItemBackgroundColor,
+        paint.pressedSelectedItemBackgroundColor);
 }
 
 [[nodiscard]] UIPremultipliedRgba8Color
@@ -853,11 +865,12 @@ UIContext::Impl::resolvedVirtualGridViewSelectionColor(UINodeId item) const noex
     {
         return {};
     }
+    const bool primary = virtualGridViewStorage.tryItem(item)->key == state->selection.key;
     return resolvedCollectionSelectionColor(
         item, virtualGridView,
         state->paint.selectedItemBackgroundColor,
         state->paint.hoveredSelectedItemBackgroundColor,
-        state->paint.focusedSelectedItemBackgroundColor,
+        primary ? state->paint.focusedSelectedItemBackgroundColor : state->paint.selectedItemBackgroundColor,
         state->paint.pressedSelectedItemBackgroundColor);
 }
 
@@ -893,9 +906,11 @@ UIContext::Impl::resolvedDataGridRowSelectionColor(UINodeId cell) const noexcept
         return {};
     }
     const UITreeViewPaint& paint = treeViewStatesByNodeIndex[treeView.index()].paint;
+    const bool primary = treeViewStatesByNodeIndex[treeView.index()].selection.key == treeViewItemStatesByNodeIndex[item.index()].key;
     return resolvedCollectionSelectionColor(
         item, treeView, paint.selectedItemBackgroundColor, paint.hoveredSelectedItemBackgroundColor,
-        paint.focusedSelectedItemBackgroundColor, paint.pressedSelectedItemBackgroundColor);
+        primary ? paint.focusedSelectedItemBackgroundColor : paint.selectedItemBackgroundColor,
+        paint.pressedSelectedItemBackgroundColor);
 }
 
 [[nodiscard]] UIPremultipliedRgba8Color UIContext::Impl::resolvedTreeViewDisclosureColor(UINodeId item) const noexcept
@@ -1127,24 +1142,22 @@ void UIContext::Impl::publishThemeDirtyState() noexcept
         {
             continue;
         }
-        if (!dirtyQueueStorage.isQueued(index))
-        {
-            dirtyQueueStorage.enqueue(idForIndex(index));
-        }
+        UIDirty dirty = UIDirty::None;
         if ((staged & ThemeDirtyLayoutSelf) != 0)
         {
-            dirtyQueueStorage.flags(index) |= ChangedNodeLayoutDirty;
+            dirty |= ChangedNodeLayoutDirty;
             hasLayoutChange = true;
         } else if ((staged & ThemeDirtyLayoutAncestor) != 0)
         {
-            dirtyQueueStorage.flags(index) |= AncestorLayoutDirty;
+            dirty |= AncestorLayoutDirty;
             hasLayoutChange = true;
         }
         if ((staged & ThemeDirtyPaint) != 0)
         {
-            dirtyQueueStorage.flags(index) |= UIDirty::Paint | UIDirty::Semantics;
+            dirty |= UIDirty::Paint | UIDirty::Semantics;
             hasPaintChange = true;
         }
+        dirtyQueueStorage.enqueue(idForIndex(index), dirty);
     }
     if (hasLayoutChange)
     {
@@ -1343,11 +1356,7 @@ void UIContext::Impl::publishStyleColorTokenDirtyState(UIStyleTokenId token) noe
             {
                 continue;
             }
-            if (!dirtyQueueStorage.isQueued(index))
-            {
-                dirtyQueueStorage.enqueue(idForIndex(index));
-            }
-            dirtyQueueStorage.flags(index) |= UIDirty::Paint;
+            dirtyQueueStorage.enqueue(idForIndex(index), UIDirty::Paint);
             changed = true;
         }
     };

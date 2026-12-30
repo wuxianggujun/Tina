@@ -1,5 +1,7 @@
 #pragma once
 
+#include <tina/ui/UIShortcut.hpp>
+
 #include <tina/ui/UIAuthoring.hpp>
 #include <tina/ui/UIContext.hpp>
 #include <tina/ui/UIInputRouter.hpp>
@@ -354,6 +356,12 @@ inline constexpr float VirtualGridListPreviewExtent = 40.0F;
 inline constexpr float VirtualGridListItemHeightThreshold = 72.0F;
 inline constexpr float VirtualGridPreviewGap = 4.0F;
 
+[[nodiscard]] constexpr bool ownsCollectionImage(BuiltinElementKind kind) noexcept
+{
+    return kind == BuiltinElementKind::ListViewItem || kind == BuiltinElementKind::TreeViewItem ||
+           kind == BuiltinElementKind::VirtualGridViewItem;
+}
+
 inline void configureCollectionRowLayout(UILayoutStyle& layout, float rowHeight,
                                   float leftPadding = CollectionRowHorizontalPadding) noexcept
 {
@@ -414,6 +422,7 @@ struct NodeRecord final {
     u32 depth = 0;
     BuiltinElementKind kind = BuiltinElementKind::Panel;
     UIElementBehavior behaviors = UIElementBehavior::None;
+    std::optional<UIShortcut> shortcut{};
 };
 
 struct SemanticsState final {

@@ -4,11 +4,15 @@
 
 #include <tina/ui/UIContent.hpp>
 #include <tina/ui/UILayout.hpp>
+#include <tina/ui/UINodeId.hpp>
 #include <tina/ui/UIPopup.hpp>
 #include <tina/ui/UIText.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cassert>
 #include <cmath>
+#include <span>
 
 namespace Tina::UI::Detail {
 
@@ -16,6 +20,8 @@ struct LayoutPassStatistics final {
     usize passCount = 0;
     usize measuredNodeCount = 0;
     usize arrangedNodeCount = 0;
+    usize collectionTextMeasureCount = 0;
+    usize collectionTextReuseCount = 0;
     usize percentMeasureFallbackCount = 0;
 };
 
@@ -100,7 +106,8 @@ struct LayoutScratchState final {
     UILayoutConstraints contentConstraints{};
     UILayoutConstraints measureConstraints{};
     u32 layoutOrdinal = 0;
-    u32 paintOrdinal = 0;
+    // Used by either a deferred layer or the active menu chain for this build.
+    u32 nextInPaintLayer = 0;
     // Prepare inputs remain stable after Arrange. The corresponding working
     // fields above are intentionally updated to final geometry during Arrange.
     LayoutPreparedInputs preparedInputs{};
@@ -117,10 +124,93 @@ struct LayoutScratchState final {
     float resolvedTextMaxContentWidth = 0.0F;
 };
 
+// Walk the validated menu relationships once, from leaf to root. An active
+// menu never enters the ordinary popup FIFO, so its link can point at its
+// active child instead. Arrange retired the work bytes; emission clears the
+// borrowed marks before any later snapshot can fail or paint can reuse them.
+template <typename ParentMenu>
+[[nodiscard]] u32 linkActiveMenusForPaint(UINodeId menu, usize capacity, ParentMenu parentMenu,
+                                          std::span<LayoutScratchState> scratch, std::span<u8> marks) noexcept
+{
+    u32 head = UINodeId{}.index();
+    for (usize visited = 0; menu.hasValue() && visited < capacity; ++visited)
+    {
+        const u32 index = menu.index();
+        if (marks[index] != 0)
+        {
+            break; // Never turn a repeated parent into a cyclic emission list.
+        }
+        assert(scratch[index].paintLayer == UIPaintLayer::Popup);
+        marks[index] = 1;
+        scratch[index].nextInPaintLayer = head;
+        head = index;
+        menu = parentMenu(menu);
+    }
+    assert(!menu.hasValue());
+    return head;
+}
+
+// Classify each live slot once. Ordinary content can be emitted immediately.
+// The other layers use the existing node scratch as stable FIFO links. Only
+// follow links up to this build's tail, even when reusing scratch after a retry.
+template <typename ScratchAt, typename AppendNode, typename IsActiveMenu, typename AppendActiveMenus>
+void visitLayoutInPaintOrder(std::span<const u32> order, ScratchAt scratchAt, AppendNode appendNode,
+                             IsActiveMenu isActiveMenu, AppendActiveMenus appendActiveMenus) noexcept
+{
+    struct Chain final {
+        u32 first;
+        u32 last;
+    };
+    constexpr u32 empty = UINodeId{}.index();
+    std::array<Chain, UIPaintLayerCount> layers;
+    layers.fill({empty, empty});
+    for (const u32 index : order)
+    {
+        const UIPaintLayer layer = scratchAt(index).paintLayer;
+        if (layer == UIPaintLayer::Content)
+        {
+            appendNode(index);
+            continue;
+        }
+        if (layer == UIPaintLayer::Popup && isActiveMenu(index))
+        {
+            continue;
+        }
+        auto& chain = layers[static_cast<usize>(layer)];
+        if (chain.last == empty)
+        {
+            chain.first = index;
+        } else
+        {
+            scratchAt(chain.last).nextInPaintLayer = index;
+        }
+        chain.last = index;
+    }
+    const auto emit = [&](UIPaintLayer layer) noexcept {
+        const auto& chain = layers[static_cast<usize>(layer)];
+        for (u32 index = chain.first; index != empty; index = scratchAt(index).nextInPaintLayer)
+        {
+            appendNode(index);
+            if (index == chain.last)
+            {
+                break;
+            }
+        }
+    };
+    emit(UIPaintLayer::Modal);
+    emit(UIPaintLayer::Popup);
+    appendActiveMenus();
+    emit(UIPaintLayer::Tooltip);
+}
+
 inline constexpr u8 LayoutWorkMeasure = 1U << 0U;
 inline constexpr u8 LayoutWorkArrange = 1U << 1U;
 inline constexpr u8 LayoutWorkMeasureComplete = 1U << 2U;
 inline constexpr u8 LayoutWorkArrangeComplete = 1U << 3U;
+inline constexpr u8 LayoutWorkArrangePathComplete = 1U << 4U;
+// Only a direct Style or Measure dirty invalidates cached text here. Work
+// inherited from an ancestor still permits reuse at the same final width.
+inline constexpr u8 LayoutWorkInvalidateText = 1U << 5U;
 
 [[nodiscard]] constexpr bool hasLayoutWork(u8 work, u8 flag) noexcept
 {
@@ -139,6 +229,78 @@ inline constexpr u8 LayoutWorkArrangeComplete = 1U << 3U;
         mask |= LayoutWorkArrangeComplete;
     }
     return mask;
+}
+
+// Completion means the requested work is scheduled throughout the subtree.
+// A local Arrange bit (or a path to the root) cannot cover descendants.
+template <typename RecordByIndex>
+void markLayoutSubtreeWork(std::span<u8> workByIndex, u32 rootIndex, u8 work, RecordByIndex recordByIndex) noexcept
+{
+    const u8 completion = layoutSubtreeCompletionMask(work);
+    const auto covered = [completion](u8 flags) noexcept {
+        return (flags & completion) == completion;
+    };
+    if (rootIndex >= workByIndex.size() || covered(workByIndex[rootIndex]))
+    {
+        return;
+    }
+    const auto* root = recordByIndex(rootIndex);
+    if (root == nullptr)
+    {
+        return;
+    }
+    workByIndex[rootIndex] |= work | completion;
+    u32 index = root->firstChildIndex;
+    while (index < workByIndex.size())
+    {
+        const auto* record = recordByIndex(index);
+        if (record == nullptr)
+        {
+            return;
+        }
+        if (!covered(workByIndex[index]))
+        {
+            workByIndex[index] |= work | completion;
+            if (record->firstChildIndex < workByIndex.size())
+            {
+                index = record->firstChildIndex;
+                continue;
+            }
+        }
+
+        // A covered branch advances just like a leaf. Never follow the
+        // requested root's sibling, even when climbing several levels.
+        while (record->nextSiblingIndex >= workByIndex.size())
+        {
+            if (record->parentIndex == rootIndex)
+            {
+                return;
+            }
+            record = recordByIndex(record->parentIndex);
+            if (record == nullptr)
+            {
+                return;
+            }
+        }
+        index = record->nextSiblingIndex;
+    }
+}
+
+// Local and subtree flags say nothing about ancestors. Only a previous walk
+// in this preparation pass guarantees Arrange all the way to the root.
+template <typename ParentIndexFor>
+void markLayoutArrangePath(std::span<u8> workByIndex, u32 index, ParentIndexFor parentIndexFor) noexcept
+{
+    while (index < workByIndex.size())
+    {
+        u8& work = workByIndex[index];
+        if (hasLayoutWork(work, LayoutWorkArrangePathComplete))
+        {
+            return;
+        }
+        work |= LayoutWorkArrange | LayoutWorkArrangePathComplete;
+        index = parentIndexFor(index);
+    }
 }
 
 struct ResolvedLength final {

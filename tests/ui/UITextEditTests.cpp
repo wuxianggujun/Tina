@@ -1245,6 +1245,95 @@ TEST_F(UITextEditTest, SoftWrapHorizontalNavigationPublishesBothBoundarySides)
               (UI::UITextSelection{.anchorCodepoint = 1U, .caretCodepoint = 1U}));
 }
 
+TEST_F(UITextEditTest, MultilineReusesVisualRowsForHitCaretAndWheelUntilResize)
+{
+    auto rasterizer = std::make_unique<VariableAdvanceTextRasterizer>();
+    auto* probe = rasterizer.get();
+    auto created = UI::UIContext::Create(
+        window,
+        UI::UIContextCapacityConfig{
+            .nodeCapacity = 8,
+            .rootCapacity = 1,
+            .paintSnapshotCapacity = 16,
+            .routePathCapacity = 8,
+            .textByteCapacity = 64,
+            .textEditVisualLineCapacity = 4,
+            .applyDefaultProductChrome = false,
+        },
+        std::move(rasterizer));
+    ASSERT_TRUE(created.has_value()) << created.error().message;
+    auto localContext = std::move(*created);
+    auto localRoot = createRoot(*localContext);
+    auto edit = createUpdater(*localContext, localRoot);
+    assertOk(edit.setLayoutStyle(localRoot.rootNodeId(), fixedSize(100.0F, 40.0F)));
+    constexpr std::string_view Text = "abcdef";
+    auto descriptor = UI::makeTextEditElement(Text);
+    descriptor.layout = fixedSize(10.0F, 24.0F);
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 12.0F, .lineHeightScale = 1.5F};
+    descriptor.textEditMultiline = {
+        .enabled = true,
+        .wrapMode = UI::UITextEditWrapMode::SoftWrap,
+        .maximumVisualLines = 4,
+        .verticalScrollEnabled = true,
+        .wheelStep = 6.0F,
+    };
+    auto result = edit.createElement(localRoot.rootNodeId(), descriptor);
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    const UI::UINodeId field = *result;
+    const auto commit = [&] {
+        assertOk(localContext->publication().commitLayout({.width = 100.0F, .height = 40.0F}));
+    };
+    commit();
+    EXPECT_EQ(probe->longestShapedTextBytes, Text.size());
+    const auto layoutRevision = localContext->publication().committedLayout().layoutRevision();
+
+    probe->longestShapedTextBytes = 0;
+    assertOk(edit.setPointerHitPolicy(field, UI::UIPointerHitPolicy::Ignore));
+    commit();
+    EXPECT_EQ(localContext->statistics().lastHitRebuildCount, 1U);
+    EXPECT_EQ(probe->longestShapedTextBytes, 0U);
+    assertOk(edit.setPointerHitPolicy(field, UI::UIPointerHitPolicy::Targetable));
+    commit();
+    assertOk(localContext->input().requestFocus(field));
+    commit();
+
+    // Four-unit advances fit two letters per row. Paint may shape individual
+    // rows, but must not shape all six letters to calculate the breaks again.
+    const auto warmed = localContext->statistics();
+    for (u32 frame = 0; frame < 64; ++frame)
+    {
+        const u32 position = frame % 2 == 0 ? 1U : 3U;
+        assertOk(edit.setTextSelection(field, {position, position}));
+        commit();
+        const auto caret = localContext->publication().committedTextInputCaretRect();
+        ASSERT_TRUE(caret.has_value());
+        EXPECT_FLOAT_EQ(caret->y, position == 1U ? 0.0F : 18.0F);
+    }
+    const auto afterMoves = localContext->statistics();
+    EXPECT_EQ(afterMoves.pmrAllocationCount, warmed.pmrAllocationCount);
+    EXPECT_EQ(afterMoves.pmrCurrentBytes, warmed.pmrCurrentBytes);
+
+    auto wheel = makePrimaryPointerInput(window, UI::UIRoutedPointerEventKind::Wheel, 1, 5.0F, 5.0F);
+    wheel.delta.y = -1.0F;
+    auto scrolled = localContext->input().routePointerInput(wheel);
+    ASSERT_TRUE(scrolled.has_value() && scrolled->consumed);
+    commit();
+    const auto scrolledCaret = localContext->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(scrolledCaret.has_value());
+    EXPECT_FLOAT_EQ(scrolledCaret->y, 12.0F);
+    EXPECT_EQ(localContext->publication().committedLayout().layoutRevision(), layoutRevision);
+    EXPECT_LE(probe->longestShapedTextBytes, 2U);
+
+    assertOk(edit.setLayoutStyle(field, fixedSize(30.0F, 24.0F)));
+    commit();
+    EXPECT_EQ(probe->longestShapedTextBytes, Text.size());
+    const auto resizedCaret = localContext->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(resizedCaret.has_value());
+    EXPECT_FLOAT_EQ(resizedCaret->x, 12.0F);
+    EXPECT_FLOAT_EQ(resizedCaret->y, 0.0F);
+}
+
 TEST_F(UITextEditTest, FailedPaintCommitKeepsCommittedVisualRowsLayoutAndScroll)
 {
     auto localContext = createContext(
@@ -1893,6 +1982,48 @@ TEST_F(UITextEditTest, SingleLineImeRestoresViewportOnCancelAndKeepsPreviewPosit
     EXPECT_EQ(context->publication().committedTextInputCaretRect(), previewCaret);
     EXPECT_EQ(updater.text(edit).value(), "ABxyzCDE");
     EXPECT_EQ(updater.textSelection(edit).value(), (UI::UITextSelection{5, 5}));
+}
+
+TEST_F(UITextEditTest, EmptyFieldKeepsBackgroundCaretAndPreeditAcrossFocusChanges)
+{
+    const UI::UINodeId field = createTextEdit();
+    ASSERT_TRUE(field.hasValue());
+    constexpr auto background = UI::rgb(0x203040);
+    assertOk(updater.setBoxPaint(field, UI::makeSolidBox(background)));
+    assertOk(updater.setTextStyle(field, {.color = UI::rgb(0xFFFFFF, 0)}));
+    publishLayout();
+    ASSERT_EQ(context->publication().committedPaint().size(), 1U);
+    EXPECT_FALSE(context->publication().committedTextInputCaretRect());
+
+    assertOk(context->input().requestFocus(field));
+    publishLayout();
+    ASSERT_EQ(context->publication().committedPaint().size(), 2U);
+    const auto caret = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(caret);
+    EXPECT_EQ(context->publication().committedPaint().entries().back().worldRect, *caret);
+
+    ASSERT_TRUE(context->text().routeTextComposition(
+        window, Platform::PlatformFrameId{1}, 1, "X", 1, Platform::TextCompositionStage::Started));
+    publishLayout();
+    const auto entries = context->publication().committedPaint().entries();
+    ASSERT_EQ(entries.size(), 3U);
+    EXPECT_EQ(entries[0].solidFill, UI::premultiply(background));
+    EXPECT_EQ(entries[1].kind, UI::UICommittedPaintKind::Glyph);
+    EXPECT_EQ(entries[1].solidFill, UI::premultiply(UI::rgb(0x00B4FF)));
+    EXPECT_GT(entries[2].worldRect.x, caret->x);
+    EXPECT_EQ(context->publication().committedTextInputCaretRect(), entries[2].worldRect);
+
+    ASSERT_TRUE(context->text().routeTextComposition(
+        window, Platform::PlatformFrameId{2}, 2, "", 0, Platform::TextCompositionStage::Cancelled));
+    publishLayout();
+    EXPECT_EQ(context->publication().committedPaint().size(), 2U);
+    EXPECT_EQ(context->publication().committedTextInputCaretRect(), caret);
+
+    assertOk(context->input().clearFocus());
+    publishLayout();
+    ASSERT_EQ(context->publication().committedPaint().size(), 1U);
+    EXPECT_EQ(context->publication().committedPaint().entries().front().solidFill, UI::premultiply(background));
+    EXPECT_FALSE(context->publication().committedTextInputCaretRect());
 }
 
 TEST_F(UITextEditTest, CommittedCaretClearsForFocusVisibilityCollapseAndFullClip)

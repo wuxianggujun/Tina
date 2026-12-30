@@ -57,59 +57,23 @@ struct PixelProjection final {
 
 struct TransientTransformRange final {
     u32 begin = 0;
-    u32 end = 0;
+    u32 end = (std::numeric_limits<u32>::max)();
     UI::UILogicalRect viewportClip{};
     bool hasViewportClip = false;
     bool valid = false;
 };
 
-[[nodiscard]] TransientTransformRange transientTransformRange(
-    const UIRenderLayoutDebugOverlay& overlay) noexcept
-{
-    if (!overlay.options.transientTransformRoot.hasValue() ||
-        overlay.snapshot.empty())
+struct LayoutDebugOutlines final {
+    const UI::UILayoutDebugEntry* selected = nullptr;
+    const UI::UILayoutDebugEntry* excludedRoot = nullptr;
+    u64 excludedEnd = (std::numeric_limits<u64>::max)();
+
+    [[nodiscard]] bool excludes(const UI::UILayoutDebugEntry& entry) const noexcept
     {
-        return {};
+        return excludedRoot != nullptr && entry.preorder >= excludedRoot->preorder &&
+               entry.preorder < excludedEnd;
     }
-    const auto entries = overlay.snapshot.entries();
-    const UI::UILayoutDebugEntry* root = nullptr;
-    for (const UI::UILayoutDebugEntry& candidate : entries)
-    {
-        if (candidate.node == overlay.options.transientTransformRoot)
-        {
-            root = &candidate;
-            break;
-        }
-    }
-    if (root == nullptr)
-    {
-        return {};
-    }
-    u32 endPreorder = (std::numeric_limits<u32>::max)();
-    UI::UILogicalRect viewportClip{};
-    bool hasViewportClip = false;
-    for (const UI::UILayoutDebugEntry& candidate : entries)
-    {
-        if (!hasViewportClip && candidate.depth == 0U)
-        {
-            // Every top-level UI root is arranged against the same window
-            // viewport. Unlike per-node effective clips, this clip is not
-            // part of the moved diagnostic subtree's local geometry.
-            viewportClip = candidate.effectiveClip;
-            hasViewportClip = true;
-        }
-        if (candidate.preorder > root->preorder && candidate.depth <= root->depth)
-        {
-            endPreorder = (std::min)(endPreorder, candidate.preorder);
-        }
-    }
-    return TransientTransformRange{
-        .begin = root->preorder,
-        .end = endPreorder,
-        .viewportClip = viewportClip,
-        .hasViewportClip = hasViewportClip,
-        .valid = true};
-}
+};
 
 [[nodiscard]] bool validLogicalCornerRadii(
     const UI::UILogicalCornerRadii& radii) noexcept
@@ -222,8 +186,28 @@ struct TransientTransformRange final {
            validIntrinsicSize && validSampling && validProjection;
 }
 
-[[nodiscard]] Core::Status validatePaintView(UI::UICommittedPaintView paintView)
+[[nodiscard]] bool validRoundedInset(const UI::UICommittedPaintEntry& fill,
+                                     const UI::UICommittedPaintEntry* border) noexcept
 {
+    const float inset = fill.roundedBorderInset;
+    if (!border || !(inset > 0.0F) || !std::isfinite(inset) ||
+        border->kind != UI::UICommittedPaintKind::SolidQuad || border->cornerRadii.isZero() ||
+        border->roundedBorderInset != 0.0F || fill.kind != UI::UICommittedPaintKind::SolidQuad ||
+        border->rotationRadians != 0.0F || fill.rotationRadians != 0.0F ||
+        border->gridPart != fill.gridPart || border->node != fill.node || border->root != fill.root ||
+        border->layoutOrdinal != fill.layoutOrdinal || border->effectiveClip != fill.effectiveClip)
+    {
+        return false;
+    }
+    const auto& outer = border->worldRect;
+    return outer.width > 2.0F * inset && outer.height > 2.0F * inset &&
+           fill.worldRect == UI::UILogicalRect{outer.x + inset, outer.y + inset,
+                                               outer.width - 2.0F * inset, outer.height - 2.0F * inset};
+}
+
+[[nodiscard]] Core::Status validatePaintView(UI::UICommittedPaintView paintView, usize& imageCount)
+{
+    imageCount = 0;
     const UI::UILogicalSize viewport = paintView.viewportSize();
     if (!std::isfinite(viewport.width) || !std::isfinite(viewport.height) ||
         viewport.width < 0.0F || viewport.height < 0.0F)
@@ -232,15 +216,41 @@ struct TransientTransformRange final {
             "The committed UI logical viewport must be finite and non-negative");
     }
 
-    std::optional<u32> previousOrdinal;
+    const UI::UICommittedPaintEntry* previous = nullptr;
     for (const UI::UICommittedPaintEntry& entry : paintView.entries())
     {
-        if (previousOrdinal.has_value() && entry.paintOrdinal <= *previousOrdinal)
+        if (previous && entry.paintOrdinal <= previous->paintOrdinal)
         {
             return invalidInput(
                 "Committed UI paint ordinals must be strictly increasing");
         }
-        previousOrdinal = entry.paintOrdinal;
+        if (entry.gridPart != UI::UICommittedGridPart::None &&
+            (entry.gridPart > UI::UICommittedGridPart::Bottom ||
+             entry.kind != UI::UICommittedPaintKind::SolidQuad ||
+             entry.rotationRadians != 0.0F ||
+             (entry.gridPart != UI::UICommittedGridPart::Background &&
+              (!entry.cornerRadii.isZero() || entry.roundedBorderInset != 0.0F ||
+               entry.borderEdge != UI::UICommittedBorderEdge::None || entry.borderWidth != 0.0F))))
+        {
+            return invalidInput("UI grid parts require unrotated quads and only backgrounds may have borders or radii");
+        }
+        if (entry.borderEdge != UI::UICommittedBorderEdge::None || entry.borderWidth != 0.0F)
+        {
+            if (entry.borderEdge < UI::UICommittedBorderEdge::Top ||
+                entry.borderEdge > UI::UICommittedBorderEdge::Right ||
+                entry.kind != UI::UICommittedPaintKind::SolidQuad || !entry.cornerRadii.isZero() ||
+                entry.rotationRadians != 0.0F || entry.roundedBorderInset != 0.0F ||
+                !(entry.borderWidth > 0.0F) || entry.worldRect.width <= 2.0F * entry.borderWidth ||
+                entry.worldRect.height <= 2.0F * entry.borderWidth)
+            {
+                return invalidInput("A UI border edge requires an unrotated square-cornered box with room for its inset");
+            }
+        }
+        if (entry.roundedBorderInset != 0.0F && !validRoundedInset(entry, previous))
+        {
+            return invalidInput("A rounded UI fill must match the immediately preceding border");
+        }
+        previous = &entry;
 
         if (!validLogicalRect(entry.worldRect) ||
             !validLogicalRect(entry.effectiveClip))
@@ -266,7 +276,9 @@ struct TransientTransformRange final {
         }
         if (entry.followsGlyphRun &&
             (entry.kind != UI::UICommittedPaintKind::SolidQuad || !entry.cornerRadii.isZero() ||
-             entry.rotationRadians != 0.0F || !std::isfinite(entry.glyphRunOrigin.x) ||
+             entry.rotationRadians != 0.0F || entry.borderEdge != UI::UICommittedBorderEdge::None ||
+             entry.gridPart != UI::UICommittedGridPart::None || entry.roundedBorderInset != 0.0F ||
+             !std::isfinite(entry.glyphRunOrigin.x) ||
              !std::isfinite(entry.glyphRunOrigin.y) || entry.glyphPixelSnap > UI::UITextPixelSnap::RunOrigin))
         {
             return invalidInput("Text decorations require a valid run and a square-cornered, axis-aligned solid quad");
@@ -281,10 +293,14 @@ struct TransientTransformRange final {
             return invalidInput(
                 "Committed UI ellipse geometry and stroke width must be finite, non-negative, and exclusive to SolidEllipse paint");
         }
-        if (entry.kind == UI::UICommittedPaintKind::Image && !validImagePaint(entry))
+        if (entry.kind == UI::UICommittedPaintKind::Image)
         {
-            return invalidInput(
-                "Committed UI image paint requires valid root, source geometry, intrinsic size, sampling, and bounds projection");
+            if (!validImagePaint(entry))
+            {
+                return invalidInput(
+                    "Committed UI image paint requires valid root, source geometry, intrinsic size, sampling, and bounds projection");
+            }
+            ++imageCount;
         }
     }
     return Core::success();
@@ -548,16 +564,17 @@ struct ProjectedQuad final {
 }
 
 [[nodiscard]] Core::Result<ProjectedQuad> projectTextQuad(
-    const UI::UICommittedPaintEntry& entry, const PixelProjection& projection)
+    const UI::UILogicalRect& rect, UI::UILogicalPoint runOrigin,
+    UI::UITextPixelSnap snap, const PixelProjection& projection)
 {
-    const double originX = projection.viewportLeft + entry.glyphRunOrigin.x * projection.scaleX;
-    const double originY = projection.viewportTop + entry.glyphRunOrigin.y * projection.scaleY;
-    const double offsetX = entry.glyphPixelSnap == UI::UITextPixelSnap::RunOrigin ? std::round(originX) - originX : 0.0;
-    const double offsetY = entry.glyphPixelSnap != UI::UITextPixelSnap::None ? std::round(originY) - originY : 0.0;
-    const double x0 = projection.viewportLeft + entry.worldRect.x * projection.scaleX + offsetX;
-    const double y0 = projection.viewportTop + entry.worldRect.y * projection.scaleY + offsetY;
-    const double x1 = x0 + entry.worldRect.width * projection.scaleX;
-    const double y1 = y0 + entry.worldRect.height * projection.scaleY;
+    const double originX = projection.viewportLeft + runOrigin.x * projection.scaleX;
+    const double originY = projection.viewportTop + runOrigin.y * projection.scaleY;
+    const double offsetX = snap == UI::UITextPixelSnap::RunOrigin ? std::round(originX) - originX : 0.0;
+    const double offsetY = snap != UI::UITextPixelSnap::None ? std::round(originY) - originY : 0.0;
+    const double x0 = projection.viewportLeft + rect.x * projection.scaleX + offsetX;
+    const double y0 = projection.viewportTop + rect.y * projection.scaleY + offsetY;
+    const double x1 = x0 + rect.width * projection.scaleX;
+    const double y1 = y0 + rect.height * projection.scaleY;
     constexpr double minimum = static_cast<double>((std::numeric_limits<i32>::min)());
     constexpr double maximum = static_cast<double>((std::numeric_limits<i32>::max)());
     if (!std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) || !std::isfinite(y1) ||
@@ -571,32 +588,41 @@ struct ProjectedQuad final {
     const float top = static_cast<float>(y0);
     const float right = static_cast<float>(x1);
     const float bottom = static_cast<float>(y1);
-    const double boundsLeft = std::floor(static_cast<double>(left));
-    const double boundsTop = std::floor(static_cast<double>(top));
-    const double boundsRight = std::ceil(static_cast<double>(right));
-    const double boundsBottom = std::ceil(static_cast<double>(bottom));
-    if (boundsRight > maximum || boundsBottom > maximum || boundsLeft < minimum || boundsTop < minimum)
+    if (right > maximum || bottom > maximum || left < minimum || top < minimum)
     {
         return Core::failure(Core::CoreErrorCode::InvalidArgument, "Text AABB exceeds framebuffer coordinate representation");
     }
-    return ProjectedQuad{{static_cast<i32>(boundsLeft), static_cast<i32>(boundsTop),
-                          static_cast<u32>(boundsRight - boundsLeft), static_cast<u32>(boundsBottom - boundsTop)},
+    // The checked float edges truncate to exactly representable integers.
+    // Adjust outward only on the fractional side, including below zero.
+    const auto lower = [](float value) noexcept {
+        const i32 pixel = static_cast<i32>(value);
+        return pixel - (value < static_cast<float>(pixel));
+    };
+    const auto upper = [](float value) noexcept {
+        const i32 pixel = static_cast<i32>(value);
+        return pixel + (value > static_cast<float>(pixel));
+    };
+    const i32 boundsLeft = lower(left);
+    const i32 boundsTop = lower(top);
+    return ProjectedQuad{{boundsLeft, boundsTop,
+                          static_cast<u32>(static_cast<i64>(upper(right)) - boundsLeft),
+                          static_cast<u32>(static_cast<i64>(upper(bottom)) - boundsTop)},
                          {{left, top}, {right, top}, {right, bottom}, {left, bottom}}};
 }
 
 [[nodiscard]] Core::Result<ProjectedQuad> projectLine(
-    const UI::UICommittedPaintEntry& entry,
-    const PixelProjection& projection)
+    UI::UILogicalPoint start, UI::UILogicalPoint end,
+    float thickness, const PixelProjection& projection)
 {
     struct DoublePoint final {
         double x = 0.0;
         double y = 0.0;
     };
 
-    const double startX = static_cast<double>(entry.lineStart.x);
-    const double startY = static_cast<double>(entry.lineStart.y);
-    const double endX = static_cast<double>(entry.lineEnd.x);
-    const double endY = static_cast<double>(entry.lineEnd.y);
+    const double startX = static_cast<double>(start.x);
+    const double startY = static_cast<double>(start.y);
+    const double endX = static_cast<double>(end.x);
+    const double endY = static_cast<double>(end.y);
     const double deltaX = endX - startX;
     const double deltaY = endY - startY;
     const double length = std::hypot(deltaX, deltaY);
@@ -605,7 +631,7 @@ struct ProjectedQuad final {
         return Core::failure(Core::CoreErrorCode::InvalidArgument,
                              "A committed UI line is degenerate");
     }
-    const double halfThickness = static_cast<double>(entry.lineThickness) * 0.5;
+    const double halfThickness = static_cast<double>(thickness) * 0.5;
     const double normalX = -deltaY / length * halfThickness;
     const double normalY = deltaX / length * halfThickness;
     const auto projectCorner = [&](double logicalX, double logicalY) noexcept {
@@ -760,11 +786,11 @@ struct ProjectedQuad final {
                              "UI image resolution cache capacity has been exhausted");
     }
 
-    const usize start = static_cast<usize>(imageCacheHash(entry.root, entry.imageSource.texture) % context.cache.size());
+    usize slot = static_cast<usize>(imageCacheHash(entry.root, entry.imageSource.texture) % context.cache.size());
     UIRenderImageResolutionCacheEntry* cacheEntry = nullptr;
     for (usize probe = 0; probe < context.cache.size(); ++probe)
     {
-        UIRenderImageResolutionCacheEntry& candidate = context.cache[(start + probe) % context.cache.size()];
+        UIRenderImageResolutionCacheEntry& candidate = context.cache[slot];
         if (candidate.state == UIRenderImageResolutionState::Empty)
         {
             cacheEntry = &candidate;
@@ -777,6 +803,10 @@ struct ProjectedQuad final {
         {
             cacheEntry = &candidate;
             break;
+        }
+        if (++slot == context.cache.size())
+        {
+            slot = 0;
         }
     }
     if (cacheEntry == nullptr)
@@ -847,6 +877,85 @@ struct ProjectedQuad final {
         .bottomRight = projectCornerRadius(logicalRadii.bottomRight, projection, bounds),
         .bottomLeft = projectCornerRadius(logicalRadii.bottomLeft, projection, bounds),
     };
+}
+
+// The outer box has already been projected, including any transient offset.
+// Snap the thickness once per axis, keeping at least one interior pixel.
+[[nodiscard]] u32 borderPixels(float inset, u32 extent, double scale) noexcept
+{
+    if (extent < 3) { return 0; }
+    return static_cast<u32>(std::clamp(std::round(inset * scale), 1.0,
+                                       static_cast<double>((extent - 1) / 2)));
+}
+
+struct ProjectedBorder final {
+    UI::UILogicalRect box{};
+    float width = 0.0F;
+    Render::UIPixelRect outer{};
+    u32 dx = 0;
+    u32 dy = 0;
+
+    void setThickness(float inset, const PixelProjection& projection) noexcept
+    {
+        width = inset;
+        dx = borderPixels(inset, outer.width, projection.scaleX);
+        dy = borderPixels(inset, outer.height, projection.scaleY);
+    }
+
+    [[nodiscard]] Render::UIPixelRect edge(UI::UICommittedBorderEdge side) const noexcept
+    {
+        // Preserve the authored bevel: top/left first, then bottom/right.
+        // The half-open far edge may be INT32_MAX + 1. Offset in i64.
+        const auto offset = [](i32 start, u32 distance) {
+            return static_cast<i32>(static_cast<i64>(start) + distance);
+        };
+        using enum UI::UICommittedBorderEdge;
+        switch (side)
+        {
+        case Top: return {outer.x, outer.y, outer.width, dy};
+        case Left: return {outer.x, offset(outer.y, dy), dx, outer.height - dy};
+        case Bottom:
+            if (dy == 0) { return {}; }
+            return {outer.x, offset(outer.y, outer.height - dy), outer.width, dy};
+        case Right:
+            if (dx == 0) { return {}; }
+            return {offset(outer.x, outer.width - dx), outer.y, dx, outer.height - dy};
+        case None: return {};
+        }
+        return {};
+    }
+};
+
+// Translate the committed far edge just like the next cell's origin. Adding
+// the extent after translation can put the two sides of a cut a pixel apart.
+[[nodiscard]] UI::UILogicalPoint gridEnd(
+    const UI::UILogicalRect& rect, bool moved, UI::UILogicalPoint offset) noexcept
+{
+    const UI::UILogicalPoint end{rect.right(), rect.bottom()};
+    return moved ? UI::UILogicalPoint{end.x + offset.x, end.y + offset.y} : end;
+}
+
+// A grid has one trailing rule per axis, so it can use the whole extent
+// of a narrow cell. Only the bottom rule paints the bottom-right corner.
+[[nodiscard]] u32 gridRulePixels(u32 extent, double scale) noexcept
+{
+    return extent == 0 ? 0 : static_cast<u32>(std::clamp(std::round(scale), 1.0, static_cast<double>(extent)));
+}
+
+void insetRoundedBox(Render::UIPixelRect& bounds, Render::UIPixelCornerRadii& radii,
+                     float inset, const PixelProjection& projection) noexcept
+{
+    const u32 dx = borderPixels(inset, bounds.width, projection.scaleX);
+    const u32 dy = borderPixels(inset, bounds.height, projection.scaleY);
+    bounds.x += static_cast<i32>(dx);
+    bounds.y += static_cast<i32>(dy);
+    bounds.width -= 2 * dx;
+    bounds.height -= 2 * dy;
+
+    const float radiusInset = static_cast<float>((std::min)(dx, dy));
+    const float maximum = static_cast<float>((std::min)(bounds.width, bounds.height)) * 0.5F;
+    const auto inner = [=](float radius) { return std::clamp(radius - radiusInset, 0.0F, maximum); };
+    radii = {inner(radii.topLeft), inner(radii.topRight), inner(radii.bottomRight), inner(radii.bottomLeft)};
 }
 
 [[nodiscard]] float projectEllipseStrokeWidth(
@@ -1022,8 +1131,12 @@ struct ProjectedQuad final {
 
 [[nodiscard]] Core::Status validateLayoutDebugOverlay(
     UI::UICommittedPaintView paintView,
-    const UIRenderLayoutDebugOverlay& overlay)
+    const UIRenderLayoutDebugOverlay& overlay,
+    TransientTransformRange& transformRange,
+    LayoutDebugOutlines& outlines)
 {
+    transformRange = {};
+    outlines = {};
     const bool hasTransientTransform =
         overlay.options.transientTransformRoot.hasValue();
     if (!std::isfinite(overlay.options.transientTransformOffset.x) ||
@@ -1055,20 +1168,78 @@ struct ProjectedQuad final {
         return invalidInput(
             "The UI layout debug snapshot must match the committed paint revision and viewport");
     }
-    for (const UI::UILayoutDebugEntry& entry : overlay.snapshot.entries())
-    {
-        if (!entry.node.hasValue() || !validLogicalRect(entry.localRect) ||
-            !validLogicalRect(entry.worldRect) || !validLogicalRect(entry.effectiveClip) ||
-            !validLogicalRect(entry.contentPlacement.contentBox))
+    const auto entries = overlay.snapshot.entries();
+    const auto validEntry = [](const UI::UILayoutDebugEntry& entry) noexcept {
+        return entry.node.hasValue() && validLogicalRect(entry.localRect) &&
+               validLogicalRect(entry.worldRect) && validLogicalRect(entry.effectiveClip) &&
+               validLogicalRect(entry.contentPlacement.contentBox);
+    };
+    const auto invalidGeometry = [] {
+        return invalidInput(
+            "UI layout debug entries require valid node identities and finite non-negative geometry");
+    };
+    const auto findRoot = [entries](UI::UINodeId node) -> const UI::UILayoutDebugEntry* {
+        if (!node.hasValue())
         {
-            return invalidInput(
-                "UI layout debug entries require valid node identities and finite non-negative geometry");
+            return nullptr;
+        }
+        const auto it = std::ranges::find(entries, node, &UI::UILayoutDebugEntry::node);
+        return it == entries.end() ? nullptr : &*it;
+    };
+    const auto* root = findRoot(overlay.options.transientTransformRoot);
+    const auto* excluded = overlay.options.excludedSubtreeRoot == overlay.options.transientTransformRoot
+        ? root : findRoot(overlay.options.excludedSubtreeRoot);
+    outlines.excludedRoot = excluded;
+    if (root == nullptr && excluded == nullptr && !overlay.options.selectedNode.hasValue())
+    {
+        if (!std::ranges::all_of(entries, validEntry))
+        {
+            return invalidGeometry();
         }
     }
-    if (hasTransientTransform && !transientTransformRange(overlay).valid)
+    else
     {
-        return invalidInput(
-            "The UI layout debug transient transform root must exist in the committed snapshot");
+        // A sibling ending either subtree can precede its root in borrowed storage.
+        // Resolve both ranges and the selection while validating the entire view.
+        for (const UI::UILayoutDebugEntry& entry : entries)
+        {
+            if (!validEntry(entry))
+            {
+                return invalidGeometry();
+            }
+            if (entry.node == overlay.options.selectedNode)
+            {
+                outlines.selected = &entry;
+            }
+            if (excluded != nullptr && entry.preorder > excluded->preorder && entry.depth <= excluded->depth)
+            {
+                outlines.excludedEnd = (std::min)(outlines.excludedEnd, static_cast<u64>(entry.preorder));
+            }
+            if (root == nullptr)
+            {
+                continue;
+            }
+            if (!transformRange.hasViewportClip && entry.depth == 0U)
+            {
+                // All top-level roots share the fixed window clip.
+                transformRange.viewportClip = entry.effectiveClip;
+                transformRange.hasViewportClip = true;
+            }
+            if (entry.preorder > root->preorder && entry.depth <= root->depth)
+            {
+                transformRange.end = (std::min)(transformRange.end, entry.preorder);
+            }
+        }
+    }
+    if (hasTransientTransform)
+    {
+        if (root == nullptr)
+        {
+            return invalidInput(
+                "The UI layout debug transient transform root must exist in the committed snapshot");
+        }
+        transformRange.begin = root->preorder;
+        transformRange.valid = true;
     }
     return Core::success();
 }
@@ -1077,7 +1248,8 @@ struct ProjectedQuad final {
     Render::UIDisplayListBuilder& builder,
     const PixelProjection& projection,
     const UIRenderLayoutDebugOverlay& overlay,
-    u64& nextPaintOrdinal,
+    const LayoutDebugOutlines& outlines,
+    const UI::UICommittedPaintView& paintView,
     UIRenderDisplayListBuildStatistics& statistics)
 {
     if (!overlay.options.enabled || overlay.snapshot.empty())
@@ -1085,33 +1257,11 @@ struct ProjectedQuad final {
         return Core::success();
     }
 
-    const auto entries = overlay.snapshot.entries();
-    const UI::UILayoutDebugEntry* selected = nullptr;
-    const UI::UILayoutDebugEntry* excludedRoot = nullptr;
-    u32 excludedEndPreorder = (std::numeric_limits<u32>::max)();
-    // Resolve the two optional identities and the excluded subtree range in a
-    // single snapshot pass. The previous implementation scanned the complete
-    // snapshot once for the root and again for the range before doing the real
-    // overlay pass; in Selected mode that was pure diagnostic overhead.
-    for (const UI::UILayoutDebugEntry& entry : entries)
-    {
-        if (overlay.options.selectedNode.hasValue() &&
-            entry.node == overlay.options.selectedNode)
-        {
-            selected = &entry;
-        }
-        if (overlay.options.excludedSubtreeRoot.hasValue() &&
-            entry.node == overlay.options.excludedSubtreeRoot)
-        {
-            excludedRoot = &entry;
-            continue;
-        }
-        if (excludedRoot != nullptr && entry.preorder > excludedRoot->preorder &&
-            entry.depth <= excludedRoot->depth)
-        {
-            excludedEndPreorder = (std::min)(excludedEndPreorder, entry.preorder);
-        }
-    }
+    // validatePaintView guarantees strict order, including pruned or unresolved
+    // entries. Widen before adding so an exhausted ordinal cannot wrap to zero.
+    const auto paint = paintView.entries();
+    u64 nextPaintOrdinal = paint.empty() ? 0 : static_cast<u64>(paint.back().paintOrdinal) + 1U;
+    const auto* excludedRoot = outlines.excludedRoot;
     // Keep every outline out of the excluded window's screen area. Subtree
     // exclusion alone only suppresses that subtree's own outlines; other nodes
     // would still draw across it because overlay quads are unclipped.
@@ -1131,27 +1281,11 @@ struct ProjectedQuad final {
             exclusionArea = *projectedExclusion;
         }
     }
-    if (!overlay.options.showAllVisibleBounds)
+    if (overlay.options.showAllVisibleBounds)
     {
-        if (selected == nullptr ||
-            (excludedRoot != nullptr && selected->preorder >= excludedRoot->preorder &&
-             selected->preorder < excludedEndPreorder))
+        for (const UI::UILayoutDebugEntry& entry : overlay.snapshot.entries())
         {
-            return Core::success();
-        }
-    }
-    else
-    {
-        for (const UI::UILayoutDebugEntry& entry : entries)
-        {
-            if (excludedRoot != nullptr && entry.preorder >= excludedRoot->preorder &&
-                entry.preorder < excludedEndPreorder)
-            {
-                // Snapshot preorder/depth makes subtree exclusion frame-local and
-                // avoids retaining a second tree traversal or parent map here.
-                continue;
-            }
-            if (entry.effectiveVisibility != UI::UIVisibility::Visible)
+            if (outlines.excludes(entry) || entry.effectiveVisibility != UI::UIVisibility::Visible)
             {
                 continue;
             }
@@ -1166,7 +1300,8 @@ struct ProjectedQuad final {
             }
         }
     }
-    if (selected == nullptr)
+    const auto* selected = outlines.selected;
+    if (selected == nullptr || outlines.excludes(*selected))
     {
         return Core::success();
     }
@@ -1212,7 +1347,8 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
     auto rollback = Core::makeScopeExit(
         [&builder]() noexcept { builder.rollback(); });
 
-    Core::Status paintStatus = validatePaintView(paintView);
+    usize imageCount = 0;
+    Core::Status paintStatus = validatePaintView(paintView, imageCount);
     if (!paintStatus)
     {
         return Core::failure(std::move(paintStatus.error()));
@@ -1223,7 +1359,10 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
     {
         return Core::failure(std::move(framebufferStatus.error()));
     }
-    Core::Status layoutDebugStatus = validateLayoutDebugOverlay(paintView, layoutDebugOverlay);
+    TransientTransformRange transformRange;
+    LayoutDebugOutlines outlines;
+    Core::Status layoutDebugStatus = validateLayoutDebugOverlay(
+        paintView, layoutDebugOverlay, transformRange, outlines);
     if (!layoutDebugStatus)
     {
         return Core::failure(std::move(layoutDebugStatus.error()));
@@ -1233,11 +1372,6 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         .sourcePaintEntryCount = paintView.size(),
         .sourceLayoutDebugEntryCount = layoutDebugOverlay.snapshot.size(),
     };
-    for (UIRenderImageResolutionCacheEntry& entry : imageContext.cache)
-    {
-        entry = {};
-    }
-    u32 nextImageResourceOrdinal = 0;
     const UI::UILogicalSize logicalViewport = paintView.viewportSize();
     if (logicalViewport.width == 0.0F || logicalViewport.height == 0.0F ||
         mapping.framebufferViewport.empty())
@@ -1260,68 +1394,55 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         return Core::failure(std::move(projection.error()));
     }
 
-    u64 nextDebugPaintOrdinal = 0;
-    const TransientTransformRange transformRange =
-        transientTransformRange(layoutDebugOverlay);
+    // Each image contributes at most one key. Keep the load at or below 50%
+    // when capacity permits, and probe only slots reset for this build.
+    if (imageCount <= imageContext.cache.size() / 2)
+    {
+        imageContext.cache = imageContext.cache.first(imageCount * 2);
+    }
+    for (UIRenderImageResolutionCacheEntry& entry : imageContext.cache)
+    {
+        // Probes check state before keys, and only Ready exposes a resolution.
+        entry.state = UIRenderImageResolutionState::Empty;
+    }
+    u32 nextImageResourceOrdinal = 0;
+    std::optional<UI::UILogicalRect> previousClip;
+    bool previousGridClip = false;
+    bool previousClipMoved = false;
+    Render::UIPixelRect projectedClip{};
+    // Fixed cache slots stay put until this build ends. NineSlice patches can
+    // reuse the last lookup (including misses) without hashing the key again.
+    const UIRenderImageResolutionCacheEntry* lastImage = nullptr;
+    ProjectedBorder lastBorder;
+    ProjectedBorder lastCell;
+    ProjectedBorder cellBorder;
+    bool lastCellMoved = false;
+    // Only a validated border/fill pair may reuse the preceding projection.
+    Render::UIPixelRect boundsValue{};
+    Render::UIPixelCornerRadii cornerRadii{};
     for (const UI::UICommittedPaintEntry& entry : paintView.entries())
     {
         const bool transientTransform =
             transformRange.valid && entry.layoutOrdinal >= transformRange.begin &&
             entry.layoutOrdinal < transformRange.end;
-        const UI::UILogicalPoint transformOffset = transientTransform
-                                                        ? layoutDebugOverlay.options.transientTransformOffset
-                                                        : UI::UILogicalPoint{};
-        UI::UICommittedPaintEntry transformedEntry = entry;
-        if (transientTransform)
-        {
-            transformedEntry.worldRect = translatedRect(entry.worldRect, transformOffset);
-            transformedEntry.glyphRunOrigin = {entry.glyphRunOrigin.x + transformOffset.x,
-                                               entry.glyphRunOrigin.y + transformOffset.y};
-            // Node clips are local subtree geometry and move with the window.
-            // The top-level UI viewport remains fixed so transformed content
-            // cannot escape the primary window.
-            if (!transformRange.hasViewportClip ||
-                entry.effectiveClip != transformRange.viewportClip)
-            {
-                transformedEntry.effectiveClip = translatedRect(entry.effectiveClip, transformOffset);
-            }
-            transformedEntry.lineStart = {
-                entry.lineStart.x + transformOffset.x,
-                entry.lineStart.y + transformOffset.y};
-            transformedEntry.lineEnd = {
-                entry.lineEnd.x + transformOffset.x,
-                entry.lineEnd.y + transformOffset.y};
-            transformedEntry.rotationPivot = {
-                entry.rotationPivot.x + transformOffset.x,
-                entry.rotationPivot.y + transformOffset.y};
-        }
-        if (entry.paintOrdinal == (std::numeric_limits<u32>::max)())
-        {
-            nextDebugPaintOrdinal = static_cast<u64>((std::numeric_limits<u32>::max)()) + 1U;
-        }
-        else
-        {
-            nextDebugPaintOrdinal =
-                (std::max)(nextDebugPaintOrdinal, static_cast<u64>(entry.paintOrdinal) + 1U);
-        }
-        const std::optional<UI::UILogicalPoint> sharedBoundsEnd =
-            entry.kind == UI::UICommittedPaintKind::Image &&
-                    entry.imageBoundsProjection == UI::UICommittedImageBoundsProjection::SharedBoundary
-                ? std::optional<UI::UILogicalPoint>{
-                      UI::UILogicalPoint{
-                          .x = entry.imageProjectionEnd.x + transformOffset.x,
-                          .y = entry.imageProjectionEnd.y + transformOffset.y}}
-                : std::nullopt;
+        // Keep the committed entry borrowed. Only transform geometry used by this primitive.
+        const auto offset = layoutDebugOverlay.options.transientTransformOffset;
+        const auto transformPoint = [transientTransform, offset](UI::UILogicalPoint point) noexcept {
+            return transientTransform ? UI::UILogicalPoint{point.x + offset.x, point.y + offset.y} : point;
+        };
+        const auto worldRect = transientTransform ? translatedRect(entry.worldRect, offset) : entry.worldRect;
         const bool solidLine = entry.kind == UI::UICommittedPaintKind::SolidLine;
-        Render::UIPixelRect boundsValue{};
+        const bool grid = entry.gridPart != UI::UICommittedGridPart::None;
         std::optional<Render::UISolidQuadVertices> explicitVertices;
         if ((entry.kind == UI::UICommittedPaintKind::Glyph || entry.followsGlyphRun) &&
             entry.worldRect.width > 0.0F && entry.worldRect.height > 0.0F)
         {
-            auto projected = projectTextQuad(transformedEntry, *projection);
+            auto projected = projectTextQuad(
+                worldRect, transformPoint(entry.glyphRunOrigin), entry.glyphPixelSnap, *projection);
             if (!projected) { return Core::failure(projected.error()); }
             // A very narrow selection can collapse at float precision. Submit
             // empty bounds for pruning instead of a degenerate explicit quad.
+            boundsValue = {};
             const auto& vertices = projected->vertices;
             if (!entry.followsGlyphRun || (vertices.topLeft.x < vertices.topRight.x &&
                                           vertices.topLeft.y < vertices.bottomLeft.y))
@@ -1332,14 +1453,15 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         }
         else if (solidLine)
         {
-            if (transformedEntry.rotationRadians != 0.0F)
+            auto start = transformPoint(entry.lineStart);
+            auto end = transformPoint(entry.lineEnd);
+            if (entry.rotationRadians != 0.0F)
             {
-                transformedEntry.lineStart = rotateLogicalPoint(
-                    transformedEntry.lineStart, transformedEntry.rotationPivot, transformedEntry.rotationRadians);
-                transformedEntry.lineEnd = rotateLogicalPoint(
-                    transformedEntry.lineEnd, transformedEntry.rotationPivot, transformedEntry.rotationRadians);
+                const auto pivot = transformPoint(entry.rotationPivot);
+                start = rotateLogicalPoint(start, pivot, entry.rotationRadians);
+                end = rotateLogicalPoint(end, pivot, entry.rotationRadians);
             }
-            auto projected = projectLine(transformedEntry, *projection);
+            auto projected = projectLine(start, end, entry.lineThickness, *projection);
             if (!projected)
             {
                 return Core::failure(std::move(projected.error()));
@@ -1347,13 +1469,12 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
             boundsValue = projected->bounds;
             explicitVertices = projected->vertices;
         }
-        else if (transformedEntry.rotationRadians != 0.0F &&
+        else if (entry.rotationRadians != 0.0F &&
                  (entry.kind == UI::UICommittedPaintKind::SolidQuad ||
                   entry.kind == UI::UICommittedPaintKind::Image))
         {
             auto projected = projectOrientedRect(
-                transformedEntry.worldRect, transformedEntry.rotationPivot, transformedEntry.rotationRadians,
-                *projection);
+                worldRect, transformPoint(entry.rotationPivot), entry.rotationRadians, *projection);
             if (!projected)
             {
                 return Core::failure(std::move(projected.error()));
@@ -1361,28 +1482,99 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
             boundsValue = projected->bounds;
             explicitVertices = projected->vertices;
         }
+        else if (entry.roundedBorderInset > 0.0F)
+        {
+            // A validated pair shares the outer projection, including on a grid.
+            insetRoundedBox(boundsValue, cornerRadii, entry.roundedBorderInset, *projection);
+        }
+        else if (grid)
+        {
+            // Equal translated origins and extents need not have equal far edges.
+            if (lastCell.box != entry.worldRect || lastCellMoved != transientTransform)
+            {
+                auto cell = projectRect(worldRect, *projection, gridEnd(entry.worldRect, transientTransform, offset), false);
+                if (!cell) { return Core::failure(std::move(cell.error())); }
+                lastCellMoved = transientTransform;
+                lastCell = {.box = entry.worldRect, .outer = *cell,
+                            .dx = gridRulePixels(cell->width, projection->scaleX),
+                            .dy = gridRulePixels(cell->height, projection->scaleY)};
+            }
+            if (entry.borderEdge != UI::UICommittedBorderEdge::None)
+            {
+                // The bevel and the trailing rules can have different thicknesses.
+                if (cellBorder.outer != lastCell.outer || cellBorder.width != entry.borderWidth)
+                {
+                    cellBorder.outer = lastCell.outer;
+                    cellBorder.setThickness(entry.borderWidth, *projection);
+                }
+                boundsValue = cellBorder.edge(entry.borderEdge);
+            }
+            else if (entry.gridPart == UI::UICommittedGridPart::Background)
+            {
+                boundsValue = lastCell.outer;
+            }
+            else
+            {
+                boundsValue = lastCell.edge(entry.gridPart == UI::UICommittedGridPart::Right
+                                                ? UI::UICommittedBorderEdge::Right
+                                                : UI::UICommittedBorderEdge::Bottom);
+            }
+        }
+        else if (entry.borderEdge != UI::UICommittedBorderEdge::None)
+        {
+            // Key on transformed geometry only. Each edge retains its own color and scissor.
+            if (lastBorder.width != entry.borderWidth || lastBorder.box != worldRect)
+            {
+                auto outer = projectRect(worldRect, *projection, std::nullopt, false);
+                if (!outer) { return Core::failure(std::move(outer.error())); }
+                lastBorder = {.box = worldRect, .outer = *outer};
+                lastBorder.setThickness(entry.borderWidth, *projection);
+            }
+            boundsValue = lastBorder.edge(entry.borderEdge);
+        }
         else
         {
-            auto bounds = projectRect(transformedEntry.worldRect, *projection, sharedBoundsEnd, false);
+            std::optional<UI::UILogicalPoint> sharedBoundsEnd;
+            if (entry.kind == UI::UICommittedPaintKind::Image &&
+                entry.imageBoundsProjection == UI::UICommittedImageBoundsProjection::SharedBoundary)
+            {
+                sharedBoundsEnd = transformPoint(entry.imageProjectionEnd);
+            }
+            auto bounds = projectRect(worldRect, *projection, sharedBoundsEnd, false);
             if (!bounds)
             {
                 return Core::failure(std::move(bounds.error()));
             }
             boundsValue = *bounds;
         }
-        auto clip = projectRect(transformedEntry.effectiveClip, *projection);
-        if (!clip)
+        // Local clips move with the subtree, but the window viewport stays fixed.
+        const bool moveClip = transientTransform &&
+            (!transformRange.hasViewportClip || entry.effectiveClip != transformRange.viewportClip);
+        // Glyph runs and NineSlice patches often share a clip. Only the
+        // projection is shared; coverage still depends on this command's bounds.
+        // The fixed header and scrolling body must meet at the same pixel.
+        if (previousClip != entry.effectiveClip || previousGridClip != grid || previousClipMoved != moveClip)
         {
-            return Core::failure(std::move(clip.error()));
+            const auto effectiveClip = moveClip ? translatedRect(entry.effectiveClip, offset) : entry.effectiveClip;
+            auto clip = grid ? projectRect(effectiveClip, *projection, gridEnd(entry.effectiveClip, moveClip, offset))
+                             : projectRect(effectiveClip, *projection);
+            if (!clip)
+            {
+                return Core::failure(std::move(clip.error()));
+            }
+            previousClip = entry.effectiveClip;
+            previousGridClip = grid;
+            previousClipMoved = moveClip;
+            projectedClip = *clip;
         }
 
         std::optional<Render::UIPixelRect> submittedClip;
-        if (!boundsValue.empty() && covers(*clip, boundsValue))
+        if (!boundsValue.empty() && covers(projectedClip, boundsValue))
         {
             ++statistics.redundantClipElisionCount;
         } else if (!boundsValue.empty())
         {
-            submittedClip = *clip;
+            submittedClip = projectedClip;
         }
 
         const Render::UIPremultipliedRgba8 color{
@@ -1419,16 +1611,21 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         }
         else if (entry.kind == UI::UICommittedPaintKind::Image)
         {
-            auto cached = resolveImageResource(entry, imageContext, nextImageResourceOrdinal, statistics);
-            if (!cached)
+            if (lastImage == nullptr || lastImage->asset != entry.imageSource.texture ||
+                lastImage->root != entry.root)
             {
-                return Core::failure(std::move(cached.error()));
+                auto cached = resolveImageResource(entry, imageContext, nextImageResourceOrdinal, statistics);
+                if (!cached)
+                {
+                    return Core::failure(std::move(cached.error()));
+                }
+                lastImage = *cached;
             }
-            if ((*cached)->state != UIRenderImageResolutionState::Ready)
+            if (lastImage->state != UIRenderImageResolutionState::Ready)
             {
                 continue;
             }
-            const auto& resolution = (*cached)->resolution;
+            const auto& resolution = lastImage->resolution;
             if (resolution.pixelWidth != entry.imageSource.texturePixelExtent.width ||
                 resolution.pixelHeight != entry.imageSource.texturePixelExtent.height)
             {
@@ -1438,17 +1635,21 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
             const float inverseWidth = 1.0F / static_cast<float>(resolution.pixelWidth);
             const float inverseHeight = 1.0F / static_cast<float>(resolution.pixelHeight);
             const UI::UIImagePixelRect source = entry.imageSource.sourcePixels;
+            // Exact page endpoints select the full-texture mip path even when
+            // extent * (1 / extent) rounds down (for example, 41 texels).
+            const u32 right = source.x + source.width;
+            const u32 bottom = source.y + source.height;
             Core::Status addStatus = builder.addImageQuad({
                 .paintOrdinal = entry.paintOrdinal,
                 .bounds = boundsValue,
                 .color = color,
                 .texture = resolution.resource,
-                .resourceOrdinal = (*cached)->resourceOrdinal,
+                .resourceOrdinal = lastImage->resourceOrdinal,
                 .uv = {
                     .u0 = static_cast<float>(source.x) * inverseWidth,
                     .v0 = static_cast<float>(source.y) * inverseHeight,
-                    .u1 = static_cast<float>(source.x + source.width) * inverseWidth,
-                    .v1 = static_cast<float>(source.y + source.height) * inverseHeight,
+                    .u1 = right == resolution.pixelWidth ? 1.0F : static_cast<float>(right) * inverseWidth,
+                    .v1 = bottom == resolution.pixelHeight ? 1.0F : static_cast<float>(bottom) * inverseHeight,
                 },
                 .sampling = entry.imageSampling == UI::UIImageSampling::Nearest
                                 ? Render::UITextureSampling::Nearest
@@ -1482,15 +1683,19 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         }
         else
         {
+            if (entry.roundedBorderInset == 0.0F)
+            {
+                cornerRadii = projectCornerRadii(entry.cornerRadii, *projection, boundsValue);
+            }
             Core::Status addStatus = builder.addSolidQuad({
                 .paintOrdinal = entry.paintOrdinal,
                 .bounds = boundsValue,
                 .color = color,
-                .cornerRadii = projectCornerRadii(
-                    entry.cornerRadii, *projection, boundsValue),
+                .cornerRadii = cornerRadii,
                 .vertices = explicitVertices,
                 .effectiveClip = submittedClip,
                 .blendMode = entry.blendMode,
+                .lineCoverage = solidLine,
             });
             if (!addStatus)
             {
@@ -1508,7 +1713,7 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
     }
 
     Core::Status debugStatus = appendLayoutDebugOverlay(
-        builder, *projection, layoutDebugOverlay, nextDebugPaintOrdinal, statistics);
+        builder, *projection, layoutDebugOverlay, outlines, paintView, statistics);
     if (!debugStatus)
     {
         return Core::failure(std::move(debugStatus.error()));

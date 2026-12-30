@@ -1,5 +1,13 @@
 set(TINA_UI_PUBLIC_HEADERS
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UI.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UIControlBinding.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UIDockLayout.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UIDragDrop.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UIPropertyGrid.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UISelection.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UIShortcut.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UITrackEditor.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UIZoomCanvas.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIBadge.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIBehavior.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIButton.hpp
@@ -26,6 +34,7 @@ set(TINA_UI_PUBLIC_HEADERS
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UISnackbar.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UISplitView.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UITabView.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UITilePalette.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIStyle.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UISurface.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIMotion.hpp
@@ -80,6 +89,16 @@ set(TINA_UI_PUBLIC_HEADERS
 tina_add_runtime_module(tina_ui
     ${TINA_UI_PUBLIC_HEADERS}
     UIAuthoring.cpp
+    UIControlBinding.cpp
+    UIDockLayout.cpp
+    UIDragDrop.cpp
+    UIPropertyGrid.cpp
+    UIShortcut.cpp
+    UITrackEditor.cpp
+    UIZoomCanvas.cpp
+    detail/UIControlCanvas.hpp
+    detail/UIZoomCanvasGraph.hpp
+    detail/UISelectionWriter.hpp
     UIContext.cpp
     UIContextApi.cpp
     UIContextCollections.cpp
@@ -105,6 +124,7 @@ tina_add_runtime_module(tina_ui
     UITextSystem.cpp
     UIContextConfig.cpp
     UISnackbar.cpp
+    UITilePalette.cpp
     detail/UIComponentRecipes.cpp
     detail/UIStudioComponentRecipes.cpp
     detail/UIDataGridLayout.hpp
@@ -154,6 +174,7 @@ tina_add_runtime_module(tina_ui
     detail/UIPointerRouteInspection.hpp
     detail/UIPointerRoutePath.hpp
     detail/UILayoutMeasurement.hpp
+    detail/UILayoutOrderScratch.hpp
     detail/UILayoutPrimitives.hpp
     detail/UIPropertyNormalization.hpp
     detail/UIPropertyNormalization.cpp

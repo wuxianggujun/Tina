@@ -1,6 +1,7 @@
 #include "detail/UIContextImpl.hpp"
 
 #include <bit>
+#include <cassert>
 
 namespace Tina::UI {
 
@@ -105,163 +106,55 @@ void UIContext::Impl::buildCommittedStructure(std::pmr::vector<UICommittedNodeEn
     }
 }
 
-void UIContext::Impl::appendLayoutOrderTree(u32 index, std::pmr::vector<u32>& output) const noexcept
-{
-    const u32 rootIndex = index;
-    u32 currentIndex = rootIndex;
-    while (currentIndex != InvalidNodeIndex)
-    {
-        const NodeRecord* record = recordByIndex(currentIndex);
-        if (record == nullptr)
-        {
-            return;
-        }
-
-        output.push_back(currentIndex);
-
-        if (record->firstChildIndex != InvalidNodeIndex)
-        {
-            currentIndex = record->firstChildIndex;
-            continue;
-        }
-
-        while (currentIndex != rootIndex)
-        {
-            record = recordByIndex(currentIndex);
-            if (record == nullptr)
-            {
-                return;
-            }
-            if (record->nextSiblingIndex != InvalidNodeIndex)
-            {
-                currentIndex = record->nextSiblingIndex;
-                break;
-            }
-            currentIndex = record->parentIndex;
-        }
-        if (currentIndex == rootIndex)
-        {
-            currentIndex = InvalidNodeIndex;
-        }
-    }
-}
-
-void UIContext::Impl::buildLayoutOrder(std::pmr::vector<u32>& output) const noexcept
-{
-    output.clear();
-    u32 rootIndex = firstRootIndex;
-    while (rootIndex != InvalidNodeIndex)
-    {
-        const NodeRecord* root = recordByIndex(rootIndex);
-        const u32 nextRootIndex = root == nullptr ? InvalidNodeIndex : root->nextSiblingIndex;
-        appendLayoutOrderTree(rootIndex, output);
-        rootIndex = nextRootIndex;
-    }
-}
-
-void UIContext::Impl::markLayoutSubtreeWork(u32 rootIndex, u8 work) noexcept
-{
-    const u8 completion = layoutSubtreeCompletionMask(work);
-    u32 currentIndex = rootIndex;
-    while (currentIndex != InvalidNodeIndex)
-    {
-        const NodeRecord* record = recordByIndex(currentIndex);
-        if (record == nullptr)
-        {
-            return;
-        }
-        layoutWorkByIndex[currentIndex] |= work | completion;
-
-        if (record->firstChildIndex != InvalidNodeIndex)
-        {
-            currentIndex = record->firstChildIndex;
-            continue;
-        }
-
-        while (currentIndex != rootIndex)
-        {
-            record = recordByIndex(currentIndex);
-            if (record == nullptr)
-            {
-                return;
-            }
-            if (record->nextSiblingIndex != InvalidNodeIndex)
-            {
-                currentIndex = record->nextSiblingIndex;
-                break;
-            }
-            currentIndex = record->parentIndex;
-        }
-        if (currentIndex == rootIndex)
-        {
-            currentIndex = InvalidNodeIndex;
-        }
-    }
-}
-
 void UIContext::Impl::ensureLayoutSubtreeWork(u32 rootIndex, u8 work) noexcept
 {
-    if (rootIndex >= layoutWorkByIndex.size())
-    {
-        return;
-    }
-    const u8 requiredCompletion = layoutSubtreeCompletionMask(work);
-    if ((layoutWorkByIndex[rootIndex] & requiredCompletion) == requiredCompletion)
-    {
-        return;
-    }
-    markLayoutSubtreeWork(rootIndex, work);
+    Detail::markLayoutSubtreeWork(layoutWorkByIndex, rootIndex, work, [this](u32 index) noexcept {
+        return recordByIndex(index);
+    });
 }
 
-void UIContext::Impl::markLayoutAncestorsWork(u32 nodeIndex, u8 work) noexcept
+void UIContext::Impl::markLayoutInputChange(u32 nodeIndex) noexcept
 {
-    u32 currentIndex = nodeIndex;
-    while (currentIndex != InvalidNodeIndex)
-    {
-        layoutWorkByIndex[currentIndex] |= work;
-        const NodeRecord* record = recordByIndex(currentIndex);
-        if (record == nullptr)
-        {
-            return;
-        }
-        currentIndex = record->parentIndex;
-    }
+    // An earlier change below this node may have covered its path, but the
+    // other branches of its subtree can still need measurement.
+    ensureLayoutSubtreeWork(nodeIndex, LayoutWorkMeasure | LayoutWorkArrange);
+    Detail::markLayoutArrangePath(layoutWorkByIndex, nodeIndex, [this](u32 index) noexcept {
+        const NodeRecord* record = recordByIndex(index);
+        return record == nullptr ? InvalidNodeIndex : record->parentIndex;
+    });
 }
 
 void UIContext::Impl::initializeLayoutWork(const std::pmr::vector<u32>& order, bool allowReuse) noexcept
 {
-    for (const u32 index : order)
-    {
-        layoutWorkByIndex[index] = 0;
-    }
-
     if (!allowReuse)
     {
+        // Every live descendant is already scheduled, including on a full
+        // retry. Size changes during Measure need no further tree walks.
+        constexpr u8 work = LayoutWorkMeasure | LayoutWorkArrange;
         for (const u32 index : order)
         {
-            layoutWorkByIndex[index] = LayoutWorkMeasure | LayoutWorkArrange;
+            layoutWorkByIndex[index] = work | layoutSubtreeCompletionMask(work);
         }
         return;
     }
 
-    for (const u32 index : order)
-    {
-        const UIDirty dirty = dirtyQueueStorage.flags(index);
-        if (hasDirty(dirty, UIDirty::Measure))
+    // Reuse guarantees the same live slots and all prior work retired.
+    const auto schedule = [this](u32 index, UIDirty dirty) noexcept {
+        if (hasDirty(dirty, UIDirty::Style | UIDirty::Measure))
         {
-            layoutWorkByIndex[index] |= LayoutWorkMeasure | LayoutWorkArrange;
+            layoutWorkByIndex[index] |= LayoutWorkMeasure | LayoutWorkArrange | Detail::LayoutWorkInvalidateText;
+            if (hasDirty(dirty, UIDirty::Style))
+            {
+                // A direct style change can alter the containing basis or
+                // effective visibility of any descendant.
+                markLayoutInputChange(index);
+            }
         } else if (hasDirty(dirty, UIDirty::Arrange))
         {
             layoutWorkByIndex[index] |= LayoutWorkArrange;
         }
-        if (hasDirty(dirty, UIDirty::Style))
-        {
-            // A direct style change can alter the containing basis or
-            // effective visibility of any descendant.
-            ensureLayoutSubtreeWork(index, LayoutWorkMeasure | LayoutWorkArrange);
-            markLayoutAncestorsWork(index, LayoutWorkArrange);
-        }
-    }
+    };
+    dirtyQueueStorage.visitLayoutCandidates(order, [this](UINodeId node) noexcept { return contains(node); }, schedule);
 }
 
 [[nodiscard]] bool UIContext::Impl::isActiveFlowScreenIndex(u32 index) const noexcept
@@ -298,10 +191,22 @@ void UIContext::Impl::applyRootSafeInsets(u32 index, UILayoutStyle& style) const
 void UIContext::Impl::prepareLayoutState(UILogicalSize viewportSize, const std::pmr::vector<u32>& order, bool allowReuse) noexcept
 {
     initializeLayoutWork(order, allowReuse);
-    for (const u32 index : order)
+    for (usize ordinal = 0; ordinal < order.size(); ++ordinal)
     {
+        const u32 index = order[ordinal];
         const NodeRecord* record = recordByIndex(index);
         if (record == nullptr)
+        {
+            continue;
+        }
+        // A virtualized owner assigns its private nodes' visibility and
+        // content insets during arrange. If the owner is reused, resetting
+        // them to authored defaults would expose spare rows and lose the
+        // indentation or image rim from the last successful binding.
+        if (allowReuse && Detail::hasCompositeManagedLayoutVisibility(record->kind) &&
+            record->parentIndex != InvalidNodeIndex &&
+            !hasLayoutWork(layoutWorkByIndex[record->parentIndex], LayoutWorkArrange) &&
+            !hasLayoutWork(layoutWorkByIndex[index], LayoutWorkArrange))
         {
             continue;
         }
@@ -310,6 +215,9 @@ void UIContext::Impl::prepareLayoutState(UILogicalSize viewportSize, const std::
         if (!allowReuse)
         {
             scratch = {};
+            // Preorder is stable for all passes until the structure changes.
+            // Owners can look up a private row before it is itself arranged.
+            scratch.layoutOrdinal = static_cast<u32>(ordinal);
         }
         if (record->parentIndex == InvalidNodeIndex)
         {
@@ -339,11 +247,7 @@ void UIContext::Impl::prepareLayoutState(UILogicalSize viewportSize, const std::
             ownVisibility = UIVisibility::Collapsed;
         }
         const UINodeId node = idForIndex(index);
-        const TooltipState* tooltip =
-            record->kind == BuiltinElementKind::Tooltip
-                ? tooltipStorage.tryState(node)
-                : nullptr;
-        if (tooltip != nullptr && !tooltip->open)
+        if (record->kind == BuiltinElementKind::Tooltip && tooltipStorage.activeTooltip() != node)
         {
             ownVisibility = UIVisibility::Collapsed;
         }
@@ -397,10 +301,9 @@ void UIContext::Impl::prepareLayoutState(UILogicalSize viewportSize, const std::
         // A sibling edit must not discard the previous line layout of every
         // static label. Changes to text, style, wrapping or clamp dirty the
         // node directly. The final available width is checked after arrange.
-        const UIDirty dirty = dirtyQueueStorage.flags(index);
         const bool reuseText = allowReuse && wrapped &&
             (record->kind == BuiltinElementKind::Label || record->kind == BuiltinElementKind::Tooltip) &&
-            !hasDirty(dirty, UIDirty::Style) && !hasDirty(dirty, UIDirty::Measure) &&
+            !hasLayoutWork(layoutWorkByIndex[index], Detail::LayoutWorkInvalidateText) &&
             scratch.hasResolvedTextMetrics && scratch.hasResolvedTextIntrinsicWidths;
         scratch.hasResolvedTextMetrics = reuseText;
         scratch.hasResolvedTextIntrinsicWidths = reuseText;
@@ -427,8 +330,7 @@ void UIContext::Impl::prepareLayoutState(UILogicalSize viewportSize, const std::
             // Parent constraint or effective visibility changes can
             // invalidate every descendant even when only an ancestor was
             // explicitly queued dirty.
-            ensureLayoutSubtreeWork(index, LayoutWorkMeasure | LayoutWorkArrange);
-            markLayoutAncestorsWork(index, LayoutWorkArrange);
+            markLayoutInputChange(index);
         }
     }
 }
@@ -533,11 +435,7 @@ UIContext::Impl::refreshResolvedLayoutAfterArrange(
                 ownVisibility = UIVisibility::Collapsed;
             }
             const UINodeId node = idForIndex(index);
-            const TooltipState* tooltip =
-                record->kind == BuiltinElementKind::Tooltip
-                    ? tooltipStorage.tryState(node)
-                    : nullptr;
-            if (tooltip != nullptr && !tooltip->open)
+            if (record->kind == BuiltinElementKind::Tooltip && tooltipStorage.activeTooltip() != node)
             {
                 ownVisibility = UIVisibility::Collapsed;
             }
@@ -1106,15 +1004,14 @@ void UIContext::Impl::arrangePopupChild(u32 popupIndex, UILogicalRect anchorRect
 [[nodiscard]] const UICommittedLayoutEntry*
 UIContext::Impl::committedLayoutEntryFor(UINodeId node) const noexcept
 {
-    if (!node.hasValue() || node.index() >= committedLayoutEntryIndexByNodeIndex.size())
+    if (!node.hasValue() || node.index() >= committedLayoutIndexByNodeIndex.size())
     {
         return nullptr;
     }
     const auto& entries = committedLayoutBuffers[publishedLayoutBufferIndex];
-    const u32 entryIndex = committedLayoutEntryIndexByNodeIndex[node.index()];
-    return entryIndex < entries.size() && entries[entryIndex].node == node
-               ? &entries[entryIndex]
-               : nullptr;
+    // A reused slot can still point to the previous generation until commit.
+    const u32 ordinal = committedLayoutIndexByNodeIndex[node.index()];
+    return ordinal < entries.size() && entries[ordinal].node == node ? &entries[ordinal] : nullptr;
 }
 
 void UIContext::Impl::arrangeTooltipChild(u32 tooltipIndex, UILogicalRect parentWorldRect,
@@ -1124,10 +1021,9 @@ void UIContext::Impl::arrangeTooltipChild(u32 tooltipIndex, UILogicalRect parent
     TooltipState& tooltip = tooltipStorage.stateByIndex(tooltipIndex);
     LayoutScratchState& tooltipScratch = layoutScratchByIndex[tooltipIndex];
     const UINodeId tooltipNode = idForIndex(tooltipIndex);
-    const UICommittedLayoutEntry* anchorEntry = committedLayoutEntryFor(tooltip.anchor);
-    if (!tooltip.open || tooltipStorage.activeTooltip() != tooltipNode ||
-        !hasValidTooltipRelationship(tooltipNode, tooltip.anchor) ||
-        anchorEntry == nullptr ||
+    const bool active = tooltipStorage.activeTooltip() == tooltipNode;
+    const UICommittedLayoutEntry* anchorEntry = active ? committedLayoutEntryFor(tooltip.anchor) : nullptr;
+    if (anchorEntry == nullptr || !hasValidTooltipRelationship(tooltipNode, tooltip.anchor) ||
         anchorEntry->effectiveVisibility != UIVisibility::Visible)
     {
         tooltipScratch.effectiveVisibility = UIVisibility::Collapsed;
@@ -1153,13 +1049,13 @@ void UIContext::Impl::arrangeMenuChild(u32 menuIndex, UILogicalRect parentWorldR
                       UILogicalRect viewportRect,
                       LayoutPassStatistics& statistics) noexcept
 {
-    MenuState* menu = menuStorage.tryMenu(idForIndex(menuIndex));
     LayoutScratchState& menuScratch = layoutScratchByIndex[menuIndex];
     const UINodeId menuNode = idForIndex(menuIndex);
-    const UINodeId anchor = menuPlacementAnchor(menuNode);
+    const MenuState* menu = menuStorage.tryMenu(menuNode);
+    const UINodeId anchor = menu != nullptr && menu->open
+                                ? menuPlacementAnchor(menuNode) : UINodeId{};
     const UICommittedLayoutEntry* anchorEntry = committedLayoutEntryFor(anchor);
-    if (menu == nullptr || !menuStorage.isOpen(menuNode) ||
-        !hasValidMenuPlacementRelationship(menuNode, anchor) || anchorEntry == nullptr ||
+    if (menu == nullptr || anchorEntry == nullptr ||
         anchorEntry->effectiveVisibility != UIVisibility::Visible ||
         !isNodeEnabled(menuNode) || !isNodeEnabled(anchor) ||
         !isAuthoredTooltipNodeVisible(menuNode) ||
@@ -1194,69 +1090,113 @@ void UIContext::Impl::arrangeMenuChild(u32 menuIndex, UILogicalRect parentWorldR
     };
 }
 
-[[nodiscard]] Core::Status UIContext::Impl::bindListViewItem(u32 itemIndex, u64 logicalIndex,
-                                            const UIListViewItemDescriptor& descriptor)
+Core::Status UIContext::Impl::bindCollectionText(
+    u32 index, std::string_view value, LayoutPassStatistics& statistics)
 {
-    if (itemIndex >= textStatesByIndex.size() || itemIndex >= listViewItemStatesByNodeIndex.size())
+    if (index >= textStatesByIndex.size())
     {
-        return fail(Core::CoreErrorCode::Internal, "UI ListView item side state is out of range");
+        return fail(Core::CoreErrorCode::Internal, "UI collection text index is out of range");
     }
-    if (descriptor.key == InvalidUIListViewItemKey || containsLineBreak(descriptor.label))
+    if (value.size() > (std::numeric_limits<u32>::max)())
     {
-        return fail(UIErrorCode::InvalidControlValue,
-                    "UI ListView item requires a non-zero key and a single-line label");
+        return fail(UIErrorCode::CapacityExceeded, "UI collection text is too large");
     }
-    if (descriptor.label.size() > (std::numeric_limits<u32>::max)())
+    WidgetTextState& text = textStatesByIndex[index];
+    if (value.empty())
     {
-        return fail(UIErrorCode::CapacityExceeded, "UI ListView item label is too large");
+        if (text.hasContent)
+        {
+            textStorage.release(text.allocation);
+            text.allocation = {};
+            text.length = 0;
+            text.metrics = {};
+            text.hasContent = false;
+            localTextColorCacheByIndex[index] = {};
+        }
+        return Core::success();
     }
 
-    WidgetTextState& text = textStatesByIndex[itemIndex];
-    auto metrics = measureWidgetText(descriptor.label, text.style);
+    // A row may keep its key while its label changes, or get a new key with
+    // identical text. Compare owned bytes. Style setters already refresh
+    // metrics and the font face cannot change while nodes are alive.
+    if (text.hasContent && text.length == value.size() && textViewFor(index) == value)
+    {
+        ++statistics.collectionTextReuseCount;
+        return Core::success();
+    }
+    auto metrics = measureWidgetText(value, text.style);
     if (!metrics)
     {
         return Core::failure(metrics.error());
     }
-
-    TextByteAllocation replacement{};
-    bool replaceAllocation = false;
-    if (!descriptor.label.empty() && text.allocation.capacity < descriptor.label.size())
+    ++statistics.collectionTextMeasureCount;
+    const u32 length = static_cast<u32>(value.size());
+    if (text.allocation.capacity < length)
     {
-        auto allocation = textStorage.allocate(static_cast<u32>(descriptor.label.size()));
+        auto allocation = textStorage.allocate(length);
         if (!allocation)
         {
             return Core::failure(allocation.error());
         }
-        replacement = *allocation;
-        replaceAllocation = true;
-    }
-    if (descriptor.label.empty())
-    {
         textStorage.release(text.allocation);
-        text.allocation = {};
-        text.length = 0;
-        text.metrics = {};
-        text.hasContent = false;
-    } else
-    {
-        if (replaceAllocation)
-        {
-            textStorage.release(text.allocation);
-            text.allocation = replacement;
-        }
-        textStorage.write(text.allocation, descriptor.label);
-        text.length = static_cast<u32>(descriptor.label.size());
-        text.metrics = *metrics;
-        text.hasContent = true;
+        text.allocation = *allocation;
     }
-    localTextColorCacheByIndex[itemIndex] = text.hasContent ? premultiply(text.style.color)
-                                                           : UIPremultipliedRgba8Color{};
-    ListViewItemState& item = listViewItemStatesByNodeIndex[itemIndex];
-    item.key = descriptor.key;
-    item.logicalIndex = logicalIndex;
-    item.bound = true;
-    item.enabled = descriptor.enabled;
+    textStorage.write(text.allocation, value);
+    text.length = length;
+    text.metrics = *metrics;
+    text.hasContent = true;
+    localTextColorCacheByIndex[index] = premultiply(text.style.color);
     return Core::success();
+}
+
+Core::Status UIContext::Impl::bindCollectionImage(
+    u32 index, const std::optional<UIImageSource>& source, UIImageSampling sampling)
+{
+    if (!source)
+    {
+        imageContentStorage.release(index);
+        return Core::success();
+    }
+    auto image = normalizeImageContent(UIImageContent{
+        .source = *source,
+        .fit = UIImageFit::Contain,
+        .alignment = {.horizontal = UIAxisAlignment::Center, .vertical = UIAxisAlignment::Center},
+        .tint = rgba8(255, 255, 255),
+        .sampling = sampling,
+    });
+    if (!image)
+    {
+        return Core::failure(image.error());
+    }
+    if (imageContentStorage.activeCount() == imageContentStorage.capacity() &&
+        imageContentStorage.get(index) == nullptr)
+    {
+        // All collections share the image pool. A later row may be giving up
+        // the slot this one needs, even if the two rows have different owners.
+        // Arrange visits owners in preorder and binds their private children
+        // in sibling order. Only reclaim rows still due for a binding this pass.
+        const usize ordinal = layoutScratchByIndex[index].layoutOrdinal;
+        const auto& order = layoutOrderScratch.order();
+        if (ordinal >= order.size() || order[ordinal] != index)
+        {
+            return fail(Core::CoreErrorCode::Internal, "UI collection image row is outside the layout order");
+        }
+        for (usize next = ordinal + 1; next < order.size(); ++next)
+        {
+            const u32 candidate = order[next];
+            if (imageContentStorage.get(candidate) == nullptr)
+            {
+                continue;
+            }
+            const NodeRecord* later = recordByIndex(candidate);
+            if (later != nullptr && ownsCollectionImage(later->kind) && later->parentIndex != InvalidNodeIndex &&
+                hasLayoutWork(layoutWorkByIndex[later->parentIndex], LayoutWorkArrange))
+            {
+                imageContentStorage.release(candidate);
+            }
+        }
+    }
+    return imageContentStorage.replace(index, *image);
 }
 
 void UIContext::Impl::collapseListViewItems(u32 listViewIndex, UILogicalRect contentRect, UILogicalRect parentWorldRect,
@@ -1272,6 +1212,7 @@ void UIContext::Impl::collapseListViewItems(u32 listViewIndex, UILogicalRect con
             break;
         }
         ListViewItemState& item = listViewItemStatesByNodeIndex[childIndex];
+        imageContentStorage.release(childIndex);
         item.key = InvalidUIListViewItemKey;
         item.logicalIndex = 0;
         item.bound = false;
@@ -1283,7 +1224,7 @@ void UIContext::Impl::collapseListViewItems(u32 listViewIndex, UILogicalRect con
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::arrangeListViewItems(u32 listViewIndex, UILogicalRect unscrolledContentRect,
-                                                UILogicalRect parentWorldRect, UILogicalRect descendantClip)
+    UILogicalRect parentWorldRect, UILogicalRect descendantClip, LayoutPassStatistics& statistics)
 {
     ListViewState& state = listViewStatesByNodeIndex[listViewIndex];
     const u64 logicalItemCount = state.dataSource.hasValue() ? state.dataSource.itemCount(state.dataSource.state) : 0;
@@ -1343,6 +1284,7 @@ void UIContext::Impl::collapseListViewItems(u32 listViewIndex, UILogicalRect con
         if (materializedOrdinal >= plan.materializedItemCount)
         {
             ListViewItemState& item = listViewItemStatesByNodeIndex[currentChild];
+            imageContentStorage.release(currentChild);
             item.key = InvalidUIListViewItemKey;
             item.logicalIndex = 0;
             item.bound = false;
@@ -1353,22 +1295,30 @@ void UIContext::Impl::collapseListViewItems(u32 listViewIndex, UILogicalRect con
         }
 
         const u64 logicalIndex = plan.firstMaterializedIndex + materializedOrdinal;
-        auto descriptor = resolveListViewLogicalItem(idForIndex(listViewIndex), logicalIndex);
+        auto descriptor = resolveListViewLogicalItem(idForIndex(listViewIndex), logicalIndex, logicalItemCount);
         if (!descriptor)
         {
             return Core::failure(descriptor.error());
         }
-        if (Core::Status bound = bindListViewItem(currentChild, logicalIndex, *descriptor); !bound)
+        if (auto text = bindCollectionText(currentChild, descriptor->label, statistics); !text)
         {
-            return bound;
+            return text;
         }
+        if (auto image = bindCollectionImage(currentChild, descriptor->icon); !image)
+        {
+            return image;
+        }
+        ListViewItemState& item = listViewItemStatesByNodeIndex[currentChild];
+        item.key = descriptor->key;
+        item.logicalIndex = logicalIndex;
+        item.bound = true;
+        item.enabled = descriptor->enabled;
         if (textStatesByIndex[currentChild].metrics.measuredSize.height >
             state.style.rowHeight + CollectionRowTextFitTolerance)
         {
             return fail(UIErrorCode::InvalidControlValue,
                         "UI ListView row height is smaller than its text line box");
         }
-        configureCollectionRowLayout(layoutStylesByIndex[currentChild], state.style.rowHeight);
         layoutScratchByIndex[currentChild].effectiveVisibility = rowVisibility;
         const double logicalY = static_cast<double>(logicalIndex) * state.style.rowHeight;
         const float rowY = normalizeFloat(
@@ -1382,127 +1332,6 @@ void UIContext::Impl::collapseListViewItems(u32 listViewIndex, UILogicalRect con
                          },
                          parentWorldRect, rowClip);
         ++materializedOrdinal;
-    }
-    return Core::success();
-}
-
-[[nodiscard]] Core::Status UIContext::Impl::bindVirtualGridViewItem(
-    UINodeId item, u64 logicalIndex,
-    const UIVirtualGridViewItemDescriptor& descriptor)
-{
-    if (item.index() >= textStatesByIndex.size() ||
-        virtualGridViewStorage.tryItem(item) == nullptr)
-    {
-        return fail(Core::CoreErrorCode::Internal,
-                    "UI VirtualGridView item side state is out of range");
-    }
-    if (descriptor.key == InvalidUIVirtualGridViewItemKey ||
-        containsLineBreak(descriptor.label) ||
-        containsLineBreak(descriptor.presentation.secondaryLabel) ||
-        containsLineBreak(descriptor.presentation.statusLabel))
-    {
-        return fail(UIErrorCode::InvalidControlValue,
-                    "UI VirtualGridView item requires non-zero key and single-line UTF-8 labels");
-    }
-    if (descriptor.label.size() > (std::numeric_limits<u32>::max)() ||
-        descriptor.presentation.secondaryLabel.size() > (std::numeric_limits<u32>::max)() ||
-        descriptor.presentation.statusLabel.size() > (std::numeric_limits<u32>::max)())
-    {
-        return fail(UIErrorCode::CapacityExceeded,
-                    "UI VirtualGridView item labels are too large");
-    }
-    if (!Core::isStrictUtf8WithoutNul(descriptor.label) ||
-        !Core::isStrictUtf8WithoutNul(descriptor.presentation.secondaryLabel) ||
-        !Core::isStrictUtf8WithoutNul(descriptor.presentation.statusLabel))
-    {
-        return fail(UIErrorCode::InvalidText,
-                    "UI VirtualGridView item labels must be strict UTF-8 without NUL");
-    }
-
-    WidgetTextState& text = textStatesByIndex[item.index()];
-    auto metrics = measureWidgetText(descriptor.label, text.style);
-    if (!metrics)
-    {
-        return Core::failure(metrics.error());
-    }
-
-    TextByteAllocation replacement{};
-    bool replaceAllocation = false;
-    if (!descriptor.label.empty() &&
-        text.allocation.capacity < descriptor.label.size())
-    {
-        auto allocation =
-            textStorage.allocate(static_cast<u32>(descriptor.label.size()));
-        if (!allocation)
-        {
-            return Core::failure(allocation.error());
-        }
-        replacement = *allocation;
-        replaceAllocation = true;
-    }
-    if (descriptor.label.empty())
-    {
-        textStorage.release(text.allocation);
-        text.allocation = {};
-        text.length = 0;
-        text.metrics = {};
-        text.hasContent = false;
-    }
-    else
-    {
-        if (replaceAllocation)
-        {
-            textStorage.release(text.allocation);
-            text.allocation = replacement;
-        }
-        textStorage.write(text.allocation, descriptor.label);
-        text.length = static_cast<u32>(descriptor.label.size());
-        text.metrics = *metrics;
-        text.hasContent = true;
-    }
-    localTextColorCacheByIndex[item.index()] =
-        text.hasContent ? premultiply(text.style.color)
-                        : UIPremultipliedRgba8Color{};
-    if (!virtualGridViewStorage.bindItem(
-            item, descriptor.key, logicalIndex, descriptor.enabled,
-            descriptor.presentation))
-    {
-        return fail(Core::CoreErrorCode::Internal,
-                    "UI VirtualGridView item binding failed");
-    }
-
-    // Preview/icon metadata reuses the existing retained Image content
-    // slot. Normalize before mutating storage, then replace in place so a
-    // later candidate failure can roll back to the previous image.
-    const std::optional<UIImageSource>& source =
-        descriptor.presentation.preview.has_value()
-            ? descriptor.presentation.preview
-            : descriptor.presentation.icon;
-    if (source.has_value())
-    {
-        const UIImageContent image{
-            .source = *source,
-            .fit = UIImageFit::Contain,
-            .alignment = {
-                .horizontal = UIAxisAlignment::Center,
-                .vertical = UIAxisAlignment::Center,
-            },
-            .tint = rgba8(255, 255, 255),
-            .sampling = UIImageSampling::Linear,
-        };
-        auto normalized = normalizeImageContent(image);
-        if (!normalized)
-        {
-            return Core::failure(normalized.error());
-        }
-        if (Core::Status assigned = imageContentStorage.replace(item.index(), *normalized); !assigned)
-        {
-            return assigned;
-        }
-    }
-    else
-    {
-        imageContentStorage.release(item.index());
     }
     return Core::success();
 }
@@ -1536,6 +1365,7 @@ void UIContext::Impl::collapseVirtualGridViewItems(
         }
         const UINodeId next = itemState->nextItem;
         virtualGridViewStorage.clearItemBinding(item);
+        imageContentStorage.release(item.index());
         layoutScratchByIndex[item.index()].effectiveVisibility =
             UIVisibility::Collapsed;
         assignLayoutRect(
@@ -1546,7 +1376,7 @@ void UIContext::Impl::collapseVirtualGridViewItems(
 
 [[nodiscard]] Core::Status UIContext::Impl::arrangeVirtualGridViewItems(
     UINodeId virtualGridView, UILogicalRect unscrolledContentRect,
-    UILogicalRect parentWorldRect, UILogicalRect descendantClip)
+    UILogicalRect parentWorldRect, UILogicalRect descendantClip, LayoutPassStatistics& statistics)
 {
     VirtualGridViewState* state =
         virtualGridViewStorage.tryView(virtualGridView);
@@ -1642,6 +1472,7 @@ void UIContext::Impl::collapseVirtualGridViewItems(
         if (materializedOrdinal >= plan.materializedItemCount)
         {
             virtualGridViewStorage.clearItemBinding(item);
+            imageContentStorage.release(item.index());
             layoutScratchByIndex[item.index()].effectiveVisibility =
                 UIVisibility::Collapsed;
             assignLayoutRect(
@@ -1653,16 +1484,25 @@ void UIContext::Impl::collapseVirtualGridViewItems(
         const u64 logicalIndex =
             plan.firstMaterializedIndex + materializedOrdinal;
         auto descriptor = resolveVirtualGridViewLogicalItem(
-            virtualGridView, logicalIndex);
+            virtualGridView, logicalIndex, logicalItemCount);
         if (!descriptor)
         {
             return Core::failure(descriptor.error());
         }
-        if (Core::Status bound = bindVirtualGridViewItem(
-                item, logicalIndex, *descriptor);
-            !bound)
+        if (auto text = bindCollectionText(item.index(), descriptor->label, statistics); !text)
         {
-            return bound;
+            return text;
+        }
+        const auto& presentation = descriptor->presentation;
+        if (!virtualGridViewStorage.bindItem(
+                item, descriptor->key, logicalIndex, descriptor->enabled, presentation))
+        {
+            return fail(Core::CoreErrorCode::Internal, "UI VirtualGridView item binding failed");
+        }
+        const auto& source = presentation.preview ? presentation.preview : presentation.icon;
+        if (auto image = bindCollectionImage(item.index(), source, presentation.sampling); !image)
+        {
+            return image;
         }
         if (textStatesByIndex[item.index()].metrics.measuredSize.height >
             state->style.itemHeight + CollectionRowTextFitTolerance)
@@ -1670,8 +1510,15 @@ void UIContext::Impl::collapseVirtualGridViewItems(
             return fail(UIErrorCode::InvalidControlValue,
                         "UI VirtualGridView item height is smaller than its text line box");
         }
-        configureVirtualGridItemLayout(
-            layoutStylesByIndex[item.index()], state->style.itemHeight);
+        // A recycled item can switch between a caption and an image-only tile.
+        // Resolve its inset on this candidate before assigning the content box.
+        auto& itemLayout = layoutScratchByIndex[item.index()].resolvedStyle;
+        configureVirtualGridItemLayout(itemLayout, state->style.itemHeight);
+        if (source && descriptor->label.empty())
+        {
+            // Leave a rim for the selection color on compact image palettes.
+            itemLayout.padding = UIEdgeSpacing::HorizontalVertical(2.0F, 2.0F);
+        }
         // Card cells (asset browser grid) center the caption under the
         // thumbnail. Compact list rows keep start alignment beside the icon.
         WidgetTextState& itemText = textStatesByIndex[item.index()];
@@ -1691,124 +1538,45 @@ void UIContext::Impl::collapseVirtualGridViewItems(
     return Core::success();
 }
 
-[[nodiscard]] Core::Status UIContext::Impl::bindDataGridText(
-    UINodeId node, std::string_view value)
-{
-    if (node.index() >= textStatesByIndex.size() || containsLineBreak(value))
-    {
-        return fail(UIErrorCode::InvalidControlValue,
-                    "UI DataGrid text must be a single line");
-    }
-    if (value.size() > (std::numeric_limits<u32>::max)())
-    {
-        return fail(UIErrorCode::CapacityExceeded,
-                    "UI DataGrid text is too large");
-    }
-    WidgetTextState& text = textStatesByIndex[node.index()];
-    auto metrics = measureWidgetText(value, text.style);
-    if (!metrics)
-    {
-        return Core::failure(metrics.error());
-    }
-    TextByteAllocation replacement{};
-    bool replaceAllocation = false;
-    if (!value.empty() && text.allocation.capacity < value.size())
-    {
-        auto allocation = textStorage.allocate(static_cast<u32>(value.size()));
-        if (!allocation)
-        {
-            return Core::failure(allocation.error());
-        }
-        replacement = *allocation;
-        replaceAllocation = true;
-    }
-    if (value.empty())
-    {
-        textStorage.release(text.allocation);
-        text = WidgetTextState{.style = text.style, .overflow = text.overflow};
-    }
-    else
-    {
-        if (replaceAllocation)
-        {
-            textStorage.release(text.allocation);
-            text.allocation = replacement;
-        }
-        textStorage.write(text.allocation, value);
-        text.length = static_cast<u32>(value.size());
-        text.metrics = *metrics;
-        text.hasContent = true;
-    }
-    localTextColorCacheByIndex[node.index()] =
-        text.hasContent ? premultiply(text.style.color)
-                        : UIPremultipliedRgba8Color{};
-    return Core::success();
-}
-
-void UIContext::Impl::collapseDataGrid(
+Core::Status UIContext::Impl::collapseDataGrid(
     UINodeId dataGrid, UILogicalRect contentRect,
     UILogicalRect parentWorldRect, UILogicalRect descendantClip) noexcept
 {
     DataGridLayoutScratch* layout = dataGridStorage.tryLayoutScratch(dataGrid);
-    DataGridState* state = dataGridStorage.tryGrid(dataGrid);
-    if (layout != nullptr)
+    if (layout == nullptr || !dataGridStorage.collectFixedPools(dataGrid, dataGridPoolScratch))
     {
-        *layout = {};
+        return fail(Core::CoreErrorCode::Internal, "UI DataGrid fixed-pool relationship is invalid");
     }
-    if (state == nullptr)
-    {
-        return;
-    }
+    *layout = {};
     dataGridStorage.clearColumnBindings(dataGrid);
     dataGridStorage.clearRowBindings(dataGrid);
-    for (u32 column = 0; column < state->linkedColumnCount; ++column)
+    const auto collapse = [&](UINodeId node, UILogicalRect parentRect) {
+        layoutScratchByIndex[node.index()].effectiveVisibility = UIVisibility::Collapsed;
+        assignLayoutRect(node.index(), contentRect, parentRect, descendantClip);
+    };
+    for (const UINodeId header : dataGridPoolScratch.columns)
     {
-        const UINodeId header = dataGridStorage.columnAt(dataGrid, column);
-        if (!header.hasValue())
-        {
-            continue;
-        }
-        layoutScratchByIndex[header.index()].effectiveVisibility =
-            UIVisibility::Collapsed;
-        assignLayoutRect(header.index(), contentRect, parentWorldRect,
-                         descendantClip);
+        collapse(header, parentWorldRect);
     }
-    for (u32 rowOrdinal = 0;
-         rowOrdinal < state->linkedMaterializedRowCount; ++rowOrdinal)
+    for (const UINodeId row : dataGridPoolScratch.rows)
     {
-        const UINodeId row = dataGridStorage.rowAt(dataGrid, rowOrdinal);
-        if (!row.hasValue())
-        {
-            continue;
-        }
-        layoutScratchByIndex[row.index()].effectiveVisibility =
-            UIVisibility::Collapsed;
-        assignLayoutRect(row.index(), contentRect, parentWorldRect,
-                         descendantClip);
-        for (u32 column = 0; column < state->linkedColumnCount; ++column)
-        {
-            const UINodeId cell =
-                dataGridStorage.cellAt(dataGrid, rowOrdinal, column);
-            if (!cell.hasValue())
-            {
-                continue;
-            }
-            layoutScratchByIndex[cell.index()].effectiveVisibility =
-                UIVisibility::Collapsed;
-            assignLayoutRect(cell.index(), contentRect, contentRect,
-                             descendantClip);
-        }
+        collapse(row, parentWorldRect);
     }
+    for (const UINodeId cell : dataGridPoolScratch.cells)
+    {
+        collapse(cell, contentRect);
+    }
+    return Core::success();
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::arrangeDataGrid(
     UINodeId dataGrid, UILogicalRect unscrolledContentRect,
-    UILogicalRect parentWorldRect, UILogicalRect descendantClip)
+    UILogicalRect parentWorldRect, UILogicalRect descendantClip, LayoutPassStatistics& statistics)
 {
     DataGridState* state = dataGridStorage.tryGrid(dataGrid);
     DataGridLayoutScratch* layout = dataGridStorage.tryLayoutScratch(dataGrid);
     if (state == nullptr || layout == nullptr ||
-        !dataGridStorage.relationshipValid(dataGrid))
+        !dataGridStorage.collectFixedPools(dataGrid, dataGridPoolScratch))
     {
         return fail(Core::CoreErrorCode::Internal,
                     "UI DataGrid fixed-pool relationship is invalid");
@@ -1839,8 +1607,7 @@ void UIContext::Impl::collapseDataGrid(
             return fail(UIErrorCode::InvalidControlValue,
                         "UI DataGrid column descriptor is invalid");
         }
-        const UINodeId header = dataGridStorage.columnAt(
-            dataGrid, logicalColumn);
+        const UINodeId header = dataGridPoolScratch.columns[logicalColumn];
         if (!header.hasValue() ||
             !dataGridStorage.bindColumn(
                 header, descriptor.key, descriptor.width))
@@ -1848,7 +1615,7 @@ void UIContext::Impl::collapseDataGrid(
             return fail(Core::CoreErrorCode::Internal,
                         "UI DataGrid column binding failed");
         }
-        if (Core::Status text = bindDataGridText(header, descriptor.header);
+        if (Core::Status text = bindCollectionText(header.index(), descriptor.header, statistics);
             !text)
         {
             return text;
@@ -1857,7 +1624,7 @@ void UIContext::Impl::collapseDataGrid(
     }
     for (u32 column = columnCount; column < state->columnCapacity; ++column)
     {
-        const UINodeId header = dataGridStorage.columnAt(dataGrid, column);
+        const UINodeId header = dataGridPoolScratch.columns[column];
         if (DataGridColumnState* columnState =
                 dataGridStorage.tryColumn(header))
         {
@@ -1916,24 +1683,38 @@ void UIContext::Impl::collapseDataGrid(
         intersectRects(descendantClip, plan.headerViewportRect);
     const UILogicalRect bodyClip =
         intersectRects(descendantClip, plan.bodyViewportRect);
+    // Compute each target edge in double to avoid accumulating float drift.
+    // Carry the actual float far edge forward: start + (end - start) need not
+    // recover end exactly, and even one ULP can cross a pixel rounding tie.
+    double columnOffset = 0.0;
+    float columnLeft = plan.headerContentRect.x;
     for (u32 column = 0; column < state->columnCapacity; ++column)
     {
-        const UINodeId header = dataGridStorage.columnAt(dataGrid, column);
+        const UINodeId header = dataGridPoolScratch.columns[column];
         const bool bound = column < columnCount;
         layoutScratchByIndex[header.index()].effectiveVisibility =
             bound ? visibility : UIVisibility::Collapsed;
-        const UILogicalRect rect = bound
-                                       ? Detail::resolveDataGridHeaderCellRect(
-                                             plan, dataGridColumnWidthScratch,
-                                             column)
-                                       : plan.headerViewportRect;
+        UILogicalRect rect = plan.headerViewportRect;
+        if (bound)
+        {
+            columnOffset += static_cast<double>(dataGridColumnWidthScratch[column]);
+            const float right = static_cast<float>(plan.headerViewportRect.x + (columnOffset - plan.scrollOffset.x));
+            rect.x = columnLeft;
+            rect.width = (std::max)(0.0F, right - columnLeft);
+            columnLeft = normalizeFloat(rect.right());
+        }
         assignLayoutRect(header.index(), rect, parentWorldRect, headerClip);
     }
 
+    const auto rowBoundary = [&](u64 row) noexcept {
+        const double offset = static_cast<double>(row) * plan.rowHeight - plan.scrollOffset.y;
+        return normalizeFloat(static_cast<float>(plan.bodyViewportRect.y + offset));
+    };
+    float rowTop = rowBoundary(plan.firstMaterializedRow);
     for (u32 rowOrdinal = 0;
          rowOrdinal < state->materializedRowCapacity; ++rowOrdinal)
     {
-        const UINodeId row = dataGridStorage.rowAt(dataGrid, rowOrdinal);
+        const UINodeId row = dataGridPoolScratch.rows[rowOrdinal];
         const bool materialized = rowOrdinal < plan.materializedRowCount;
         if (!materialized)
         {
@@ -1950,8 +1731,7 @@ void UIContext::Impl::collapseDataGrid(
                              parentWorldRect, bodyClip);
             for (u32 column = 0; column < state->columnCapacity; ++column)
             {
-                const UINodeId cell = dataGridStorage.cellAt(
-                    dataGrid, rowOrdinal, column);
+                const UINodeId cell = dataGridPoolScratch.cellAt(rowOrdinal, column);
                 if (DataGridCellState* cellState =
                         dataGridStorage.tryCell(cell))
                 {
@@ -1978,17 +1758,16 @@ void UIContext::Impl::collapseDataGrid(
         }
         const UILogicalRect rowRect{
             .x = plan.bodyContentRect.x,
-            .y = normalizeFloat(plan.bodyContentRect.y +
-                                static_cast<float>(logicalRow) * plan.rowHeight),
+            .y = rowTop,
             .width = plan.contentSize.width,
-            .height = plan.rowHeight,
+            .height = (std::max)(0.0F, rowBoundary(logicalRow + 1) - rowTop),
         };
+        rowTop = normalizeFloat(rowRect.bottom());
         layoutScratchByIndex[row.index()].effectiveVisibility = visibility;
         assignLayoutRect(row.index(), rowRect, parentWorldRect, bodyClip);
         for (u32 column = 0; column < state->columnCapacity; ++column)
         {
-            const UINodeId cell = dataGridStorage.cellAt(
-                dataGrid, rowOrdinal, column);
+            const UINodeId cell = dataGridPoolScratch.cellAt(rowOrdinal, column);
             if (column >= columnCount)
             {
                 if (DataGridCellState* cellState =
@@ -2011,88 +1790,17 @@ void UIContext::Impl::collapseDataGrid(
                             "UI DataGrid cell descriptor is invalid");
             }
             if (Core::Status text =
-                    bindDataGridText(cell, cellDescriptor.text);
+                    bindCollectionText(cell.index(), cellDescriptor.text, statistics);
                 !text)
             {
                 return text;
             }
             layoutScratchByIndex[cell.index()].effectiveVisibility = visibility;
-            assignLayoutRect(
-                cell.index(), Detail::resolveDataGridCellRect(
-                                  plan, dataGridColumnWidthScratch,
-                                  logicalRow, column),
-                rowRect, bodyClip);
+            const auto& headerRect = layoutScratchByIndex[dataGridPoolScratch.columns[column].index()].worldRect;
+            assignLayoutRect(cell.index(), {headerRect.x, rowRect.y, headerRect.width, rowRect.height},
+                             rowRect, bodyClip);
         }
     }
-    return Core::success();
-}
-
-[[nodiscard]] Core::Status UIContext::Impl::bindTreeViewItem(u32 itemIndex, u64 logicalIndex,
-                                            const UITreeViewItemDescriptor& descriptor)
-{
-    if (itemIndex >= textStatesByIndex.size() || itemIndex >= treeViewItemStatesByNodeIndex.size())
-    {
-        return fail(Core::CoreErrorCode::Internal, "UI TreeView item side state is out of range");
-    }
-    if (descriptor.key == InvalidUITreeViewItemKey || containsLineBreak(descriptor.label) ||
-        (descriptor.expanded && !descriptor.expandable))
-    {
-        return fail(UIErrorCode::InvalidControlValue,
-                    "UI TreeView item requires a non-zero key, a single-line label, and valid expansion state");
-    }
-    if (descriptor.label.size() > (std::numeric_limits<u32>::max)())
-    {
-        return fail(UIErrorCode::CapacityExceeded, "UI TreeView item label is too large");
-    }
-
-    WidgetTextState& text = textStatesByIndex[itemIndex];
-    auto metrics = measureWidgetText(descriptor.label, text.style);
-    if (!metrics)
-    {
-        return Core::failure(metrics.error());
-    }
-
-    TextByteAllocation replacement{};
-    bool replaceAllocation = false;
-    if (!descriptor.label.empty() && text.allocation.capacity < descriptor.label.size())
-    {
-        auto allocation = textStorage.allocate(static_cast<u32>(descriptor.label.size()));
-        if (!allocation)
-        {
-            return Core::failure(allocation.error());
-        }
-        replacement = *allocation;
-        replaceAllocation = true;
-    }
-    if (descriptor.label.empty())
-    {
-        textStorage.release(text.allocation);
-        text.allocation = {};
-        text.length = 0;
-        text.metrics = {};
-        text.hasContent = false;
-    } else
-    {
-        if (replaceAllocation)
-        {
-            textStorage.release(text.allocation);
-            text.allocation = replacement;
-        }
-        textStorage.write(text.allocation, descriptor.label);
-        text.length = static_cast<u32>(descriptor.label.size());
-        text.metrics = *metrics;
-        text.hasContent = true;
-    }
-    localTextColorCacheByIndex[itemIndex] =
-        text.hasContent ? premultiply(text.style.color) : UIPremultipliedRgba8Color{};
-    TreeViewItemState& item = treeViewItemStatesByNodeIndex[itemIndex];
-    item.key = descriptor.key;
-    item.logicalIndex = logicalIndex;
-    item.level = descriptor.level;
-    item.bound = true;
-    item.enabled = descriptor.enabled;
-    item.expandable = descriptor.expandable;
-    item.expanded = descriptor.expanded;
     return Core::success();
 }
 
@@ -2108,8 +1816,8 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
         {
             break;
         }
-        TreeViewItemState& item = treeViewItemStatesByNodeIndex[childIndex];
-        item = {};
+        treeViewItemStatesByNodeIndex[childIndex].clearBinding();
+        imageContentStorage.release(childIndex);
         layoutScratchByIndex[childIndex].effectiveVisibility = UIVisibility::Collapsed;
         assignLayoutRect(childIndex, contentRect, parentWorldRect, descendantClip);
         childIndex = childRecord->nextSiblingIndex;
@@ -2117,7 +1825,7 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::arrangeTreeViewItems(u32 treeViewIndex, UILogicalRect unscrolledContentRect,
-                                                UILogicalRect parentWorldRect, UILogicalRect descendantClip)
+    UILogicalRect parentWorldRect, UILogicalRect descendantClip, LayoutPassStatistics& statistics)
 {
     TreeViewState& state = treeViewStatesByNodeIndex[treeViewIndex];
     const u64 logicalItemCount =
@@ -2177,29 +1885,42 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
         childIndex = childRecord->nextSiblingIndex;
         if (materializedOrdinal >= plan.materializedItemCount)
         {
-            treeViewItemStatesByNodeIndex[currentChild] = {};
+            treeViewItemStatesByNodeIndex[currentChild].clearBinding();
+            imageContentStorage.release(currentChild);
             layoutScratchByIndex[currentChild].effectiveVisibility = UIVisibility::Collapsed;
             assignLayoutRect(currentChild, plan.viewportRect, parentWorldRect, rowClip);
             continue;
         }
 
         const u64 logicalIndex = plan.firstMaterializedIndex + materializedOrdinal;
-        auto descriptor = resolveTreeViewLogicalItem(idForIndex(treeViewIndex), logicalIndex);
+        auto descriptor = resolveTreeViewLogicalItem(idForIndex(treeViewIndex), logicalIndex, logicalItemCount);
         if (!descriptor)
         {
             return Core::failure(descriptor.error());
         }
-        const double leftPadding = 8.0 + static_cast<double>(descriptor->level) * state.style.indentation +
+        const double leftPadding = CollectionRowHorizontalPadding + static_cast<double>(descriptor->level) * state.style.indentation +
                                    state.style.disclosureExtent + state.style.disclosureGap;
         if (!std::isfinite(leftPadding) || leftPadding > (std::numeric_limits<float>::max)())
         {
             return fail(UIErrorCode::InvalidControlValue, "UI TreeView item indentation is not representable");
         }
-        if (Core::Status bound = bindTreeViewItem(currentChild, logicalIndex, *descriptor); !bound)
+        if (auto text = bindCollectionText(currentChild, descriptor->label, statistics); !text)
         {
-            return bound;
+            return text;
         }
-        UILayoutStyle& rowStyle = layoutStylesByIndex[currentChild];
+        if (auto image = bindCollectionImage(currentChild, descriptor->icon); !image)
+        {
+            return image;
+        }
+        TreeViewItemState& item = treeViewItemStatesByNodeIndex[currentChild];
+        item.key = descriptor->key;
+        item.logicalIndex = logicalIndex;
+        item.level = descriptor->level;
+        item.bound = true;
+        item.enabled = descriptor->enabled;
+        item.expandable = descriptor->expandable;
+        item.expanded = descriptor->expanded;
+        UILayoutStyle& rowStyle = layoutScratchByIndex[currentChild].resolvedStyle;
         if (textStatesByIndex[currentChild].metrics.measuredSize.height >
             state.style.rowHeight + CollectionRowTextFitTolerance)
         {
@@ -2299,10 +2020,9 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
         }
         if (parentRecord->kind == BuiltinElementKind::DataGrid)
         {
-            collapseDataGrid(
+            return collapseDataGrid(
                 idForIndex(parentIndex), unscrolledContentRect,
                 parentWorldRect, descendantClip);
-            return Core::success();
         }
         if (parentRecord->kind == BuiltinElementKind::DataGridRow)
         {
@@ -2332,7 +2052,7 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
         parentIndex < listViewLayoutScratchByNodeIndex.size())
     {
         return arrangeListViewItems(parentIndex, unscrolledContentRect, parentWorldRect,
-                                    intersectRects(parentScratch.descendantClip, parentScratch.worldRect));
+                                    intersectRects(parentScratch.descendantClip, parentScratch.worldRect), statistics);
     }
     if (parentRecord->kind == BuiltinElementKind::VirtualGridView)
     {
@@ -2340,7 +2060,7 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
             idForIndex(parentIndex), unscrolledContentRect,
             parentWorldRect,
             intersectRects(parentScratch.descendantClip,
-                           parentScratch.worldRect));
+                           parentScratch.worldRect), statistics);
     }
     if (parentRecord->kind == BuiltinElementKind::DataGrid)
     {
@@ -2348,7 +2068,7 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
             idForIndex(parentIndex), unscrolledContentRect,
             parentWorldRect,
             intersectRects(parentScratch.descendantClip,
-                           parentScratch.worldRect));
+                           parentScratch.worldRect), statistics);
     }
     if (parentRecord->kind == BuiltinElementKind::DataGridRow)
     {
@@ -2360,7 +2080,7 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
         parentIndex < treeViewLayoutScratchByNodeIndex.size())
     {
         return arrangeTreeViewItems(parentIndex, unscrolledContentRect, parentWorldRect,
-                                    intersectRects(parentScratch.descendantClip, parentScratch.worldRect));
+                                    intersectRects(parentScratch.descendantClip, parentScratch.worldRect), statistics);
     }
     if (parentRecord->kind == BuiltinElementKind::TabView)
     {
@@ -2866,7 +2586,6 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
         .height = viewportSize.height,
     };
 
-    u32 ordinal = 0;
     for (const u32 index : order)
     {
         const NodeRecord* record = recordByIndex(index);
@@ -2874,9 +2593,9 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
         {
             continue;
         }
-        const u32 currentOrdinal = ordinal++;
         if (!hasLayoutWork(layoutWorkByIndex[index], LayoutWorkArrange))
         {
+            assert(layoutWorkByIndex[index] == 0);
             continue;
         }
         ++statistics.arrangedNodeCount;
@@ -2892,12 +2611,14 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
                              },
                              viewportRect, viewportRect);
         }
-        scratch.layoutOrdinal = currentOrdinal;
-        scratch.paintOrdinal = currentOrdinal;
         if (Core::Status arranged = arrangeChildren(index, viewportRect, statistics); !arranged)
         {
             return arranged;
         }
+        // All scheduled work includes Arrange. Keep the owner marked while
+        // it binds its rows, then only descendants and later branches remain
+        // in preorder. A failed pass forces a full rewrite on retry.
+        layoutWorkByIndex[index] = 0;
     }
     return Core::success();
 }
@@ -2970,127 +2691,68 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
         trailingReservedWidth, alignment, intrinsicSize);
 }
 
-[[nodiscard]] bool UIContext::Impl::hasVirtualGridPreview(u32 index) const noexcept
+UICommittedContentPlacement UIContext::Impl::splitCollectionImage(
+    UICommittedLayoutEntry& textEntry) const noexcept
 {
+    UICommittedContentPlacement image = textEntry.contentPlacement;
+    const u32 index = textEntry.node.index();
     const NodeRecord* record = recordByIndex(index);
-    if (record == nullptr || record->kind != BuiltinElementKind::VirtualGridViewItem)
+    if (record == nullptr || index >= textStatesByIndex.size())
     {
-        return false;
+        return image;
     }
-    const UIImageContent* image = imageContentStorage.get(index);
-    const WidgetTextState* text = index < textStatesByIndex.size()
-                                      ? &textStatesByIndex[index]
-                                      : nullptr;
-    return image != nullptr && text != nullptr && text->hasContent;
-}
 
-[[nodiscard]] UICommittedContentPlacement UIContext::Impl::virtualGridImagePlacement(
-    const UICommittedLayoutEntry& layoutEntry) const noexcept
-{
-    UICommittedContentPlacement placement = layoutEntry.contentPlacement;
-    if (!hasVirtualGridPreview(layoutEntry.node.index()))
+    const UILogicalRect box = image.contentBox;
+    const WidgetTextState& text = textStatesByIndex[index];
+    UIContentAlignment alignment = text.alignment;
+    UIEdgeSpacing inset{};
+    if (record->kind == BuiltinElementKind::VirtualGridViewItem && text.hasContent)
     {
-        return placement;
+        if (textEntry.worldRect.height <= VirtualGridListItemHeightThreshold)
+        {
+            image.contentBox.width = (std::min)(VirtualGridListPreviewExtent, box.width);
+            inset.left = (std::min)(box.width, image.contentBox.width + VirtualGridPreviewGap);
+        }
+        else
+        {
+            image.contentBox.height = (std::min)(VirtualGridPreviewMaxExtent, box.height);
+            inset.top = (std::min)(box.height, image.contentBox.height + VirtualGridPreviewGap);
+            alignment = {.horizontal = UIAxisAlignment::Center, .vertical = UIAxisAlignment::Center};
+        }
     }
-    if (layoutEntry.worldRect.height <= VirtualGridListItemHeightThreshold)
+    else if (record->kind == BuiltinElementKind::ListViewItem || record->kind == BuiltinElementKind::TreeViewItem)
     {
-        placement.contentBox.width = (std::min)(
-            VirtualGridListPreviewExtent,
-            (std::max)(0.0F, placement.contentBox.width));
-        placement.origin = placement.contentBox.origin();
-        return placement;
-    }
-    const float thumbnailHeight = (std::min)(
-        VirtualGridPreviewMaxExtent,
-        (std::max)(0.0F, placement.contentBox.height));
-    placement.contentBox.height = thumbnailHeight;
-    placement.origin = placement.contentBox.origin();
-    return placement;
-}
-
-[[nodiscard]] UICommittedContentPlacement UIContext::Impl::virtualGridTextPlacement(
-    const UICommittedLayoutEntry& layoutEntry) const noexcept
-{
-    UICommittedContentPlacement placement = layoutEntry.contentPlacement;
-    if (!hasVirtualGridPreview(layoutEntry.node.index()))
-    {
-        return placement;
-    }
-    const u32 index = layoutEntry.node.index();
-    if (layoutEntry.worldRect.height <= VirtualGridListItemHeightThreshold)
-    {
-        const float thumbnailWidth = (std::min)(
-            VirtualGridListPreviewExtent,
-            (std::max)(0.0F, placement.contentBox.width));
-        placement.contentBox.x = normalizeFloat(
-            placement.contentBox.x + thumbnailWidth + VirtualGridPreviewGap);
-        placement.contentBox.width = (std::max)(
-            0.0F,
-            placement.contentBox.width - thumbnailWidth - VirtualGridPreviewGap);
+        // The TreeView's indentation and disclosure are already outside box.
+        const auto placeIcon = [&](const auto& style) {
+            const float extent = (std::min)({style.iconExtent, box.width, box.height});
+            image.contentBox.width = extent;
+            image.contentBox.height = extent;
+            image.contentBox.y = normalizeFloat(box.y + (box.height - extent) * 0.5F);
+            inset.left = extent + (std::min)(style.iconGap, box.width - extent);
+        };
+        if (record->kind == BuiltinElementKind::TreeViewItem)
+        {
+            placeIcon(treeViewStatesByNodeIndex[record->parentIndex].style);
+        }
+        else
+        {
+            placeIcon(listViewStatesByNodeIndex[record->parentIndex].style);
+        }
     }
     else
     {
-        const float thumbnailHeight = (std::min)(
-            VirtualGridPreviewMaxExtent,
-            (std::max)(0.0F, placement.contentBox.height));
-        const float availableHeight = (std::max)(
-            0.0F,
-            placement.contentBox.height - thumbnailHeight - VirtualGridPreviewGap);
-        placement.contentBox.y = normalizeFloat(
-            placement.contentBox.y + thumbnailHeight + VirtualGridPreviewGap);
-        placement.contentBox.height = availableHeight;
+        return image;
     }
-    const UITextMetrics* metrics =
-        index < textStatesByIndex.size() && textStatesByIndex[index].hasContent
-            ? &textStatesByIndex[index].metrics
-            : (index < textStatesByIndex.size() ? presentationTextMetricsFor(index)
-                                                : nullptr);
-    if (metrics == nullptr)
-    {
-        placement.origin = placement.contentBox.origin();
-        placement.hasIntrinsicContent = false;
-        placement.intrinsicSize = {};
-        return placement;
-    }
-    UIContentAlignment alignment = textStatesByIndex[index].alignment;
-    if (layoutEntry.worldRect.height > VirtualGridListItemHeightThreshold)
-    {
-        alignment.horizontal = UIAxisAlignment::Center;
-        alignment.vertical = UIAxisAlignment::Center;
-    }
-    const float horizontalFree = (std::max)(
-        0.0F, placement.contentBox.width - metrics->measuredSize.width);
-    const float verticalFree = (std::max)(
-        0.0F, placement.contentBox.height - metrics->measuredSize.height);
-    const auto alignedOffset = [](UIAxisAlignment axis, float freeSpace) noexcept {
-        switch (axis)
-        {
-        case UIAxisAlignment::Center:
-            return freeSpace * 0.5F;
-        case UIAxisAlignment::End:
-            return freeSpace;
-        case UIAxisAlignment::Start:
-        case UIAxisAlignment::Stretch:
-            return 0.0F;
-        }
-        return 0.0F;
-    };
-    placement.origin = UILogicalPoint{
-        .x = normalizeFloat(placement.contentBox.x +
-                            alignedOffset(alignment.horizontal, horizontalFree)),
-        .y = normalizeFloat(placement.contentBox.y +
-                            alignedOffset(alignment.vertical, verticalFree)),
-    };
-    placement.intrinsicSize = metrics->measuredSize;
-    placement.hasIntrinsicContent = true;
-    return placement;
+    image.origin = image.contentBox.origin();
+    textEntry.contentPlacement = resolveContentPlacement(
+        box, inset, 0.0F, 0.0F, alignment, text.hasContent ? &text.metrics.measuredSize : nullptr);
+    return image;
 }
 
 void UIContext::Impl::buildCommittedLayout(std::pmr::vector<UICommittedLayoutEntry>& output,
-                          const std::pmr::vector<u32>& order) const noexcept
+                                           const std::pmr::vector<u32>& order) noexcept
 {
     output.clear();
-    u32 paintOrdinal = 0;
     const auto appendNode = [&](u32 index) noexcept {
         const LayoutScratchState& scratch = layoutScratchByIndex[index];
         output.push_back(UICommittedLayoutEntry{
@@ -3101,74 +2763,53 @@ void UIContext::Impl::buildCommittedLayout(std::pmr::vector<UICommittedLayoutEnt
             .contentPlacement = contentPlacementFor(index),
             .effectiveVisibility = scratch.effectiveVisibility,
             .layoutOrdinal = scratch.layoutOrdinal,
-            .paintOrdinal = paintOrdinal,
+            .paintOrdinal = static_cast<u32>(output.size()),
         });
-        ++paintOrdinal;
     };
+    const u32 rootMenu = Detail::linkActiveMenusForPaint(
+        menuStorage.activeMenu(), menuStorage.capacity(),
+        [this](UINodeId menu) noexcept { return menuStorage.parentMenu(menu); },
+        layoutScratchByIndex, layoutWorkByIndex);
     const auto belongsToActiveMenuChain = [&](u32 index) noexcept {
-        const NodeRecord* record = recordByIndex(index);
-        if (record == nullptr)
+        if (rootMenu == InvalidNodeIndex)
         {
             return false;
         }
-        if (record->kind == BuiltinElementKind::Menu)
+        if (layoutWorkByIndex[index] != 0)
         {
-            return menuStorage.isInActiveChain(idForIndex(index));
+            return true;
         }
-        if (record->kind == BuiltinElementKind::MenuItem)
-        {
-            return menuStorage.isInActiveChain(
-                menuStorage.menuForItem(idForIndex(index)));
-        }
-        return false;
+        // A MenuItem is always a direct leaf of its owning menu.
+        const NodeRecord* record = recordByIndex(index);
+        return record != nullptr && record->kind == BuiltinElementKind::MenuItem &&
+               layoutWorkByIndex[record->parentIndex] != 0;
     };
-    const auto appendPass = [&](Detail::UIPaintLayer layer,
-                                bool deferActiveMenus = false) noexcept {
-        for (const u32 index : order)
+    // A submenu can precede its parent in tree order. Emit the active chain
+    // after ordinary popups, from parent to child, before the tooltip layer.
+    const auto appendActiveMenus = [&]() noexcept {
+        for (u32 menu = rootMenu; menu != InvalidNodeIndex; menu = layoutScratchByIndex[menu].nextInPaintLayer)
         {
-            if (layoutScratchByIndex[index].paintLayer != layer ||
-                (deferActiveMenus && belongsToActiveMenuChain(index)))
+            layoutWorkByIndex[menu] = 0;
+            appendNode(menu);
+            const NodeRecord* menuRecord = recordByIndex(menu);
+            u32 childIndex = menuRecord != nullptr ? menuRecord->firstChildIndex : InvalidNodeIndex;
+            // Menus own only leaf MenuItems, so this covers the entire subtree.
+            while (childIndex != InvalidNodeIndex)
             {
-                continue;
+                const NodeRecord* child = recordByIndex(childIndex);
+                if (child == nullptr)
+                {
+                    break;
+                }
+                appendNode(childIndex);
+                childIndex = child->nextSiblingIndex;
             }
-            appendNode(index);
         }
     };
-    // Ascending layer, tree preorder within each. The active menu chain is an
-    // intra-layer ordering concern: a flat layer cannot express "parent menu
-    // before its submenu", so those nodes are deferred out of the Popup pass and
-    // walked in chain order right after it.
-    appendPass(Detail::UIPaintLayer::Content);
-    appendPass(Detail::UIPaintLayer::Modal);
-    appendPass(Detail::UIPaintLayer::Popup, true);
-
-    UINodeId activeChainMenu = menuStorage.rootMenu();
-    usize visited = 0;
-    while (activeChainMenu.hasValue() &&
-           visited++ < menuStorage.capacity())
-    {
-        appendNode(activeChainMenu.index());
-        const NodeRecord* menuRecord =
-            nodes.tryGet(activeChainMenu.storageId());
-        u32 childIndex = menuRecord != nullptr
-                             ? menuRecord->firstChildIndex
-                             : InvalidNodeIndex;
-        while (childIndex != InvalidNodeIndex)
-        {
-            const NodeRecord* child = recordByIndex(childIndex);
-            if (child == nullptr)
-            {
-                break;
-            }
-            // The tree contract restricts Menu children to MenuItem and forbids
-            // MenuItem children, so this one-level walk covers the whole chain.
-            // Relaxing either rule would emit a non-MenuItem child twice.
-            appendNode(childIndex);
-            childIndex = child->nextSiblingIndex;
-        }
-        activeChainMenu = menuStorage.activeChildMenu(activeChainMenu);
-    }
-    appendPass(Detail::UIPaintLayer::Tooltip);
+    Detail::visitLayoutInPaintOrder(order,
+        [this](u32 index) noexcept -> LayoutScratchState& { return layoutScratchByIndex[index]; },
+        appendNode, belongsToActiveMenuChain, appendActiveMenus);
+    assert(output.size() == order.size());
 }
 
 namespace {

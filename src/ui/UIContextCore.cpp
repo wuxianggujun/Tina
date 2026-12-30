@@ -1,6 +1,7 @@
 #include "detail/UIContextImpl.hpp"
 
 #include <cmath>
+#include <utility>
 
 namespace Tina::UI {
 
@@ -403,6 +404,7 @@ UIContext::Impl::PointerInteractionState UIContext::Impl::capturePointerInteract
         .armedTextEdit = armedTextEdit,
         .textEditDrag = textEditDrag,
         .capturedPointerNode = capturedPointerNode,
+        .explicitCaptureButton = capturedPointerNode.hasValue() ? explicitCaptureButton : std::nullopt,
         .lastPointerInput = lastPointerInput,
         .hasLastPointerInput = hasLastPointerInput,
         .armedTreeDisclosure = armedTreeDisclosure,
@@ -423,6 +425,7 @@ void UIContext::Impl::restorePointerInteractionState(const PointerInteractionSta
     armedTextEdit = state.armedTextEdit;
     textEditDrag = state.textEditDrag;
     capturedPointerNode = state.capturedPointerNode;
+    explicitCaptureButton = capturedPointerNode.hasValue() ? state.explicitCaptureButton : std::nullopt;
     lastPointerInput = state.lastPointerInput;
     hasLastPointerInput = state.hasLastPointerInput;
     armedTreeDisclosure = state.armedTreeDisclosure;
@@ -588,7 +591,9 @@ void UIContext::Impl::clearAllPointerArms() noexcept
         state.scrollDragGrabOffset = 0.0F;
         state.scrollThumbDragActive = false;
         state.armedTextEdit = {};
-        state.capturedPointerNode = {};
+        // Keyboard focus changes disarm built-in actions. A listener's drag
+        // remains owned until release, invalidation or explicit cancellation.
+        if (!state.explicitCaptureButton) state.capturedPointerNode = {};
     }
     restorePointerInteractionState(pointerInteractionStates[activePointerState]);
 }
@@ -630,7 +635,9 @@ void UIContext::Impl::clearHoveredPrimaryControl() noexcept
     }
     const UINodeId previousHover =
         hoveredPrimaryControl.hasValue() && contains(hoveredPrimaryControl) ? hoveredPrimaryControl : UINodeId{};
-    if (Core::Status dirty = markPaintDirtyBatch({previousHover, nextHover}); !dirty)
+    // Hover changes chrome only. Focus, activation and tooltip changes mark their own work.
+    if (Core::Status dirty = markPaintDirtyBatch({previousHover, nextHover}, PaintInvalidation::VisualOnly);
+        !dirty)
     {
         return dirty;
     }
@@ -730,33 +737,35 @@ void UIContext::Impl::clearImeFocus() noexcept
     {
         return false;
     }
-    const u32 entryIndex = findHitEntryIndex(node, entries);
+    const u32 entryIndex = findHitEntryIndex(node, entries, hitEntryIndexByNodeIndex);
     return Detail::hitEntryAllowsPointerInteraction(
         entryIndex, entries, activeModalEntryIndex);
 }
 
-[[nodiscard]] bool UIContext::Impl::isPointerCaptureCandidate(UINodeId node, std::span<const UICommittedHitEntry> entries,
-                                             u32 activeModalEntryIndex) const noexcept
-{
-    if (!node.hasValue() || !contains(node) || !isNodeEnabled(node))
-    {
-        return false;
-    }
-    const u32 entryIndex = findHitEntryIndex(node, entries);
-    return Detail::hitEntryAllowsPointerCapture(
-        entryIndex, entries, activeModalEntryIndex);
-}
-
-[[nodiscard]] bool UIContext::Impl::isKeyboardFocusCandidate(UINodeId node, std::span<const UICommittedHitEntry> entries,
-                                            u32 activeModalEntryIndex) const noexcept
+[[nodiscard]] u32 UIContext::Impl::pointerCaptureEntryIndex(
+    UINodeId node, std::span<const UICommittedHitEntry> entries, u32 activeModalEntryIndex) const noexcept
 {
     if (!node.hasValue() || !isNodeEnabled(node))
     {
-        return false;
+        return InvalidUIHitEntryIndex;
     }
-    const u32 entryIndex = findHitEntryIndex(node, entries);
-    return Detail::hitEntryAllowsKeyboardFocus(
-        entryIndex, entries, activeModalEntryIndex);
+    const u32 entryIndex = findHitEntryIndex(node, entries, hitEntryIndexByNodeIndex);
+    return Detail::hitEntryAllowsPointerCapture(entryIndex, entries, activeModalEntryIndex)
+               ? entryIndex
+               : InvalidUIHitEntryIndex;
+}
+
+[[nodiscard]] u32 UIContext::Impl::keyboardFocusEntryIndex(
+    UINodeId node, std::span<const UICommittedHitEntry> entries, u32 activeModalEntryIndex) const noexcept
+{
+    if (!node.hasValue() || !isNodeEnabled(node))
+    {
+        return InvalidUIHitEntryIndex;
+    }
+    const u32 entryIndex = findHitEntryIndex(node, entries, hitEntryIndexByNodeIndex);
+    return Detail::hitEntryAllowsKeyboardFocus(entryIndex, entries, activeModalEntryIndex)
+               ? entryIndex
+               : InvalidUIHitEntryIndex;
 }
 
 [[nodiscard]] bool UIContext::Impl::isCommittedKeyboardFocusCandidate(UINodeId node) const noexcept
@@ -772,7 +781,7 @@ void UIContext::Impl::clearImeFocus() noexcept
         return false;
     }
     const auto& hitEntries = committedHitBuffers[publishedHitBufferIndex];
-    return isKeyboardFocusCandidate(node, hitEntries, committedActiveModalEntryIndex);
+    return keyboardFocusEntryIndex(node, hitEntries, committedActiveModalEntryIndex) != InvalidUIHitEntryIndex;
 }
 
 [[nodiscard]] bool UIContext::Impl::isCommittedTextEditFocusCandidate(UINodeId node) const noexcept
@@ -1282,7 +1291,7 @@ void UIContext::Impl::markStructureChanged() noexcept
         // Never clear the current generation's side-state from the stale entry.
         return Detail::UIDirtyQueueEntryDisposition::DiscardStale;
     }
-    if (!contains(queued) || !dirtyQueueStorage.isQueued(index) || !anyDirty(dirtyQueueStorage.flags(index)))
+    if (!contains(queued) || !dirtyQueueStorage.isQueued(index))
     {
         return Detail::UIDirtyQueueEntryDisposition::DiscardCurrent;
     }
@@ -1388,39 +1397,68 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
     dirtyQueueStorage.releaseRouteReservations();
 }
 
-[[nodiscard]] Core::Status UIContext::Impl::markLayoutAndPaintDirtyBatch(
-    std::span<const UINodeId> requestedLayoutNodes,
+// Enumerate layout requests directly into the shared batch. The producer may
+// repeat nodes, but only first visits consume scratch and queue capacity.
+template <typename VisitLayoutNodes>
+[[nodiscard]] Core::Status UIContext::Impl::markDirtyBatch(
+    VisitLayoutNodes visitLayoutNodes,
     std::span<const UINodeId> requestedPaintNodes)
 {
-    layoutOrderScratch.clear();
-    for (const UINodeId requested : requestedLayoutNodes)
-    {
-        if (!requested.hasValue())
+    constexpr UIDirty AncestorDirty = UIDirty::Measure | UIDirty::Arrange | UIDirty::Composite | UIDirty::HitTest;
+    constexpr UIDirty ChangedNodeDirty = AncestorDirty | UIDirty::Style | UIDirty::Semantics;
+    layoutOrderScratch.beginDirtyBatch();
+    auto rollback = Core::makeScopeExit([this]() noexcept {
+        for (const u32 index : layoutOrderScratch.dirtyBatch())
         {
-            continue;
+            dirtyBatchByIndex[index] = UIDirty::None;
+        }
+    });
+    const auto stage = [this](u32 index, UIDirty dirty) {
+        UIDirty& staged = dirtyBatchByIndex[index];
+        const bool firstVisit = !anyDirty(staged);
+        if (firstVisit)
+        {
+            layoutOrderScratch.appendDirtyIndex(index);
+        }
+        staged |= dirty;
+        return firstVisit;
+    };
+
+    const char* layoutError = nullptr;
+    visitLayoutNodes([&](UINodeId requested) {
+        if (!requested.hasValue() || layoutError != nullptr)
+        {
+            return;
         }
         if (!contains(requested) || requested.index() >= dirtyQueueStorage.nodeCapacity())
         {
-            return fail(UIErrorCode::InvalidNode, "UI dirty node is invalid");
+            layoutError = "UI dirty node is invalid";
+            return;
         }
 
         u32 index = requested.index();
-        usize visited = 0;
-        while (index != InvalidNodeIndex && visited++ < nodes.capacity())
+        while (index != InvalidNodeIndex)
         {
-            if (std::find(layoutOrderScratch.begin(), layoutOrderScratch.end(), index) == layoutOrderScratch.end())
-            {
-                layoutOrderScratch.push_back(index);
-            }
             const NodeRecord* record = recordByIndex(index);
             if (record == nullptr)
             {
-                return fail(UIErrorCode::InvalidNode, "UI dirty ancestry is invalid");
+                layoutError = "UI dirty ancestry is invalid";
+                return;
+            }
+            // Layout precedes paint, so a repeated slot already has its entire
+            // path staged. Merge first: an ancestor can now be a direct request.
+            if (!stage(index, index == requested.index() ? ChangedNodeDirty : AncestorDirty))
+            {
+                break;
             }
             index = record->parentIndex;
         }
+    });
+    if (layoutError != nullptr)
+    {
+        return fail(UIErrorCode::InvalidNode, layoutError);
     }
-    const usize layoutDirtyNodeCount = layoutOrderScratch.size();
+    const bool hasLayout = !layoutOrderScratch.dirtyBatch().empty();
     for (const UINodeId requested : requestedPaintNodes)
     {
         if (!requested.hasValue())
@@ -1431,76 +1469,54 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
         {
             return fail(UIErrorCode::InvalidNode, "UI paint dirty node is invalid");
         }
-        if (std::find(layoutOrderScratch.begin(), layoutOrderScratch.end(), requested.index()) ==
-            layoutOrderScratch.end())
-        {
-            layoutOrderScratch.push_back(requested.index());
-        }
+        stage(requested.index(), UIDirty::Paint);
     }
-    if (layoutOrderScratch.empty())
+    const auto batch = layoutOrderScratch.dirtyBatch();
+    if (batch.empty())
     {
         return Core::success();
     }
 
-    usize requiredQueueEntries = 0;
-    for (const u32 dirtyIndex : layoutOrderScratch)
-    {
-        if (!dirtyQueueStorage.isQueued(dirtyIndex) && !dirtyQueueStorage.isReserved(dirtyIndex))
+    const auto fitsQueue = [this, batch]() noexcept {
+        const usize occupied = occupiedDirtyQueueSlotCount();
+        if (occupied > dirtyQueueStorage.queueCapacity())
         {
-            ++requiredQueueEntries;
+            return false;
         }
-    }
-    usize occupiedQueueEntries = occupiedDirtyQueueSlotCount();
-    if (occupiedQueueEntries > dirtyQueueStorage.queueCapacity() ||
-        requiredQueueEntries > dirtyQueueStorage.queueCapacity() - occupiedQueueEntries)
-    {
-        compactDirtyQueue();
-        requiredQueueEntries = 0;
-        for (const u32 dirtyIndex : layoutOrderScratch)
+        const usize available = dirtyQueueStorage.queueCapacity() - occupied;
+        if (batch.size() <= available)
         {
-            if (!dirtyQueueStorage.isQueued(dirtyIndex) && !dirtyQueueStorage.isReserved(dirtyIndex))
+            return true;
+        }
+        usize required = 0;
+        for (const u32 index : batch)
+        {
+            if (dirtyQueueStorage.isQueued(index) || dirtyQueueStorage.isReserved(index))
             {
-                ++requiredQueueEntries;
+                continue;
+            }
+            if (++required > available)
+            {
+                return false;
             }
         }
-        occupiedQueueEntries = occupiedDirtyQueueSlotCount();
-    }
-    if (occupiedQueueEntries > dirtyQueueStorage.queueCapacity() ||
-        requiredQueueEntries > dirtyQueueStorage.queueCapacity() - occupiedQueueEntries)
+        return true;
+    };
+    if (!fitsQueue())
     {
-        return fail(UIErrorCode::CapacityExceeded, "UI dirty queue capacity has been exhausted");
+        compactDirtyQueue();
+        if (!fitsQueue())
+        {
+            return fail(UIErrorCode::CapacityExceeded, "UI dirty queue capacity has been exhausted");
+        }
     }
-    constexpr UIDirty ChangedNodeDirty = UIDirty::Style | UIDirty::Measure | UIDirty::Arrange | UIDirty::Composite |
-                                         UIDirty::HitTest | UIDirty::Semantics;
-    constexpr UIDirty AncestorDirty = UIDirty::Measure | UIDirty::Arrange | UIDirty::Composite | UIDirty::HitTest;
-    for (usize candidateIndex = 0; candidateIndex < layoutDirtyNodeCount; ++candidateIndex)
+
+    for (const u32 index : batch)
     {
-        const u32 dirtyIndex = layoutOrderScratch[candidateIndex];
-        if (!dirtyQueueStorage.isQueued(dirtyIndex))
-        {
-            dirtyQueueStorage.enqueue(idForIndex(dirtyIndex));
-        }
-        const bool directlyRequested = std::any_of(
-            requestedLayoutNodes.begin(), requestedLayoutNodes.end(),
-            [dirtyIndex](UINodeId requested) noexcept {
-                return requested.hasValue() && requested.index() == dirtyIndex;
-            });
-        dirtyQueueStorage.flags(dirtyIndex) |= directlyRequested ? ChangedNodeDirty : AncestorDirty;
+        dirtyQueueStorage.enqueue(idForIndex(index), std::exchange(dirtyBatchByIndex[index], UIDirty::None));
     }
-    for (const UINodeId requested : requestedPaintNodes)
-    {
-        if (!requested.hasValue())
-        {
-            continue;
-        }
-        const u32 dirtyIndex = requested.index();
-        if (!dirtyQueueStorage.isQueued(dirtyIndex))
-        {
-            dirtyQueueStorage.enqueue(requested);
-        }
-        dirtyQueueStorage.flags(dirtyIndex) |= UIDirty::Paint;
-    }
-    if (layoutDirtyNodeCount != 0)
+    rollback.release();
+    if (hasLayout)
     {
         phaseDirty |= PhaseLayout | PhaseHit;
     }
@@ -1509,6 +1525,41 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
         phaseDirty |= PhasePaint;
     }
     return Core::success();
+}
+
+[[nodiscard]] Core::Status UIContext::Impl::markLayoutAndPaintDirtyBatch(
+    std::span<const UINodeId> requestedLayoutNodes,
+    std::span<const UINodeId> requestedPaintNodes)
+{
+    return markDirtyBatch([&](const auto& stageLayout) {
+        for (const UINodeId node : requestedLayoutNodes)
+        {
+            stageLayout(node);
+        }
+    }, requestedPaintNodes);
+}
+
+[[nodiscard]] Core::Status UIContext::Impl::markMenuMutationLayoutDirty(
+    std::initializer_list<UINodeId> nodesToDirty,
+    std::span<const UINodeId> branch)
+{
+    return markDirtyBatch([&](const auto& stageLayout) {
+        const auto stageLive = [&](UINodeId node) {
+            if (node.hasValue() && contains(node))
+            {
+                stageLayout(node);
+            }
+        };
+        for (const UINodeId node : nodesToDirty)
+        {
+            stageLive(node);
+        }
+        for (const UINodeId menu : branch)
+        {
+            stageLive(menu);
+            stageLive(menuPlacementAnchor(menu));
+        }
+    }, {});
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::markLayoutDirtyBatch(std::span<const UINodeId> requestedNodes)
@@ -1542,9 +1593,8 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
         {
             return fail(UIErrorCode::CapacityExceeded, "UI dirty queue capacity has been exhausted");
         }
-        dirtyQueueStorage.enqueue(node);
     }
-    dirtyQueueStorage.flags(index) |= UIDirty::HitTest;
+    dirtyQueueStorage.enqueue(node, UIDirty::HitTest);
     phaseDirty |= PhaseHit;
     return Core::success();
 }
@@ -1586,7 +1636,8 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
     return Core::success();
 }
 
-[[nodiscard]] Core::Status UIContext::Impl::markPaintDirtyBatch(std::initializer_list<UINodeId> requestedNodes)
+[[nodiscard]] Core::Status UIContext::Impl::markPaintDirtyBatch(
+    std::initializer_list<UINodeId> requestedNodes, PaintInvalidation invalidation)
 {
     usize uniqueNodeCount = 0;
     usize requiredQueueEntries = 0;
@@ -1658,6 +1709,7 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
         return fail(UIErrorCode::CapacityExceeded, "UI dirty queue capacity has been exhausted");
     }
 
+    const UIDirty flags = invalidation == PaintInvalidation::VisualOnly ? PhasePaint : PhasePaint | PhaseSemantics;
     for (auto current = requestedNodes.begin(); current != requestedNodes.end(); ++current)
     {
         if (!current->hasValue())
@@ -1677,14 +1729,9 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
         {
             continue;
         }
-        const u32 index = current->index();
-        if (!dirtyQueueStorage.isQueued(index))
-        {
-            dirtyQueueStorage.enqueue(*current);
-        }
-        dirtyQueueStorage.flags(index) |= UIDirty::Paint | UIDirty::Semantics;
+        dirtyQueueStorage.enqueue(*current, flags);
     }
-    phaseDirty |= PhasePaint | PhaseSemantics;
+    phaseDirty |= flags;
     return Core::success();
 }
 
@@ -1757,10 +1804,7 @@ void UIContext::Impl::releaseRouteDirtyQueueReservations() noexcept
                             "UI dirty queue capacity has been exhausted");
             }
         }
-        if (!dirtyQueueStorage.isQueued(index)) {
-            dirtyQueueStorage.enqueue(node);
-        }
-        dirtyQueueStorage.flags(index) |= UIDirty::Paint;
+        dirtyQueueStorage.enqueue(node, UIDirty::Paint);
         phaseDirty |= PhasePaint;
         return Core::success();
     }

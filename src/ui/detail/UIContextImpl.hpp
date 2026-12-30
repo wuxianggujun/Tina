@@ -1,6 +1,7 @@
 #pragma once
 
 #include "UIContextPrivateTypes.hpp"
+#include "UILayoutOrderScratch.hpp"
 #include "UITextWrapping.hpp"
 
 namespace Tina::UI {
@@ -8,7 +9,6 @@ namespace Tina::UI {
 using namespace Detail::UIContextPrivate;
 
 struct UIContext::Impl final {
-    static constexpr u32 InvalidLayoutEntryIndex = (std::numeric_limits<u32>::max)();
     static constexpr usize StyleInteractionNodeCapacity =
         2U * (7U + Detail::UIDefaultActionPressState::MaximumPressedTargetCount);
 
@@ -174,16 +174,14 @@ struct UIContext::Impl final {
     UISplitViewStateStorage splitViewStorage;
     UITabViewStateStorage tabViewStorage;
     UIMenuStateStorage menuStorage;
-    std::pmr::vector<UINodeId> menuMutationNodeScratch;
+    std::pmr::vector<UINodeId> menuBranchScratch;
     std::pmr::vector<ListViewState> listViewStatesByNodeIndex;
     std::pmr::vector<ListViewLayoutScratch> listViewLayoutScratchByNodeIndex;
     std::pmr::vector<ListViewItemState> listViewItemStatesByNodeIndex;
     Detail::UIVirtualGridViewStateStorage virtualGridViewStorage;
     std::pmr::vector<UINodeId> virtualGridItemLinkScratch;
     Detail::UIDataGridStateStorage dataGridStorage;
-    std::pmr::vector<UINodeId> dataGridColumnLinkScratch;
-    std::pmr::vector<UINodeId> dataGridRowLinkScratch;
-    std::pmr::vector<UINodeId> dataGridCellLinkScratch;
+    Detail::DataGridPoolScratch dataGridPoolScratch;
     std::pmr::vector<float> dataGridColumnWidthScratch;
     std::pmr::vector<TreeViewState> treeViewStatesByNodeIndex;
     std::pmr::vector<TreeViewLayoutScratch> treeViewLayoutScratchByNodeIndex;
@@ -193,6 +191,7 @@ struct UIContext::Impl final {
     // Dropping the event is the fail-closed choice, so without a counter the loss
     // is invisible.
     u64 textEventSnapshotCapacityFailureCount = 0;
+    u64 textActivityRevision = 0;
     std::unique_ptr<IUITextRasterizer> textRasterizer;
     UIFontFaceId textFace{};
     std::pmr::vector<UIFontFaceId> textFallbackFaces;
@@ -202,10 +201,15 @@ struct UIContext::Impl final {
     // state transition before invoking user listeners. Storage owns the fixed
     // queue, node flags, reservation bits, and route candidate scratch.
     Detail::UIDirtyQueueStorage dirtyQueueStorage;
+    // Batch preflight is independent of queued flags and pointer route reservations.
+    // layoutOrderScratch records the touched slots in first-visit order.
+    std::pmr::vector<UIDirty> dirtyBatchByIndex;
     std::pmr::vector<LayoutScratchState> layoutScratchByIndex;
+    // Arrange retires each scheduled slot. Layout emission clears its
+    // temporary active-menu markers before handing off to Paint.
     std::pmr::vector<u8> layoutWorkByIndex;
-    std::pmr::vector<u32> layoutOrderScratch;
-    std::pmr::vector<u32> committedLayoutEntryIndexByNodeIndex;
+    Detail::UILayoutOrderScratch layoutOrderScratch;
+    std::pmr::vector<u32> committedLayoutIndexByNodeIndex;
     std::pmr::vector<u32> hitEntryIndexByNodeIndex;
     Detail::UIRoutedPointerListenerRegistry routedPointerListenerRegistry;
     std::pmr::vector<u32> routePathScratch;
@@ -228,7 +232,8 @@ struct UIContext::Impl final {
     std::array<std::pmr::vector<UICommittedLayoutEntry>, 2> committedLayoutBuffers;
     std::array<std::pmr::vector<UILayoutDebugEntry>, 2> committedLayoutDebugBuffers;
     std::array<std::pmr::vector<UICommittedHitEntry>, 2> committedHitBuffers;
-    std::array<std::pmr::vector<UICommittedPaintEntry>, 2> committedPaintBuffers;
+    std::pmr::vector<UICommittedPaintEntry> publishedPaint;
+    std::pmr::vector<UICommittedPaintEntry> candidatePaint;
     std::array<std::pmr::vector<UISemanticsEntry>, 2> committedSemanticsBuffers;
     // Semantics entries borrow from the published buffer's private text copy;
     // mutating the live widget text arena must not rewrite an older snapshot.
@@ -239,7 +244,6 @@ struct UIContext::Impl final {
     usize publishedLayoutBufferIndex = 0;
     usize publishedLayoutDebugBufferIndex = 0;
     usize publishedHitBufferIndex = 0;
-    usize publishedPaintBufferIndex = 0;
     u64 committedRevision = 0;
     u64 committedLayoutRevision = 0;
     u64 committedLayoutDebugStructureRevision = 0;
@@ -338,6 +342,7 @@ struct UIContext::Impl final {
         UINodeId armedTextEdit{};
         TextEditDrag textEditDrag{};
         UINodeId capturedPointerNode{};
+        std::optional<Platform::PointerButton> explicitCaptureButton{};
         UIPointerInputEvent lastPointerInput{};
         bool hasLastPointerInput = false;
         bool armedTreeDisclosure = false;
@@ -357,6 +362,7 @@ struct UIContext::Impl final {
     UINodeId armedTextEdit{};
     TextEditDrag textEditDrag{};
     UINodeId capturedPointerNode{};
+    std::optional<Platform::PointerButton> explicitCaptureButton{};
     UIPointerInputEvent lastPointerInput{};
     bool hasLastPointerInput = false;
     UIInputModality inputModality = UIInputModality::Pointer;
@@ -393,6 +399,7 @@ struct UIContext::Impl final {
     // Last Button that received Primary Pointer arm. Keyboard/Gamepad Accept
     // activates this node without requiring a live pointer press.
     UINodeId defaultActionFocusButton{};
+    std::bitset<Platform::KeyCount> shortcutKeys{};
     // Focused single-line editor that receives keyboard and IME input.
     UINodeId textInputFocus{};
     Detail::UIImeCompositionState imeComposition;
@@ -430,19 +437,10 @@ struct UIContext::Impl final {
     void buildCommittedStructure(std::pmr::vector<UICommittedNodeEntry>& output) const noexcept;
 
 
-    void appendLayoutOrderTree(u32 index, std::pmr::vector<u32>& output) const noexcept;
-
-
-    void buildLayoutOrder(std::pmr::vector<u32>& output) const noexcept;
-
-
-    void markLayoutSubtreeWork(u32 rootIndex, u8 work) noexcept;
-
-
     void ensureLayoutSubtreeWork(u32 rootIndex, u8 work) noexcept;
 
 
-    void markLayoutAncestorsWork(u32 nodeIndex, u8 work) noexcept;
+    void markLayoutInputChange(u32 nodeIndex) noexcept;
 
 
     void initializeLayoutWork(const std::pmr::vector<u32>& order, bool allowReuse) noexcept;
@@ -500,8 +498,8 @@ struct UIContext::Impl final {
                           LayoutPassStatistics& statistics) noexcept;
 
 
-    [[nodiscard]] Core::Status bindListViewItem(u32 itemIndex, u64 logicalIndex,
-                                                const UIListViewItemDescriptor& descriptor);
+    [[nodiscard]] Core::Status bindCollectionText(u32 index, std::string_view value,
+                                                  LayoutPassStatistics& statistics);
 
 
     void collapseListViewItems(u32 listViewIndex, UILogicalRect contentRect, UILogicalRect parentWorldRect,
@@ -509,12 +507,12 @@ struct UIContext::Impl final {
 
 
     [[nodiscard]] Core::Status arrangeListViewItems(u32 listViewIndex, UILogicalRect unscrolledContentRect,
-                                                    UILogicalRect parentWorldRect, UILogicalRect descendantClip);
+                                                    UILogicalRect parentWorldRect, UILogicalRect descendantClip,
+                                                    LayoutPassStatistics& statistics);
 
 
-    [[nodiscard]] Core::Status bindVirtualGridViewItem(
-        UINodeId item, u64 logicalIndex,
-        const UIVirtualGridViewItemDescriptor& descriptor);
+    [[nodiscard]] Core::Status bindCollectionImage(
+        u32 index, const std::optional<UIImageSource>& source, UIImageSampling sampling = UIImageSampling::Linear);
 
 
     void collapseVirtualGridViewItems(
@@ -524,25 +522,17 @@ struct UIContext::Impl final {
 
     [[nodiscard]] Core::Status arrangeVirtualGridViewItems(
         UINodeId virtualGridView, UILogicalRect unscrolledContentRect,
-        UILogicalRect parentWorldRect, UILogicalRect descendantClip);
+        UILogicalRect parentWorldRect, UILogicalRect descendantClip, LayoutPassStatistics& statistics);
 
 
-    [[nodiscard]] Core::Status bindDataGridText(
-        UINodeId node, std::string_view value);
-
-
-    void collapseDataGrid(
+    [[nodiscard]] Core::Status collapseDataGrid(
         UINodeId dataGrid, UILogicalRect contentRect,
         UILogicalRect parentWorldRect, UILogicalRect descendantClip) noexcept;
 
 
     [[nodiscard]] Core::Status arrangeDataGrid(
         UINodeId dataGrid, UILogicalRect unscrolledContentRect,
-        UILogicalRect parentWorldRect, UILogicalRect descendantClip);
-
-
-    [[nodiscard]] Core::Status bindTreeViewItem(u32 itemIndex, u64 logicalIndex,
-                                                const UITreeViewItemDescriptor& descriptor);
+        UILogicalRect parentWorldRect, UILogicalRect descendantClip, LayoutPassStatistics& statistics);
 
 
     void collapseTreeViewItems(u32 treeViewIndex, UILogicalRect contentRect, UILogicalRect parentWorldRect,
@@ -550,7 +540,8 @@ struct UIContext::Impl final {
 
 
     [[nodiscard]] Core::Status arrangeTreeViewItems(u32 treeViewIndex, UILogicalRect unscrolledContentRect,
-                                                    UILogicalRect parentWorldRect, UILogicalRect descendantClip);
+                                                    UILogicalRect parentWorldRect, UILogicalRect descendantClip,
+                                                    LayoutPassStatistics& statistics);
 
 
     [[nodiscard]] Core::Status arrangeChildren(u32 parentIndex, UILogicalRect viewportRect,
@@ -564,19 +555,13 @@ struct UIContext::Impl final {
     [[nodiscard]] UICommittedContentPlacement contentPlacementFor(u32 index) const noexcept;
 
 
-    [[nodiscard]] bool hasVirtualGridPreview(u32 index) const noexcept;
-
-
-    [[nodiscard]] UICommittedContentPlacement virtualGridImagePlacement(
-        const UICommittedLayoutEntry& layoutEntry) const noexcept;
-
-
-    [[nodiscard]] UICommittedContentPlacement virtualGridTextPlacement(
-        const UICommittedLayoutEntry& layoutEntry) const noexcept;
+    // Splits the committed content box on a local copy for both paint passes.
+    [[nodiscard]] UICommittedContentPlacement splitCollectionImage(
+        UICommittedLayoutEntry& textEntry) const noexcept;
 
 
     void buildCommittedLayout(std::pmr::vector<UICommittedLayoutEntry>& output,
-                          const std::pmr::vector<u32>& order) const noexcept;
+                              const std::pmr::vector<u32>& order) noexcept;
 
     void buildCommittedLayoutDebug(std::pmr::vector<UILayoutDebugEntry>& output,
                                    std::span<const UICommittedLayoutEntry> layoutEntries) const noexcept;
@@ -682,7 +667,22 @@ struct UIContext::Impl final {
     [[nodiscard]] usize refreshResolvedStyleCache(u32 nodeIndex) noexcept;
 
 
-    [[nodiscard]] UIBoxPaint resolvedBoxChrome(UINodeId node, u32 nodeIndex) const noexcept;
+    using MotionPresentation = Detail::UIMotionTrackStorage::NodePresentation;
+
+    // Local to one node visit. Preflight and emission must each read the
+    // current candidate, including any pending style activation.
+    struct PaintPresentation final {
+        UIBoxPaint chrome{};
+        UILogicalRect worldRect{};
+        UIPremultipliedRgba8Color fill{};
+        std::optional<UIStraightSrgba8Color> textColor{};
+        u8 opacity = 255;
+    };
+
+    [[nodiscard]] PaintPresentation resolvePaintPresentation(
+        const UICommittedLayoutEntry& layoutEntry) const noexcept;
+
+    [[nodiscard]] UIBoxPaint resolvedBoxChrome(UINodeId node, const MotionPresentation& motion) const noexcept;
 
 
     [[nodiscard]] UIPremultipliedRgba8Color resolvedRadioIndicatorColor(UINodeId node, u32 nodeIndex) const noexcept;
@@ -714,35 +714,31 @@ struct UIContext::Impl final {
     [[nodiscard]] UIPremultipliedRgba8Color resolvedTreeViewDisclosureColor(UINodeId item) const noexcept;
 
 
-    [[nodiscard]] usize countCanvasPaintEntries(const UICommittedLayoutEntry& layoutEntry) const noexcept;
-
-
-    void appendCanvasPaints(std::pmr::vector<UICommittedPaintEntry>& output,
-                            const UICommittedLayoutEntry& layoutEntry, u32& nextPaintOrdinal) noexcept;
-
-
     [[nodiscard]] Core::Result<Detail::UIControlPaintBatch>
     resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEntry, bool applyDisabledOpacity) const;
 
 
-    [[nodiscard]] Detail::UITextEditPaintState resolveTextEditPaintState(
-        UINodeId node, bool applyDisabledOpacity, bool useCandidateVisualState) const noexcept;
-
-
-    // Both the counting and the appending paint pass must observe the same
-    // available width, so the content box is injected here instead of at each
-    // call site. ADR 0022: truncation reads the one committed content
-    // placement and never re-derives geometry from worldRect + padding.
-    [[nodiscard]] Detail::UITextEditPaintState resolveTextEditPaintStateFor(
-        const UICommittedLayoutEntry& layoutEntry, bool applyDisabledOpacity,
-        bool useCandidateVisualState) const noexcept;
+    // Preflight and emission share the displayed text, focus and committed
+    // content width (ADR 0022). An empty focused field still owns a caret.
+    [[nodiscard]] std::optional<Detail::UITextEditPaintState> resolveTextEditPaintStateFor(
+        const UICommittedLayoutEntry& layoutEntry, const PaintPresentation& presentation,
+        bool applyDisabledOpacity, bool useCandidateVisualState) const noexcept;
 
 
     [[nodiscard]] Core::Status buildTextEditVisualState(
         std::span<const UICommittedLayoutEntry> layoutEntries) noexcept;
 
+    struct PaintSnapshotSourceContext final {
+        Impl* impl = nullptr;
+        bool useCandidateTextEditVisualState = false;
+        const UILogicalRect* fixedDebugViewport = nullptr;
+    };
+
+    [[nodiscard]] PaintSnapshotSourceContext paintSnapshotSource(
+        std::span<const UICommittedLayoutEntry> layoutEntries, bool useCandidateTextEditVisualState) noexcept;
+
     [[nodiscard]] Core::Result<usize> countPaintEntries(
-        const UICommittedLayoutEntry& layoutEntry, bool useCandidateTextEditVisualState) const;
+        const UICommittedLayoutEntry& layoutEntry, const PaintSnapshotSourceContext& source) const;
 
 
     void refreshLocalPaintCache(u32 nodeIndex) noexcept;
@@ -756,14 +752,12 @@ struct UIContext::Impl final {
     };
 
     [[nodiscard]] PaintCacheRebuildStatistics
-    rebuildDirtyPaintCaches(
-        std::span<const UICommittedLayoutEntry> layoutEntries,
-        StyleInteractionNodeSet& interactionCandidates) noexcept;
+    rebuildDirtyPaintCaches(StyleInteractionNodeSet& interactionCandidates) noexcept;
 
 
-    [[nodiscard]] Core::Status appendTextGlyphPaints(std::pmr::vector<UICommittedPaintEntry>& output,
-                               const UICommittedLayoutEntry& layoutEntry, u32& nextPaintOrdinal,
-                               bool useCandidateTextEditVisualState) noexcept;
+    [[nodiscard]] Core::Status appendTextGlyphPaints(
+        std::pmr::vector<UICommittedPaintEntry>& output, const UICommittedLayoutEntry& layoutEntry,
+        const PaintPresentation& presentation, u32& nextPaintOrdinal, bool useCandidateTextEditVisualState) noexcept;
 
 
     [[nodiscard]] static UILogicalRect resolveImageDestination(
@@ -772,26 +766,15 @@ struct UIContext::Impl final {
 
     void appendImagePaint(std::pmr::vector<UICommittedPaintEntry>& output,
                           const UICommittedLayoutEntry& layoutEntry,
+                          const UICommittedContentPlacement& imagePlacement, const UIImageContent& image,
                           u32& nextPaintOrdinal) const noexcept;
 
 
     [[nodiscard]] Core::Status appendPaintEntries(std::pmr::vector<UICommittedPaintEntry>& output,
                                                   const UICommittedLayoutEntry& layoutEntry, u32& nextPaintOrdinal,
-                                                  bool useCandidateTextEditVisualState);
-
-
-    struct PaintSnapshotSourceContext final {
-        Impl* impl = nullptr;
-        bool useCandidateTextEditVisualState = false;
-    };
+                                                  const PaintSnapshotSourceContext& source);
 
     [[nodiscard]] static constexpr Detail::UIPaintSnapshotSourceAdapter paintSnapshotSourceAdapter() noexcept;
-
-
-    [[nodiscard]] Core::Result<usize>
-    validatePaintCandidateCapacity(std::span<const UICommittedLayoutEntry> layoutEntries,
-                                   bool useCandidateTextEditVisualState);
-
 
     [[nodiscard]] Core::Status buildCommittedPaint(std::pmr::vector<UICommittedPaintEntry>& output,
                                                    std::span<const UICommittedLayoutEntry> layoutEntries,
@@ -800,7 +783,7 @@ struct UIContext::Impl final {
 
     [[nodiscard]] bool resolveSemanticsSnapshotSource(
         UINodeId node, Detail::UISemanticsSnapshotSource& source,
-        bool useCandidateVirtualGridPresentation) noexcept;
+        bool useCandidateVirtualGridPresentation, std::span<char> imageNameBuffer) noexcept;
 
 
     [[nodiscard]] Core::Status buildCommittedSemantics(std::pmr::vector<UISemanticsEntry>& output,
@@ -924,12 +907,12 @@ struct UIContext::Impl final {
                                                      u32 activeModalEntryIndex) const noexcept;
 
 
-    [[nodiscard]] bool isPointerCaptureCandidate(UINodeId node, std::span<const UICommittedHitEntry> entries,
-                                                 u32 activeModalEntryIndex) const noexcept;
+    [[nodiscard]] u32 pointerCaptureEntryIndex(UINodeId node, std::span<const UICommittedHitEntry> entries,
+                                               u32 activeModalEntryIndex) const noexcept;
 
 
-    [[nodiscard]] bool isKeyboardFocusCandidate(UINodeId node, std::span<const UICommittedHitEntry> entries,
-                                                u32 activeModalEntryIndex) const noexcept;
+    [[nodiscard]] u32 keyboardFocusEntryIndex(UINodeId node, std::span<const UICommittedHitEntry> entries,
+                                              u32 activeModalEntryIndex) const noexcept;
 
 
     [[nodiscard]] bool isCommittedKeyboardFocusCandidate(UINodeId node) const noexcept;
@@ -1075,6 +1058,11 @@ struct UIContext::Impl final {
     void releaseRouteDirtyQueueReservations() noexcept;
 
 
+    template <typename VisitLayoutNodes>
+    [[nodiscard]] Core::Status markDirtyBatch(VisitLayoutNodes visitLayoutNodes,
+                                               std::span<const UINodeId> requestedPaintNodes);
+
+
     [[nodiscard]] Core::Status markLayoutAndPaintDirtyBatch(
         std::span<const UINodeId> requestedLayoutNodes,
         std::span<const UINodeId> requestedPaintNodes);
@@ -1093,7 +1081,10 @@ struct UIContext::Impl final {
     [[nodiscard]] Core::Status preflightPaintDirtyBatch(std::initializer_list<UINodeId> requestedNodes) const;
 
 
-    [[nodiscard]] Core::Status markPaintDirtyBatch(std::initializer_list<UINodeId> requestedNodes);
+    enum class PaintInvalidation { VisualOnly, IncludeSemantics };
+    [[nodiscard]] Core::Status markPaintDirtyBatch(
+        std::initializer_list<UINodeId> requestedNodes,
+        PaintInvalidation invalidation = PaintInvalidation::IncludeSemantics);
 
 
     [[nodiscard]] Core::Status markPaintDirty(UINodeId node);
@@ -1219,8 +1210,7 @@ struct UIContext::Impl final {
     [[nodiscard]] UIStraightSrgba8Color unpremultiplyColor(UIPremultipliedRgba8Color premul) const noexcept;
 
 
-    [[nodiscard]] Detail::UIMotionTrackStorage::NodePresentation
-    motionPresentationFor(UINodeId node) const noexcept;
+    [[nodiscard]] MotionPresentation motionPresentationFor(UINodeId node) const noexcept;
 
 
     [[nodiscard]] UILayoutStyle presentationLayoutStyle(u32 nodeIndex) const noexcept;
@@ -1235,14 +1225,14 @@ struct UIContext::Impl final {
     [[nodiscard]] UIStraightSrgba8Color currentTextColor(UINodeId node, u32 nodeIndex) const noexcept;
 
 
-    [[nodiscard]] float currentOpacity(UINodeId node, u32 nodeIndex) const noexcept;
+    [[nodiscard]] float currentOpacity(const MotionPresentation& motion, u32 nodeIndex) const noexcept;
 
 
     [[nodiscard]] float currentCornerRadius(UINodeId node, u32 nodeIndex) const noexcept;
 
 
-    [[nodiscard]] Detail::UIMotionTrackStorage::Scalar2 currentVisualOffset(UINodeId node,
-                                                                            u32 nodeIndex) const noexcept;
+    [[nodiscard]] Detail::UIMotionTrackStorage::Scalar2 currentVisualOffset(
+        const MotionPresentation& motion, u32 nodeIndex) const noexcept;
 
 
     [[nodiscard]] Core::Status beginColorPropertyTransition(
@@ -1295,6 +1285,9 @@ struct UIContext::Impl final {
     [[nodiscard]] Core::Status validateTimelineNodes(UITimelineId timeline);
 
 
+    [[nodiscard]] Core::Status validateTimelineDefinitionNodes(const UITimelineDesc& desc);
+
+
     [[nodiscard]] Core::Status collectTimelineDirtyNodes(UITimelineId timeline);
 
 
@@ -1332,17 +1325,6 @@ struct UIContext::Impl final {
 
 
     [[nodiscard]] Core::Status sampleMotion(Core::MonotonicTimePoint now);
-
-
-    [[nodiscard]] UIBoxPaint presentationBoxPaint(UINodeId node, u32 nodeIndex) const noexcept;
-
-
-    [[nodiscard]] UILogicalRect presentationPaintWorldRect(UINodeId node, u32 nodeIndex,
-                                                           UILogicalRect worldRect) const noexcept;
-
-
-    [[nodiscard]] UIPremultipliedRgba8Color presentationBoxFill(UINodeId node,
-                                                                u32 nodeIndex) const noexcept;
 
 
     [[nodiscard]] Core::Status installStyleSheet(
@@ -2111,7 +2093,7 @@ struct UIContext::Impl final {
     [[nodiscard]] Core::Result<NodeRecord*> resolveDialog(UINodeId dialog);
 
 
-    void closeActiveMenuForDialogNoFail(UINodeId menu) noexcept;
+    void closeActiveMenuForDialogNoFail(std::span<const UINodeId> branch) noexcept;
 
 
     [[nodiscard]] Core::Status setDialogOpenState(UINodeId dialog, bool open);
@@ -2260,41 +2242,46 @@ struct UIContext::Impl final {
         UINodeId item, UINodeId submenu) const noexcept;
 
 
+    [[nodiscard]] UINodeId validatedMenuAnchor(UINodeId menu) const noexcept;
+
+
     [[nodiscard]] UINodeId menuPlacementAnchor(UINodeId menu) const noexcept;
 
 
-    [[nodiscard]] bool hasValidMenuPlacementRelationship(
-        UINodeId menu, UINodeId anchor) const noexcept;
-
-
-    void appendMenuMutationNode(UINodeId node);
-
-
-    void appendActiveMenuBranchMutationNodes(UINodeId menu);
+    // Borrowed until the next menu path lookup. Includes a closed root for dirty staging.
+    [[nodiscard]] std::span<const UINodeId> menuMutationBranch(UINodeId menu) noexcept
+    {
+        return Detail::menuMutationBranch(menuStorage, menu, menuBranchScratch);
+    }
 
 
     [[nodiscard]] Core::Status markMenuMutationLayoutDirty(
         std::initializer_list<UINodeId> nodesToDirty,
-        std::initializer_list<UINodeId> activeBranchRoots = {});
+        std::span<const UINodeId> branch);
+
+    [[nodiscard]] Core::Status prepareMenuRelink(
+        UINodeId oldMenu, std::initializer_list<UINodeId> nodesToDirty);
 
 
     void addActiveMenuBranchDirtyReservationCandidates(UINodeId menu);
 
-
-    [[nodiscard]] bool isNodeWithinActiveMenuBranch(
-        UINodeId menu, UINodeId node) const noexcept;
+    void addMenuBranchDirtyReservationCandidates(std::span<const UINodeId> branch);
 
 
-    [[nodiscard]] UINodeId firstActiveMenuBranchAffectedBy(
-        UINodeId node, bool includeDescendants) const noexcept;
+    [[nodiscard]] bool isFocusWithinMenuBranch(std::span<const UINodeId> branch) const noexcept;
 
 
-    [[nodiscard]] bool hasValidMenuRelationship(UINodeId menu,
-                                                UINodeId anchor) const noexcept;
+    // Borrows menuBranchScratch through dirty staging and close. Consume the
+    // branch before another path lookup, a relink or a pointer callback.
+    [[nodiscard]] std::span<const UINodeId> activeMenuBranchAffectedBySubtree(UINodeId node) noexcept;
+
+    void closeDirtyMenuBranch(std::span<const UINodeId> branch) noexcept;
+
+    void restoreMenuFocus(UINodeId nextFocus) noexcept;
 
 
     [[nodiscard]] std::pair<UINodeId, UINodeId>
-    contextMenuForTarget(UINodeId target) const noexcept;
+    contextMenuFromCommittedHit(u32 entryIndex, std::span<const UICommittedHitEntry> entries) const noexcept;
 
 
     [[nodiscard]] bool isContextMenuInvocationCandidate(
@@ -2438,7 +2425,7 @@ struct UIContext::Impl final {
     [[nodiscard]] bool isSelectedListViewItem(UINodeId item) const noexcept;
 
 
-    [[nodiscard]] Core::Status selectCommittedListViewItem(UINodeId item);
+    [[nodiscard]] Core::Status selectCommittedListViewItem(UINodeId item, UISelectionMode mode);
 
 
     [[nodiscard]] Core::Result<NodeRecord*> resolveVirtualGridView(
@@ -2485,14 +2472,14 @@ struct UIContext::Impl final {
     [[nodiscard]] UINodeId treeViewForItem(UINodeId item) const noexcept;
 
 
-    [[nodiscard]] bool pointWithinCommittedTreeDisclosure(UINodeId item, UILogicalPoint point,
-                                                          std::span<const UICommittedHitEntry> entries) const noexcept;
+    [[nodiscard]] bool pointWithinCommittedTreeDisclosure(
+        UINodeId treeView, UINodeId item, UILogicalPoint point, std::span<const UICommittedHitEntry> entries) const noexcept;
 
 
     [[nodiscard]] bool isSelectedTreeViewItem(UINodeId item) const noexcept;
 
 
-    [[nodiscard]] Core::Status selectCommittedTreeViewItem(UINodeId item);
+    [[nodiscard]] Core::Status selectCommittedTreeViewItem(UINodeId item, UISelectionMode mode);
 
 
     [[nodiscard]] Core::Status toggleCommittedTreeViewItem(UINodeId item);
@@ -2546,8 +2533,8 @@ struct UIContext::Impl final {
     [[nodiscard]] Core::Status validateListViewUpdater(UINodeId updaterRoot, UINodeId listView) const;
 
 
-    [[nodiscard]] Core::Result<UIListViewItemDescriptor> resolveListViewLogicalItem(UINodeId listView,
-                                                                                   u64 logicalIndex) const;
+    [[nodiscard]] Core::Result<UIListViewItemDescriptor> resolveListViewLogicalItem(
+        UINodeId listView, u64 logicalIndex, std::optional<u64> knownCount = {}) const;
 
 
     [[nodiscard]] Core::Status setListViewDataSourceFromUpdater(UINodeId updaterRoot, UINodeId listView,
@@ -2581,7 +2568,7 @@ struct UIContext::Impl final {
 
 
     [[nodiscard]] Core::Status setListViewSelectedIndexFromUpdater(UINodeId updaterRoot, UINodeId listView,
-                                                                  u64 logicalIndex);
+                                                                  u64 logicalIndex, UISelectionMode mode);
 
 
     [[nodiscard]] Core::Status clearListViewSelectionFromUpdater(UINodeId updaterRoot, UINodeId listView);
@@ -2605,7 +2592,7 @@ struct UIContext::Impl final {
 
     [[nodiscard]] Core::Result<UIVirtualGridViewItemDescriptor>
     resolveVirtualGridViewLogicalItem(
-        UINodeId virtualGridView, u64 logicalIndex) const;
+        UINodeId virtualGridView, u64 logicalIndex, std::optional<u64> knownCount = {}) const;
 
 
     [[nodiscard]] Core::Status setVirtualGridViewDataSourceFromUpdater(
@@ -2734,8 +2721,8 @@ struct UIContext::Impl final {
     [[nodiscard]] Core::Status validateTreeViewUpdater(UINodeId updaterRoot, UINodeId treeView) const;
 
 
-    [[nodiscard]] Core::Result<UITreeViewItemDescriptor> resolveTreeViewLogicalItem(UINodeId treeView,
-                                                                                    u64 logicalIndex) const;
+    [[nodiscard]] Core::Result<UITreeViewItemDescriptor> resolveTreeViewLogicalItem(
+        UINodeId treeView, u64 logicalIndex, std::optional<u64> knownCount = {}) const;
 
 
     [[nodiscard]] Core::Status setTreeViewDataSourceFromUpdater(UINodeId updaterRoot, UINodeId treeView,
@@ -2771,7 +2758,7 @@ struct UIContext::Impl final {
 
 
     [[nodiscard]] Core::Status setTreeViewSelectedIndexFromUpdater(UINodeId updaterRoot, UINodeId treeView,
-                                                                   u64 logicalIndex);
+                                                                   u64 logicalIndex, UISelectionMode mode);
 
 
     [[nodiscard]] Core::Status clearTreeViewSelectionFromUpdater(UINodeId updaterRoot, UINodeId treeView);
@@ -2883,7 +2870,7 @@ struct UIContext::Impl final {
                                                   UIEdgeSpacing safeInsets) const;
 
 
-    void publishControlLayoutState(const std::pmr::vector<u32>& order) noexcept;
+    void publishControlLayoutState(std::span<const UICommittedLayoutEntry> entries) noexcept;
 
 
     [[nodiscard]] Core::Status commitLayout(UILogicalSize viewportSize,
@@ -2945,7 +2932,7 @@ struct UIContext::Impl final {
     [[nodiscard]] Core::Status validatePointerInput(const UIPointerInputEvent& input) const;
 
 
-    void dispatchRoutedPointerListeners(UINodeId node, UIEventPhase phase, UIRoutedPointerEventKind kind,
+    void dispatchRoutedPointerListeners(const UICommittedHitEntry& entry, UIEventPhase phase, UIRoutedPointerEventKind kind,
                                         u64 registrationSerialBoundary, UIRoutedPointerEvent& event,
                                         UIPointerRouteResult& result) noexcept;
 
@@ -3082,7 +3069,7 @@ struct UIContext::Impl final {
 
 
     [[nodiscard]] Core::Result<UIListViewCommandResult> routeListViewCommand(UIListViewCommand command,
-                                                                             bool pressed);
+        bool pressed, UISelectionMode mode);
 
 
     [[nodiscard]] Core::Result<UIVirtualGridViewCommandResult>
@@ -3191,7 +3178,8 @@ struct UIContext::Impl final {
         UIDataGridScrollAlignment alignment);
 
 
-    [[nodiscard]] Core::Result<UITreeViewCommandResult> routeTreeViewCommand(UITreeViewCommand command, bool pressed);
+    [[nodiscard]] Core::Result<UITreeViewCommandResult> routeTreeViewCommand(UITreeViewCommand command,
+        bool pressed, UISelectionMode mode);
 
 
     [[nodiscard]] Core::Status applyNavigationFocus(UINodeId nextFocus);

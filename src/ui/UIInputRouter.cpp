@@ -196,9 +196,10 @@ Core::Result<UIDropdownCommandResult> UIInputRouter::routeDropdownCommand(UIDrop
     return m_context->m_impl->routeDropdownCommand(command, pressed);
 }
 
-Core::Result<UIListViewCommandResult> UIInputRouter::routeListViewCommand(UIListViewCommand command, bool pressed)
+Core::Result<UIListViewCommandResult> UIInputRouter::routeListViewCommand(UIListViewCommand command, bool pressed,
+    UISelectionMode mode)
 {
-    return m_context->m_impl->routeListViewCommand(command, pressed);
+    return m_context->m_impl->routeListViewCommand(command, pressed, mode);
 }
 
 Core::Result<UIVirtualGridViewCommandResult>
@@ -213,9 +214,10 @@ UIInputRouter::routeDataGridCommand(UIDataGridCommand command, bool pressed)
     return m_context->m_impl->routeDataGridCommand(command, pressed);
 }
 
-Core::Result<UITreeViewCommandResult> UIInputRouter::routeTreeViewCommand(UITreeViewCommand command, bool pressed)
+Core::Result<UITreeViewCommandResult> UIInputRouter::routeTreeViewCommand(UITreeViewCommand command, bool pressed,
+    UISelectionMode mode)
 {
-    return m_context->m_impl->routeTreeViewCommand(command, pressed);
+    return m_context->m_impl->routeTreeViewCommand(command, pressed, mode);
 }
 
 Core::Result<UITabViewCommandResult> UIInputRouter::routeFocusedTabViewDirection(

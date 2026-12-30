@@ -36,14 +36,19 @@ Core::Status appendBatch(std::pmr::vector<UICommittedPaintEntry>& output,
     {
         return Core::failure(UIErrorCode::InvalidContextConfig, "Text rendering requires a glyph atlas");
     }
-    const usize visibleCount = static_cast<usize>(std::count_if(batch.glyphs.begin(), batch.glyphs.end(),
-        [&](const UITextGlyphRaster& glyph) {
-            const auto glyphColor = glyph.clusterByteBegin < tint.byteEnd && glyph.clusterByteEnd > tint.byteBegin ? tint.color : color;
-            return glyph.width != 0 && glyph.height != 0 && !glyphColor.isTransparent();
-        }));
-    if (visibleCount > output.capacity() - output.size())
+    // Each glyph emits at most one entry. Only a tight buffer needs an exact check before atlas writes.
+    const usize remaining = output.capacity() - output.size();
+    if (batch.glyphs.size() > remaining)
     {
-        return Core::failure(UIErrorCode::CapacityExceeded, "Shaped glyph paint capacity exhausted");
+        const usize visibleCount = static_cast<usize>(std::count_if(batch.glyphs.begin(), batch.glyphs.end(),
+            [&](const UITextGlyphRaster& glyph) {
+                const auto glyphColor = glyph.clusterByteBegin < tint.byteEnd && glyph.clusterByteEnd > tint.byteBegin ? tint.color : color;
+                return glyph.width != 0 && glyph.height != 0 && !glyphColor.isTransparent();
+            }));
+        if (visibleCount > remaining)
+        {
+            return Core::failure(UIErrorCode::CapacityExceeded, "Shaped glyph paint capacity exhausted");
+        }
     }
     for (const UITextGlyphRaster& glyph : batch.glyphs)
     {
@@ -69,10 +74,10 @@ Core::Status appendBatch(std::pmr::vector<UICommittedPaintEntry>& output,
             .kind = UICommittedPaintKind::Glyph,
             .atlasX = placed->atlasX, .atlasY = placed->atlasY,
             .atlasWidth = placed->width, .atlasHeight = placed->height, .atlasPage = 0,
-            .glyphImageKind = glyph.imageKind, .glyphDistanceRange = glyph.distanceRange,
+            .glyphImageKind = glyph.imageKind, .glyphPixelSnap = style.pixelSnap,
+            .glyphDistanceRange = glyph.distanceRange,
             .glyphRunOrigin = {startX, startY + static_cast<float>(glyph.line) * style.logicalSize *
                                                style.lineHeightScale + batch.baselineFromLineTop},
-            .glyphPixelSnap = style.pixelSnap,
         });
     }
     return Core::success();
@@ -118,13 +123,14 @@ Core::Status appendPlaceholder(std::pmr::vector<UICommittedPaintEntry>& output,
 Core::Status appendLine(std::pmr::vector<UICommittedPaintEntry>& output,
     const UICommittedLayoutEntry& layout, u32& ordinal, std::string_view text,
     UITextStyle style, UIPremultipliedRgba8Color color, float startX, float startY,
-    const UITextPaintRasterSource& source, UITextPaintCursor& cursor,
+    const UITextPaintRasterSource& source, UITextPaintCursor& cursor, bool needLineEnd,
     UITextPaintRangeTint tint = {})
 {
     if (!hasRaster(source)) { return appendPlaceholder(output, layout, ordinal, text, style, color, startX, startY, cursor, tint); }
     auto batch = rasterLine(source, text, style);
     if (!batch) { return Core::failure(batch.error()); }
     if (auto status = appendBatch(output, layout, ordinal, *batch, style, color, startX, startY, source, tint); !status) { return status; }
+    if (!needLineEnd) { return Core::success(); }
     cursor.lineHeight = style.logicalSize * style.lineHeightScale;
     cursor.y = startY + (batch->metrics.lineCount > 0 ? batch->metrics.lineCount - 1U : 0U) * cursor.lineHeight;
     float lastWidth = 0;
@@ -190,7 +196,8 @@ Core::Status UITextPaintEmitter::append(UITextLineLayout& lineLayout, std::pmr::
     Core::Status status = Core::success();
     if (wrapMode == UITextWrapMode::NoWrap)
     {
-        status = appendLine(output, layout, ordinal, text, style, color, startX, startY, source, cursor, rangeTint);
+        status = appendLine(output, layout, ordinal, text, style, color, startX, startY,
+                            source, cursor, outCursor != nullptr, rangeTint);
     }
     else
     {
@@ -210,21 +217,24 @@ Core::Status UITextPaintEmitter::append(UITextLineLayout& lineLayout, std::pmr::
             UITextStyle lineStyle = style;
             lineStyle.direction = line.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
             float textX = cursor.baseX;
+            // Each row starts at baseX. Only a continuation on this row or the caller needs its end.
+            const bool returnEnd = outCursor != nullptr && index + 1 == lines->size();
+            const bool trailingMarker = line.showEllipsis && !line.rightToLeft;
             if (line.showEllipsis && line.rightToLeft)
             {
                 status = appendLine(output, layout, ordinal, UITextEllipsisUtf8, lineStyle, color,
-                                    textX, cursor.y, source, cursor);
+                                    textX, cursor.y, source, cursor, true);
                 textX = cursor.x;
             }
             if (status)
             {
                 status = appendLine(output, layout, ordinal, text.substr(line.byteBegin, line.byteEnd - line.byteBegin),
-                                    lineStyle, color, textX, cursor.y, source, cursor, localTint);
+                                    lineStyle, color, textX, cursor.y, source, cursor, trailingMarker || returnEnd, localTint);
             }
-            if (status && line.showEllipsis && !line.rightToLeft)
+            if (status && trailingMarker)
             {
                 status = appendLine(output, layout, ordinal, UITextEllipsisUtf8, lineStyle, color,
-                                    cursor.x, cursor.y, source, cursor);
+                                    cursor.x, cursor.y, source, cursor, returnEnd);
             }
         }
     }

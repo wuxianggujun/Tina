@@ -3,219 +3,172 @@
 namespace Tina::UI {
 
 namespace {
-UICanvasCommand resolvedCanvasBounds(UICanvasCommand command, UILogicalRect box) noexcept
-{
-    if (command.boundsMode == UICanvasBoundsMode::ElementBorderBox)
+
+struct CanvasGeometry final {
+    UILogicalRect worldRect{};
+    UILogicalPoint pivot{};
+    const Detail::UICommittedLineGeometry* line = nullptr;
+    const UINineSlicePatch* patch = nullptr;
+};
+
+// Test half-open logical bounds before projection. Keep the original geometry
+// for partially visible primitives, including the exact shared NineSlice cuts.
+struct CanvasClip final {
+    UILogicalRect rect{};
+    bool fixedDebugViewport = false;
+
+    [[nodiscard]] bool overlaps(double left, double top, double right, double bottom) const noexcept
     {
-        command.bounds = {0.0F, 0.0F, box.width, box.height};
+        return fixedDebugViewport ||
+               (left < static_cast<double>(rect.x) + rect.width && right > rect.x &&
+                top < static_cast<double>(rect.y) + rect.height && bottom > rect.y);
     }
-    return command;
-}
-}
 
-[[nodiscard]] usize UIContext::Impl::countCanvasPaintEntries(const UICommittedLayoutEntry& layoutEntry) const noexcept
-{
-    usize count = 0;
-    const auto drawable = [&layoutEntry](const UICanvasCommand& command) noexcept {
-        if (command.color.alpha == 0)
+    [[nodiscard]] bool overlapsStroke(UILogicalPoint start, UILogicalPoint end, float thickness) const noexcept
+    {
+        const double radius = 0.5 * thickness;
+        return overlaps((std::min)(start.x, end.x) - radius, (std::min)(start.y, end.y) - radius,
+                        (std::max)(start.x, end.x) + radius, (std::max)(start.y, end.y) + radius);
+    }
+
+    [[nodiscard]] bool overlaps(const CanvasGeometry& geometry, const UICanvasCommand& command) const noexcept
+    {
+        const auto& bounds = geometry.worldRect;
+        if (command.rotationRadians == 0.0F)
         {
-            return false;
+            return overlaps(bounds.x, bounds.y, static_cast<double>(bounds.x) + bounds.width,
+                            static_cast<double>(bounds.y) + bounds.height);
         }
+        if (fixedDebugViewport) { return true; }
+
+        // Use the same logical pivot and float endpoints as the Render bridge.
+        const float cosine = std::cos(command.rotationRadians);
+        const float sine = std::sin(command.rotationRadians);
+        const auto rotate = [&](UILogicalPoint point) noexcept {
+            const float dx = point.x - geometry.pivot.x;
+            const float dy = point.y - geometry.pivot.y;
+            return UILogicalPoint{geometry.pivot.x + cosine * dx - sine * dy,
+                                  geometry.pivot.y + sine * dx + cosine * dy};
+        };
+        if (geometry.line != nullptr)
+        {
+            return overlapsStroke(rotate(geometry.line->worldStart), rotate(geometry.line->worldEnd),
+                                  command.lineThickness);
+        }
+        const auto a = rotate({bounds.x, bounds.y});
+        const auto b = rotate({bounds.right(), bounds.y});
+        const auto c = rotate({bounds.right(), bounds.bottom()});
+        const auto d = rotate({bounds.x, bounds.bottom()});
+        return overlaps((std::min)({a.x, b.x, c.x, d.x}), (std::min)({a.y, b.y, c.y, d.y}),
+                        (std::max)({a.x, b.x, c.x, d.x}), (std::max)({a.y, b.y, c.y, d.y}));
+    }
+};
+
+// Counting and emission must walk the same primitives. Geometry borrows only
+// the current command's stack data, and the count pass never builds paint entries.
+template <typename Visitor>
+void visitCanvasPaints(const Detail::UICanvasCommandStorage& storage, const UICommittedLayoutEntry& layout,
+                       const UILogicalRect* fixedDebugViewport, Visitor&& visit) noexcept
+{
+    const auto& box = layout.worldRect;
+    const auto rect = intersectRects(layout.effectiveClip, box);
+    if (rect.width <= 0.0F || rect.height <= 0.0F) { return; }
+    const CanvasClip clip{rect, fixedDebugViewport != nullptr && rect == *fixedDebugViewport};
+    storage.forEach(layout.node.index(), [&](const UICanvasCommand& command) noexcept {
+        if (command.color.alpha == 0) { return; }
         if (command.kind == UICanvasCommandKind::SolidLine)
         {
-            return resolveCommittedLineGeometry(
-                       UILineGeometry{
-                           .start = command.lineStart,
-                           .end = command.lineEnd,
-                           .thickness = command.lineThickness,
-                       },
-                       {.x = layoutEntry.worldRect.x, .y = layoutEntry.worldRect.y})
-                .has_value();
-        }
-        return command.bounds.width > 0.0F && command.bounds.height > 0.0F;
-    };
-    canvasCommandStorage.forEach(layoutEntry.node.index(), [&](const UICanvasCommand& authored) noexcept {
-        const UICanvasCommand command = resolvedCanvasBounds(authored, layoutEntry.worldRect);
-        if (!drawable(command))
-        {
-            return;
-        }
-        if (command.kind == UICanvasCommandKind::NineSlice)
-        {
-            count += makeNineSlicePatches(layoutEntry.worldRect, command).count;
-        } else
-        {
-            ++count;
-        }
-    });
-    return count;
-}
-
-void UIContext::Impl::appendCanvasPaints(std::pmr::vector<UICommittedPaintEntry>& output,
-                        const UICommittedLayoutEntry& layoutEntry, u32& nextPaintOrdinal) noexcept
-{
-    const u32 nodeIndex = layoutEntry.node.index();
-    const UILogicalRect canvasClip = intersectRects(layoutEntry.effectiveClip, layoutEntry.worldRect);
-    const NodeRecord* record = recordByIndex(nodeIndex);
-    const UINodeId root = record != nullptr ? idForIndex(record->rootIndex) : UINodeId{};
-    const auto localRect = [&layoutEntry](const UICanvasCommand& command) noexcept {
-        return UILogicalRect{
-            .x = normalizeFloat(layoutEntry.worldRect.x + command.bounds.x),
-            .y = normalizeFloat(layoutEntry.worldRect.y + command.bounds.y),
-            .width = command.bounds.width,
-            .height = command.bounds.height,
-        };
-    };
-    const auto drawable = [&layoutEntry](const UICanvasCommand& command) noexcept {
-        if (command.color.alpha == 0)
-        {
-            return false;
-        }
-        if (command.kind == UICanvasCommandKind::SolidLine)
-        {
-            return resolveCommittedLineGeometry(
-                       UILineGeometry{
-                           .start = command.lineStart,
-                           .end = command.lineEnd,
-                           .thickness = command.lineThickness,
-                       },
-                       {.x = layoutEntry.worldRect.x, .y = layoutEntry.worldRect.y})
-                .has_value();
-        }
-        return command.bounds.width > 0.0F && command.bounds.height > 0.0F;
-    };
-    const auto appendImage = [&](const UICanvasCommand& command, UILogicalRect worldRect,
-                                 UIImagePixelRect sourcePixels,
-                                 UICommittedImageBoundsProjection boundsProjection,
-                                 UILogicalPoint projectionEnd,
-                                 float rotationRadians = 0.0F,
-                                 UILogicalPoint rotationPivot = {},
-                                 Core::BlendMode blendMode = Core::BlendMode::PremultipliedAlpha) noexcept {
-        UIImageSource source = command.imageSource;
-        source.sourcePixels = sourcePixels;
-        output.push_back(UICommittedPaintEntry{
-            .node = layoutEntry.node,
-            .root = root,
-            .worldRect = worldRect,
-            .effectiveClip = canvasClip,
-            .paintOrdinal = nextPaintOrdinal,
-            .solidFill = premultiply(command.color),
-            .kind = UICommittedPaintKind::Image,
-            .imageSource = source,
-            .imageSampling = command.imageSampling,
-            .imageBoundsProjection = boundsProjection,
-            .imageProjectionEnd = projectionEnd,
-            .rotationRadians = rotationRadians,
-            .rotationPivot = rotationPivot,
-            .blendMode = blendMode,
-        });
-        ++nextPaintOrdinal;
-    };
-    canvasCommandStorage.forEach(nodeIndex, [&](const UICanvasCommand& authored) noexcept {
-        const UICanvasCommand command = resolvedCanvasBounds(authored, layoutEntry.worldRect);
-        if (!drawable(command))
-        {
-            return;
-        }
-        const auto orientedPivot = [&](const UILogicalRect& worldRect) noexcept {
-            if (command.kind == UICanvasCommandKind::SolidLine)
-            {
-                return UILogicalPoint{
-                    .x = command.lineStart.x + (command.lineEnd.x - command.lineStart.x) * command.rotationPivotX +
-                         layoutEntry.worldRect.x,
-                    .y = command.lineStart.y + (command.lineEnd.y - command.lineStart.y) * command.rotationPivotY +
-                         layoutEntry.worldRect.y,
-                };
-            }
-            return UILogicalPoint{
-                .x = worldRect.x + worldRect.width * command.rotationPivotX,
-                .y = worldRect.y + worldRect.height * command.rotationPivotY,
-            };
-        };
-        if (command.kind == UICanvasCommandKind::SolidRect)
-        {
-            const UILogicalRect worldRect = localRect(command);
-            output.push_back(UICommittedPaintEntry{
-                .node = layoutEntry.node,
-                .root = root,
-                .worldRect = worldRect,
-                .effectiveClip = canvasClip,
-                .paintOrdinal = nextPaintOrdinal,
-                .solidFill = premultiply(command.color),
-                .cornerRadii = command.cornerRadii,
-                .rotationRadians = command.rotationRadians,
-                .rotationPivot = orientedPivot(worldRect),
-                .blendMode = command.blendMode,
-            });
-            ++nextPaintOrdinal;
-        } else if (command.kind == UICanvasCommandKind::SolidEllipse)
-        {
-            const UILogicalRect worldRect = localRect(command);
-            output.push_back(UICommittedPaintEntry{
-                .node = layoutEntry.node,
-                .root = root,
-                .worldRect = worldRect,
-                .effectiveClip = canvasClip,
-                .paintOrdinal = nextPaintOrdinal,
-                .solidFill = premultiply(command.color),
-                .kind = UICommittedPaintKind::SolidEllipse,
-                .ellipseStrokeWidth = command.ellipseStrokeWidth,
-                .blendMode = command.blendMode,
-            });
-            ++nextPaintOrdinal;
-        } else if (command.kind == UICanvasCommandKind::SolidLine)
-        {
-            const auto geometry = resolveCommittedLineGeometry(
-                UILineGeometry{
-                    .start = command.lineStart,
-                    .end = command.lineEnd,
-                    .thickness = command.lineThickness,
-                },
-                {.x = layoutEntry.worldRect.x, .y = layoutEntry.worldRect.y});
-            if (!geometry)
+            // Reject distant segments before normalizing the line and rounding
+            // its exact envelope outwards. Rotated lines need their final pivot.
+            if (command.rotationRadians == 0.0F &&
+                !clip.overlapsStroke({box.x + command.lineStart.x, box.y + command.lineStart.y},
+                                     {box.x + command.lineEnd.x, box.y + command.lineEnd.y}, command.lineThickness))
             {
                 return;
             }
-            output.push_back(UICommittedPaintEntry{
-                .node = layoutEntry.node,
-                .root = root,
-                .worldRect = geometry->worldEnvelope,
-                .effectiveClip = canvasClip,
-                .paintOrdinal = nextPaintOrdinal,
-                .solidFill = premultiply(command.color),
-                .kind = UICommittedPaintKind::SolidLine,
-                .lineStart = geometry->worldStart,
-                .lineEnd = geometry->worldEnd,
-                .lineThickness = command.lineThickness,
-                .rotationRadians = command.rotationRadians,
-                .rotationPivot = orientedPivot({}),
-                .blendMode = command.blendMode,
-            });
-            ++nextPaintOrdinal;
-        } else if (command.kind == UICanvasCommandKind::Image)
-        {
-            const UILogicalRect worldRect = localRect(command);
-            appendImage(
-                command,
-                worldRect,
-                command.imageSource.sourcePixels,
-                UICommittedImageBoundsProjection::Cover,
-                {},
-                command.rotationRadians,
-                orientedPivot(worldRect),
-                command.blendMode);
-        } else if (command.kind == UICanvasCommandKind::NineSlice)
-        {
-            const UINineSlicePatchBatch patches = makeNineSlicePatches(layoutEntry.worldRect, command);
-            for (usize patchIndex = 0; patchIndex < patches.count; ++patchIndex)
-            {
-                const UINineSlicePatch& patch = patches.patches[patchIndex];
-                appendImage(command, patch.worldRect, patch.sourcePixels,
-                            UICommittedImageBoundsProjection::SharedBoundary, patch.worldEnd);
-            }
+            const auto line = resolveCommittedLineGeometry(
+                {command.lineStart, command.lineEnd, command.lineThickness}, {box.x, box.y});
+            if (!line) { return; }
+            const CanvasGeometry geometry{
+                .worldRect = line->worldEnvelope,
+                .pivot = {command.lineStart.x + (command.lineEnd.x - command.lineStart.x) * command.rotationPivotX + box.x,
+                          command.lineStart.y + (command.lineEnd.y - command.lineStart.y) * command.rotationPivotY + box.y},
+                .line = &*line,
+            };
+            if (clip.overlaps(geometry, command)) { visit(command, geometry, rect); }
+            return;
         }
+
+        const auto bounds = command.boundsMode == UICanvasBoundsMode::ElementBorderBox
+                                ? UILogicalRect{0.0F, 0.0F, box.width, box.height}
+                                : command.bounds;
+        if (bounds.width <= 0.0F || bounds.height <= 0.0F) { return; }
+        const UILogicalRect world{normalizeFloat(box.x + bounds.x), normalizeFloat(box.y + bounds.y),
+                                  bounds.width, bounds.height};
+        if (command.kind == UICanvasCommandKind::NineSlice)
+        {
+            if (!clip.overlaps(world.x, world.y, world.right(), world.bottom())) { return; }
+            auto resolved = command;
+            resolved.bounds = bounds;
+            const auto patches = makeNineSlicePatches(box, resolved);
+            for (usize index = 0; index < patches.count; ++index)
+            {
+                const auto& patch = patches.patches[index];
+                if (clip.overlaps(patch.worldRect.x, patch.worldRect.y, patch.worldEnd.x, patch.worldEnd.y))
+                {
+                    visit(command, CanvasGeometry{.worldRect = patch.worldRect, .patch = &patch}, rect);
+                }
+            }
+            return;
+        }
+        const CanvasGeometry geometry{
+            .worldRect = world,
+            .pivot = {world.x + world.width * command.rotationPivotX, world.y + world.height * command.rotationPivotY},
+        };
+        if (clip.overlaps(geometry, command)) { visit(command, geometry, rect); }
     });
 }
+
+void appendCanvasPaint(UICommittedPaintEntry& entry, const UICanvasCommand& command,
+                       const CanvasGeometry& geometry) noexcept
+{
+    entry.worldRect = geometry.worldRect;
+    entry.solidFill = premultiply(command.color);
+    if (geometry.patch == nullptr) { entry.blendMode = command.blendMode; }
+    switch (command.kind)
+    {
+    case UICanvasCommandKind::SolidRect:
+        entry.cornerRadii = command.cornerRadii;
+        break;
+    case UICanvasCommandKind::SolidEllipse:
+        entry.kind = UICommittedPaintKind::SolidEllipse;
+        entry.ellipseStrokeWidth = command.ellipseStrokeWidth;
+        return;
+    case UICanvasCommandKind::SolidLine:
+        entry.kind = UICommittedPaintKind::SolidLine;
+        entry.lineStart = geometry.line->worldStart;
+        entry.lineEnd = geometry.line->worldEnd;
+        entry.lineThickness = command.lineThickness;
+        break;
+    case UICanvasCommandKind::Image:
+    case UICanvasCommandKind::NineSlice:
+        entry.kind = UICommittedPaintKind::Image;
+        entry.imageSource = command.imageSource;
+        entry.imageSampling = command.imageSampling;
+        if (geometry.patch != nullptr)
+        {
+            entry.imageSource.sourcePixels = geometry.patch->sourcePixels;
+            entry.imageBoundsProjection = UICommittedImageBoundsProjection::SharedBoundary;
+            entry.imageProjectionEnd = geometry.patch->worldEnd;
+            return;
+        }
+        break;
+    }
+    entry.rotationRadians = command.rotationRadians;
+    entry.rotationPivot = geometry.pivot;
+}
+
+} // namespace
 
 [[nodiscard]] Core::Result<Detail::UIControlPaintBatch>
 UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEntry, bool applyDisabledOpacity) const
@@ -231,32 +184,18 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         const UIPremultipliedRgba8Color premultiplied = premultiply(color);
         return applyDisabledOpacity ? widgetPaintColor(layoutEntry.node, premultiplied) : premultiplied;
     };
-    const auto addGridLines = [&](UILogicalRect rect,
-                                  UIStraightSrgba8Color color) noexcept {
-        if (color.alpha == 0 || rect.width <= 0.0F || rect.height <= 0.0F)
+    const auto addGridCell = [&](UIPremultipliedRgba8Color background,
+                                 UIStraightSrgba8Color lineColor) noexcept {
+        const auto addPart = [&](UICommittedGridPart part, UIPremultipliedRgba8Color color) {
+            batchCapacityExceeded = !batch.add(layoutEntry.worldRect, color, {}, part) || batchCapacityExceeded;
+        };
+        addPart(UICommittedGridPart::Background, background);
+        if (lineColor.alpha != 0)
         {
-            return;
+            const auto resolved = controlColor(lineColor);
+            addPart(UICommittedGridPart::Right, resolved);
+            addPart(UICommittedGridPart::Bottom, resolved);
         }
-        constexpr float GridLineThickness = 1.0F;
-        const float verticalThickness =
-            (std::min)(GridLineThickness, rect.width);
-        const float horizontalThickness =
-            (std::min)(GridLineThickness, rect.height);
-        const UIPremultipliedRgba8Color resolved = controlColor(color);
-        add(UILogicalRect{
-                .x = normalizeFloat(rect.right() - verticalThickness),
-                .y = rect.y,
-                .width = verticalThickness,
-                .height = rect.height,
-            },
-            resolved);
-        add(UILogicalRect{
-                .x = rect.x,
-                .y = normalizeFloat(rect.bottom() - horizontalThickness),
-                .width = rect.width,
-                .height = horizontalThickness,
-            },
-            resolved);
     };
 
     const u32 nodeIndex = layoutEntry.node.index();
@@ -603,14 +542,7 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
                                          : nullptr;
         if (column != nullptr && column->bound && state != nullptr)
         {
-            if (state->paint.columnHeaderBackgroundColor.alpha != 0)
-            {
-                add(layoutEntry.worldRect,
-                    controlColor(
-                        state->paint.columnHeaderBackgroundColor));
-            }
-            addGridLines(layoutEntry.worldRect,
-                         state->paint.gridLineColor);
+            addGridCell(controlColor(state->paint.columnHeaderBackgroundColor), state->paint.gridLineColor);
         }
     } else if (record != nullptr &&
                record->kind == BuiltinElementKind::DataGridCell)
@@ -623,14 +555,7 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
                                          : nullptr;
         if (cell != nullptr && cell->bound && state != nullptr)
         {
-            const UIPremultipliedRgba8Color selection =
-                resolvedDataGridRowSelectionColor(layoutEntry.node);
-            if (!selection.isTransparent())
-            {
-                add(layoutEntry.worldRect, selection);
-            }
-            addGridLines(layoutEntry.worldRect,
-                         state->paint.gridLineColor);
+            addGridCell(resolvedDataGridRowSelectionColor(layoutEntry.node), state->paint.gridLineColor);
         }
     } else if (record != nullptr && record->kind == BuiltinElementKind::TreeViewItem &&
                nodeIndex < treeViewItemStatesByNodeIndex.size())
@@ -643,7 +568,7 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         {
             const UITreeViewStyle& style = treeViewStatesByNodeIndex[treeView.index()].style;
             const UILogicalRect disclosureRect =
-                makeTreeViewDisclosureRect(layoutEntry.worldRect, style, item.level);
+                makeTreeViewDisclosureRect(layoutEntry.worldRect, Detail::TreeViewDisclosureStyle{style}, item.level);
             const float stroke = normalizeFloat((std::max)(1.0F, disclosureRect.height / 6.0F));
             add(
                 UILogicalRect{
@@ -722,43 +647,41 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
     return batch;
 }
 
-[[nodiscard]] Detail::UITextEditPaintState UIContext::Impl::resolveTextEditPaintState(
-    UINodeId node, bool applyDisabledOpacity, bool useCandidateVisualState) const noexcept
+[[nodiscard]] std::optional<Detail::UITextEditPaintState> UIContext::Impl::resolveTextEditPaintStateFor(
+    const UICommittedLayoutEntry& layoutEntry, const PaintPresentation& presentation,
+    bool applyDisabledOpacity, bool useCandidateVisualState) const noexcept
 {
+    const UINodeId node = layoutEntry.node;
     const u32 nodeIndex = node.index();
-    const NodeRecord* record = recordByIndex(nodeIndex);
-    const bool focused = record != nullptr && record->kind == BuiltinElementKind::TextEdit &&
-                         isNodeEnabled(node) && textInputFocus == node && isLiveTextEdit(textInputFocus);
+    const bool focused = textInputFocus == node && isLiveTextEdit(node) && isNodeEnabled(node);
+    const std::string_view presentedText = presentationTextViewFor(nodeIndex);
+    if (presentedText.empty() && !focused)
+    {
+        return std::nullopt;
+    }
+
     const WidgetTextState* textState =
         nodeIndex < textStatesByIndex.size() ? &textStatesByIndex[nodeIndex] : nullptr;
     const UITextStyle style = textState != nullptr ? textState->style : UITextStyle{};
     UIPremultipliedRgba8Color textColor{};
     if (textState != nullptr)
     {
-        const auto motionPresentation = motionPresentationFor(node);
-        if (motionPresentation.hasTextColor)
+        if (presentation.textColor)
         {
-            textColor = premultiply(motionPresentation.textColor);
-        }
-        else if (applyDisabledOpacity && nodeIndex < localTextColorCacheByIndex.size())
-        {
-            textColor = widgetPaintColor(node, localTextColorCacheByIndex[nodeIndex]);
+            textColor = premultiply(*presentation.textColor);
         }
         else
         {
-            textColor = premultiply(style.color);
+            // A Dropdown may display its selected option without owning a
+            // placeholder. Its local color cache is empty in that case.
+            textColor = applyDisabledOpacity && textState->hasContent && nodeIndex < localTextColorCacheByIndex.size()
+                            ? localTextColorCacheByIndex[nodeIndex]
+                            : premultiply(style.color);
+            if (applyDisabledOpacity) { textColor = widgetPaintColor(node, textColor); }
         }
-        if (motionPresentation.hasOpacity ||
-            (nodeIndex < presentationOpacityValidByNodeIndex.size() &&
-             presentationOpacityValidByNodeIndex[nodeIndex] != 0))
+        if (presentation.opacity != 255)
         {
-            const float opacity = currentOpacity(node, nodeIndex);
-            if (opacity < 1.0F)
-            {
-                textColor = applyOpacity(
-                    textColor,
-                    static_cast<u8>(std::clamp(opacity, 0.0F, 1.0F) * 255.0F + 0.5F));
-            }
+            textColor = applyOpacity(textColor, presentation.opacity);
         }
     }
     const bool preeditActive = focused && imeComposition.active();
@@ -780,7 +703,7 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
     return Detail::UITextEditPaintState{
         .focused = focused,
         .preeditActive = preeditActive,
-        .committedText = presentationTextViewFor(nodeIndex),
+        .committedText = presentedText,
         .selection = focused && textInputState != nullptr ? textInputState->selection : UITextSelection{},
         .caretAffinity = nodeIndex < textEditCaretAffinityByNodeIndex.size()
                              ? textEditCaretAffinityByNodeIndex[nodeIndex]
@@ -806,6 +729,9 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         .textLineClamp = textState != nullptr
                              ? textState->lineClamp
                              : UITextLineClamp{},
+        .availableWidth = layoutEntry.contentPlacement.contentBox.width,
+        .intrinsicWidth = layoutEntry.contentPlacement.hasIntrinsicContent
+                              ? layoutEntry.contentPlacement.intrinsicSize.width : 0.0F,
         .multilineEnabled = multilineEnabled,
         .wrapMode = nodeIndex < textEditMultilineByNodeIndex.size()
                         ? textEditMultilineByNodeIndex[nodeIndex].wrapMode
@@ -825,49 +751,31 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
     };
 }
 
-// Both the counting and the appending paint pass must observe the same
-// available width, so the content box is injected here instead of at each
-// call site. ADR 0022: truncation reads the one committed content
-// placement and never re-derives geometry from worldRect + padding.
-[[nodiscard]] Detail::UITextEditPaintState UIContext::Impl::resolveTextEditPaintStateFor(
-    const UICommittedLayoutEntry& layoutEntry, bool applyDisabledOpacity,
-    bool useCandidateVisualState) const noexcept
-{
-    Detail::UITextEditPaintState state = resolveTextEditPaintState(
-        layoutEntry.node, applyDisabledOpacity, useCandidateVisualState);
-    state.availableWidth = layoutEntry.contentPlacement.contentBox.width;
-    state.intrinsicWidth = layoutEntry.contentPlacement.hasIntrinsicContent
-                               ? layoutEntry.contentPlacement.intrinsicSize.width
-                               : 0.0F;
-    return state;
-}
-
 [[nodiscard]] Core::Result<usize> UIContext::Impl::countPaintEntries(
-    const UICommittedLayoutEntry& layoutEntry, bool useCandidateTextEditVisualState) const
+    const UICommittedLayoutEntry& layoutEntry, const PaintSnapshotSourceContext& source) const
 {
-    usize paintEntryCount = 0;
-    if (layoutEntry.effectiveVisibility != UIVisibility::Visible)
-    {
-        return paintEntryCount;
-    }
     if (!contains(layoutEntry.node))
     {
         return fail(UIErrorCode::InvalidNode, "UI paint snapshot layout references a stale node");
     }
 
     const u32 nodeIndex = layoutEntry.node.index();
-    const UIBoxPaint boxPaint = resolvedBoxChrome(layoutEntry.node, nodeIndex);
-    const UIPremultipliedRgba8Color resolvedFill =
-        presentationBoxFill(layoutEntry.node, nodeIndex);
-    const UILogicalRect paintWorld =
-        presentationPaintWorldRect(layoutEntry.node, nodeIndex, layoutEntry.worldRect);
-    paintEntryCount += countBoxChromePaintEntries(boxPaint, paintWorld, !resolvedFill.isTransparent());
-    paintEntryCount += countCanvasPaintEntries(layoutEntry);
+    const auto presentation = resolvePaintPresentation(layoutEntry);
+    usize paintEntryCount = countBoxChromePaintEntries(
+        presentation.chrome, presentation.worldRect, !presentation.fill.isTransparent());
+    if (canvasCommandStorage.hasCommands(nodeIndex))
+    {
+        visitCanvasPaints(canvasCommandStorage, layoutEntry, source.fixedDebugViewport,
+                          [&](const UICanvasCommand&, const CanvasGeometry&, UILogicalRect) noexcept {
+                              ++paintEntryCount;
+                          });
+    }
+    std::optional<UICommittedLayoutEntry> splitLayout;
     if (const UIImageContent* image = imageContentStorage.get(nodeIndex); image != nullptr)
     {
+        const auto placement = splitCollectionImage(splitLayout.emplace(layoutEntry));
         const UIStraightSrgba8Color tint = resolvedImageTintColor(nodeIndex, *image);
-        if (tint.alpha != 0 && layoutEntry.contentPlacement.contentBox.width > 0.0F &&
-            layoutEntry.contentPlacement.contentBox.height > 0.0F)
+        if (tint.alpha != 0 && placement.contentBox.width > 0.0F && placement.contentBox.height > 0.0F)
         {
             ++paintEntryCount;
         }
@@ -878,13 +786,14 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         return Core::failure(controlPaintBatch.error());
     }
     paintEntryCount += controlPaintBatch->size();
-    UICommittedLayoutEntry textLayoutEntry = layoutEntry;
-    textLayoutEntry.contentPlacement = virtualGridTextPlacement(layoutEntry);
-    auto textCount = Detail::UITextEditPaintEmitter::countEntries(textPaintScratch, textLayoutEntry,
-        resolveTextEditPaintStateFor(
-            textLayoutEntry, false, useCandidateTextEditVisualState));
-    if (!textCount) { return Core::failure(textCount.error()); }
-    paintEntryCount += *textCount;
+    const auto& textLayout = splitLayout ? *splitLayout : layoutEntry;
+    if (const auto state = resolveTextEditPaintStateFor(
+            textLayout, presentation, false, source.useCandidateTextEditVisualState))
+    {
+        auto textCount = Detail::UITextEditPaintEmitter::countEntries(textPaintScratch, textLayout, *state);
+        if (!textCount) { return Core::failure(textCount.error()); }
+        paintEntryCount += *textCount;
+    }
     return paintEntryCount;
 }
 
@@ -900,9 +809,7 @@ void UIContext::Impl::refreshLocalPaintCache(u32 nodeIndex) noexcept
 }
 
 [[nodiscard]] UIContext::Impl::PaintCacheRebuildStatistics
-UIContext::Impl::rebuildDirtyPaintCaches(
-    std::span<const UICommittedLayoutEntry> layoutEntries,
-    StyleInteractionNodeSet& interactionCandidates) noexcept
+UIContext::Impl::rebuildDirtyPaintCaches(StyleInteractionNodeSet& interactionCandidates) noexcept
 {
     PaintCacheRebuildStatistics statistics{};
     interactionCandidates = committedStyleInteractionNodes;
@@ -914,30 +821,37 @@ UIContext::Impl::rebuildDirtyPaintCaches(
         ++statistics.paintCacheRebuildCount;
         ++statistics.styleResolvedNodeCount;
     };
-    for (const UICommittedLayoutEntry& layoutEntry : layoutEntries)
+    // Cache updates are node-local. Paint order belongs to the snapshot passes.
+    // Keep the queue intact until every candidate has succeeded, including
+    // updates to hidden rows that may become visible on a later layout.
+    for (const UINodeId node : dirtyQueueStorage.queuedNodes())
     {
-        const u32 nodeIndex = layoutEntry.node.index();
-        if (nodeIndex >= dirtyQueueStorage.nodeCapacity() ||
-            nodeIndex >= styleStatesByNodeIndex.size())
+        if (classifyDirtyQueueEntry(node) != Detail::UIDirtyQueueEntryDisposition::Keep)
         {
             continue;
         }
 
-        const NodeRecord* record = recordByIndex(nodeIndex);
+        const u32 nodeIndex = node.index();
         const UIDirty dirty = dirtyQueueStorage.flags(nodeIndex);
-        const bool paintDirty = hasDirty(dirty, UIDirty::Paint);
+        paintSnapshotBuilder.invalidateEntry(committedLayoutIndexByNodeIndex[nodeIndex]);
+        if (!hasDirty(dirty, UIDirty::Style | UIDirty::Paint) ||
+            nodeIndex >= styleStatesByNodeIndex.size())
+        {
+            continue;
+        }
+        if (hasDirty(dirty, UIDirty::Paint))
+        {
+            rebuildNode(nodeIndex);
+        }
+
+        const NodeRecord* record = nodes.tryGet(node.storageId());
         const bool virtualCollectionOwner =
             record != nullptr &&
             (record->kind == BuiltinElementKind::ListView ||
              record->kind == BuiltinElementKind::TreeView ||
              record->kind == BuiltinElementKind::VirtualGridView ||
              record->kind == BuiltinElementKind::DataGrid);
-        if (paintDirty)
-        {
-            rebuildNode(nodeIndex);
-        }
-        if (!virtualCollectionOwner ||
-            !hasDirty(dirty, UIDirty::Style | UIDirty::Paint))
+        if (!virtualCollectionOwner)
         {
             continue;
         }
@@ -976,6 +890,9 @@ UIContext::Impl::rebuildDirtyPaintCaches(
         {
             continue;
         }
+        // Both ends of a focus/hover change matter even when their style
+        // selectors agree (e.g. the pressed chrome changes independently).
+        paintSnapshotBuilder.invalidateEntry(committedLayoutIndexByNodeIndex[node.index()]);
         const UIStyleState states = deriveStyleState(node, node.index());
         if (styleStatesByNodeIndex[node.index()] != states)
         {
@@ -985,27 +902,27 @@ UIContext::Impl::rebuildDirtyPaintCaches(
     return statistics;
 }
 
-Core::Status UIContext::Impl::appendTextGlyphPaints(std::pmr::vector<UICommittedPaintEntry>& output,
-                           const UICommittedLayoutEntry& layoutEntry, u32& nextPaintOrdinal,
-                           bool useCandidateTextEditVisualState) noexcept
+Core::Status UIContext::Impl::appendTextGlyphPaints(
+    std::pmr::vector<UICommittedPaintEntry>& output, const UICommittedLayoutEntry& textLayoutEntry,
+    const PaintPresentation& presentation, u32& nextPaintOrdinal, bool useCandidateTextEditVisualState) noexcept
 {
-    UICommittedLayoutEntry textLayoutEntry = layoutEntry;
-    textLayoutEntry.contentPlacement = virtualGridTextPlacement(layoutEntry);
-    const auto state = resolveTextEditPaintStateFor(textLayoutEntry, true, useCandidateTextEditVisualState);
+    const auto state = resolveTextEditPaintStateFor(
+        textLayoutEntry, presentation, true, useCandidateTextEditVisualState);
+    if (!state) { return Core::success(); }
     const auto appended = Detail::UITextEditPaintEmitter::append(
-        textPaintScratch, output, textLayoutEntry, nextPaintOrdinal, state, /*reuseCountedPreedit=*/true);
+        textPaintScratch, output, textLayoutEntry, nextPaintOrdinal, *state, /*reuseCountedPreedit=*/true);
     if (!appended) { return Core::failure(appended.error()); }
     const auto& caretGeometry = appended->caret;
     // Preedit only exists in paint scratch. Keep its temporary offsets out of
     // the document viewport so cancellation restores the same view.
-    if (state.followCaretY && !state.preeditActive)
+    if (state->followCaretY && !state->preeditActive)
     {
-        candidateTextInputScrollY = {layoutEntry.node, appended->scrollY};
+        candidateTextInputScrollY = {textLayoutEntry.node, appended->scrollY};
     }
-    if (state.focused)
+    if (state->focused)
     {
-        const float documentX = state.preeditActive ? state.scrollX : appended->scrollX;
-        candidateTextInputScrollX = {layoutEntry.node, appended->scrollX, documentX};
+        const float documentX = state->preeditActive ? state->scrollX : appended->scrollX;
+        candidateTextInputScrollX = {textLayoutEntry.node, appended->scrollX, documentX};
     }
     if (caretGeometry.has_value() && caretGeometry->effectiveClip.width > 0.0F &&
         caretGeometry->effectiveClip.height > 0.0F &&
@@ -1067,23 +984,21 @@ Core::Status UIContext::Impl::appendTextGlyphPaints(std::pmr::vector<UICommitted
 
 void UIContext::Impl::appendImagePaint(std::pmr::vector<UICommittedPaintEntry>& output,
                       const UICommittedLayoutEntry& layoutEntry,
+                      const UICommittedContentPlacement& imagePlacement, const UIImageContent& image,
                       u32& nextPaintOrdinal) const noexcept
 {
     const u32 nodeIndex = layoutEntry.node.index();
-    const UIImageContent* image = imageContentStorage.get(nodeIndex);
     const NodeRecord* record = recordByIndex(nodeIndex);
-    if (image == nullptr || record == nullptr)
+    if (record == nullptr)
     {
         return;
     }
-    const UIStraightSrgba8Color tint = resolvedImageTintColor(nodeIndex, *image);
+    const UIStraightSrgba8Color tint = resolvedImageTintColor(nodeIndex, image);
     if (tint.alpha == 0)
     {
         return;
     }
-    const UICommittedContentPlacement imagePlacement =
-        virtualGridImagePlacement(layoutEntry);
-    const UILogicalRect destination = resolveImageDestination(imagePlacement, *image);
+    const UILogicalRect destination = resolveImageDestination(imagePlacement, image);
     if (destination.width <= 0.0F || destination.height <= 0.0F)
     {
         return;
@@ -1097,53 +1012,68 @@ void UIContext::Impl::appendImagePaint(std::pmr::vector<UICommittedPaintEntry>& 
         .paintOrdinal = nextPaintOrdinal,
         .solidFill = premultiply(tint),
         .kind = UICommittedPaintKind::Image,
-        .imageSource = image->source,
-        .imageSampling = image->sampling,
+        .imageSource = image.source,
+        .imageSampling = image.sampling,
     });
     ++nextPaintOrdinal;
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::appendPaintEntries(std::pmr::vector<UICommittedPaintEntry>& output,
                                               const UICommittedLayoutEntry& layoutEntry, u32& nextPaintOrdinal,
-                                              bool useCandidateTextEditVisualState)
+                                              const PaintSnapshotSourceContext& source)
 {
     const usize firstPaintEntry = output.size();
     const u32 nodeIndex = layoutEntry.node.index();
-    const UIBoxPaint boxPaint = resolvedBoxChrome(layoutEntry.node, nodeIndex);
-    const UIPremultipliedRgba8Color fill =
-        presentationBoxFill(layoutEntry.node, nodeIndex);
-    const UILogicalRect paintWorld =
-        presentationPaintWorldRect(layoutEntry.node, nodeIndex, layoutEntry.worldRect);
-    appendBoxChromePaints(output, layoutEntry.node, paintWorld, layoutEntry.effectiveClip,
-                          nextPaintOrdinal, boxPaint, fill);
-    appendCanvasPaints(output, layoutEntry, nextPaintOrdinal);
+    const auto presentation = resolvePaintPresentation(layoutEntry);
+    const NodeRecord* record = recordByIndex(nodeIndex);
+    // A themed cell can emit a fill and several edges before its grid rules.
+    // Keep intentional visual offsets independent of the cell projection.
+    const bool cellBox = record &&
+        (record->kind == BuiltinElementKind::DataGridCell || record->kind == BuiltinElementKind::DataGridColumnHeader) &&
+        presentation.worldRect == layoutEntry.worldRect;
+    appendBoxChromePaints(output, layoutEntry.node, presentation.worldRect, layoutEntry.effectiveClip,
+                          nextPaintOrdinal, presentation.chrome, presentation.fill,
+                          cellBox ? UICommittedGridPart::Background : UICommittedGridPart::None);
+    if (canvasCommandStorage.hasCommands(nodeIndex))
+    {
+        const UINodeId root = record != nullptr ? idForIndex(record->rootIndex) : UINodeId{};
+        visitCanvasPaints(canvasCommandStorage, layoutEntry, source.fixedDebugViewport,
+            [&](const UICanvasCommand& command, const CanvasGeometry& geometry, UILogicalRect clip) noexcept {
+                auto& entry = output.emplace_back();
+                entry.node = layoutEntry.node;
+                entry.root = root;
+                entry.effectiveClip = clip;
+                entry.paintOrdinal = nextPaintOrdinal++;
+                appendCanvasPaint(entry, command, geometry);
+            });
+    }
     auto controlPaintBatch = resolveControlPaintBatch(layoutEntry, true);
     if (!controlPaintBatch)
     {
         return Core::failure(controlPaintBatch.error());
     }
-    const NodeRecord* record = recordByIndex(nodeIndex);
-    const bool virtualGridItem =
-        record != nullptr &&
-        record->kind == BuiltinElementKind::VirtualGridViewItem;
-    if (virtualGridItem)
+    const bool collectionItem = record != nullptr && ownsCollectionImage(record->kind);
+    if (collectionItem)
     {
-        // The item batch contains the opaque selected-card background. It
-        // must sit behind the thumbnail instead of covering it.
-        controlPaintBatch->appendTo(
-            output, layoutEntry.node, layoutEntry.effectiveClip,
-            nextPaintOrdinal);
-        appendImagePaint(output, layoutEntry, nextPaintOrdinal);
-    }
-    else
-    {
-        appendImagePaint(output, layoutEntry, nextPaintOrdinal);
+        // Opaque selection backgrounds belong behind row icons and thumbnails.
         controlPaintBatch->appendTo(
             output, layoutEntry.node, layoutEntry.effectiveClip,
             nextPaintOrdinal);
     }
-    if (auto status = appendTextGlyphPaints(
-        output, layoutEntry, nextPaintOrdinal, useCandidateTextEditVisualState); !status) { return status; }
+    std::optional<UICommittedLayoutEntry> splitLayout;
+    if (const auto* image = imageContentStorage.get(nodeIndex))
+    {
+        const auto imagePlacement = splitCollectionImage(splitLayout.emplace(layoutEntry));
+        appendImagePaint(output, layoutEntry, imagePlacement, *image, nextPaintOrdinal);
+    }
+    if (!collectionItem)
+    {
+        controlPaintBatch->appendTo(
+            output, layoutEntry.node, layoutEntry.effectiveClip,
+            nextPaintOrdinal);
+    }
+    if (auto status = appendTextGlyphPaints(output, splitLayout ? *splitLayout : layoutEntry,
+            presentation, nextPaintOrdinal, source.useCandidateTextEditVisualState); !status) { return status; }
     for (usize paintEntryIndex = firstPaintEntry;
          paintEntryIndex < output.size(); ++paintEntryIndex)
     {
@@ -1152,36 +1082,42 @@ void UIContext::Impl::appendImagePaint(std::pmr::vector<UICommittedPaintEntry>& 
     return Core::success();
 }
 
+UIContext::Impl::PaintSnapshotSourceContext UIContext::Impl::paintSnapshotSource(
+    std::span<const UICommittedLayoutEntry> layoutEntries, bool useCandidateTextEditVisualState) noexcept
+{
+    // The first root supplies the fixed viewport to the layout debugger. A
+    // frame-local translation can bring primitives back into this clip without
+    // another paint commit. All other clips translate with their primitives.
+    return {
+        .impl = this,
+        .useCandidateTextEditVisualState = useCandidateTextEditVisualState,
+        .fixedDebugViewport = capacityConfig.layoutDebuggerSnapshotCapacity != 0 && !layoutEntries.empty()
+                                  ? &layoutEntries.front().effectiveClip : nullptr,
+    };
+}
+
 [[nodiscard]] constexpr Detail::UIPaintSnapshotSourceAdapter UIContext::Impl::paintSnapshotSourceAdapter() noexcept
 {
     return Detail::UIPaintSnapshotSourceAdapter{
         .countEntries = [](const void* context, const UICommittedLayoutEntry& layoutEntry) -> Core::Result<usize> {
             const auto& source = *static_cast<const PaintSnapshotSourceContext*>(context);
-            return source.impl->countPaintEntries(
-                layoutEntry, source.useCandidateTextEditVisualState);
+            return source.impl->countPaintEntries(layoutEntry, source);
         },
         .appendEntries = [](void* context, std::pmr::vector<UICommittedPaintEntry>& output,
                             const UICommittedLayoutEntry& layoutEntry, u32& nextPaintOrdinal) -> Core::Status {
             auto& source = *static_cast<PaintSnapshotSourceContext*>(context);
-            return source.impl->appendPaintEntries(
-                output, layoutEntry, nextPaintOrdinal,
-                source.useCandidateTextEditVisualState);
+            return source.impl->appendPaintEntries(output, layoutEntry, nextPaintOrdinal, source);
+        },
+        .requiresRefresh = [](const void* context, const UICommittedLayoutEntry& entry) noexcept {
+            const auto& source = *static_cast<const PaintSnapshotSourceContext*>(context);
+            const auto* record = source.impl->recordByIndex(entry.node.index());
+            // Composite controls can depend on owners/siblings. TextEdit also
+            // publishes caret geometry as a side effect of paint assembly.
+            return record == nullptr || (record->kind != BuiltinElementKind::Root &&
+                   record->kind != BuiltinElementKind::Panel && record->kind != BuiltinElementKind::Label &&
+                   record->kind != BuiltinElementKind::Button);
         },
     };
-}
-
-[[nodiscard]] Core::Result<usize>
-UIContext::Impl::validatePaintCandidateCapacity(std::span<const UICommittedLayoutEntry> layoutEntries,
-                               bool useCandidateTextEditVisualState)
-{
-    // Never reuse a composition across paint attempts, including failed counts.
-    textPaintScratch.countedPreedit.reset();
-    PaintSnapshotSourceContext source{
-        .impl = this,
-        .useCandidateTextEditVisualState = useCandidateTextEditVisualState,
-    };
-    return paintSnapshotBuilder.validateCapacity(
-        layoutEntries, &source, paintSnapshotSourceAdapter());
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::buildCommittedPaint(std::pmr::vector<UICommittedPaintEntry>& output,
@@ -1191,12 +1127,19 @@ UIContext::Impl::validatePaintCandidateCapacity(std::span<const UICommittedLayou
     candidateTextInputCaretRect.reset();
     candidateTextInputScrollX = {};
     candidateTextInputScrollY = {};
-    PaintSnapshotSourceContext source{
-        .impl = this,
-        .useCandidateTextEditVisualState = useCandidateTextEditVisualState,
-    };
-    return paintSnapshotBuilder.build(
-        output, layoutEntries, &source, paintSnapshotSourceAdapter());
+    // Preedit reuse is scoped to this paint attempt, including failed counts.
+    textPaintScratch.countedPreedit.reset();
+    if (useCandidateTextEditVisualState || motionTrackStorage.lastSampledCount() != 0 ||
+        timelineStorage.lastSampledTimelineCount() != 0 || motionTrackStorage.activeCount() != 0 ||
+        timelineStorage.activeCount() != 0)
+    {
+        paintSnapshotBuilder.invalidate();
+    }
+    auto source = paintSnapshotSource(layoutEntries, useCandidateTextEditVisualState);
+    auto adapter = paintSnapshotSourceAdapter();
+    // Even a fully clipped edit publishes its scroll offsets with this snapshot.
+    adapter.appendEvenIfEmpty = textInputFocus;
+    return paintSnapshotBuilder.build(output, layoutEntries, publishedPaint, &source, adapter);
 }
 
 } // namespace Tina::UI

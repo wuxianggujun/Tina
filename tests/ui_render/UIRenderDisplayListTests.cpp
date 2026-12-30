@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <cmath>
 
 #include <tina/core/id/GenerationPool.hpp>
 #include <tina/integration/UIRenderDisplayList.hpp>
@@ -13,6 +15,7 @@
 #include <memory>
 #include <memory_resource>
 #include <new>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <utility>
@@ -228,11 +231,11 @@ class RejectingFrameResourceSink final : public Render::FrameResourceSink {
 };
 
 [[nodiscard]] std::unique_ptr<UI::UIContext> createContext(
-    Platform::WindowId window)
+    Platform::WindowId window, usize paintCapacity = 0)
 {
     auto result = UI::UIContext::Create(
         window,
-        {.nodeCapacity = 3, .rootCapacity = 1});
+        {.nodeCapacity = 3, .rootCapacity = 1, .paintSnapshotCapacity = paintCapacity});
     EXPECT_TRUE(result.has_value()) << (result ? "" : result.error().message);
     return result ? std::move(*result) : nullptr;
 }
@@ -405,6 +408,482 @@ TEST_F(UIRenderDisplayListTest, UsesOutwardFractionalRoundingAndRetainsBoundsOut
     EXPECT_EQ(*clip, (Render::UIPixelRect{10, 20, 7, 5}));
 }
 
+TEST_F(UIRenderDisplayListTest, SquarePanelKeepsBevelWidthsAndCornersAcrossDpiAndOffsets)
+{
+    auto context = createContext(window, 5);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto updater = context->authoring().treeUpdater(root);
+    ASSERT_TRUE(updater);
+    auto panel = updater->createElement(root.rootNodeId(), UI::makePanelElement());
+    ASSERT_TRUE(panel);
+    UI::UIBoxPaint paint;
+    paint.solidFill = UI::UISolidFill{.color = UI::rgb(0x204060)};
+    paint.borderLight = UI::rgb(0xFFFFFF, 128);
+    paint.borderDark = UI::rgb(0x101010);
+    paint.borderWidth = 1.0F;
+    ASSERT_TRUE(updater->setBoxPaint(*panel, paint));
+    TrackingMemoryResource storage;
+    auto builder = createBuilder({.commandCount = 5, .clipCount = 0, .batchCount = 1}, storage);
+    const auto allocations = storage.allocationCount();
+    for (int i = 0; i < 8; ++i)
+    {
+        const float offset = static_cast<float>(i) * 0.5F;
+        UI::UILayoutStyle style;
+        style.size = {UI::UILayoutLength::Px(20.0F), UI::UILayoutLength::Px(16.0F)};
+        style.margin = UI::UIEdgeSpacing::All(offset);
+        ASSERT_TRUE(updater->setLayoutStyle(*panel, style));
+        const auto committed = context->publication().commitLayout({100, 100});
+        ASSERT_TRUE(committed) << committed.error().message;
+        const auto view = context->publication().committedPaint();
+        ASSERT_EQ(view.size(), 5U);
+        ASSERT_EQ(view.entries()[0].worldRect, (UI::UILogicalRect{offset, offset, 20, 16}));
+        for (const auto& edge : view.entries().subspan(1))
+        {
+            EXPECT_EQ(edge.worldRect, view.entries()[0].worldRect);
+            EXPECT_EQ(edge.borderWidth, 1.0F);
+        }
+        for (const u32 dpi : {100U, 125U, 150U, 200U})
+        {
+            SCOPED_TRACE(testing::Message() << dpi << "% offset " << offset);
+            auto result = Integration::buildUIDisplayList(builder, view, {.framebufferViewport = {7, 9, dpi, dpi}});
+            ASSERT_TRUE(result.has_value()) << result.error().message;
+            const auto commands = result->displayList.commands();
+            ASSERT_EQ(commands.size(), 5U);
+            EXPECT_EQ(result->displayList.batches().size(), 1U);
+            const auto box = commands[0].bounds;
+            const u32 t = dpi < 150 ? 1U : 2U;
+            const i32 right = box.x + static_cast<i32>(box.width - t);
+            const i32 bottom = box.y + static_cast<i32>(box.height - t);
+            EXPECT_EQ(commands[1].bounds, (Render::UIPixelRect{box.x, box.y, box.width, t}));
+            EXPECT_EQ(commands[2].bounds, (Render::UIPixelRect{box.x, box.y + static_cast<i32>(t), t, box.height - t}));
+            EXPECT_EQ(commands[3].bounds, (Render::UIPixelRect{box.x, bottom, box.width, t}));
+            EXPECT_EQ(commands[4].bounds, (Render::UIPixelRect{right, box.y, t, box.height - t}));
+            EXPECT_EQ(commands[1].color.alpha, 128U);
+            EXPECT_EQ(commands[2].color, commands[1].color);
+            EXPECT_EQ(commands[3].color.red, 16U);
+            EXPECT_EQ(commands[4].color, commands[3].color);
+        }
+    }
+    EXPECT_EQ(storage.allocationCount(), allocations);
+}
+
+TEST_F(UIRenderDisplayListTest, UnfilledPanelCanDrawEitherBorderPairAtDifferentAxisScales)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto updater = context->authoring().treeUpdater(root);
+    ASSERT_TRUE(updater);
+    auto panel = updater->createElement(root.rootNodeId(), UI::makePanelElement());
+    ASSERT_TRUE(panel);
+    UI::UILayoutStyle style;
+    style.size = {UI::UILayoutLength::Px(20), UI::UILayoutLength::Px(16)};
+    ASSERT_TRUE(updater->setLayoutStyle(*panel, style));
+    auto builder = createBuilder({.commandCount = 2, .clipCount = 0, .batchCount = 1});
+    for (bool light : {true, false})
+    {
+        UI::UIBoxPaint paint;
+        (light ? paint.borderLight : paint.borderDark) = UI::rgb(0x204060);
+        paint.borderWidth = 1.0F;
+        ASSERT_TRUE(updater->setBoxPaint(*panel, paint));
+        ASSERT_TRUE(context->publication().commitLayout({100, 100}));
+        const auto view = context->publication().committedPaint();
+        ASSERT_EQ(view.size(), 2U);
+        auto result = Integration::buildUIDisplayList(builder, view, {.framebufferViewport = {0, 0, 125, 150}});
+        ASSERT_TRUE(result.has_value()) << result.error().message;
+        const auto commands = result->displayList.commands();
+        ASSERT_EQ(commands.size(), 2U);
+        EXPECT_EQ(commands[0].bounds, (Render::UIPixelRect{0, light ? 0 : 22, 25, 2}));
+        EXPECT_EQ(commands[1].bounds, (Render::UIPixelRect{light ? 0 : 24, light ? 2 : 0, 1, 22}));
+    }
+}
+
+TEST_F(UIRenderDisplayListTest, SquareBorderProjectsBeforeClippingAndRespectsNarrowInteriors)
+{
+    using Edge = UI::UICommittedBorderEdge;
+    auto edge = solidEntry(1, {-2, 0, 12, 10}, {0, 0, 100, 100});
+    edge.borderEdge = Edge::Left;
+    edge.borderWidth = 1;
+    auto top = edge;
+    top.paintOrdinal = 2;
+    top.borderEdge = Edge::Top;
+    auto thicker = top;
+    thicker.paintOrdinal = 3;
+    thicker.borderWidth = 2;
+    auto narrow = edge;
+    narrow.paintOrdinal = 4;
+    narrow.worldRect = {0, 0, 2.5F, 10};
+    auto ordinary = solidEntry(5, {0, 0, 1, 10}, edge.effectiveClip);
+    const std::array entries{edge, top, thicker, narrow, ordinary};
+    auto builder = createBuilder({.commandCount = 4, .clipCount = 1, .batchCount = 2});
+    auto result = Integration::buildUIDisplayList(builder, paintView(entries, {100, 100}),
+                                                  {.framebufferViewport = {0, 0, 150, 150}});
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    const auto commands = result->displayList.commands();
+    ASSERT_EQ(commands.size(), 4U);
+    EXPECT_EQ(commands[0].bounds, (Render::UIPixelRect{-3, 0, 18, 2}));
+    EXPECT_TRUE(commands[0].clip.hasClip());
+    EXPECT_EQ(commands[1].bounds, (Render::UIPixelRect{-3, 0, 18, 3}));
+    EXPECT_EQ(commands[2].bounds, (Render::UIPixelRect{0, 2, 1, 13}));
+    EXPECT_EQ(commands[3].bounds, (Render::UIPixelRect{0, 0, 2, 15}));
+}
+
+TEST_F(UIRenderDisplayListTest, RejectsMalformedSquareEdgeMetadataBeforePublication)
+{
+    auto builder = createBuilder({.commandCount = 1, .clipCount = 0, .batchCount = 1});
+    const auto reject = [&](UI::UICommittedPaintEntry entry) {
+        const std::array entries{entry};
+        auto result = Integration::buildUIDisplayList(builder, paintView(entries, {100, 100}),
+                                                      {.framebufferViewport = {0, 0, 125, 125}});
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error().code, Core::CoreErrorCode::InvalidArgument);
+        EXPECT_TRUE(builder.publishedView().empty());
+    };
+    auto edge = solidEntry(1, {0, 0, 20, 16}, {0, 0, 100, 100});
+    edge.borderWidth = 1;
+    reject(edge);
+    edge.borderEdge = static_cast<UI::UICommittedBorderEdge>(255);
+    reject(edge);
+    edge.borderEdge = UI::UICommittedBorderEdge::Right;
+    for (float width : {0.0F, -1.0F, 8.0F, (std::numeric_limits<float>::quiet_NaN)()})
+    {
+        edge.borderWidth = width;
+        reject(edge);
+    }
+    edge.borderWidth = 1;
+    edge.rotationRadians = 1;
+    reject(edge);
+    edge.rotationRadians = 0;
+    edge.cornerRadii = UI::UILogicalCornerRadii::uniform(1);
+    reject(edge);
+    edge.cornerRadii = {};
+    edge.gridPart = UI::UICommittedGridPart::Right;
+    reject(edge);
+    edge.borderEdge = UI::UICommittedBorderEdge::None;
+    edge.borderWidth = 0;
+    edge.cornerRadii = UI::UILogicalCornerRadii::uniform(1);
+    reject(edge);
+    edge.cornerRadii = {};
+    edge.gridPart = static_cast<UI::UICommittedGridPart>(255);
+    reject(edge);
+}
+
+TEST_F(UIRenderDisplayListTest, GridRulesFitNarrowCellsAndDoNotChangeOrdinaryClips)
+{
+    const UI::UILogicalRect clip{0.5F, 0.5F, 12, 12};
+    auto right = solidEntry(1, {2, 2, 0.5F, 1}, clip);
+    right.gridPart = UI::UICommittedGridPart::Right;
+    auto bottom = right;
+    bottom.paintOrdinal = 2;
+    bottom.gridPart = UI::UICommittedGridPart::Bottom;
+    auto background = solidEntry(3, {0, 0, 20, 20}, clip);
+    background.gridPart = UI::UICommittedGridPart::Background;
+    const std::array entries{right, bottom, background, solidEntry(4, background.worldRect, clip)};
+    auto builder = createBuilder({.commandCount = 4, .clipCount = 2, .batchCount = 3});
+    auto result = Integration::buildUIDisplayList(builder, paintView(entries, {100, 100}),
+                                                  {.framebufferViewport = {0, 0, 125, 150}});
+    ASSERT_TRUE(result) << result.error().message;
+    const auto commands = result->displayList.commands();
+    ASSERT_EQ(commands.size(), 2U); // Both x cuts round to 3, so both rules vanish.
+    ASSERT_EQ(result->displayList.clips().size(), 2U);
+    EXPECT_EQ(result->displayList.clips()[0], (Render::UIPixelRect{1, 1, 15, 18}));
+    EXPECT_EQ(result->displayList.clips()[1], (Render::UIPixelRect{0, 0, 16, 19}));
+}
+
+void checkDataGridCoverage(Platform::WindowId window, std::array<float, 3> widths, float rowHeight,
+                           bool styledCells = false)
+{
+    SCOPED_TRACE(testing::Message() << "row height " << rowHeight);
+    auto created = UI::UIContext::Create(window, {.nodeCapacity = 64, .rootCapacity = 1, .paintSnapshotCapacity = 64});
+    ASSERT_TRUE(created) << created.error().message;
+    auto& context = **created;
+    auto root = createRoot(context);
+    ASSERT_TRUE(root);
+    auto updater = context.authoring().treeUpdater(root);
+    ASSERT_TRUE(updater);
+    auto grid = updater->createElement(root.rootNodeId(), UI::makeDataGridElement(
+        {.columnCapacity = 3, .materializedRowCapacity = 6}));
+    ASSERT_TRUE(grid);
+    UI::UILayoutStyle style;
+    style.size = {UI::UILayoutLength::Px(40), UI::UILayoutLength::Px(40)};
+    ASSERT_TRUE(updater->setLayoutStyle(*grid, style));
+    // Exclude the theme's outer panel and inset fill from the cell coverage map.
+    ASSERT_TRUE(updater->setBoxPaint(*grid, {}));
+    ASSERT_TRUE(updater->setDataGridStyle(*grid, {.columnHeaderHeight = 9.5F, .rowHeight = rowHeight,
+        .overscanRows = 0, .scrollBarVisibility = UI::UIScrollBarVisibility::Hidden, .wheelStep = 0.5F}));
+    ASSERT_TRUE(updater->setDataGridPaint(*grid, {.columnHeaderBackgroundColor = UI::rgb(0x102030),
+                                                 .gridLineColor = UI::rgb(0xFFFFFF, 128)}));
+    ASSERT_TRUE(updater->setDataGridDataSource(*grid, {
+        .state = widths.data(),
+        .rowCount = [](const void*) noexcept -> u64 { return 20; },
+        .columnCount = [](const void*) noexcept -> u32 { return 3; },
+        .resolveRow = [](const void*, u64 row, UI::UIDataGridRowDescriptor& out) noexcept {
+            out.key = row + 1;
+            return true;
+        },
+        .resolveColumn = [](const void* state, u32 column, UI::UIDataGridColumnDescriptor& out) noexcept {
+            out = {.key = column + 1, .width = static_cast<const float*>(state)[column]};
+            return true;
+        },
+        .resolveCell = [](const void*, u64, u32, UI::UIDataGridCellDescriptor&) noexcept { return true; },
+    }));
+    TrackingMemoryResource storage;
+    auto builder = createBuilder({.commandCount = 64, .clipCount = 64, .batchCount = 64}, storage);
+    const auto allocations = storage.allocationCount();
+    u64 sequence = 0;
+    UI::UINodeId styledCell{};
+    if (styledCells)
+    {
+        ASSERT_TRUE(context.publication().commitLayout({40, 40}));
+        UI::UINodeId header{};
+        for (const auto& entry : context.publication().committedPaint().entries())
+        {
+            if (entry.gridPart != UI::UICommittedGridPart::Right || entry.worldRect.x != widths[0]) { continue; }
+            if (entry.worldRect.y == 0) { header = entry.node; }
+            if (entry.worldRect.y == 9.5F) { styledCell = entry.node; }
+        }
+        ASSERT_TRUE(header.hasValue() && styledCell.hasValue());
+        UI::UIBoxPaint paint{
+            .solidFill = UI::UISolidFill{.color = UI::rgb(0x224466, 160)},
+            .borderLight = UI::rgb(0xFFFFFF, 180), .borderDark = UI::rgb(0x112233, 180), .borderWidth = 2,
+        };
+        ASSERT_TRUE(updater->setBoxPaint(styledCell, paint));
+        paint.cornerRadii = UI::UILogicalCornerRadii::uniform(3);
+        ASSERT_TRUE(updater->setBoxPaint(header, paint));
+    }
+    // Keep the same fractional scroll throughout hover, press and release.
+    float offset = 0;
+    for (int step = 0; step < (styledCells ? 4 : 8); ++step)
+    {
+        if (styledCells && step >= 2)
+        {
+            using Kind = UI::UIRoutedPointerEventKind;
+            ++sequence;
+            auto routed = context.input().routePointerInput({.platformFrame = Platform::PlatformFrameId{sequence},
+                .sourceSequence = sequence, .window = window, .pointer = Platform::PrimaryPointerId,
+                .kind = step == 2 ? Kind::ButtonDown : Kind::ButtonUp, .position = {16, 20},
+                .button = Platform::PointerButton::Primary});
+            ASSERT_TRUE(routed && routed->consumed);
+            if (step == 2) { ASSERT_EQ(context.input().pointerCapture(Platform::PrimaryPointerId), styledCell); }
+            else { ASSERT_EQ(context.input().defaultActionFocus(), *grid); }
+        }
+        else if (step != 0)
+        {
+            offset += 0.5F;
+            for (const auto delta : {UI::UILogicalPoint{-1, 0}, UI::UILogicalPoint{0, -1}})
+            {
+                ++sequence;
+                auto routed = context.input().routePointerInput({.platformFrame = Platform::PlatformFrameId{sequence},
+                    .sourceSequence = sequence, .window = window, .pointer = Platform::PrimaryPointerId,
+                    .kind = UI::UIRoutedPointerEventKind::Wheel, .position = {16, 20}, .delta = delta});
+                ASSERT_TRUE(routed && routed->consumed);
+            }
+        }
+        const auto committed = context.publication().commitLayout({40, 40});
+        ASSERT_TRUE(committed) << committed.error().message;
+        ASSERT_EQ(updater->dataGridMetrics(*grid).value().scrollOffset, (UI::UIScrollOffset{offset, offset}));
+        const auto view = context.publication().committedPaint();
+        if (styledCells)
+        {
+            usize edges = 0;
+            usize insets = 0;
+            for (const auto& entry : view.entries())
+            {
+                if (entry.borderEdge != UI::UICommittedBorderEdge::None) { ++edges; }
+                if (entry.roundedBorderInset != 0) { ++insets; }
+            }
+            ASSERT_EQ(edges, 4U);
+            ASSERT_EQ(insets, 1U);
+        }
+        for (const u32 size : {40U, 50U, 60U, 80U})
+        {
+            SCOPED_TRACE(testing::Message() << size << "px offset " << offset);
+            auto result = Integration::buildUIDisplayList(builder, view, {.framebufferViewport = {0, 0, size, size}});
+            ASSERT_TRUE(result) << result.error().message;
+            // Count writes after scissoring. A background painted over a prior
+            // rule, or a rule blended twice, must also fail this check.
+            std::array<u8, 80 * 80> pixels{};
+            for (const auto& cmd : result->displayList.commands())
+            {
+                const auto* clip = result->displayList.resolveClip(cmd.clip);
+                const Render::UIPixelRect scissor = clip ? *clip : Render::UIPixelRect{0, 0, size, size};
+                const auto b = cmd.bounds;
+                const i32 endX = (std::min)(b.x + static_cast<i32>(b.width), scissor.x + static_cast<i32>(scissor.width));
+                const i32 endY = (std::min)(b.y + static_cast<i32>(b.height), scissor.y + static_cast<i32>(scissor.height));
+                ASSERT_LE(endX, static_cast<i32>(size));
+                ASSERT_LE(endY, static_cast<i32>(size));
+                ASSERT_GE(scissor.x, 0);
+                ASSERT_GE(scissor.y, 0);
+                for (i32 y = (std::max)(b.y, scissor.y); y < endY; ++y)
+                {
+                    for (i32 x = (std::max)(b.x, scissor.x); x < endX; ++x)
+                    {
+                        auto& pixel = pixels[static_cast<usize>(y * 80 + x)];
+                        if (cmd.color.alpha == 128) { ++pixel; }
+                        else
+                        {
+                            ASSERT_EQ(pixel, 0) << "at " << x << ", " << y << " ordinal " << cmd.paintOrdinal
+                                << " red " << +cmd.color.red << " alpha " << +cmd.color.alpha
+                                << " bounds " << b.x << ", " << b.y << " " << b.width << "x" << b.height;
+                            // Only header backgrounds are required. A themed
+                            // hover fill may appear in the body while scrolling.
+                            if (cmd.color.alpha == 255) { pixel = 4; }
+                        }
+                    }
+                }
+            }
+            // Project each absolute cut independently of the emitted cell sizes.
+            const auto snap = [scale = size / 40.0](double v) {
+                return static_cast<i32>(std::round(static_cast<float>(v) * scale));
+            };
+            const i32 header = snap(9.5);
+            const i32 column1 = snap(static_cast<double>(widths[0]) - offset);
+            const i32 column2 = snap(static_cast<double>(widths[0]) + widths[1] - offset);
+            const i32 row1 = snap(9.5 + rowHeight - offset);
+            const i32 row2 = snap(9.5 + 2.0 * rowHeight - offset);
+            const i32 row3 = snap(9.5 + 3.0 * rowHeight - offset);
+            const auto onRule = [t = snap(1)](i32 p, i32 end) { return p >= end - t && p < end; };
+            for (i32 y = 0; y < static_cast<i32>(size); ++y)
+            {
+                const bool horizontal = onRule(y, header) || onRule(y, row1) || onRule(y, row2) || onRule(y, row3);
+                for (i32 x = 0; x < static_cast<i32>(size); ++x)
+                {
+                    const bool vertical = onRule(x, column1) || onRule(x, column2);
+                    ASSERT_EQ(pixels[static_cast<usize>(y * 80 + x)], (y < header ? 4 : 0) + (horizontal || vertical))
+                        << "at " << x << ", " << y;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(storage.allocationCount(), allocations);
+}
+
+TEST_F(UIRenderDisplayListTest, DataGridRulesCoverEachPixelOnceAcrossDpiAndFractionalScrolling)
+{
+    checkDataGridCoverage(window, {16, 16, 16}, 12.5F);
+}
+
+TEST_F(UIRenderDisplayListTest, DataGridCellAndHeaderBordersPreserveRulesDuringPointerInteraction)
+{
+    checkDataGridCoverage(window, {16, 16, 16}, 12.5F, true);
+}
+
+TEST_F(UIRenderDisplayListTest, DataGridDecimalExtentsShareEdgesAtHalfPixelTies)
+{
+    // At 125% and a 0.5 scroll the second column and row both end at
+    // 31.6 logical px. Independent float sums used to overlap X and gap Y.
+    checkDataGridCoverage(window, {14.5F, 17.6F, 16}, 11.3F);
+    // With a 3.5 scroll the rounding error on the second row reverses.
+    checkDataGridCoverage(window, {14.5F, 17.6F, 16}, 11.2F);
+}
+
+TEST_F(UIRenderDisplayListTest, RoundedPanelSnapsOppositeBorderWidthsTogetherAcrossDpiAndOffsets)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto updater = context->authoring().treeUpdater(root);
+    ASSERT_TRUE(updater);
+    auto panel = updater->createElement(root.rootNodeId(), UI::makePanelElement());
+    ASSERT_TRUE(panel);
+    UI::UIBoxPaint paint;
+    paint.solidFill = UI::UISolidFill{.color = UI::rgb(0x204060)};
+    paint.borderDark = UI::rgb(0x101010);
+    paint.borderWidth = 1.0F;
+    paint.cornerRadii = {4.0F, 0.5F, 0.0F, 3.0F};
+    ASSERT_TRUE(updater->setBoxPaint(*panel, paint));
+    auto builder = createBuilder({.commandCount = 2, .clipCount = 0, .batchCount = 1});
+    for (int i = 0; i < 8; ++i)
+    {
+        const float offset = static_cast<float>(i) * 0.5F;
+        UI::UILayoutStyle style;
+        style.size = {UI::UILayoutLength::Px(20.0F), UI::UILayoutLength::Px(16.0F)};
+        style.margin = UI::UIEdgeSpacing::All(offset);
+        ASSERT_TRUE(updater->setLayoutStyle(*panel, style));
+        ASSERT_TRUE(context->publication().commitLayout({100.0F, 100.0F}));
+        const auto view = context->publication().committedPaint();
+        ASSERT_EQ(view.size(), 2U);
+        ASSERT_EQ(view.entries()[0].worldRect, (UI::UILogicalRect{offset, offset, 20, 16}));
+        EXPECT_EQ(view.entries()[1].roundedBorderInset, 1.0F);
+        for (const u32 dpi : {100U, 125U, 150U, 200U})
+        {
+            SCOPED_TRACE(testing::Message() << dpi << "% offset " << offset);
+            auto result = Integration::buildUIDisplayList(builder, view, {.framebufferViewport = {7, 9, dpi, dpi}});
+            ASSERT_TRUE(result.has_value()) << result.error().message;
+            const auto commands = result->displayList.commands();
+            ASSERT_EQ(commands.size(), 2U);
+            EXPECT_EQ(result->displayList.batches().size(), 1U);
+            const auto outer = commands[0].bounds;
+            const i32 thickness = dpi < 150 ? 1 : 2;
+            const u32 total = static_cast<u32>(2 * thickness);
+            EXPECT_EQ(commands[1].bounds, (Render::UIPixelRect{outer.x + thickness, outer.y + thickness,
+                                                              outer.width - total, outer.height - total}));
+            const auto radii = commands[0].cornerRadii;
+            const float inset = static_cast<float>(thickness);
+            EXPECT_EQ(commands[1].cornerRadii, (Render::UIPixelCornerRadii{
+                radii.topLeft - inset, 0.0F, 0.0F, radii.bottomLeft - inset}));
+        }
+    }
+}
+
+TEST_F(UIRenderDisplayListTest, RoundedInsetPreservesTinyInteriorsAndOnlyAffectsThePairedFill)
+{
+    constexpr UI::UILogicalRect clip{0, 0, 100, 100};
+    auto border = solidEntry(1, {0, 0, 2.5F, 10}, clip);
+    border.cornerRadii = UI::UILogicalCornerRadii::uniform(4.0F);
+    auto fill = solidEntry(2, {1, 1, 0.5F, 8}, clip);
+    fill.cornerRadii = UI::UILogicalCornerRadii::uniform(3.0F);
+    fill.roundedBorderInset = 1.0F;
+    auto ordinary = fill;
+    ordinary.paintOrdinal = 3;
+    ordinary.roundedBorderInset = 0.0F;
+    auto builder = createBuilder({.commandCount = 3, .clipCount = 0, .batchCount = 1});
+    const std::array entries{border, fill, ordinary};
+    auto result = Integration::buildUIDisplayList(builder, paintView(entries, {100, 100}),
+                                                  {.framebufferViewport = {0, 0, 150, 175}});
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    const auto commands = result->displayList.commands();
+    ASSERT_EQ(commands.size(), 3U);
+    EXPECT_EQ(commands[0].bounds, (Render::UIPixelRect{0, 0, 4, 18}));
+    EXPECT_EQ(commands[1].bounds, (Render::UIPixelRect{1, 2, 2, 14}));
+    EXPECT_EQ(commands[1].cornerRadii, Render::UIPixelCornerRadii::uniform(1.0F));
+    EXPECT_EQ(commands[2].bounds, (Render::UIPixelRect{1, 1, 2, 15}));
+    EXPECT_EQ(commands[2].cornerRadii, Render::UIPixelCornerRadii::uniform(1.0F));
+}
+
+TEST_F(UIRenderDisplayListTest, RejectsOrphanedOrMismatchedRoundedInsetsBeforePublication)
+{
+    constexpr UI::UILogicalRect clip{0, 0, 100, 100};
+    auto border = solidEntry(1, {0, 0, 20, 16}, clip);
+    border.cornerRadii = UI::UILogicalCornerRadii::uniform(4.0F);
+    auto fill = solidEntry(2, {1, 1, 18, 14}, clip);
+    fill.cornerRadii = UI::UILogicalCornerRadii::uniform(3.0F);
+    fill.roundedBorderInset = 1.0F;
+    auto builder = createBuilder({.commandCount = 2, .clipCount = 0, .batchCount = 1});
+    const auto reject = [&](const auto& entries) {
+        auto result = Integration::buildUIDisplayList(builder, paintView(entries, {100, 100}),
+                                                      {.framebufferViewport = {0, 0, 125, 125}});
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error().code, Core::CoreErrorCode::InvalidArgument);
+        EXPECT_TRUE(builder.publishedView().empty());
+    };
+    reject(std::array{fill});
+    fill.layoutOrdinal = 1;
+    reject(std::array{border, fill});
+    fill.layoutOrdinal = 0;
+    fill.gridPart = UI::UICommittedGridPart::Background;
+    reject(std::array{border, fill});
+    fill.gridPart = UI::UICommittedGridPart::None;
+    fill.roundedBorderInset = 2.0F;
+    reject(std::array{border, fill});
+    fill.roundedBorderInset = (std::numeric_limits<float>::quiet_NaN)();
+    reject(std::array{border, fill});
+}
+
 TEST_F(UIRenderDisplayListTest, ProjectsAndClampsLogicalCornerRadiusWithAnisotropicScale)
 {
     auto rounded = solidEntry(
@@ -539,6 +1018,7 @@ TEST_F(UIRenderDisplayListTest, Projects45DegreeSolidLineAsExactParallelogramWit
     const Render::UIDrawCommand& command = result->displayList.commands().front();
     EXPECT_EQ(command.kind, Render::UIDrawCommandKind::SolidQuad);
     EXPECT_EQ(command.bounds, (Render::UIPixelRect{7, 3, 46, 24}));
+    EXPECT_TRUE(command.lineCoverage);
     ASSERT_TRUE(command.vertices.has_value());
     EXPECT_FLOAT_EQ(command.vertices->topLeft.x, 10.0F + 2.0F * RootTwo);
     EXPECT_FLOAT_EQ(command.vertices->topLeft.y, 5.0F - RootTwo);
@@ -687,6 +1167,39 @@ TEST_F(UIRenderDisplayListTest, InternsAndResolvesAPartialProjectedClip)
     const Render::UIPixelRect* clip = result->displayList.resolveClip(command.clip);
     ASSERT_NE(clip, nullptr);
     EXPECT_EQ(*clip, (Render::UIPixelRect{40, 20, 20, 10}));
+}
+
+TEST_F(UIRenderDisplayListTest, SharedClipRechecksCoverageAndTracksClipAndViewportChanges)
+{
+    constexpr UI::UILogicalRect clip{2.5F, 3.5F, 8.0F, 8.0F};
+    constexpr UI::UILogicalRect bounds{0.0F, 0.0F, 16.0F, 16.0F};
+    const std::array entries{
+        solidEntry(1, {4.0F, 4.0F, 2.0F, 2.0F}, clip),
+        glyphEntry(2, bounds, clip, {0, 0, 16, 16}, 0),
+        solidEntry(3, bounds, clip),
+        solidEntry(4, bounds, {2.5F, 3.5F, 8.0F, 4.0F}),
+        solidEntry(5, bounds, clip),
+    };
+    auto builder = createBuilder({.commandCount = 5, .clipCount = 2, .batchCount = 5});
+    const auto view = paintView(entries, {16.0F, 16.0F});
+    const auto check = [&](Render::UIPixelRect viewport, Render::UIPixelRect full,
+                           Render::UIPixelRect shorter) {
+        auto result = Integration::buildUIDisplayList(builder, view, {.framebufferViewport = viewport});
+        ASSERT_TRUE(result.has_value()) << result.error().message;
+        const auto commands = result->displayList.commands();
+        ASSERT_EQ(commands.size(), 5U);
+        EXPECT_EQ(result->statistics.redundantClipElisionCount, 1U);
+        EXPECT_FALSE(commands[0].clip.hasClip());
+        ASSERT_EQ(result->displayList.clips().size(), 2U);
+        for (usize i = 1; i < commands.size(); ++i)
+        {
+            const auto* resolved = result->displayList.resolveClip(commands[i].clip);
+            ASSERT_NE(resolved, nullptr);
+            EXPECT_EQ(*resolved, i == 3 ? shorter : full);
+        }
+    };
+    check({0, 0, 16, 16}, {2, 3, 9, 9}, {2, 3, 9, 5});
+    check({7, 9, 32, 24}, {12, 14, 16, 13}, {12, 14, 16, 7});
 }
 
 TEST_F(UIRenderDisplayListTest, RejectsDuplicateOrDescendingSourcePaintOrdinals)
@@ -1033,6 +1546,205 @@ TEST_F(UIRenderDisplayListTest, ResolvesAndDeduplicatesImageResourcesWithExactUv
     EXPECT_EQ(result->displayList.batches().front().commandCount, 2U);
 }
 
+TEST_F(UIRenderDisplayListTest, FullNonPowerOfTwoImageRetainsExactUvForMipSelection)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    Render::RenderFramePacket packet;
+    ASSERT_TRUE(packet.beginFrame(1));
+    ImageResolverState state{.root = root.rootNodeId(), .texture = internTexture(packet, 81),
+                             .pixelWidth = 41, .pixelHeight = 47};
+    state.initializeResolver();
+    std::array entries{imageEntry(1, state.root, imageAsset(), {.width = 41, .height = 47},
+                                  UI::UIImageSampling::Linear)};
+    entries[0].imageSource.texturePixelExtent = {.width = 41, .height = 47};
+    std::array<Integration::UIRenderImageResolutionCacheEntry, 1> cache{};
+    auto builder = createBuilder({.commandCount = 1, .clipCount = 0, .batchCount = 1});
+    auto result = Integration::buildUIDisplayList(
+        builder, paintView(entries, {100.0F, 100.0F}), {.framebufferViewport = {0, 0, 125, 125}},
+        {.resourceSink = &packet.resourceSink(),
+         .resolverLookup = {.userData = &state, .find = &findImageResolver}, .cache = cache});
+    ASSERT_TRUE(result);
+    ASSERT_EQ(result->displayList.commands().size(), 1U);
+    EXPECT_EQ(result->displayList.commands().front().uv, Render::UINormalizedUvRect{});
+}
+
+TEST_F(UIRenderDisplayListTest, ImageScratchSkipsInactiveFramesAndResetsOnlyTheActivePrefixAfterRollback)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto owner = createRoot(*context);
+    ASSERT_TRUE(owner);
+    const auto root = owner.rootNodeId();
+    const auto asset = imageAsset();
+    constexpr UI::UILogicalRect rect{0, 0, 100, 100};
+    constexpr Integration::UIRenderViewportMapping mapping{{0, 0, 100, 100}};
+    const std::array solid{solidEntry(1, rect, rect)};
+    const std::array image{imageEntry(1, root, asset)};
+    const std::array repeated{imageEntry(1, root, asset), imageEntry(2, root, asset)};
+    auto builder = createBuilder({.commandCount = 1, .clipCount = 0, .batchCount = 1});
+    Render::RenderFramePacket packet;
+    ASSERT_TRUE(packet.beginFrame(1).has_value());
+    ImageResolverState state{.root = root, .texture = internTexture(packet, 81)};
+    state.initializeResolver();
+    std::array<Integration::UIRenderImageResolutionCacheEntry, 8> cache{};
+    using State = Integration::UIRenderImageResolutionState;
+    cache.fill({.root = root, .asset = asset, .resourceOrdinal = 99, .state = State::Unavailable});
+    Integration::UIRenderImageBuildContext images{
+        .resourceSink = &packet.resourceSink(),
+        .resolverLookup = {.userData = &state, .find = &findImageResolver},
+        .cache = cache,
+    };
+
+    auto plain = Integration::buildUIDisplayList(builder, paintView(solid, {100, 100}), mapping, images);
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(plain->statistics.submittedSolidQuadCount, 1U);
+    auto suspended = Integration::buildUIDisplayList(builder, paintView(image, {100, 100}), {}, images);
+    ASSERT_TRUE(suspended.has_value());
+    EXPECT_TRUE(suspended->displayList.empty());
+    EXPECT_EQ(state.callCount, 0U);
+    for (const auto& slot : cache)
+    {
+        EXPECT_EQ(slot.state, State::Unavailable);
+        EXPECT_EQ(slot.resourceOrdinal, 99U);
+    }
+
+    // A second command overflows the builder after the first lookup succeeded.
+    auto failed = Integration::buildUIDisplayList(builder, paintView(repeated, {100, 100}), mapping, images);
+    ASSERT_FALSE(failed.has_value());
+    EXPECT_EQ(failed.error().code, Render::RenderErrorCode::DisplayListCapacityExceeded);
+    EXPECT_TRUE(builder.publishedView().empty());
+    EXPECT_EQ(state.callCount, 1U);
+    EXPECT_EQ(cache[4].state, State::Unavailable);
+
+    Render::RenderFramePacket nextPacket;
+    ASSERT_TRUE(nextPacket.beginFrame(2).has_value());
+    images.resourceSink = &nextPacket.resourceSink();
+    state.texture = internTexture(nextPacket, 82);
+    auto retry = Integration::buildUIDisplayList(builder, paintView(image, {100, 100}), mapping, images);
+    ASSERT_TRUE(retry.has_value());
+    ASSERT_EQ(retry->displayList.commands().size(), 1U);
+    EXPECT_EQ(retry->displayList.commands().front().texture, state.texture);
+    EXPECT_EQ(retry->displayList.commands().front().resourceOrdinal, 0U);
+    EXPECT_EQ(state.callCount, 2U);
+    EXPECT_EQ(images.cache.size(), cache.size());
+
+    // Growing the prefix again must not revive either packet's texture.
+    state.available = false;
+    auto unavailable = Integration::buildUIDisplayList(builder, paintView(repeated, {100, 100}), mapping, images);
+    ASSERT_TRUE(unavailable.has_value());
+    EXPECT_TRUE(unavailable->displayList.empty());
+    EXPECT_EQ(unavailable->statistics.skippedImageUnavailableCount, 1U);
+    EXPECT_EQ(state.callCount, 3U);
+}
+
+TEST_F(UIRenderDisplayListTest, FullImageScratchFindsCollidingKeysAndRejectsAnExtraKey)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto owner = createRoot(*context);
+    ASSERT_TRUE(owner);
+    const auto root = owner.rootNodeId();
+    Render::RenderFramePacket packet;
+    ASSERT_TRUE(packet.beginFrame(1).has_value());
+    ImageResolverState state{.root = root, .texture = internTexture(packet, 83)};
+    state.initializeResolver();
+    std::array<Integration::UIRenderImageResolutionCacheEntry, 2> cache{};
+    auto builder = createBuilder({.commandCount = 4, .clipCount = 0, .batchCount = 4});
+    // Equal low bits collide in the two-slot table. Exercise both starting slots.
+    for (const int lowBit : {0, 1})
+    {
+        const auto asset = [lowBit](u8 index) {
+            auto bytes = imageAsset().bytes();
+            bytes.back() = static_cast<std::byte>(index * 2 + lowBit);
+            return *Core::AssetId::fromBytes(bytes);
+        };
+        std::array entries{imageEntry(1, root, asset(0)), imageEntry(2, root, asset(1)),
+                           imageEntry(3, root, asset(0)), imageEntry(4, root, asset(1))};
+        const auto build = [&] {
+            return Integration::buildUIDisplayList(
+                builder, paintView(entries, {100, 100}), {.framebufferViewport = {0, 0, 100, 100}},
+                {.resourceSink = &packet.resourceSink(),
+                 .resolverLookup = {.userData = &state, .find = &findImageResolver},
+                 .cache = cache});
+        };
+        state.callCount = 0;
+        auto full = build();
+        ASSERT_TRUE(full.has_value());
+        EXPECT_EQ(state.callCount, 2U);
+        ASSERT_EQ(full->displayList.commands().size(), 4U);
+        EXPECT_EQ(full->displayList.commands()[2].resourceOrdinal, 0U);
+        EXPECT_EQ(full->displayList.commands()[3].resourceOrdinal, 1U);
+
+        entries.back() = imageEntry(4, root, asset(2));
+        auto overflow = build();
+        ASSERT_FALSE(overflow.has_value());
+        EXPECT_EQ(overflow.error().code, Core::CoreErrorCode::CapacityExceeded);
+        EXPECT_EQ(state.callCount, 4U);
+        EXPECT_TRUE(builder.publishedView().empty());
+    }
+}
+
+TEST_F(UIRenderDisplayListTest, RepeatedImageLookupTracksRootAssetExtentAndBuildLifetime)
+{
+    auto context = UI::UIContext::Create(window, {.nodeCapacity = 4, .rootCapacity = 2});
+    ASSERT_TRUE(context.has_value());
+    auto first = createRoot(**context);
+    auto second = createRoot(**context);
+    ASSERT_TRUE(first && second);
+    const auto root = first.rootNodeId();
+    const auto asset = imageAsset();
+    const auto other = Core::AssetId::parseCanonical("00112233445566778899aabbccddee01");
+    ASSERT_TRUE(other.has_value());
+    std::array entries{
+        imageEntry(1, root, asset),
+        imageEntry(2, root, asset),
+        imageEntry(3, second.rootNodeId(), asset),
+        imageEntry(4, second.rootNodeId(), asset),
+        imageEntry(5, root, asset),
+        imageEntry(6, root, *other),
+        imageEntry(7, root, *other),
+        imageEntry(8, root, asset),
+    };
+    entries[1].imageSource.texturePixelExtent.width = 64;
+    Render::RenderFramePacket packet;
+    ASSERT_TRUE(packet.beginFrame(1).has_value());
+    ImageResolverState state{.root = root, .texture = internTexture(packet, 81)};
+    state.initializeResolver();
+    std::array<Integration::UIRenderImageResolutionCacheEntry, 3> cache{};
+    auto builder = createBuilder({.commandCount = 8, .clipCount = 0, .batchCount = 8});
+    const auto build = [&] {
+        return Integration::buildUIDisplayList(
+            builder, paintView(entries, {100.0F, 100.0F}), {.framebufferViewport = {0, 0, 100, 100}},
+            {.resourceSink = &packet.resourceSink(),
+             .resolverLookup = {.userData = &state, .find = &findImageResolver},
+             .cache = cache});
+    };
+
+    auto ready = build();
+    ASSERT_TRUE(ready.has_value()) << ready.error().message;
+    EXPECT_EQ(state.callCount, 2U);
+    EXPECT_EQ(ready->statistics.skippedImageMissingResolverCount, 1U);
+    EXPECT_EQ(ready->statistics.skippedImageExtentMismatchCount, 1U);
+    const auto commands = ready->displayList.commands();
+    ASSERT_EQ(commands.size(), 5U);
+    EXPECT_EQ(commands[0].resourceOrdinal, 0U);
+    EXPECT_EQ(commands[1].resourceOrdinal, 0U);
+    EXPECT_EQ(commands[2].resourceOrdinal, 2U);
+    EXPECT_EQ(commands[3].resourceOrdinal, 2U);
+    EXPECT_EQ(commands[4].resourceOrdinal, 0U);
+
+    state.available = false;
+    auto unavailable = build();
+    ASSERT_TRUE(unavailable.has_value()) << unavailable.error().message;
+    EXPECT_TRUE(unavailable->displayList.empty());
+    EXPECT_EQ(state.callCount, 4U);
+    EXPECT_EQ(unavailable->statistics.skippedImageUnavailableCount, 2U);
+    EXPECT_EQ(unavailable->statistics.skippedImageMissingResolverCount, 1U);
+}
+
 TEST_F(UIRenderDisplayListTest, IndependentFractionalImageRetainsCoverProjection)
 {
     auto context = createContext(window);
@@ -1344,6 +2056,94 @@ TEST_F(UIRenderDisplayListTest, RejectsMalformedImageMetadataBeforeResolverInvoc
     EXPECT_EQ(builder.statistics().rolledBackBuildCount, malformedEntries.size());
 }
 
+TEST_F(UIRenderDisplayListTest, LayoutDebugOrdinalsFollowSourceEvenWhenTheLastImageIsSkipped)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    constexpr UI::UILogicalSize viewport{100, 100};
+    constexpr UI::UILogicalRect clip{0, 0, 100, 100};
+    const std::array layout{UI::UILayoutDebugEntry{.node = root.rootNodeId(), .worldRect = clip}};
+    const Integration::UIRenderLayoutDebugOverlay overlay{
+        .options = {.enabled = true, .showAllVisibleBounds = true},
+        .snapshot = {layout, 1, 1, viewport}};
+    const Integration::UIRenderViewportMapping mapping{.framebufferViewport = {0, 0, 100, 100}};
+    auto builder = createBuilder({.commandCount = 8, .clipCount = 0, .batchCount = 8});
+    std::array<Integration::UIRenderImageResolutionCacheEntry, 1> cache{};
+    std::array entries{solidEntry(3, clip, clip), imageEntry(97, root.rootNodeId(), imageAsset())};
+    auto skipped = Integration::buildUIDisplayList(
+        builder, paintView(entries, viewport), mapping, {.cache = cache}, overlay);
+    ASSERT_TRUE(skipped.has_value()) << skipped.error().message;
+    EXPECT_EQ(skipped->statistics.skippedImageMissingResolverCount, 1U);
+    ASSERT_GT(skipped->displayList.commands().size(), 1U);
+    EXPECT_EQ(skipped->displayList.commands()[1].paintOrdinal, 98U);
+
+    entries.back().paintOrdinal = (std::numeric_limits<u32>::max)();
+    auto exhausted = Integration::buildUIDisplayList(
+        builder, paintView(entries, viewport), mapping, {.cache = cache}, overlay);
+    ASSERT_FALSE(exhausted.has_value());
+    EXPECT_EQ(exhausted.error().code, Core::CoreErrorCode::CapacityExceeded);
+    EXPECT_TRUE(builder.publishedView().empty());
+
+    const std::array<UI::UICommittedPaintEntry, 0> empty{};
+    auto overlayOnly = Integration::buildUIDisplayList(
+        builder, paintView(empty, viewport), mapping, {}, overlay);
+    ASSERT_TRUE(overlayOnly.has_value()) << overlayOnly.error().message;
+    ASSERT_FALSE(overlayOnly->displayList.empty());
+    EXPECT_EQ(overlayOnly->displayList.commands().front().paintOrdinal, 0U);
+}
+
+TEST_F(UIRenderDisplayListTest, LayoutDebugExclusionUsesPreorderForBoundsAndSelection)
+{
+    auto context = UI::UIContext::Create(window, {.nodeCapacity = 4, .rootCapacity = 1});
+    ASSERT_TRUE(context.has_value());
+    auto root = createRoot(**context);
+    ASSERT_TRUE(root);
+    auto author = (*context)->authoring().rootBuilder();
+    auto panel = author.createElement(root.rootNodeId(), UI::makePanelElement());
+    ASSERT_TRUE(panel.has_value());
+    auto child = author.createElement(*panel, UI::makePanelElement());
+    auto sibling = author.createElement(root.rootNodeId(), UI::makePanelElement());
+    ASSERT_TRUE(child.has_value());
+    ASSERT_TRUE(sibling.has_value());
+
+    constexpr UI::UILogicalSize viewport{100, 100};
+    // The sibling ends the panel's subtree but comes first in storage. The
+    // child extends outside the panel, so a screen cutout alone cannot hide it.
+    std::array layout{
+        UI::UILayoutDebugEntry{.node = root.rootNodeId()},
+        UI::UILayoutDebugEntry{.node = *sibling, .depth = 1, .preorder = 3, .worldRect = {60, 10, 10, 10}},
+        UI::UILayoutDebugEntry{.node = *panel, .depth = 1, .preorder = 1, .worldRect = {10, 10, 10, 10}},
+        UI::UILayoutDebugEntry{.node = *child, .depth = 2, .preorder = 2, .worldRect = {30, 10, 10, 10}}};
+    const std::array<UI::UICommittedPaintEntry, 0> paint{};
+    auto builder = createBuilder({.commandCount = 16, .clipCount = 0, .batchCount = 16});
+    const auto build = [&](UI::UINodeId selected, bool showAll) {
+        return Integration::buildUIDisplayList(
+            builder, paintView(paint, viewport), {.framebufferViewport = {0, 0, 100, 100}}, {},
+            {.options = {.enabled = true, .showAllVisibleBounds = showAll,
+                         .selectedNode = selected, .excludedSubtreeRoot = *panel},
+             .snapshot = {layout, 1, 1, viewport}});
+    };
+    for (const bool showAll : {false, true})
+    {
+        SCOPED_TRACE(showAll);
+        auto hidden = build(*child, showAll);
+        ASSERT_TRUE(hidden.has_value()) << hidden.error().message;
+        EXPECT_EQ(hidden->statistics.layoutDebugSelectedEntryCount, 0U);
+        EXPECT_EQ(hidden->displayList.commands().size(), showAll ? 4U : 0U);
+        for (const auto& command : hidden->displayList.commands())
+        {
+            EXPECT_GE(command.bounds.x, 60);
+        }
+
+        auto visible = build(*sibling, showAll);
+        ASSERT_TRUE(visible.has_value()) << visible.error().message;
+        EXPECT_EQ(visible->statistics.layoutDebugSelectedEntryCount, 1U);
+        EXPECT_EQ(visible->displayList.commands().size(), showAll ? 8U : 4U);
+    }
+}
+
 TEST_F(UIRenderDisplayListTest, LayoutDebugOverlaySkipsExcludedWindowArea)
 {
     auto contextResult = UI::UIContext::Create(
@@ -1467,6 +2267,23 @@ TEST_F(UIRenderDisplayListTest, GlyphsKeepFractionalEdgesAndOnlySnapTheSharedRun
     EXPECT_NEAR(commands[1].vertices->topLeft.x - commands[0].vertices->topLeft.x, 3.3F, 0.00001F);
     EXPECT_EQ(commands[0].glyphImageKind, Render::UIGlyphImageKind::Msdf);
     EXPECT_FLOAT_EQ(commands[0].glyphDistanceRange, 4.0F);
+    for (const u32 size : {100U, 125U, 150U, 200U})
+    {
+        const float scale = static_cast<float>(size) / 100.0F;
+        auto scaled = Integration::buildUIDisplayList(builder, paintView(entries, {100, 100}),
+            {.framebufferViewport = {0, 0, size, size}});
+        ASSERT_TRUE(scaled);
+        const auto run = scaled->displayList.commands();
+        ASSERT_EQ(run.size(), 2U);
+        ASSERT_TRUE(run[0].vertices && run[1].vertices);
+        const auto& first = *run[0].vertices;
+        const auto& second = *run[1].vertices;
+        EXPECT_NEAR(first.topLeft.y + 8.0F * scale, std::round(10.2F * scale), 0.00001F);
+        EXPECT_FLOAT_EQ(first.topLeft.y, second.topLeft.y);
+        EXPECT_NEAR(first.topRight.x - first.topLeft.x, 1.25F * scale, 0.00001F);
+        EXPECT_NEAR(second.topLeft.x - first.topLeft.x, 2.2F * scale, 0.00001F);
+        EXPECT_FALSE(run[0].lineCoverage);
+    }
     entries[0].glyphPixelSnap = UI::UITextPixelSnap::None;
     auto unsnapped = Integration::buildUIDisplayList(builder, paintView(entries, {100, 100}),
                                                     {.framebufferViewport = {0, 0, 150, 150}});
@@ -1538,6 +2355,186 @@ TEST_F(UIRenderDisplayListTest, ScrolledTextEditProjectsSelectionGlyphAndCaretTo
             EXPECT_FLOAT_EQ(cursor.topRight.x - cursor.topLeft.x, 2.0F * scale);
         }
     }
+}
+
+TEST_F(UIRenderDisplayListTest, GlyphBoundsRoundOutwardAcrossZeroAndGuardFloatOverflow)
+{
+    constexpr UI::UILogicalRect clip{0, 0, 100, 100};
+    constexpr float wide = 2147483648.0F;
+    auto builder = createBuilder({.commandCount = 3, .clipCount = 1, .batchCount = 3});
+    const auto build = [&](const auto& entries) {
+        return Integration::buildUIDisplayList(
+            builder, paintView(entries, {100, 100}), {.framebufferViewport = {0, 0, 100, 100}});
+    };
+    // The projected right edge fits in i32 as a double but rounds to 2^31
+    // as a GPU float. Reject it before converting that edge to an integer.
+    auto overflow = build(std::array{glyphEntry(0, {-2, 0, wide, 4}, clip, {0, 0, 4, 4}, 0)});
+    ASSERT_FALSE(overflow);
+    EXPECT_EQ(overflow.error().code, Core::CoreErrorCode::InvalidArgument);
+
+    const std::array entries{
+        glyphEntry(0, {-0.75F, -1.25F, 1.5F, 2.25F}, clip, {0, 0, 4, 4}, 0),
+        glyphEntry(1, {1.75F, 2, 1.25F, 2.25F}, clip, {0, 0, 4, 4}, 0),
+        glyphEntry(2, {-128, 0, wide, 4}, clip, {0, 0, 4, 4}, 0)};
+    const auto result = build(entries);
+    ASSERT_TRUE(result) << result.error().message;
+    const auto commands = result->displayList.commands();
+    ASSERT_EQ(commands.size(), entries.size());
+    EXPECT_EQ(commands[0].bounds, (Render::UIPixelRect{-1, -2, 2, 3}));
+    ASSERT_TRUE(commands[0].vertices);
+    EXPECT_EQ(commands[0].vertices->topLeft, (Render::UISubpixelPoint{-0.75F, -1.25F}));
+    EXPECT_EQ(commands[0].vertices->bottomRight, (Render::UISubpixelPoint{0.75F, 1}));
+    EXPECT_TRUE(commands[0].clip.hasClip());
+    EXPECT_EQ(commands[1].bounds, (Render::UIPixelRect{1, 2, 2, 3}));
+    EXPECT_FALSE(commands[1].clip.hasClip());
+    EXPECT_EQ(commands[2].bounds, (Render::UIPixelRect{-128, 0, 2147483648U, 4}));
+}
+
+TEST_F(UIRenderDisplayListTest, GlyphSnapTracksEachAxisAcrossModesOriginsAndViewportChanges)
+{
+    using Snap = UI::UITextPixelSnap;
+    const auto glyph = [](u32 ordinal, Snap snap, UI::UILogicalPoint origin) {
+        auto entry = glyphEntry(ordinal, {10.25F, 20.25F, 4, 6}, {0, 0, 100, 100}, {0, 0, 4, 6}, 0);
+        entry.glyphRunOrigin = origin;
+        entry.glyphPixelSnap = snap;
+        return entry;
+    };
+    const std::array entries{
+        glyph(0, Snap::RunOrigin, {1.25F, 2.25F}),
+        glyph(1, Snap::Baseline,  {1.25F, 2.25F}),
+        glyph(2, Snap::None,      {1.25F, 2.25F}),
+        glyph(3, Snap::RunOrigin, {1.75F, 2.25F}),
+        glyph(4, Snap::RunOrigin, {1.75F, 2.75F}),
+        glyph(5, Snap::RunOrigin, {1.25F, 2.25F}),
+    };
+    auto builder = createBuilder({.commandCount = 6, .clipCount = 1, .batchCount = 1});
+    const auto verify = [&](Render::UIPixelRect viewport,
+                            const std::array<Render::UISubpixelPoint, 6>& expected) {
+        auto result = Integration::buildUIDisplayList(
+            builder, paintView(entries, {100, 100}), {.framebufferViewport = viewport});
+        ASSERT_TRUE(result.has_value()) << result.error().message;
+        const auto commands = result->displayList.commands();
+        ASSERT_EQ(commands.size(), expected.size());
+        for (usize i = 0; i < expected.size(); ++i)
+        {
+            ASSERT_TRUE(commands[i].vertices);
+            EXPECT_EQ(commands[i].vertices->topLeft, expected[i]) << i;
+        }
+    };
+    verify({0, 0, 100, 100}, {{{10, 20}, {10.25F, 20}, {10.25F, 20.25F},
+                               {10.5F, 20}, {10.5F, 20.5F}, {10, 20}}});
+    verify({1, 2, 200, 300}, {{{22, 63}, {21.5F, 63}, {21.5F, 62.75F},
+                               {22, 63}, {22, 62.5F}, {22, 63}}});
+}
+
+TEST_F(UIRenderDisplayListTest, TransientTransformPreservesSharedGridEdgesAndLocalClips)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto moving = context->authoring().rootBuilder().createElement(root.rootNodeId(), UI::makePanelElement());
+    ASSERT_TRUE(moving);
+    constexpr UI::UILogicalSize viewport{100, 100};
+    constexpr UI::UILogicalRect windowClip{0, 0, 100, 100};
+    const std::array layout{
+        UI::UILayoutDebugEntry{.node = root.rootNodeId(), .effectiveClip = windowClip},
+        UI::UILayoutDebugEntry{.node = *moving, .depth = 1, .preorder = 1}};
+    constexpr UI::UILogicalPoint offset{0.2F, 0.6F};
+    constexpr UI::UILogicalRect cell{13, 3.1F, 17.6F, 9.5F};
+    // The stationary box has the same translated origin and extent, but its
+    // far edges round down at 125%. It must not share either cached projection.
+    constexpr UI::UILogicalRect fixed{cell.x + offset.x, cell.y + offset.y, cell.width, cell.height};
+    const auto grid = [](u32 ordinal, u32 layoutOrdinal, UI::UILogicalRect bounds, UI::UILogicalRect clip,
+                         UI::UICommittedGridPart part = UI::UICommittedGridPart::Background) {
+        auto entry = solidEntry(ordinal, bounds, clip);
+        entry.layoutOrdinal = layoutOrdinal;
+        entry.gridPart = part;
+        return entry;
+    };
+    const std::array entries{
+        grid(0, 0, fixed, windowClip),
+        grid(1, 1, cell, windowClip),
+        grid(2, 1, cell, windowClip, UI::UICommittedGridPart::Right),
+        grid(3, 1, cell, windowClip, UI::UICommittedGridPart::Bottom),
+        grid(4, 1, {cell.right(), cell.bottom(), 8, 8}, windowClip),
+        grid(5, 1, windowClip, cell),
+        grid(6, 0, windowClip, fixed)};
+    TrackingMemoryResource storage;
+    auto builder = createBuilder({.commandCount = 7, .clipCount = 2, .batchCount = 7}, storage);
+    const auto allocations = storage.allocationCount();
+    const auto result = Integration::buildUIDisplayList(
+        builder, paintView(entries, viewport), {.framebufferViewport = {0, 0, 125, 125}}, {},
+        {.options = {.enabled = true, .excludedSubtreeRoot = root.rootNodeId(),
+                     .transientTransformRoot = *moving, .transientTransformOffset = offset},
+         .snapshot = {layout, 1, 1, viewport}});
+    ASSERT_TRUE(result) << result.error().message;
+    const auto commands = result->displayList.commands();
+    ASSERT_EQ(commands.size(), entries.size());
+    EXPECT_EQ(commands[0].bounds, (Render::UIPixelRect{16, 5, 22, 11}));
+    EXPECT_EQ(commands[1].bounds, (Render::UIPixelRect{16, 5, 23, 12}));
+    EXPECT_EQ(commands[2].bounds, (Render::UIPixelRect{38, 5, 1, 11}));
+    EXPECT_EQ(commands[3].bounds, (Render::UIPixelRect{16, 16, 23, 1}));
+    EXPECT_EQ(commands[4].bounds.x, 39);
+    EXPECT_EQ(commands[4].bounds.y, 17);
+    const auto* movedClip = result->displayList.resolveClip(commands[5].clip);
+    const auto* fixedClip = result->displayList.resolveClip(commands[6].clip);
+    ASSERT_NE(movedClip, nullptr);
+    ASSERT_NE(fixedClip, nullptr);
+    EXPECT_EQ(*movedClip, commands[1].bounds);
+    EXPECT_EQ(*fixedClip, commands[0].bounds);
+    EXPECT_EQ(storage.allocationCount(), allocations);
+}
+
+TEST_F(UIRenderDisplayListTest, TransientTransformMovesLinePivotAndGlyphOriginWithoutChangingSnapshot)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    constexpr UI::UILogicalSize viewport{100, 100};
+    constexpr UI::UILogicalRect clip{0, 0, 100, 100};
+    const std::array layout{UI::UILayoutDebugEntry{.node = root.rootNodeId(), .effectiveClip = clip}};
+    auto line = solidEntry(0, {10, 9, 10, 2}, clip);
+    line.kind = UI::UICommittedPaintKind::SolidLine;
+    line.lineStart = {10, 10};
+    line.lineEnd = {20, 10};
+    line.lineThickness = 2;
+    line.rotationPivot = line.lineStart;
+    line.rotationRadians = std::numbers::pi_v<float> / 2;
+    auto glyph = glyphEntry(1, {21.25F, 25, 4, 6}, clip, {0, 0, 4, 6}, 0);
+    glyph.glyphRunOrigin = {20.25F, 25};
+    glyph.glyphPixelSnap = UI::UITextPixelSnap::RunOrigin;
+    const std::array entries{line, glyph};
+    auto builder = createBuilder({.commandCount = 2, .clipCount = 1, .batchCount = 2});
+    const Integration::UIRenderViewportMapping mapping{.framebufferViewport = {0, 0, 100, 100}};
+    auto moved = Integration::buildUIDisplayList(
+        builder, paintView(entries, viewport), mapping, {},
+        {.options = {.enabled = true,
+                     .excludedSubtreeRoot = root.rootNodeId(),
+                     .transientTransformRoot = root.rootNodeId(),
+                     .transientTransformOffset = {4.5F, 2.75F}},
+         .snapshot = {layout, 1, 1, viewport}});
+    ASSERT_TRUE(moved.has_value()) << moved.error().message;
+    const auto commands = moved->displayList.commands();
+    ASSERT_EQ(commands.size(), 2U);
+    ASSERT_TRUE(commands[0].vertices);
+    EXPECT_FLOAT_EQ(commands[0].vertices->topLeft.x, 15.5F);
+    EXPECT_FLOAT_EQ(commands[0].vertices->topLeft.y, 12.75F);
+    EXPECT_FLOAT_EQ(commands[0].vertices->topRight.x, 15.5F);
+    EXPECT_FLOAT_EQ(commands[0].vertices->topRight.y, 22.75F);
+    ASSERT_TRUE(commands[1].vertices);
+    EXPECT_EQ(commands[1].vertices->topLeft, (Render::UISubpixelPoint{26, 28}));
+
+    auto original = Integration::buildUIDisplayList(builder, paintView(entries, viewport), mapping);
+    ASSERT_TRUE(original.has_value()) << original.error().message;
+    const auto restored = original->displayList.commands();
+    ASSERT_EQ(restored.size(), 2U);
+    ASSERT_TRUE(restored[0].vertices);
+    EXPECT_FLOAT_EQ(restored[0].vertices->topRight.x, 11.0F);
+    EXPECT_FLOAT_EQ(restored[0].vertices->topRight.y, 20.0F);
+    ASSERT_TRUE(restored[1].vertices);
+    EXPECT_EQ(restored[1].vertices->topLeft, (Render::UISubpixelPoint{21, 25}));
 }
 
 TEST_F(UIRenderDisplayListTest, LayoutDebugTransientTransformMovesOnlyItsSubtree)
@@ -1661,6 +2658,54 @@ TEST_F(UIRenderDisplayListTest, LayoutDebugTransientTransformMovesOnlyItsSubtree
               (Render::UIPixelRect{.x = 90, .y = 20, .width = 10, .height = 20}));
 }
 
+TEST_F(UIRenderDisplayListTest, TransientTransformUsesPreorderAndCurrentTargetOnEachBuild)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto first = context->authoring().rootBuilder().createElement(root.rootNodeId(), UI::makePanelElement());
+    auto second = context->authoring().rootBuilder().createElement(root.rootNodeId(), UI::makePanelElement());
+    ASSERT_TRUE(first.has_value());
+    ASSERT_TRUE(second.has_value());
+
+    constexpr UI::UILogicalSize viewport{100, 100};
+    constexpr UI::UILogicalRect clip{0, 0, 100, 100};
+    // The sibling ending the first subtree precedes it in storage.
+    std::array layout{
+        UI::UILayoutDebugEntry{.node = root.rootNodeId(), .effectiveClip = clip},
+        UI::UILayoutDebugEntry{.node = *second, .depth = 1, .preorder = 2},
+        UI::UILayoutDebugEntry{.node = *first, .depth = 1, .preorder = 1}};
+    std::array entries{solidEntry(0, {10, 10, 5, 5}, clip), solidEntry(1, {30, 10, 5, 5}, clip)};
+    entries[0].layoutOrdinal = 1;
+    entries[1].layoutOrdinal = 2;
+    auto builder = createBuilder({.commandCount = 2, .clipCount = 1, .batchCount = 2});
+    const auto build = [&](UI::UINodeId target) {
+        return Integration::buildUIDisplayList(
+            builder, paintView(entries, viewport), {.framebufferViewport = {0, 0, 100, 100}}, {},
+            {.options = {.enabled = true, .transientTransformRoot = target,
+                         .transientTransformOffset = {4, 0}},
+             .snapshot = {layout, 1, 1, viewport}});
+    };
+    auto moved = build(*first);
+    ASSERT_TRUE(moved.has_value()) << moved.error().message;
+    ASSERT_EQ(moved->displayList.commands().size(), 2U);
+    EXPECT_EQ(moved->displayList.commands()[0].bounds.x, 14);
+    EXPECT_EQ(moved->displayList.commands()[1].bounds.x, 30);
+
+    // A match must not stop validation of later entries outside the subtree.
+    layout.back().worldRect.width = -1;
+    auto invalid = build(*second);
+    ASSERT_FALSE(invalid.has_value());
+    EXPECT_EQ(invalid.error().code, Core::CoreErrorCode::InvalidArgument);
+    layout.back().worldRect.width = 0;
+    auto switched = build(*second);
+    ASSERT_TRUE(switched.has_value()) << switched.error().message;
+    ASSERT_EQ(switched->displayList.commands().size(), 2U);
+    EXPECT_EQ(switched->displayList.commands()[0].bounds.x, 10);
+    EXPECT_EQ(switched->displayList.commands()[1].bounds.x, 34);
+}
+
 TEST_F(UIRenderDisplayListTest, LayoutDebugTransientTransformKeepsViewportClipFixed)
 {
     auto contextResult = UI::UIContext::Create(
@@ -1732,6 +2777,52 @@ TEST_F(UIRenderDisplayListTest, LayoutDebugTransientTransformKeepsViewportClipFi
     ASSERT_EQ(result->displayList.clips().size(), 1U);
     EXPECT_EQ(result->displayList.clips().front(),
               (Render::UIPixelRect{.x = 0, .y = 0, .width = 100, .height = 100}));
+}
+
+TEST_F(UIRenderDisplayListTest, LayoutDebugTransientTransformRevealsCanvasContentWithoutRecommit)
+{
+    auto contextResult = UI::UIContext::Create(window, {
+        .nodeCapacity = 3, .rootCapacity = 1, .paintSnapshotCapacity = 1, .canvasCommandCapacity = 2,
+        .layoutDebuggerSnapshotCapacity = 3, .applyDefaultProductChrome = false,
+    });
+    ASSERT_TRUE(contextResult);
+    auto context = std::move(*contextResult);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto updater = context->authoring().treeUpdater(root).value();
+    const UI::UICanvasCommand command{.bounds = {105, 10, 5, 5}, .color = UI::rgb(0x2468AC)};
+    UI::UILayoutStyle layout;
+    layout.placement = UI::UILayoutPlacement::Overlay;
+    layout.size = {UI::UILayoutLength::Px(120), UI::UILayoutLength::Px(100)};
+    auto descriptor = UI::makePanelElement(layout);
+    descriptor.visual.canvas = std::span(&command, 1);
+    const auto viewport = updater.createElement(root.rootNodeId(), descriptor);
+    ASSERT_TRUE(viewport);
+    // This smaller clip moves with the primitive, so it can never reveal it.
+    layout.size.width = UI::UILayoutLength::Px(50);
+    auto local = UI::makePanelElement(layout);
+    local.visual.canvas = std::span(&command, 1);
+    ASSERT_TRUE(updater.createElement(*viewport, local));
+    ASSERT_TRUE(context->publication().commitLayout({100, 100}));
+    const auto paint = context->publication().committedPaint();
+    ASSERT_EQ(paint.size(), 1U);
+    EXPECT_EQ(paint.entries().front().node, *viewport);
+
+    auto builder = createBuilder({.commandCount = 4, .clipCount = 4, .batchCount = 4});
+    const auto result = Integration::buildUIDisplayList(
+        builder, paint, {.framebufferViewport = {0, 0, 100, 100}}, {},
+        Integration::UIRenderLayoutDebugOverlay{
+            .options = {
+                .enabled = true, .excludedSubtreeRoot = *viewport, .transientTransformRoot = *viewport,
+                .transientTransformOffset = {-15, 0},
+            },
+            .snapshot = context->publication().committedLayoutDebugSnapshot(),
+        });
+    ASSERT_TRUE(result) << result.error().message;
+    const auto commands = result->displayList.commands();
+    ASSERT_FALSE(commands.empty());
+    EXPECT_EQ(commands.front().paintOrdinal, paint.entries().front().paintOrdinal);
+    EXPECT_EQ(commands.front().bounds, (Render::UIPixelRect{90, 10, 5, 5}));
 }
 
 TEST_F(UIRenderDisplayListTest, LayoutDebugTransientTransformRejectsRootOutsideSnapshot)

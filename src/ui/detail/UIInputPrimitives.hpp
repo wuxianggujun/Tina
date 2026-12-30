@@ -11,6 +11,16 @@
 
 namespace Tina::UI::Detail {
 
+// Borrowed for one dispatch. Capture redirects the route, but a drag still
+// needs the physical leaf and its ancestors from the original point query.
+struct UIPointerHitPath final {
+    std::span<const UICommittedHitEntry> entries;
+    u32 leaf;
+    u32 modal;
+    const void* context;
+    bool (*enabled)(const void*, UINodeId) noexcept;
+};
+
 [[nodiscard]] constexpr bool isValidPointerHitPolicy(
     UIPointerHitPolicy policy) noexcept
 {
@@ -77,6 +87,63 @@ namespace Tina::UI::Detail {
     return InvalidUIHitEntryIndex;
 }
 
+[[nodiscard]] constexpr u32 findHitEntryIndex(
+    UINodeId node, std::span<const UICommittedHitEntry> entries,
+    std::span<const u32> hitIndexByNode) noexcept
+{
+    if (!node.hasValue())
+    {
+        return InvalidUIHitEntryIndex;
+    }
+    // A rejected publication can leave candidate indices in scratch. Validate
+    // the full ID against the published buffer before trusting the hint.
+    const u32 hint = node.index() < hitIndexByNode.size() ? hitIndexByNode[node.index()] : InvalidUIHitEntryIndex;
+    return hint < entries.size() && entries[hint].node == node ? hint : findHitEntryIndex(node, entries);
+}
+
+struct UIActiveMenuPointerHit final {
+    UINodeId root{};
+    u32 surfaceEntryIndex = InvalidUIHitEntryIndex;
+    bool targetsActiveMenu = false;
+    bool occludesTarget = false;
+};
+
+// Active menus paint parent first. Walk the other way so the first surface
+// containing the pointer wins, even over a targetable item in a lower menu.
+template <typename MenuStorage>
+[[nodiscard]] UIActiveMenuPointerHit inspectActiveMenuPointer(
+    const MenuStorage& menus, std::span<const UICommittedHitEntry> entries,
+    std::span<const u32> hitIndexByNode, UILogicalPoint point, UINodeId target) noexcept
+{
+    UIActiveMenuPointerHit hit{};
+    UINodeId menu = menus.activeMenu();
+    if (!menu.hasValue())
+    {
+        return hit;
+    }
+    // MenuItem is a direct leaf, so a single generation-checked owner lookup
+    // covers every possible descendant of a Menu.
+    const UINodeId owner = menus.menuForItem(target);
+    for (usize visited = 0; menu.hasValue() && visited < menus.capacity(); ++visited)
+    {
+        hit.root = menu;
+        const bool targetsMenu = menu == target || menu == owner;
+        hit.targetsActiveMenu |= targetsMenu;
+        if (hit.surfaceEntryIndex == InvalidUIHitEntryIndex)
+        {
+            const u32 index = findHitEntryIndex(menu, entries, hitIndexByNode);
+            if (index < entries.size() && containsPointHalfOpen(entries[index].worldRect, point) &&
+                containsPointHalfOpen(entries[index].effectiveClip, point))
+            {
+                hit.surfaceEntryIndex = index;
+                hit.occludesTarget = !targetsMenu;
+            }
+        }
+        menu = menus.parentMenu(menu);
+    }
+    return hit;
+}
+
 [[nodiscard]] constexpr bool hitEntryIsWithinScope(
     u32 entryIndex, u32 scopeEntryIndex,
     std::span<const UICommittedHitEntry> entries) noexcept
@@ -99,6 +166,22 @@ namespace Tina::UI::Detail {
         }
     }
     return false;
+}
+
+// A parent always precedes its children. Jump over ordinary containers and
+// stop at the root (or a malformed link) without visiting unrelated entries.
+[[nodiscard]] constexpr u32 enclosingModalEntryIndex(
+    u32 modal, std::span<const UICommittedHitEntry> entries) noexcept
+{
+    if (modal < entries.size())
+    {
+        const u32 parent = entries[modal].parentEntryIndex;
+        if (parent < modal && entries[parent].modalScopeEntryIndex <= parent)
+        {
+            return entries[parent].modalScopeEntryIndex;
+        }
+    }
+    return InvalidUIHitEntryIndex;
 }
 
 [[nodiscard]] constexpr bool hitEntryAllowedByModal(

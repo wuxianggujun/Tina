@@ -13,6 +13,7 @@ struct UIControlPaintPrimitive final {
     UILogicalRect worldRect{};
     UIPremultipliedRgba8Color color{};
     UILogicalCornerRadii cornerRadii{};
+    UICommittedGridPart gridPart = UICommittedGridPart::None;
 };
 
 class UIControlPaintBatch final {
@@ -20,7 +21,8 @@ class UIControlPaintBatch final {
     static constexpr usize Capacity = 4;
 
     [[nodiscard]] bool add(UILogicalRect worldRect, UIPremultipliedRgba8Color color,
-                           UILogicalCornerRadii cornerRadii = {}) noexcept;
+                           UILogicalCornerRadii cornerRadii = {},
+                           UICommittedGridPart gridPart = UICommittedGridPart::None) noexcept;
 
     [[nodiscard]] usize size() const noexcept;
 

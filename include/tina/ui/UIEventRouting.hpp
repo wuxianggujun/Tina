@@ -8,6 +8,7 @@
 #include <tina/ui/UIHitTest.hpp>
 #include <tina/ui/UILayout.hpp>
 #include <tina/ui/UINodeId.hpp>
+#include <tina/ui/UIShortcut.hpp>
 
 #include <array>
 #include <bitset>
@@ -24,6 +25,7 @@ class UIContext;
 namespace Detail {
 
 class UIRoutedPointerEventAccess;
+struct UIPointerHitPath;
 
 } // namespace Detail
 
@@ -76,6 +78,7 @@ struct UIPointerInputEvent final {
     UILogicalPoint position{};
     UILogicalPoint delta{};
     Platform::PointerButton button = Platform::PointerButton::Primary;
+    UIKeyModifiers modifiers{};
 
     auto operator<=>(const UIPointerInputEvent&) const = default;
 };
@@ -103,6 +106,13 @@ class UIRoutedPointerEvent final {
     [[nodiscard]] constexpr UINodeId currentNode() const noexcept
     {
         return m_currentNode;
+    }
+
+    // Border box of the current listener in the committed hit snapshot.
+    [[nodiscard]] constexpr UILogicalRect currentRect() const noexcept { return m_currentRect; }
+    [[nodiscard]] constexpr UILogicalPoint localPosition() const noexcept
+    {
+        return {m_input.position.x - m_currentRect.x, m_input.position.y - m_currentRect.y};
     }
 
     [[nodiscard]] constexpr UINodeId targetNode() const noexcept
@@ -215,6 +225,8 @@ class UIRoutedPointerEvent final {
     }
 
     UIPointerInputEvent m_input{};
+    const Detail::UIPointerHitPath* m_hitPath = nullptr;
+    UILogicalRect m_currentRect{};
     UIEventPhase m_currentPhase = UIEventPhase::Target;
     UINodeId m_currentNode{};
     UINodeId m_targetNode{};
@@ -238,6 +250,21 @@ class UIRoutedPointerEventAccess final {
     [[nodiscard]] static constexpr UIRoutedPointerEvent Create(UIPointerInputEvent input) noexcept
     {
         return UIRoutedPointerEvent(std::move(input));
+    }
+
+    static constexpr void setHitPath(UIRoutedPointerEvent& event, const UIPointerHitPath& path) noexcept
+    {
+        event.m_hitPath = &path;
+    }
+
+    [[nodiscard]] static constexpr const UIPointerHitPath* hitPath(const UIRoutedPointerEvent& event) noexcept
+    {
+        return event.m_hitPath;
+    }
+
+    static constexpr void setCurrentRect(UIRoutedPointerEvent& event, UILogicalRect rect) noexcept
+    {
+        event.m_currentRect = rect;
     }
 
     static constexpr void setRouteState(UIRoutedPointerEvent& event, UIEventPhase phase, UINodeId current,

@@ -12,28 +12,53 @@
 namespace Tina::UI::Detail {
 
 struct UIPaintSnapshotSourceAdapter final {
+    // Counts bound output capacity. Empty nodes normally skip append.
     using CountEntries = Core::Result<usize> (*)(const void* context, const UICommittedLayoutEntry& layoutEntry);
     using AppendEntries = Core::Status (*)(void* context, std::pmr::vector<UICommittedPaintEntry>& output,
                                            const UICommittedLayoutEntry& layoutEntry, u32& nextPaintOrdinal);
 
     CountEntries countEntries = nullptr;
     AppendEntries appendEntries = nullptr;
+    // Sources with dependencies outside the dirty queue must be visited every time.
+    bool (*requiresRefresh)(const void*, const UICommittedLayoutEntry&) noexcept = nullptr;
+    // One focused text input can have viewport state to commit without quads.
+    UINodeId appendEvenIfEmpty{};
 };
 
 class UIPaintSnapshotBuilder final {
   public:
-    explicit UIPaintSnapshotBuilder(usize entryCapacity) noexcept;
+    UIPaintSnapshotBuilder(usize entryCapacity, usize layoutCapacity, std::pmr::memory_resource& resource);
 
-    [[nodiscard]] Core::Result<usize> validateCapacity(std::span<const UICommittedLayoutEntry> layoutEntries,
-                                                       const void* sourceContext,
-                                                       UIPaintSnapshotSourceAdapter sourceAdapter) const;
+    void invalidate() noexcept { reusable_ = false; }
+    void invalidateEntry(u32 paintOrdinal) noexcept;
+    // Both buffers share the context's allocator. Only publish after Semantics
+    // succeeds: the candidate may contain just a replacement range.
+    void publish(std::pmr::vector<UICommittedPaintEntry>& published,
+                 std::pmr::vector<UICommittedPaintEntry>& candidate) noexcept;
 
+    // Output and previous must be distinct snapshot buffers. A failed candidate
+    // leaves the published buffer intact and forces a full preflight on retry.
     [[nodiscard]] Core::Status build(std::pmr::vector<UICommittedPaintEntry>& output,
-                                     std::span<const UICommittedLayoutEntry> layoutEntries, void* sourceContext,
-                                     UIPaintSnapshotSourceAdapter sourceAdapter) const;
+                                     std::span<const UICommittedLayoutEntry> layoutEntries,
+                                     std::span<const UICommittedPaintEntry> previous, void* sourceContext,
+                                     UIPaintSnapshotSourceAdapter sourceAdapter);
 
   private:
+    static constexpr usize BlockSize = 32;
+    struct Block final {
+        u32 mask = 0;
+        u32 bound = 0;
+        u32 emitted = 0;
+        bool dirty = false;
+        bool dynamic = false;
+    };
     usize entryCapacity_ = 0;
+    usize layoutCount_ = 0;
+    usize emittedCount_ = 0;
+    usize patchOffset_ = 0;
+    bool patch_ = false;
+    bool reusable_ = false;
+    std::pmr::vector<Block> blocks_;
 };
 
 } // namespace Tina::UI::Detail

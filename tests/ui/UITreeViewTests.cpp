@@ -51,6 +51,9 @@ struct FlatTreeDataSource final {
     u64 failingIndex = (std::numeric_limits<u64>::max)();
     UI::UITreeViewItemKey keyBase = 0;
     std::string label = "Virtual tree row";
+    mutable u64 resolvedCount = 0;
+    mutable u64 lookupCount = 0;
+    bool wrongLookup = false;
 
     [[nodiscard]] UI::UITreeViewDataSource view() noexcept
     {
@@ -61,6 +64,7 @@ struct FlatTreeDataSource final {
             .resolveItem =
                 [](const void* state, u64 logicalIndex, UI::UITreeViewItemDescriptor& output) noexcept {
                     const auto& source = *static_cast<const FlatTreeDataSource*>(state);
+                    ++source.resolvedCount;
                     if (logicalIndex >= source.count || logicalIndex == source.failingIndex)
                     {
                         return false;
@@ -85,6 +89,7 @@ struct MutableTreeDataSource final {
         bool enabled = true;
         bool expandable = false;
         bool expanded = false;
+        std::optional<UI::UIImageSource> icon{};
     };
 
     std::array<Node, 7> nodes{
@@ -153,6 +158,7 @@ struct MutableTreeDataSource final {
                         .enabled = node.enabled,
                         .expandable = node.expandable,
                         .expanded = node.expanded,
+                        .icon = node.icon,
                     };
                     return true;
                 },
@@ -314,6 +320,52 @@ class UITreeViewTest : public testing::Test {
     Platform::WindowId window{};
 };
 
+TEST_F(UITreeViewTest, MultiSelectionPreservesHiddenKeysAndUsesVisibleKeyboardRanges)
+{
+    auto context = createContext(window, ContextNodeCapacity);
+    ASSERT_NE(context, nullptr);
+    MutableTreeDataSource data;
+    UI::UIMultiSelection keys;
+    auto source = data.view();
+    source.multiSelection = &keys;
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    auto element = updater.createElement(root.rootNodeId(), UI::makeTreeViewElement({.materializedItemCapacity = 12},
+                                                                                   fixedSize(280, 200)));
+    ASSERT_TRUE(element);
+    const auto tree = *element;
+    assertOk(updater.setTreeViewDataSource(tree, source));
+    assertOk(context->publication().commitLayout({280, 200}));
+    assertOk(updater.requestFocus(tree));
+    assertOk(updater.setTreeViewSelectedIndex(tree, 1));
+    assertOk(updater.setTreeViewSelectedIndex(tree, 4, UI::UISelectionMode::Range));
+    ASSERT_EQ(keys.keys().size(), 3u);
+    EXPECT_TRUE(keys.contains(3));
+    EXPECT_FALSE(keys.contains(4));
+    assertOk(updater.setTreeViewItemExpanded(tree, 1, false));
+    assertOk(context->publication().commitLayout({280, 200}));
+    EXPECT_TRUE(keys.contains(3));
+    auto next = context->input().routeTreeViewCommand(UI::UITreeViewCommand::NextItem, true,
+                                                       UI::UISelectionMode::AddRange);
+    ASSERT_TRUE(next) << next.error().message;
+    EXPECT_EQ(next->selection.key, 7u);
+    EXPECT_EQ(keys.keys().size(), 4u);
+    EXPECT_TRUE(context->input().routeTreeViewCommand(UI::UITreeViewCommand::NextItem, false));
+    assertOk(updater.setTreeViewItemExpanded(tree, 1, true));
+    assertOk(updater.setTreeViewSelectedIndex(tree, 2, UI::UISelectionMode::Toggle));
+    EXPECT_FALSE(keys.contains(3));
+    assertOk(updater.setTreeViewSelectedIndex(tree, 0));
+    assertOk(updater.setTreeViewSelectedIndex(tree, 2, UI::UISelectionMode::Toggle));
+    assertOk(updater.setTreeViewSelectedIndex(tree, 5, UI::UISelectionMode::Toggle));
+    assertOk(updater.setTreeViewItemExpanded(tree, 1, false));
+    assertOk(updater.setTreeViewSelectedIndex(tree, 3, UI::UISelectionMode::Toggle));
+    EXPECT_TRUE(keys.contains(3));
+    EXPECT_FALSE(keys.contains(7));
+    EXPECT_EQ(updater.treeViewSelection(tree)->key, 1u);
+    assertOk(updater.clearTreeViewDataSource(tree));
+    EXPECT_TRUE(keys.keys().empty());
+}
+
 TEST_F(UITreeViewTest, VirtualizesOneHundredThousandItemsWithFixedNodePool)
 {
     constexpr u32 RowCapacity = 12;
@@ -407,6 +459,188 @@ TEST_F(UITreeViewTest, ProgrammaticSelectionPublishesSelectedAccessibleVirtualIt
     ASSERT_NE(accessible, nullptr);
     EXPECT_EQ(accessible->virtualItemKey, selected->virtualItemKey);
     EXPECT_TRUE(UI::hasState(accessible->states, UI::UIAccessibilityState::Selected));
+}
+
+TEST_F(UITreeViewTest, ToggleSkipsRemovedAndDisabledKeysWhenRestoringIndexedPrimary)
+{
+    FlatTreeDataSource rows{.count = 100'000};
+    UI::UIMultiSelection keys;
+    auto source = rows.view();
+    source.multiSelection = &keys;
+    source.findVisibleIndex = [](const void* state, UI::UITreeViewItemKey key) noexcept -> std::optional<u64> {
+        ++static_cast<const FlatTreeDataSource*>(state)->lookupCount;
+        return key - 1;
+    };
+    auto context = createContext(window, ContextNodeCapacity);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto tree = updater.createElement(root.rootNodeId(),
+        UI::makeTreeViewElement({.materializedItemCapacity = 10})).value();
+    assertOk(updater.setTreeViewDataSource(tree, source));
+    const auto toggle = [&](u64 index) {
+        assertOk(updater.setTreeViewSelectedIndex(tree, index, UI::UISelectionMode::Toggle));
+    };
+    toggle(1);
+    toggle(99'999);
+    toggle(50'000);
+    EXPECT_EQ(rows.resolvedCount, 6u); // One updater lookup and one writer validation per insert.
+    EXPECT_EQ(rows.lookupCount, 0u);
+    rows.disabledIndex = 99'999;
+    toggle(50'000);
+    EXPECT_EQ(rows.lookupCount, 2u);
+    EXPECT_EQ(updater.treeViewSelection(tree)->logicalIndex, 1u);
+    EXPECT_EQ(keys.anchorKey(), 50'001u);
+    EXPECT_TRUE(keys.contains(100'000));
+    EXPECT_FALSE(keys.contains(50'001));
+    toggle(1);
+    EXPECT_FALSE(updater.treeViewSelection(tree)->hasValue());
+    rows.disabledIndex = 0;
+    toggle(99'999);
+    EXPECT_TRUE(keys.keys().empty());
+    EXPECT_FALSE(updater.treeViewSelection(tree)->hasValue());
+}
+
+TEST_F(UITreeViewTest, ReverseLookupValidatesShiftedSelectionWithoutScanningTheTree)
+{
+    FlatTreeDataSource source{.count = 100'000, .keyBase = 40};
+    auto data = source.view();
+    data.findVisibleIndex = [](const void* state, UI::UITreeViewItemKey key) noexcept -> std::optional<u64> {
+        const auto& rows = *static_cast<const FlatTreeDataSource*>(state);
+        ++rows.lookupCount;
+        if (rows.wrongLookup) { return 0; }
+        if (key <= rows.keyBase || key - rows.keyBase > rows.count) { return std::nullopt; }
+        return key - rows.keyBase - 1;
+    };
+    auto context = createContext(window, ContextNodeCapacity);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto tree = updater.createElement(root.rootNodeId(),
+        UI::makeTreeViewElement({.materializedItemCapacity = 10})).value();
+    assertOk(updater.setLayoutStyle(root.rootNodeId(), fixedSize(140.0F, 100.0F)));
+    assertOk(updater.setLayoutStyle(tree, fixedSize(140.0F, 100.0F)));
+    assertOk(updater.setTreeViewDataSource(tree, data));
+    assertOk(context->publication().commitLayout({140.0F, 100.0F}));
+    assertOk(updater.setTreeViewSelectedIndex(tree, 90'000));
+    assertOk(context->input().requestFocus(tree));
+    const auto activate = [&] { return context->input().routeTreeViewCommand(UI::UITreeViewCommand::Activate, true); };
+    const auto release = [&] { return context->input().routeTreeViewCommand(UI::UITreeViewCommand::Activate, false); };
+    source.keyBase = 30;
+    assertOk(updater.invalidateTreeViewItems(tree));
+    assertOk(context->publication().commitLayout({140.0F, 100.0F}));
+    source.resolvedCount = 0;
+    ASSERT_TRUE(activate()->activated);
+    EXPECT_TRUE(release()->consumed);
+    EXPECT_EQ(source.lookupCount, 1U);
+    EXPECT_EQ(source.resolvedCount, 2U);
+    EXPECT_EQ(updater.takeTreeViewActivation(tree)->logicalIndex, 90'010U);
+    EXPECT_EQ(updater.treeViewSelection(tree)->logicalIndex, 90'010U);
+    ASSERT_TRUE(activate()->activated);
+    EXPECT_TRUE(release()->consumed);
+    EXPECT_EQ(source.lookupCount, 1U);
+    EXPECT_EQ(updater.takeTreeViewActivation(tree)->key, 90'041U);
+    source.keyBase = 100'000;
+    source.resolvedCount = 0;
+    EXPECT_FALSE(activate()->activated);
+    EXPECT_TRUE(release()->consumed);
+    EXPECT_EQ(source.resolvedCount, 1U);
+    source.wrongLookup = true;
+    EXPECT_FALSE(activate());
+    EXPECT_FALSE(updater.takeTreeViewActivation(tree)->hasValue());
+}
+
+TEST_F(UITreeViewTest, RowIconLeavesDisclosureAndAccessibleTitleIntact)
+{
+    MutableTreeDataSource source;
+    Core::AssetId::Bytes bytes{};
+    bytes[0] = std::byte{3};
+    source.nodes[1].label = "Long hierarchy item title";
+    source.nodes[1].icon = UI::UIImageSource{
+        .texture = *Core::AssetId::fromBytes(bytes), .sourcePixels = {0, 0, 16, 16},
+        .texturePixelExtent = {16, 16}, .intrinsicLogicalSize = {16.0F, 16.0F}};
+    auto context = createContext(window, ContextNodeCapacity);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto tree = updater.createElement(root.rootNodeId(),
+        UI::makeTreeViewElement({.materializedItemCapacity = 10})).value();
+    assertOk(updater.setLayoutStyle(root.rootNodeId(), fixedSize(108.0F, 144.0F)));
+    assertOk(updater.setLayoutStyle(tree, fixedSize(108.0F, 144.0F)));
+    EXPECT_FALSE(updater.setTreeViewStyle(tree, {.iconExtent = 0.0F}));
+    EXPECT_FALSE(updater.setTreeViewStyle(tree, {.iconGap = (std::numeric_limits<float>::infinity)()}));
+    assertOk(updater.setTreeViewStyle(tree, {.rowHeight = 24.0F, .rowTextOverflow = UI::UITextOverflow::Ellipsis}));
+    assertOk(updater.setTreeViewDataSource(tree, source.view()));
+    assertOk(context->publication().commitLayout({108.0F, 144.0F}));
+    const auto* row = findVirtualItem(context->publication().committedSemantics(), 1);
+    ASSERT_NE(row, nullptr);
+    EXPECT_EQ(row->name, source.nodes[1].label);
+    EXPECT_EQ(updater.textOverflow(row->node).value(), UI::UITextOverflow::Ellipsis);
+    usize iconCount = 0;
+    usize glyphCount = 0;
+    for (const auto& entry : context->publication().committedPaint().entries())
+    {
+        if (entry.node != row->node) { continue; }
+        if (entry.kind == UI::UICommittedPaintKind::Image)
+        {
+            ++iconCount;
+            EXPECT_FLOAT_EQ(entry.worldRect.x, row->worldRect.x + 44.0F);
+            EXPECT_FLOAT_EQ(entry.worldRect.y, row->worldRect.y + 4.0F);
+            EXPECT_FLOAT_EQ(entry.worldRect.width, 16.0F);
+        }
+        else if (entry.worldRect.x >= row->worldRect.x + 66.0F)
+        {
+            ++glyphCount;
+        }
+    }
+    EXPECT_EQ(iconCount, 1U);
+    EXPECT_EQ(glyphCount, 3U);
+    const UI::UILogicalPoint icon{row->worldRect.x + 52.0F, row->worldRect.y + 12.0F};
+    ASSERT_TRUE(context->input().routePointerInput(pointerInput(window, UI::UIRoutedPointerEventKind::ButtonDown, 1, icon))->consumed);
+    ASSERT_TRUE(context->input().routePointerInput(pointerInput(window, UI::UIRoutedPointerEventKind::ButtonUp, 2, icon))->consumed);
+    EXPECT_EQ(updater.treeViewSelection(tree)->key, 2U);
+    EXPECT_EQ(source.expansionCallCount, 0U);
+    assertOk(updater.setTreeViewItemExpanded(tree, 0, false));
+    assertOk(context->publication().commitLayout({108.0F, 144.0F}));
+    EXPECT_EQ(context->statistics().activeImageContentCount, 0U);
+}
+
+TEST_F(UITreeViewTest, SiblingResizeKeepsTreeIndentationAndSpareRowsCollapsed)
+{
+    MutableTreeDataSource source;
+    auto context = createContext(window, ContextNodeCapacity);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto tree = updater.createElement(root.rootNodeId(),
+        UI::makeTreeViewElement({.materializedItemCapacity = 10})).value();
+    const auto sibling = updater.createElement(root.rootNodeId(),
+        UI::makePanelElement(fixedSize(20.0F, 20.0F))).value();
+    constexpr UI::UILogicalSize viewport{360.0F, 200.0F};
+    assertOk(updater.setLayoutStyle(root.rootNodeId(), fixedSize(360.0F, 200.0F)));
+    assertOk(updater.setLayoutStyle(tree, fixedSize(240.0F, 144.0F)));
+    assertOk(updater.setTreeViewStyle(tree, {.rowHeight = 24.0F}));
+    assertOk(updater.setTreeViewDataSource(tree, source.view()));
+    assertOk(context->publication().commitLayout(viewport));
+    const auto* row = findVirtualItem(context->publication().committedSemantics(), 2);
+    ASSERT_NE(row, nullptr);
+    const auto node = row->node;
+    const auto* before = findLayoutEntry(context->publication().committedLayout(), node);
+    ASSERT_NE(before, nullptr);
+    const auto box = before->contentPlacement.contentBox;
+    EXPECT_GT(box.x, before->worldRect.x + 44.0F);
+
+    assertOk(updater.setLayoutStyle(sibling, fixedSize(40.0F, 20.0F)));
+    assertOk(context->publication().commitLayout(viewport));
+    EXPECT_EQ(context->statistics().lastLayoutCollectionTextReuseCount, 0U);
+    const auto layout = context->publication().committedLayout();
+    const auto* after = findLayoutEntry(layout, node);
+    ASSERT_NE(after, nullptr);
+    EXPECT_EQ(after->contentPlacement.contentBox, box);
+    usize collapsed = 0;
+    for (const auto& entry : layout.entries())
+    {
+        if (entry.effectiveVisibility == UI::UIVisibility::Collapsed) { ++collapsed; }
+    }
+    EXPECT_EQ(collapsed, 10U - source.visibleCount);
 }
 
 TEST_F(UITreeViewTest, PointerSelectsRowsAndDisclosureTogglesCommittedStableKey)
@@ -510,6 +744,102 @@ TEST_F(UITreeViewTest, PointerSelectsRowsAndDisclosureTogglesCommittedStableKey)
     EXPECT_TRUE(wheel->consumed);
     assertOk(context->publication().commitLayout({.width = 160.0F, .height = 120.0F}));
     EXPECT_FLOAT_EQ(updater.treeViewMetrics(treeView).value().scrollOffset, 24.0F);
+}
+
+TEST_F(UITreeViewTest, RebindingDisclosureDoesNotToggleReplacementFolder)
+{
+    constexpr UI::UILogicalSize viewport{240.0F, 72.0F};
+    MutableTreeDataSource source;
+    auto context = createContext(window, ContextNodeCapacity);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto tree = updater.createElement(root.rootNodeId(),
+        UI::makeTreeViewElement({.materializedItemCapacity = 4})).value();
+    assertOk(updater.setLayoutStyle(tree, fixedSize(viewport.width, viewport.height)));
+    assertOk(updater.setTreeViewStyle(tree, {.rowHeight = 24.0F, .overscanRows = 0,
+                                            .indentation = 18.0F, .disclosureExtent = 12.0F}));
+    assertOk(updater.setTreeViewDataSource(tree, source.view()));
+    assertOk(context->publication().commitLayout(viewport));
+    const auto* folder = findVirtualItem(context->publication().committedSemantics(), 1);
+    ASSERT_NE(folder, nullptr);
+    const auto slot = folder->node;
+    const UI::UILogicalPoint arrow{folder->worldRect.x + 32.0F, folder->worldRect.y + 12.0F};
+    using Kind = UI::UIRoutedPointerEventKind;
+    const auto route = [&](Kind kind, u64 sequence) {
+        return context->input().routePointerInput(pointerInput(window, kind, sequence, arrow));
+    };
+    ASSERT_TRUE(route(Kind::ButtonDown, 1));
+    ASSERT_EQ(context->input().pointerCapture(Platform::PrimaryPointerId), slot);
+    source.nodes[1].key = 42;
+    assertOk(updater.invalidateTreeViewItems(tree));
+    assertOk(context->publication().commitLayout(viewport));
+    EXPECT_FALSE(context->input().pointerCapture(Platform::PrimaryPointerId).hasValue());
+    ASSERT_TRUE(route(Kind::ButtonUp, 2));
+    EXPECT_EQ(source.expansionCallCount, 0U);
+    EXPECT_FALSE(updater.treeViewSelection(tree)->hasValue());
+    ASSERT_TRUE(route(Kind::ButtonDown, 3));
+    ASSERT_TRUE(route(Kind::ButtonUp, 4));
+    EXPECT_EQ(source.expansionCallCount, 1U);
+    EXPECT_EQ(source.lastExpansionKey, 42U);
+}
+
+TEST_F(UITreeViewTest, DisclosureFollowsPublishedIndentationAndExtentAcrossRejectedLayout)
+{
+    constexpr UI::UILogicalSize viewport{.width = 240.0F, .height = 72.0F};
+    MutableTreeDataSource source;
+    auto context = createContext(window, ContextNodeCapacity);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto tree = *updater.createElement(root.rootNodeId(), UI::makeTreeViewElement({.materializedItemCapacity = 4}));
+    assertOk(updater.setLayoutStyle(tree, fixedSize(viewport.width, viewport.height)));
+    UI::UITreeViewStyle style{.rowHeight = 24.0F, .overscanRows = 0, .indentation = 18.0F, .disclosureExtent = 12.0F};
+    assertOk(updater.setTreeViewStyle(tree, style));
+    assertOk(updater.setTreeViewDataSource(tree, source.view()));
+    assertOk(updater.setTreeViewSelectedIndex(tree, 0));
+    assertOk(context->publication().commitLayout(viewport));
+
+    const auto* folder = findVirtualItem(context->publication().committedSemantics(), 1);
+    ASSERT_NE(folder, nullptr);
+    const auto row = folder->worldRect;
+    const UI::UILogicalPoint oldArrow{.x = row.x + 32.0F, .y = row.y + 12.0F};
+    const UI::UILogicalPoint newArrow{.x = row.x + 72.0F, .y = row.y + 12.0F};
+    using Kind = UI::UIRoutedPointerEventKind;
+    const auto route = [&](Kind kind, u64 sequence, UI::UILogicalPoint point) {
+        auto result = context->input().routePointerInput(pointerInput(window, kind, sequence, point));
+        ASSERT_TRUE(result.has_value()) << result.error().message;
+        EXPECT_TRUE(result->consumed);
+    };
+
+    // Three visible rows plus two overscan rows exceed the four-slot pool.
+    style.overscanRows = 2;
+    style.indentation = 48.0F;
+    style.disclosureExtent = 20.0F;
+    assertOk(updater.setTreeViewStyle(tree, style));
+    route(Kind::ButtonDown, 1, oldArrow);
+    const auto failed = context->publication().commitLayout(viewport);
+    ASSERT_FALSE(failed.has_value());
+    EXPECT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
+    route(Kind::ButtonUp, 2, oldArrow);
+    EXPECT_EQ(source.expansionCallCount, 1U);
+    EXPECT_EQ(source.lastExpansionKey, 2U);
+    EXPECT_FALSE(source.nodes[1].expanded);
+    EXPECT_EQ(updater.treeViewSelection(tree).value().key, 1U);
+
+    style.overscanRows = 0;
+    assertOk(updater.setTreeViewStyle(tree, style));
+    assertOk(context->publication().commitLayout(viewport));
+    route(Kind::ButtonDown, 3, oldArrow);
+    route(Kind::ButtonUp, 4, oldArrow);
+    EXPECT_EQ(source.expansionCallCount, 1U);
+    EXPECT_EQ(updater.treeViewSelection(tree).value().key, 2U);
+    // The outer part of the enlarged arrow lies beyond its former 12 px extent.
+    route(Kind::ButtonDown, 5, newArrow);
+    route(Kind::ButtonUp, 6, newArrow);
+    EXPECT_EQ(source.expansionCallCount, 2U);
+    EXPECT_EQ(source.lastExpansionKey, 2U);
+    EXPECT_TRUE(source.nodes[1].expanded);
 }
 
 TEST_F(UITreeViewTest, KeyboardCommandsNavigateHierarchySkipDisabledRowsAndDebounce)

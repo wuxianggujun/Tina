@@ -1,11 +1,14 @@
 #pragma once
 
 #include <tina/core/base/Types.hpp>
+#include <tina/ui/UIImageSource.hpp>
 #include <tina/ui/UILayout.hpp>
 #include <tina/ui/UIScrollView.hpp>
+#include <tina/ui/UISelection.hpp>
 #include <tina/ui/UIText.hpp>
 
 #include <compare>
+#include <optional>
 #include <string_view>
 
 namespace Tina::UI {
@@ -17,6 +20,8 @@ struct UIListViewItemDescriptor final {
     UIListViewItemKey key = InvalidUIListViewItemKey;
     std::string_view label{};
     bool enabled = true;
+    // Optional leading image, owned by the materialized row's Image slot.
+    std::optional<UIImageSource> icon{};
 };
 
 // Owner-thread data source borrowed by a ListView. The source and every label
@@ -30,6 +35,8 @@ struct UIListViewDataSource final {
     const void* state = nullptr;
     ItemCountOperation itemCount = nullptr;
     ResolveItemOperation resolveItem = nullptr;
+    std::optional<u64> (*findVisibleIndex)(const void*, UIListViewItemKey) noexcept = nullptr;
+    UIMultiSelection* multiSelection = nullptr;
 
     [[nodiscard]] constexpr bool hasValue() const noexcept
     {
@@ -58,6 +65,9 @@ struct UIListViewStyle final {
     // Applied to every private materialized row. The retained/source label and
     // accessibility name remain complete when paint uses Ellipsis.
     UITextOverflow rowTextOverflow = UITextOverflow::Clip;
+    // Reserved only for rows with an icon. The square fits the row and viewport.
+    float iconExtent = 16.0F;
+    float iconGap = 6.0F;
 
     auto operator<=>(const UIListViewStyle&) const = default;
 };

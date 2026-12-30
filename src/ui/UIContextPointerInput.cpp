@@ -117,16 +117,19 @@ UIContext::Impl::addRoutedPointerListenerFromUpdater(UINodeId updaterRoot, UIRou
     return Core::success();
 }
 
-void UIContext::Impl::dispatchRoutedPointerListeners(UINodeId node, UIEventPhase phase, UIRoutedPointerEventKind kind,
+void UIContext::Impl::dispatchRoutedPointerListeners(const UICommittedHitEntry& entry, UIEventPhase phase, UIRoutedPointerEventKind kind,
                                     u64 registrationSerialBoundary, UIRoutedPointerEvent& event,
                                     UIPointerRouteResult& result) noexcept
 {
+    const UINodeId node = entry.node;
     if (!contains(node))
     {
         return;
     }
     Detail::UIRoutedPointerEventAccess::setRouteState(event, phase, node, result.routedTarget.node,
                                                       result.routedTarget.rootNode);
+    // Synthetic cancel can use a previous snapshot after publication.
+    Detail::UIRoutedPointerEventAccess::setCurrentRect(event, entry.worldRect);
     result.listenerInvocationCount += routedPointerListenerRegistry.dispatch(
         node, kind, phaseMaskFor(phase), registrationSerialBoundary, event);
 }
@@ -158,7 +161,7 @@ void UIContext::Impl::dispatchPointerCancelToCapture(std::span<const UICommitted
     }
 
     const UINodeId targetNode = capturedPointerNode;
-    const u32 targetEntryIndex = findHitEntryIndex(targetNode, entries);
+    const u32 targetEntryIndex = findHitEntryIndex(targetNode, entries, hitEntryIndexByNodeIndex);
     if (!contains(targetNode) || targetEntryIndex >= entries.size() ||
         entries[targetEntryIndex].rootEntryIndex >= entries.size())
     {
@@ -230,13 +233,9 @@ void UIContext::Impl::dispatchPointerCancelToCapture(std::span<const UICommitted
         {
             return;
         }
-        const UINodeId currentNode = entries[pointerCancelRoutePathScratch[reversePathIndex - 1]].node;
-        if (contains(currentNode))
-        {
-            dispatchRoutedPointerListeners(currentNode, UIEventPhase::Capture,
-                                           UIRoutedPointerEventKind::PointerCancel, registrationSerialBoundary,
-                                           routedEvent, result);
-        }
+        dispatchRoutedPointerListeners(entries[pointerCancelRoutePathScratch[reversePathIndex - 1]],
+                                       UIEventPhase::Capture, UIRoutedPointerEventKind::PointerCancel,
+                                       registrationSerialBoundary, routedEvent, result);
         if (routedEvent.isPropagationStopped())
         {
             return;
@@ -247,7 +246,7 @@ void UIContext::Impl::dispatchPointerCancelToCapture(std::span<const UICommitted
     {
         return;
     }
-    dispatchRoutedPointerListeners(targetNode, UIEventPhase::Target, UIRoutedPointerEventKind::PointerCancel,
+    dispatchRoutedPointerListeners(targetEntry, UIEventPhase::Target, UIRoutedPointerEventKind::PointerCancel,
                                    registrationSerialBoundary, routedEvent, result);
     if (routedEvent.isPropagationStopped() || !contains(targetNode))
     {
@@ -260,13 +259,9 @@ void UIContext::Impl::dispatchPointerCancelToCapture(std::span<const UICommitted
         {
             return;
         }
-        const UINodeId currentNode = entries[pointerCancelRoutePathScratch[pathIndex]].node;
-        if (contains(currentNode))
-        {
-            dispatchRoutedPointerListeners(currentNode, UIEventPhase::Bubble,
-                                           UIRoutedPointerEventKind::PointerCancel, registrationSerialBoundary,
-                                           routedEvent, result);
-        }
+        dispatchRoutedPointerListeners(entries[pointerCancelRoutePathScratch[pathIndex]],
+                                       UIEventPhase::Bubble, UIRoutedPointerEventKind::PointerCancel,
+                                       registrationSerialBoundary, routedEvent, result);
         if (routedEvent.isPropagationStopped())
         {
             return;
@@ -329,6 +324,18 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
             loadPointerInteractionState(Platform::PrimaryPointerId);
         }
     });
+    const UINodeId captureAtRouteStart = capturedPointerNode;
+    const bool primaryButtonDown =
+        input.kind == UIRoutedPointerEventKind::ButtonDown && input.button == Platform::PointerButton::Primary;
+    const bool primaryButtonUp =
+        input.kind == UIRoutedPointerEventKind::ButtonUp && input.button == Platform::PointerButton::Primary;
+    // A primary press starts a new interaction and its release always ends
+    // capture. Roll back an interrupted drag using its own last sample first.
+    if (capturedPointerNode.hasValue() && explicitCaptureButton &&
+        (primaryButtonDown || (primaryButtonUp && *explicitCaptureButton != Platform::PointerButton::Primary)))
+    {
+        dispatchPointerCancelForCurrentCapture();
+    }
     lastPointerInput = input;
     hasLastPointerInput = true;
 
@@ -338,40 +345,16 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     const UICommittedHitView hit = committedHit();
     const std::span<const UICommittedHitEntry> entries = hit.entries();
     const UINodeId physicalTarget = result.pointQuery.target.node;
-    const UINodeId menuAtRouteStart = menuStorage.rootMenu();
+    const auto menuHit = Detail::inspectActiveMenuPointer(
+        menuStorage, entries, hitEntryIndexByNodeIndex, input.position, physicalTarget);
+    const UINodeId menuAtRouteStart = menuHit.root;
     const UINodeId menuAnchorAtRouteStart = menuPlacementAnchor(menuAtRouteStart);
-    bool pointTargetsActiveMenu = false;
-    UINodeId activeMenuSurfaceAtPointer{};
-    UINodeId activeChainMenuAtRouteStart = menuAtRouteStart;
-    usize activeChainVisitCount = 0;
-    while (activeChainMenuAtRouteStart.hasValue() &&
-           activeChainVisitCount++ < menuStorage.capacity())
-    {
-        const u32 entryIndex =
-            findHitEntryIndex(activeChainMenuAtRouteStart, entries);
-        if (entryIndex < entries.size() &&
-            containsPointHalfOpen(entries[entryIndex].worldRect,
-                                  input.position) &&
-            containsPointHalfOpen(entries[entryIndex].effectiveClip,
-                                  input.position))
-        {
-            activeMenuSurfaceAtPointer = activeChainMenuAtRouteStart;
-        }
-        pointTargetsActiveMenu = pointTargetsActiveMenu ||
-            isNodeWithinSubtree(activeChainMenuAtRouteStart,
-                                physicalTarget);
-        activeChainMenuAtRouteStart =
-            menuStorage.activeChildMenu(activeChainMenuAtRouteStart);
-    }
-    const bool pointInsideActiveMenu =
-        activeMenuSurfaceAtPointer.hasValue();
-    const bool activeMenuChromeOccludesPhysicalTarget =
-        pointInsideActiveMenu &&
-        !isNodeWithinSubtree(activeMenuSurfaceAtPointer, physicalTarget);
-    const UINodeId captureAtRouteStart = capturedPointerNode;
-    const u32 capturedEntryIndex = findHitEntryIndex(capturedPointerNode, entries);
-    if (capturedEntryIndex < entries.size() &&
-        isPointerCaptureCandidate(capturedPointerNode, entries, committedActiveModalEntryIndex))
+    const bool pointInsideActiveMenu = menuHit.surfaceEntryIndex < entries.size();
+    // Preserve the raw query for callers. Capture redirects listener dispatch,
+    // but cannot make a covered control eligible for hover or release actions.
+    const UIPointerHitTarget unobstructedHit = menuHit.occludesTarget ? UIPointerHitTarget{} : result.pointQuery.target;
+    const u32 capturedEntryIndex = pointerCaptureEntryIndex(capturedPointerNode, entries, committedActiveModalEntryIndex);
+    if (capturedEntryIndex != InvalidUIHitEntryIndex)
     {
         result.routedTarget = pointerHitTargetForEntry(entries, capturedEntryIndex);
         result.routedThroughPointerCapture = result.routedTarget.hasValue();
@@ -381,16 +364,9 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
         {
             dispatchPointerCancelToCapture(entries);
         }
-        if (activeMenuChromeOccludesPhysicalTarget)
-        {
-            result.routedTarget = pointerHitTargetForEntry(
-                entries,
-                findHitEntryIndex(activeMenuSurfaceAtPointer, entries));
-        }
-        else
-        {
-            result.routedTarget = result.pointQuery.target;
-        }
+        result.routedTarget = menuHit.occludesTarget
+                                  ? pointerHitTargetForEntry(entries, menuHit.surfaceEntryIndex)
+                                  : result.pointQuery.target;
     }
     result.blockedByModal = result.pointQuery.modalBarrierActive && !result.pointQuery.hasTarget();
     routePathScratch.clear();
@@ -432,7 +408,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     }
 
     const auto routeInspection = inspectPointerRouteTargets(
-        result.pointQuery.target, routePathScratch, entries,
+        unobstructedHit, routePathScratch, entries,
         armedPrimaryButton,
         [this](UINodeId node) noexcept { return isNodeEnabled(node); });
     if (routeInspection.error ==
@@ -476,15 +452,11 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
                 nearestButtonRecord->kind == BuiltinElementKind::DataGridCell
             ? dataGridForCell(nearestButton)
             : UINodeId{};
-    const bool nearestTreeDisclosureAtRouteStart =
-        nearestTreeView.hasValue() && pointWithinCommittedTreeDisclosure(nearestButton, input.position, entries);
+    const bool nearestTreeDisclosureAtRouteStart = primaryButtonDown && nearestTreeView.hasValue() &&
+        pointWithinCommittedTreeDisclosure(nearestTreeView, nearestButton, input.position, entries);
 
     const UINodeId targetNode = result.routedTarget.node;
     const bool targetNodeEnabledAtRouteStart = isNodeEnabled(targetNode);
-    const bool primaryButtonDown =
-        input.kind == UIRoutedPointerEventKind::ButtonDown && input.button == Platform::PointerButton::Primary;
-    const bool primaryButtonUp =
-        input.kind == UIRoutedPointerEventKind::ButtonUp && input.button == Platform::PointerButton::Primary;
     const bool secondaryButtonDown =
         input.kind == UIRoutedPointerEventKind::ButtonDown &&
         input.button == Platform::PointerButton::Secondary;
@@ -498,13 +470,13 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
             ? activePopupNode
             : UINodeId{};
     const UINodeId popupDropdownAtRouteStart = dropdownForPopup(popupAtRouteStart);
-    const u32 popupEntryIndexAtRouteStart = findHitEntryIndex(popupAtRouteStart, entries);
+    const u32 popupEntryIndexAtRouteStart = findHitEntryIndex(popupAtRouteStart, entries, hitEntryIndexByNodeIndex);
     const bool pointInsideActivePopup =
         popupEntryIndexAtRouteStart < entries.size() &&
         containsPointHalfOpen(entries[popupEntryIndexAtRouteStart].worldRect, input.position) &&
         containsPointHalfOpen(entries[popupEntryIndexAtRouteStart].effectiveClip, input.position);
     const auto [contextMenuAtRouteStart, contextMenuAnchorAtRouteStart] =
-        secondaryButtonDown ? contextMenuForTarget(physicalTarget)
+        secondaryButtonDown ? contextMenuFromCommittedHit(unobstructedHit.hitEntryIndex, entries)
                             : std::pair<UINodeId, UINodeId>{};
     const bool pointTargetsActivePopup = isNodeWithinSubtree(popupAtRouteStart, physicalTarget);
     const bool pointTargetsPopupDropdown =
@@ -514,11 +486,10 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     const bool blockPopupChromeClickThrough = primaryButtonDown && popupAtRouteStart.hasValue() &&
                                               pointInsideActivePopup && !pointTargetsActivePopup;
     const bool pointTargetsMenuAnchor =
-        isNodeWithinSubtree(menuAnchorAtRouteStart, physicalTarget) && !pointTargetsActiveMenu;
+        isNodeWithinSubtree(menuAnchorAtRouteStart, physicalTarget) && !menuHit.targetsActiveMenu;
     const bool dismissActiveMenuOnPrimaryDown = primaryButtonDown && menuAtRouteStart.hasValue() &&
                                                 !pointInsideActiveMenu && !pointTargetsMenuAnchor;
-    const bool blockMenuChromeClickThrough = primaryButtonDown && menuAtRouteStart.hasValue() &&
-                                             pointInsideActiveMenu && !pointTargetsActiveMenu;
+    const bool blockMenuChromeClickThrough = primaryButtonDown && menuHit.occludesTarget;
     const bool dismissActiveMenuOnWheel = input.kind == UIRoutedPointerEventKind::Wheel &&
                                           menuAtRouteStart.hasValue();
     const MenuItemState* hoveredMenuItemAtRouteStart =
@@ -558,9 +529,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     const bool hadArmedSlider = armedSliderAtRouteStart.hasValue();
     const bool hadArmedScrollView = armedScrollViewAtRouteStart.hasValue();
     const bool hadArmedTextEdit = armedTextEditAtRouteStart.hasValue();
-    const bool pointWithinArmedTreeDisclosure =
-        armedTreeDisclosureAtRouteStart &&
-        pointWithinCommittedTreeDisclosure(armedButtonAtRouteStart, input.position, entries);
+    bool pointWithinArmedTreeDisclosure = false;
     releaseRouteDirtyQueueReservations();
     if (dismissActivePopupOnPrimaryDown)
     {
@@ -592,11 +561,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
         addActiveMenuBranchDirtyReservationCandidates(
             hoverSubmenuToClose);
     }
-    const UINodeId hoverCandidate = activeMenuChromeOccludesPhysicalTarget
-                                        ? UINodeId{}
-                                        : physicalNearestButton.hasValue()
-                                              ? physicalNearestButton
-                                              : physicalTarget;
+    const UINodeId hoverCandidate = physicalNearestButton.hasValue() ? physicalNearestButton : unobstructedHit.node;
     const UINodeId nextHoveredControl = resolvedHoveredPrimaryControl(hoverCandidate);
     if (nextHoveredControl != hoveredPrimaryControl)
     {
@@ -708,6 +673,8 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
                 addRouteDirtyReservationCandidate(
                     dataGridForCell(armedButtonAtRouteStart));
                 const UINodeId armedTreeView = treeViewForItem(armedButtonAtRouteStart);
+                pointWithinArmedTreeDisclosure = armedTreeDisclosureAtRouteStart &&
+                    pointWithinCommittedTreeDisclosure(armedTreeView, armedButtonAtRouteStart, input.position, entries);
                 if (pointWithinArmedTreeDisclosure)
                 {
                     addRouteLayoutDirtyReservationCandidates(armedTreeView);
@@ -734,6 +701,12 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     }
     if (Core::Status reservation = reserveRouteDirtyQueueSlots(); !reservation)
     {
+        if (input.kind == UIRoutedPointerEventKind::ButtonUp && explicitCaptureButton == input.button)
+        {
+            // The listener cannot receive this release. It still has to leave
+            // its drag state before we return the reservation error.
+            dispatchPointerCancelForCurrentCapture();
+        }
         if (primaryButtonUp && reservation.error().code == UIErrorCode::CapacityExceeded)
         {
             const UINodeId releasedButton = armedPrimaryButton;
@@ -769,6 +742,16 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     const u64 currentButtonRouteSerial = ++buttonRouteSerial;
     const u64 registrationSerialBoundary = routedPointerListenerRegistry.registrationSerial();
     UIRoutedPointerEvent routedEvent = Detail::UIRoutedPointerEventAccess::Create(input);
+    // Ignore-policy transient chrome still blocks drops onto lower controls.
+    const bool blocked = menuHit.occludesTarget ||
+                         (pointInsideActivePopup && !pointTargetsActivePopup) ||
+                         dismissActivePopupOnPrimaryDown || dismissActiveMenuOnPrimaryDown ||
+                         transientOverlayBarrierAtRouteStart;
+    const Detail::UIPointerHitPath hitPath{
+        entries, blocked ? InvalidUIHitEntryIndex : result.pointQuery.target.hitEntryIndex,
+        hit.activeModalEntryIndex(), this,
+        [](const void* context, UINodeId node) noexcept { return static_cast<const Impl*>(context)->isNodeEnabled(node); }};
+    Detail::UIRoutedPointerEventAccess::setHitPath(routedEvent, hitPath);
     Detail::UIRoutedPointerEventAccess::setPointerCaptureRoute(routedEvent, result.routedThroughPointerCapture);
     ++routeDispatchDepth;
     auto dispatchCleanup = Core::makeScopeExit([this]() noexcept { finishRoutedPointerDispatch(); });
@@ -782,12 +765,9 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
                 result.targetInvalidated = true;
                 break;
             }
-            const UINodeId currentNode = entries[routePathScratch[reversePathIndex - 1]].node;
-            if (contains(currentNode))
-            {
-                dispatchRoutedPointerListeners(currentNode, UIEventPhase::Capture, input.kind,
-                                               registrationSerialBoundary, routedEvent, result);
-            }
+            dispatchRoutedPointerListeners(entries[routePathScratch[reversePathIndex - 1]],
+                                           UIEventPhase::Capture, input.kind,
+                                           registrationSerialBoundary, routedEvent, result);
             if (routedEvent.isPropagationStopped())
             {
                 break;
@@ -801,7 +781,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
                 result.targetInvalidated = true;
             } else
             {
-                dispatchRoutedPointerListeners(targetNode, UIEventPhase::Target, input.kind,
+                dispatchRoutedPointerListeners(entries[routePathScratch.front()], UIEventPhase::Target, input.kind,
                                                registrationSerialBoundary, routedEvent, result);
             }
         }
@@ -815,12 +795,9 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
                     result.targetInvalidated = true;
                     break;
                 }
-                const UINodeId currentNode = entries[routePathScratch[pathIndex]].node;
-                if (contains(currentNode))
-                {
-                    dispatchRoutedPointerListeners(currentNode, UIEventPhase::Bubble, input.kind,
-                                                   registrationSerialBoundary, routedEvent, result);
-                }
+                dispatchRoutedPointerListeners(entries[routePathScratch[pathIndex]],
+                                               UIEventPhase::Bubble, input.kind,
+                                               registrationSerialBoundary, routedEvent, result);
                 if (routedEvent.isPropagationStopped())
                 {
                     break;
@@ -929,7 +906,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
                 return Core::failure(opened.error());
             }
         } else if (hoverSubmenuToClose.hasValue() &&
-                   menuStorage.isInActiveChain(hoverSubmenuToClose))
+                   menuStorage.isOpen(hoverSubmenuToClose))
         {
             if (Core::Status closed =
                     setMenuOpenState(hoverSubmenuToClose, false);
@@ -955,6 +932,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
         clearArmedScrollView();
         clearArmedTextEdit();
         capturedPointerNode = {};
+        explicitCaptureButton.reset();
         const NodeRecord* targetRecord =
             targetNode.hasValue() && contains(targetNode) ? nodes.tryGet(targetNode.storageId()) : nullptr;
         const bool targetsTextEdit = targetRecord != nullptr && targetRecord->kind == BuiltinElementKind::TextEdit &&
@@ -1424,7 +1402,8 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
             if (const NodeRecord* armedRecord = nodes.tryGet(armedButtonAtRouteStart.storageId());
                 armedRecord != nullptr && armedRecord->kind == BuiltinElementKind::ListViewItem)
             {
-                if (Core::Status selected = selectCommittedListViewItem(armedButtonAtRouteStart); !selected)
+                if (Core::Status selected = selectCommittedListViewItem(armedButtonAtRouteStart,
+                                                                         selectionMode(input.modifiers)); !selected)
                 {
                     return Core::failure(selected.error());
                 }
@@ -1459,7 +1438,8 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
                                               ? pointWithinArmedTreeDisclosure
                                                     ? toggleCommittedTreeViewItem(armedButtonAtRouteStart)
                                                     : Core::success()
-                                              : selectCommittedTreeViewItem(armedButtonAtRouteStart);
+                                              : selectCommittedTreeViewItem(armedButtonAtRouteStart,
+                                                                            selectionMode(input.modifiers));
                 if (!treeAction)
                 {
                     return Core::failure(treeAction.error());
@@ -1483,8 +1463,13 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     {
         capturedPointerNode = {};
     } else if (requestedCapture.hasValue() &&
-               isPointerCaptureCandidate(requestedCapture, entries, committedActiveModalEntryIndex))
+               pointerCaptureEntryIndex(requestedCapture, entries, committedActiveModalEntryIndex) != InvalidUIHitEntryIndex)
     {
+        if (!explicitCaptureButton || requestedCapture != capturedPointerNode || input.kind == UIRoutedPointerEventKind::ButtonDown)
+        {
+            explicitCaptureButton = input.kind == UIRoutedPointerEventKind::ButtonDown
+                                        ? input.button : Platform::PointerButton::Primary;
+        }
         capturedPointerNode = requestedCapture;
     }
 
@@ -1506,15 +1491,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     result.pointerCaptureChanged = capturedPointerNode != captureAtRouteStart;
     if (input.kind == UIRoutedPointerEventKind::Move)
     {
-        // Hover intent always follows the physical committed hit rather
-        // than Pointer Capture routing. Active Menu chrome is the exception:
-        // its Ignore surface still occludes lower tooltip anchors.
-        tooltipStorage.setHoveredAnchor(
-            tooltipAnchorFromCommittedHit(
-                activeMenuChromeOccludesPhysicalTarget
-                    ? result.routedTarget
-                    : result.pointQuery.target,
-                entries));
+        tooltipStorage.setHoveredAnchor(tooltipAnchorFromCommittedHit(unobstructedHit, entries));
     } else if (input.kind == UIRoutedPointerEventKind::ButtonDown ||
                input.kind == UIRoutedPointerEventKind::Wheel)
     {
@@ -1550,6 +1527,18 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     if (pointer.has_value())
     {
         return cancelSinglePointerInteraction(*pointer);
+    }
+    // A custom drag lives outside the built-in arm slots. Deliver cancellation
+    // with each pointer's own last event before the window-wide reset. Automatic
+    // captures are reset silently with the corresponding built-in state below.
+    savePointerInteractionState(activePointerState);
+    for (Platform::PointerId slot = 0; slot < Platform::PointerCapacity; ++slot)
+    {
+        const auto& state = pointerInteractionStates[slot];
+        if (!state.explicitCaptureButton || !state.capturedPointerNode.hasValue()) continue;
+        loadPointerInteractionState(slot);
+        dispatchPointerCancelForCurrentCapture();
+        savePointerInteractionState(slot);
     }
     std::array<UINodeId, Platform::PointerCapacity * 5 + 2> cancelledNodes{};
     usize cancelledNodeCount = 0;
@@ -1594,6 +1583,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     secondaryMenuInvocationPressLatched = false;
     dropdownCommandPressLatch.clear();
     listViewCommandPressLatch.clear();
+    shortcutKeys.reset();
     virtualGridViewCommandPressLatch.clear();
     dataGridCommandPressLatch.clear();
     treeViewCommandPressLatch.clear();

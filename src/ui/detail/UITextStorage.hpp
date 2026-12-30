@@ -36,6 +36,9 @@ public:
     [[nodiscard]] Core::Result<Allocation> allocateReserved(Reservation& reservation, u32 byteCount);
     void releaseReservation(Reservation& reservation) noexcept;
     void release(Allocation allocation) noexcept;
+    // Undo a release after discarding all replacement allocations, before
+    // writing to any of them. The original bytes stay at their old offsets.
+    void restoreReleased(Allocation allocation) noexcept;
 
     void write(Allocation allocation, std::string_view text) noexcept;
     [[nodiscard]] std::string_view view(Allocation allocation, u32 length) const noexcept;

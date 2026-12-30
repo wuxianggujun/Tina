@@ -136,6 +136,64 @@ TEST_F(UIDeepTreeStressTest, LayoutSnapshotBuildIsNonRecursive)
     EXPECT_EQ(layout.entries().back().layoutOrdinal, DeepNodeCount - 1);
     EXPECT_EQ(context->statistics().lastLayoutPassCount, 1U);
     EXPECT_EQ(context->statistics().lastLayoutArrangedNodeCount, DeepNodeCount);
+
+    // First publication needs no dirty path. A later leaf edit must stage the
+    // full chain, even with one of its slots already queued for paint.
+    auto updater = context->authoring().treeUpdater(root);
+    ASSERT_TRUE(updater);
+    assertOk(updater->setBoxPaint(nodes->firstChild, UI::makeSolidBox(UI::rgba8(10, 20, 30))));
+    UI::UILayoutStyle style{};
+    style.placement = UI::UILayoutPlacement::Overlay;
+    style.size.width = UI::UILayoutLength::Px(1.0F);
+    style.size.height = UI::UILayoutLength::Px(1.0F);
+    assertOk(updater->setLayoutStyle(nodes->leaf, style));
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, DeepNodeCount);
+    assertOk(context->publication().commitLayout({.width = 1.0F, .height = 1.0F}));
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, 0U);
+    EXPECT_EQ(context->statistics().lastLayoutMeasuredNodeCount, DeepNodeCount);
+    EXPECT_EQ(context->publication().committedLayout().entries().back().worldRect.width, 1.0F);
+
+    // One dirty root changes the prepared visibility at every depth. Both
+    // passes must propagate the change through the entire committed tree.
+    const auto allocations = context->statistics().pmrAllocationCount;
+    for (const auto visibility : {UI::UIVisibility::Hidden, UI::UIVisibility::Visible})
+    {
+        UI::UILayoutStyle rootStyle{};
+        rootStyle.visibility = visibility;
+        ASSERT_TRUE(updater->setLayoutStyle(root.rootNodeId(), rootStyle));
+        EXPECT_EQ(context->statistics().dirtyQueuePendingCount, 1U);
+        ASSERT_TRUE(context->publication().commitLayout({.width = 1.0F, .height = 1.0F}));
+        const auto stats = context->statistics();
+        EXPECT_EQ(stats.lastLayoutPassCount, 1U);
+        EXPECT_EQ(stats.lastLayoutMeasuredNodeCount, DeepNodeCount);
+        EXPECT_EQ(stats.lastLayoutArrangedNodeCount, DeepNodeCount);
+        EXPECT_EQ(stats.pmrAllocationCount, allocations);
+        const auto entries = context->publication().committedLayout().entries();
+        ASSERT_EQ(entries.size(), DeepNodeCount);
+        EXPECT_EQ(entries.back().effectiveVisibility, visibility);
+        EXPECT_EQ(entries.back().worldRect.width, 1.0F);
+    }
+
+    // A Flow leaf larger than the viewport changes the measured size of
+    // every Auto ancestor, all the way to the root, in reverse preorder.
+    style.placement = UI::UILayoutPlacement::Flow;
+    style.size.width = UI::UILayoutLength::Px(9.0F);
+    style.size.height = UI::UILayoutLength::Px(7.0F);
+    ASSERT_TRUE(updater->setLayoutStyle(nodes->leaf, style));
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, DeepNodeCount);
+    ASSERT_TRUE(context->publication().commitLayout({.width = 1.0F, .height = 1.0F}));
+    const auto stats = context->statistics();
+    EXPECT_EQ(stats.lastLayoutPassCount, 1U);
+    EXPECT_EQ(stats.lastLayoutMeasuredNodeCount, DeepNodeCount);
+    EXPECT_EQ(stats.lastLayoutArrangedNodeCount, DeepNodeCount);
+    EXPECT_EQ(stats.pmrAllocationCount, allocations);
+    const auto resized = context->publication().committedLayout().entries();
+    ASSERT_EQ(resized.size(), DeepNodeCount);
+    for (const auto& entry : resized)
+    {
+        ASSERT_EQ(entry.worldRect, (UI::UILogicalRect{0.0F, 0.0F, 9.0F, 7.0F})) << entry.layoutOrdinal;
+        ASSERT_EQ(entry.effectiveClip, (UI::UILogicalRect{0.0F, 0.0F, 1.0F, 1.0F})) << entry.layoutOrdinal;
+    }
 }
 
 TEST_F(UIDeepTreeStressTest, HitSnapshotBuildIsNonRecursive)

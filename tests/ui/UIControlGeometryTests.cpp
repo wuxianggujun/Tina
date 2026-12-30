@@ -85,7 +85,7 @@ TEST(UIControlGeometryTests, TreeDisclosureUsesLevelAndClampsToRowHeight)
 
     const auto rect = UI::Detail::makeTreeViewDisclosureRect(
         UI::UILogicalRect{.x = 10.0F, .y = 20.0F, .width = 100.0F, .height = 16.0F},
-        style, 2);
+        UI::Detail::TreeViewDisclosureStyle{style}, 2);
 
     EXPECT_EQ(rect,
               (UI::UILogicalRect{.x = 42.0F, .y = 20.0F, .width = 16.0F, .height = 16.0F}));

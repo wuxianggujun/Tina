@@ -24,15 +24,17 @@ struct BgfxUIDisplayVertex final {
     // shapes remain batchable without per-command uniforms.
     float shapeWidth = 0.0F;
     float shapeHeight = 0.0F;
-    // >= 0: rounded-rect radius; < 0: ellipse marker encoded as
+    // >= 0: rounded-rect radius; -0.5: line coverage; <= -1: ellipse encoded as
     // -(strokeWidth + 1). Zero remains the fast rectangular path.
     float shapeParameter = 0.0F;
     // 0 coverage/solid, 1 MSDF, 2 emoji color, 3 bitmap coverage, 4 bitmap color.
     // MSDF shapeWidth/Height encode
     // distanceRange / atlasExtent instead of geometric dimensions.
     float glyphImageKind = 0.0F;
-    // Constant across each quad. The fragment shader selects the radius for
-    // the current quadrant without requiring per-command uniforms.
+    // Constant across each quad. Rounded shapes use quadrant radii. MSDF
+    // reuses these four lanes for the glyph's texel-center UV limits (min U,
+    // min V, max U, max V), keeping subpixel taps inside the same atlas slot.
+    // ImageQuad stores normalized source edges here, or zeros for a full texture.
     float cornerRadiusTopLeft = 0.0F;
     float cornerRadiusTopRight = 0.0F;
     float cornerRadiusBottomRight = 0.0F;

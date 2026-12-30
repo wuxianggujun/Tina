@@ -9,6 +9,7 @@
 #include <limits>
 #include <memory_resource>
 #include <new>
+#include <optional>
 
 namespace Tina::Tests {
 namespace {
@@ -88,6 +89,37 @@ TEST(UIDisplayListTest, RejectsInvalidCapacityAndFixedStorageAllocationFailure)
     EXPECT_EQ(unavailable.error().code, Render::RenderErrorCode::DisplayListStorageAllocationFailed);
 }
 
+TEST(UIDisplayListTest, ExactGlyphRectanglesKeepStrictConvexityAndIntegerBounds)
+{
+    auto builder = createBuilder({.commandCount = 1, .clipCount = 0, .batchCount = 1});
+    const auto check = [&](Render::UIPixelRect bounds, Render::UISolidQuadVertices vertices, bool valid) {
+        ASSERT_TRUE(builder.beginFrame());
+        const auto added = builder.addGlyphQuad({.paintOrdinal = 1, .bounds = bounds,
+            .color = opaque(255, 255, 255), .atlasUv = {0, 0, 8, 8}, .vertices = vertices});
+        EXPECT_EQ(added.has_value(), valid);
+        const auto display = builder.commit();
+        ASSERT_EQ(display.has_value(), valid);
+        if (valid)
+        {
+            ASSERT_EQ(display->commands().size(), 1U);
+            EXPECT_EQ(display->commands()[0].vertices, vertices);
+        }
+    };
+    constexpr Render::UIPixelRect bounds{-2, -1, 8, 9};
+    check(bounds, {{-2, -1}, {6, -1}, {6, 8}, {-2, 8}}, true);
+    check(bounds, {{6, -1}, {-2, -1}, {-2, 8}, {6, 8}}, true); // Mirrored winding.
+    check(bounds, {{-2, -1}, {-2, -1}, {-2, 8}, {-2, 8}}, false);
+    check(bounds, {{-2, -1}, {6, -1}, {6, -1}, {-2, -1}}, false);
+    check(bounds, {{-2, -1}, {6, -1}, {6, 8}, {-2.25F, 8}}, false);
+    check(bounds, {{-2, -1}, {6, -1}, {6, 8}, {5, 0}}, false); // Concave.
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    check(bounds, {{-2, -1}, {6, nan}, {6, 8}, {-2, 8}}, false);
+    const float inf = std::numeric_limits<float>::infinity();
+    check(bounds, {{-2, -1}, {inf, -1}, {inf, 8}, {-2, 8}}, false);
+    // Rounding the integer right edge to float would accept a one-pixel overrun.
+    check({16777216, 0, 3, 8}, {{16777216, 0}, {16777220, 0}, {16777220, 8}, {16777216, 8}}, false);
+}
+
 TEST(UIDisplayListTest, BitmapAndOutlineGlyphsSplitBatchesBySamplingNotPerGlyphColor)
 {
     auto builder = createBuilder({.commandCount = 5, .clipCount = 0, .batchCount = 5});
@@ -108,6 +140,50 @@ TEST(UIDisplayListTest, BitmapAndOutlineGlyphsSplitBatchesBySamplingNotPerGlyphC
     EXPECT_EQ(display->batches()[1].commandCount, 2U);
     EXPECT_EQ(display->batches()[2].sampling, Render::UITextureSampling::Nearest);
     EXPECT_EQ(display->commands()[1].glyphImageKind, Render::UIGlyphImageKind::BitmapColor);
+}
+
+TEST(UIDisplayListTest, ChecksumsBlendModeIndependentlyForEveryDrawKindWithAndWithoutClipping)
+{
+    Render::RenderFramePacket packet;
+    ASSERT_TRUE(packet.beginFrame(1));
+    const auto texture = internTexture(packet, 71);
+    auto builder = createBuilder({.commandCount = 4, .clipCount = 1, .batchCount = 4});
+    constexpr Render::UIPixelRect bounds{0, 0, 12, 12};
+    constexpr auto color = opaque(10, 20, 30);
+    std::array<u64, 10> checksums{};
+    usize count = 0;
+    for (bool clipped : {false, true})
+    {
+        std::optional<Render::UIPixelRect> clip;
+        if (clipped)
+        {
+            clip = Render::UIPixelRect{0, 0, 8, 8};
+        }
+        // First draw all four with the default mode, then switch just one at a time.
+        for (u32 additiveOrdinal = 0; additiveOrdinal <= 4; ++additiveOrdinal)
+        {
+            const auto mode = [additiveOrdinal](u32 ordinal) {
+                return ordinal == additiveOrdinal ? Core::BlendMode::Additive : Core::BlendMode::PremultipliedAlpha;
+            };
+            ASSERT_TRUE(builder.beginFrame());
+            ASSERT_TRUE(builder.addSolidQuad({.paintOrdinal = 1, .bounds = bounds, .color = color,
+                                              .effectiveClip = clip, .blendMode = mode(1)}));
+            ASSERT_TRUE(builder.addSolidEllipse({.paintOrdinal = 2, .bounds = bounds, .color = color,
+                                                 .effectiveClip = clip, .blendMode = mode(2)}));
+            ASSERT_TRUE(builder.addGlyphQuad({.paintOrdinal = 3, .bounds = bounds, .color = color,
+                                              .atlasUv = bounds, .effectiveClip = clip, .blendMode = mode(3)}));
+            ASSERT_TRUE(builder.addImageQuad({.paintOrdinal = 4, .bounds = bounds, .color = color,
+                                              .texture = texture, .effectiveClip = clip, .blendMode = mode(4)}));
+            const auto view = builder.commit();
+            ASSERT_TRUE(view);
+            ASSERT_EQ(view->batches().size(), 4U);
+            for (usize previous = 0; previous < count; ++previous)
+            {
+                EXPECT_NE(view->paintOrderChecksum(), checksums[previous]) << count << " vs " << previous;
+            }
+            checksums[count++] = view->paintOrderChecksum();
+        }
+    }
 }
 
 TEST(UIDisplayListTest, PrunesEmptyTransparentAndFullyClippedQuads)
@@ -236,6 +312,128 @@ TEST(UIDisplayListTest, InternsClipsByFirstSeenValueAndBatchesOnlyAdjacentCompat
     auto changedClip = builder.commit();
     ASSERT_TRUE(changedClip.has_value());
     EXPECT_NE(changedClip->paintOrderChecksum(), firstChecksum);
+}
+
+TEST(UIDisplayListTest, ReusesANonLastClipAcrossDrawKindsAfterAnUnclippedBatchAtCapacity)
+{
+    Render::RenderFramePacket packet;
+    ASSERT_TRUE(packet.beginFrame(1));
+    const auto texture = internTexture(packet, 71);
+    auto builder = createBuilder({.commandCount = 9, .clipCount = 3, .batchCount = 8});
+    constexpr Render::UIPixelRect bounds{0, 0, 12, 12};
+    constexpr auto color = opaque(10, 20, 30);
+    constexpr std::array clips{Render::UIPixelRect{0, 0, 8, 8}, Render::UIPixelRect{0, 0, 8, 9},
+                               Render::UIPixelRect{0, 0, 8, 10}};
+    ASSERT_TRUE(builder.beginFrame());
+    for (u32 index = 0; index < clips.size(); ++index)
+    {
+        ASSERT_TRUE(builder.addSolidQuad({.paintOrdinal = index, .bounds = bounds, .color = color,
+                                          .effectiveClip = clips[index]}));
+    }
+    ASSERT_TRUE(builder.addSolidQuad({.paintOrdinal = 3, .bounds = bounds, .color = color}));
+    for (u32 ordinal : {4U, 5U})
+    {
+        ASSERT_TRUE(builder.addGlyphQuad({.paintOrdinal = ordinal, .bounds = bounds, .color = color,
+                                          .atlasUv = bounds, .effectiveClip = clips[1]}));
+    }
+    ASSERT_TRUE(builder.addImageQuad({.paintOrdinal = 6, .bounds = bounds, .color = color,
+                                      .texture = texture, .effectiveClip = clips[1]}));
+    ASSERT_TRUE(builder.addSolidEllipse({.paintOrdinal = 7, .bounds = bounds, .color = color,
+                                         .effectiveClip = clips[1]}));
+    ASSERT_TRUE(builder.addSolidEllipse({.paintOrdinal = 8, .bounds = bounds, .color = color,
+                                         .effectiveClip = clips[2]}));
+
+    const auto view = builder.commit();
+    ASSERT_TRUE(view);
+    ASSERT_EQ(view->clips().size(), clips.size());
+    ASSERT_EQ(view->commands().size(), 9U);
+    ASSERT_EQ(view->batches().size(), 8U);
+    EXPECT_FALSE(view->batches()[3].clip.hasClip());
+    EXPECT_EQ(view->batches()[4].commandCount, 2U);
+    for (u32 index = 4; index <= 7; ++index)
+    {
+        EXPECT_EQ(view->commands()[index].clip, view->commands()[1].clip);
+        EXPECT_EQ(view->resolveClip(view->commands()[index].clip), &view->clips()[1]);
+    }
+    EXPECT_EQ(view->batches().back().clip, view->commands()[2].clip);
+    EXPECT_EQ(view->resolveClip(view->batches().back().clip), &view->clips()[2]);
+}
+
+TEST(UIDisplayListTest, PreservesFirstSeenClipIdsAcrossIndexGrowthCollisionsAndFrameReuse)
+{
+    TrackingMemoryResource storage;
+    auto builder = createBuilder({.commandCount = 258, .clipCount = 129, .batchCount = 258}, storage);
+    ASSERT_EQ(storage.allocationCount, 3U);
+    storage.rejectAllocations = true;
+    constexpr Render::UIPixelRect bounds{0, 0, 8, 8};
+    constexpr auto color = opaque(10, 20, 30);
+    // Non-power-of-two counts force collisions. Change the keys on each
+    // frame and cross each growth boundary in both directions.
+    for (u32 count : {129U, 31U, 32U, 33U, 63U, 64U, 65U, 127U, 128U})
+    {
+        SCOPED_TRACE(count);
+        const auto clipAt = [count](u32 i) {
+            return Render::UIPixelRect{-static_cast<i32>(i * 32U), -1, 8192U, count};
+        };
+        ASSERT_TRUE(builder.beginFrame());
+        for (u32 i = 0; i < count; ++i)
+        {
+            ASSERT_TRUE(builder.addSolidQuad({.paintOrdinal = i, .bounds = bounds, .color = color,
+                                              .effectiveClip = clipAt(i)}));
+        }
+        for (u32 i = 0; i < count; ++i)
+        {
+            ASSERT_TRUE(builder.addSolidEllipse({.paintOrdinal = count + i, .bounds = bounds, .color = color,
+                                                 .effectiveClip = clipAt(i)}));
+        }
+        const auto view = builder.commit();
+        ASSERT_TRUE(view);
+        ASSERT_EQ(view->clips().size(), count);
+        ASSERT_EQ(view->commands().size(), count * 2U);
+        ASSERT_EQ(view->batches().size(), count * 2U);
+        for (u32 i = 0; i < count; ++i)
+        {
+            EXPECT_EQ(view->clips()[i], clipAt(i));
+            EXPECT_EQ(view->resolveClip(view->commands()[i].clip), &view->clips()[i]);
+            EXPECT_EQ(view->commands()[count + i].clip, view->commands()[i].clip);
+            EXPECT_EQ(view->batches()[count + i].clip, view->commands()[i].clip);
+        }
+    }
+    EXPECT_EQ(storage.allocationCount, 3U);
+}
+
+TEST(UIDisplayListTest, RebuildsClipIndexAfterCapacityRollbackAndMoveDuringBuild)
+{
+    auto original = createBuilder({.commandCount = 34, .clipCount = 33, .batchCount = 34});
+    const auto quad = [](u32 ordinal, u32 width) {
+        return Render::UISolidQuadInput{.paintOrdinal = ordinal, .bounds = {0, 0, 8, 8},
+                                        .color = opaque(10, 20, 30),
+                                        .effectiveClip = Render::UIPixelRect{0, 0, width, 8}};
+    };
+    ASSERT_TRUE(original.beginFrame());
+    for (u32 i = 0; i < 33; ++i)
+    {
+        ASSERT_TRUE(original.addSolidQuad(quad(i, i + 1U)));
+    }
+    auto builder = std::move(original);
+    const auto overflow = builder.addSolidQuad(quad(33, 34));
+    ASSERT_FALSE(overflow);
+    EXPECT_EQ(overflow.error().code, Render::RenderErrorCode::DisplayListCapacityExceeded);
+    ASSERT_FALSE(builder.commit());
+    EXPECT_TRUE(builder.publishedView().empty());
+
+    ASSERT_TRUE(builder.beginFrame());
+    for (u32 i = 0; i < 33; ++i)
+    {
+        ASSERT_TRUE(builder.addSolidQuad(quad(i, 33U - i)));
+    }
+    ASSERT_TRUE(builder.addSolidQuad(quad(33, 33)));
+    const auto view = builder.commit();
+    ASSERT_TRUE(view);
+    ASSERT_EQ(view->clips().size(), 33U);
+    ASSERT_EQ(view->commands().size(), 34U);
+    EXPECT_EQ(view->clips().front().width, 33U);
+    EXPECT_EQ(view->resolveClip(view->commands().back().clip), &view->clips().front());
 }
 
 TEST(UIDisplayListTest, CapacityFailureRollsBackTheWholeUnpublishedBuild)

@@ -297,6 +297,49 @@ TEST_F(UIDataGridTest,
     EXPECT_EQ(context->liveNodeCount(), 1U);
 }
 
+TEST_F(UIDataGridTest, RebindingEitherCellKeyOrDisablingRowCancelsPress)
+{
+    constexpr UI::UILogicalSize viewport{180.0F, 120.0F};
+    DataGridSource source{.rows = 100};
+    auto context = createContext(window, ContextNodeCapacity);
+    ASSERT_NE(context, nullptr);
+    auto root = context->authoring().rootBuilder().createRoot().value();
+    auto updater = context->authoring().treeUpdater(root).value();
+    const auto grid = updater.createElement(root.rootNodeId(),
+        UI::makeDataGridElement({.columnCapacity = 3, .materializedRowCapacity = 8})).value();
+    assertOk(updater.setLayoutStyle(grid, fixedSize(viewport.width, viewport.height)));
+    assertOk(updater.setDataGridStyle(grid, {.columnHeaderHeight = 20.0F, .rowHeight = 20.0F, .overscanRows = 1}));
+    assertOk(updater.setDataGridDataSource(grid, source.view()));
+    assertOk(context->publication().commitLayout(viewport));
+    const auto* cell = findCell(context->publication().committedSemantics(), 1, "Asset path");
+    ASSERT_NE(cell, nullptr);
+    const auto slot = cell->node;
+    const UI::UILogicalPoint point{cell->worldRect.x + 10.0F, cell->worldRect.y + 10.0F};
+    using Kind = UI::UIRoutedPointerEventKind;
+    u64 sequence = 0;
+    const auto route = [&](Kind kind) {
+        return context->input().routePointerInput(pointerInput(window, kind, ++sequence, point));
+    };
+    enum class Change { Column, Row, Disable };
+    for (const auto change : {Change::Column, Change::Row, Change::Disable})
+    {
+        SCOPED_TRACE(static_cast<int>(change));
+        ASSERT_TRUE(route(Kind::ButtonDown));
+        ASSERT_EQ(context->input().pointerCapture(Platform::PrimaryPointerId), slot);
+        switch (change)
+        {
+        case Change::Column: source.columnKeyBase += 100; break;
+        case Change::Row: source.rowKeyBase += 100; break;
+        case Change::Disable: source.disabledRows[0] = 1; break;
+        }
+        assertOk(updater.invalidateDataGridItems(grid));
+        assertOk(context->publication().commitLayout(viewport));
+        EXPECT_FALSE(context->input().pointerCapture(Platform::PrimaryPointerId).hasValue());
+        ASSERT_TRUE(route(Kind::ButtonUp));
+        EXPECT_FALSE(updater.dataGridSelection(grid)->hasValue());
+    }
+}
+
 TEST_F(UIDataGridTest,
        PointerSelectionPaintAndDualAxisScrollbarsUseCommittedCells)
 {
@@ -613,6 +656,79 @@ TEST_F(UIDataGridTest,
     EXPECT_EQ(columnOverflow.error().code, UI::UIErrorCode::CapacityExceeded);
     EXPECT_EQ(context->publication().committedLayout().layoutRevision(), recoveredRevision);
     EXPECT_EQ(updater.dataGridMetrics(grid).value(), recoveredMetrics);
+}
+
+TEST_F(UIDataGridTest, FractionalColumnsStayAlignedAfterScrollCollapseAndRebinding)
+{
+    auto context = createContext(window, ContextNodeCapacity);
+    ASSERT_NE(context, nullptr);
+    auto root = context->authoring().rootBuilder().createRoot().value();
+    auto updater = context->authoring().treeUpdater(root).value();
+    DataGridSource source{.rows = 100'000, .widths = {71.25F, 109.5F, 99.125F}};
+    const auto grid = updater.createElement(root.rootNodeId(), UI::makeDataGridElement(
+        {.columnCapacity = 5, .materializedRowCapacity = 8})).value();
+    constexpr UI::UILogicalSize viewport{155.0F, 100.0F};
+    auto style = fixedSize(viewport.width, viewport.height);
+    assertOk(updater.setLayoutStyle(root.rootNodeId(), style));
+    assertOk(updater.setLayoutStyle(grid, style));
+    assertOk(updater.setDataGridStyle(grid, {.columnHeaderHeight = 20.0F, .rowHeight = 20.0F,
+        .overscanRows = 1, .scrollBarVisibility = UI::UIScrollBarVisibility::Hidden}));
+    assertOk(updater.setDataGridDataSource(grid, source.view()));
+    assertOk(context->publication().commitLayout(viewport));
+    const auto warm = context->statistics();
+    assertOk(updater.scrollDataGridToCell(grid, 50'000, 2, UI::UIDataGridScrollAlignment::Start));
+    assertOk(context->publication().commitLayout(viewport));
+    const auto view = context->publication().committedSemantics();
+    const auto* header = findHeader(view, "Status");
+    ASSERT_NE(header, nullptr);
+    EXPECT_FLOAT_EQ(header->worldRect.x, viewport.width - source.widths[2]);
+    for (u64 row = 50'000; row < 50'004; ++row)
+    {
+        const auto* cell = findCell(view, row, "Ready");
+        ASSERT_NE(cell, nullptr);
+        EXPECT_FLOAT_EQ(cell->worldRect.x, header->worldRect.x);
+        EXPECT_FLOAT_EQ(cell->worldRect.width, header->worldRect.width);
+    }
+    style.visibility = UI::UIVisibility::Collapsed;
+    assertOk(updater.setLayoutStyle(grid, style));
+    assertOk(context->publication().commitLayout(viewport));
+    EXPECT_EQ(findHeader(context->publication().committedSemantics(), "Status"), nullptr);
+    source.rows = 1;
+    source.columns = 1;
+    source.widths[0] = 96.125F;
+    assertOk(updater.invalidateDataGridItems(grid));
+    style.visibility = UI::UIVisibility::Visible;
+    assertOk(updater.setLayoutStyle(grid, style));
+    assertOk(context->publication().commitLayout(viewport));
+    const auto rebound = context->publication().committedSemantics();
+    const auto* cell = findCell(rebound, 0, "Catalog");
+    ASSERT_NE(cell, nullptr);
+    EXPECT_FLOAT_EQ(cell->worldRect.x, 0.0F);
+    EXPECT_FLOAT_EQ(cell->worldRect.width, source.widths[0]);
+    EXPECT_EQ(findHeader(rebound, "Status"), nullptr);
+    EXPECT_EQ(findCell(rebound, 0, "Ready"), nullptr);
+    EXPECT_EQ(context->statistics().pmrAllocationCount, warm.pmrAllocationCount);
+}
+
+TEST_F(UIDataGridTest, RelayoutOnlyRemeasuresChangedCellBytes)
+{
+    DataGridSource source{.rows = 2};
+    auto context = createContext(window, ContextNodeCapacity);
+    auto root = context->authoring().rootBuilder().createRoot().value();
+    auto updater = context->authoring().treeUpdater(root).value();
+    const auto grid = updater.createElement(root.rootNodeId(),
+        UI::makeDataGridElement({.columnCapacity = 3, .materializedRowCapacity = 3})).value();
+    assertOk(updater.setLayoutStyle(root.rootNodeId(), fixedSize(320.0F, 100.0F)));
+    assertOk(updater.setLayoutStyle(grid, fixedSize(320.0F, 100.0F)));
+    assertOk(updater.setDataGridDataSource(grid, source.view()));
+    assertOk(context->publication().commitLayout({320.0F, 100.0F}));
+    EXPECT_EQ(context->statistics().lastLayoutCollectionTextMeasureCount, 9U);
+    source.cells[2] = "Error";
+    assertOk(updater.invalidateDataGridItems(grid));
+    assertOk(context->publication().commitLayout({320.0F, 100.0F}));
+    const auto stats = context->statistics();
+    EXPECT_EQ(stats.lastLayoutCollectionTextMeasureCount, 2U);
+    EXPECT_EQ(stats.lastLayoutCollectionTextReuseCount, 9U * stats.lastLayoutPassCount - 2U);
 }
 
 TEST_F(UIDataGridTest, WheelAndCommitDoNotGrowContextStorageAfterWarmup)

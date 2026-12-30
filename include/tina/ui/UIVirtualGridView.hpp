@@ -34,6 +34,9 @@ struct UIVirtualGridViewItemPresentation final {
     // One committed Image slot is used per item: preview wins, icon fallback.
     std::optional<UIImageSource> preview{};
     std::optional<UIImageSource> icon{};
+    UIImageSampling sampling = UIImageSampling::Linear;
+    // An image-only item may supply an accessible name without a visible caption.
+    std::string_view imageAccessibleName{};
 
     auto operator<=>(const UIVirtualGridViewItemPresentation&) const = default;
 };
@@ -53,10 +56,17 @@ struct UIVirtualGridViewDataSource final {
     using ResolveItemOperation = bool (*)(
         const void* state, u64 logicalIndex,
         UIVirtualGridViewItemDescriptor& output) noexcept;
+    using SelectionMemberOperation = bool (*)(
+        const void* state, UIVirtualGridViewItemKey primary,
+        UIVirtualGridViewItemKey candidate) noexcept;
 
     const void* state = nullptr;
     ItemCountOperation itemCount = nullptr;
     ResolveItemOperation resolveItem = nullptr;
+    // Optional projection of the primary selection onto other enabled items.
+    // Called during style, paint and semantics resolution. Keep it pure and
+    // bounded. Only the primary item receives keyboard focus and activation.
+    SelectionMemberOperation isSelectionMember = nullptr;
 
     [[nodiscard]] constexpr bool hasValue() const noexcept
     {

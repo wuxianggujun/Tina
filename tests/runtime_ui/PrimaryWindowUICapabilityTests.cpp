@@ -4,6 +4,7 @@
 #include <tina/runtime/RuntimeErrors.hpp>
 #include <tina/ui/UIAuthoring.hpp>
 #include <tina/ui/UIContext.hpp>
+#include <tina/ui/UIDragDrop.hpp>
 #include <tina/ui/UIInputRouter.hpp>
 #include <tina/ui/UIMotionController.hpp>
 #include <tina/ui/UIPublicationPipeline.hpp>
@@ -13,6 +14,7 @@
 
 #include "../../src/runtime/ui/PrimaryWindowUICapabilityState.hpp"
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <optional>
@@ -2345,6 +2347,190 @@ TEST_F(PrimaryWindowUICapabilityTest, RangeAndSelectionControlFacadesRoundTripAn
     EXPECT_EQ(expiredSelect.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
 }
 
+TEST_F(PrimaryWindowUICapabilityTest, EditingControlsShareTheTreePhaseAndRejectExpiredUpdates)
+{
+    auto created = UI::UIContext::Create(window, {.nodeCapacity = 48, .rootCapacity = 1,
+        .paintSnapshotCapacity = 512, .canvasCommandCapacity = 256,
+        .routePathCapacity = 48, .routedPointerListenerCapacity = 32});
+    ASSERT_TRUE(created) << created.error().message;
+    context = std::move(*created);
+    CapabilityState state;
+    auto epoch = state.beginGameStateEnterPhase(context.get());
+    ASSERT_TRUE(epoch);
+    auto builder = state.rootBuilder(*epoch);
+    ASSERT_TRUE(builder);
+    auto root = builder->createRoot();
+    ASSERT_TRUE(root);
+    auto tree = builder->treeUpdater(*root);
+    ASSERT_TRUE(tree);
+    UI::UIDockLayout dock;
+    UI::UIPropertyGrid grid;
+    UI::UITrackEditor track;
+    UI::UIZoomCanvas canvas;
+    const std::array panels{UI::UIDockPanel{1, "Map"}, UI::UIDockPanel{2, "Inspector"}};
+    ASSERT_TRUE(tree->buildDockLayout(dock, root->rootNodeId(), panels, {640, 400}));
+    ASSERT_TRUE(dock.dock(2, 1, UI::UIDockPlacement::Right));
+    const auto inspector = dock.panel(2)->content;
+    ASSERT_TRUE(tree->buildVectorField(grid, inspector, {.label = "Position"}, fixedSize(300, 32)));
+    ASSERT_TRUE(tree->setPropertyValue(grid, 1, 2, 7.5F));
+    ASSERT_TRUE(tree->buildTrackEditor(track, inspector, {.size = {300, 80}}));
+    ASSERT_TRUE(track.insert({.key = 42, .time = 0.5F, .value = 0.5F}));
+    ASSERT_TRUE(tree->buildZoomCanvas(canvas, dock.panel(1)->content, {.size = {300, 200}}));
+    ASSERT_TRUE(tree->addGraphNode(canvas, {1, {20, 30, 80, 40}}, "Tile"));
+    auto field = tree->buildShortcutField(inspector, {}, fixedSize(160, 28));
+    ASSERT_TRUE(field);
+    ASSERT_TRUE(tree->setShortcutValue(*field, {.key = Platform::Key::K, .modifiers = {.control = true}}));
+    EXPECT_EQ(tree->shortcutValue(*field)->key, Platform::Key::K);
+    ASSERT_TRUE(tree->syncControl(dock));
+    ASSERT_TRUE(tree->syncControl(grid));
+    ASSERT_TRUE(tree->syncControl(track));
+    ASSERT_TRUE(tree->syncControl(canvas));
+    ASSERT_TRUE(state.finishPhase(*epoch, CapabilityPhase::GameStateEnter));
+    ASSERT_TRUE(context->publication().commitLayout({640, 400}));
+    auto expired = tree->setPropertyValue(grid, 1, 2, 19);
+    ASSERT_FALSE(expired);
+    EXPECT_EQ(expired.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
+    EXPECT_EQ(grid.value(1, 2).value(), 7.5F);
+    EXPECT_FALSE(tree->syncControl(track));
+    EXPECT_FALSE(tree->removeGraphNode(canvas, 1));
+    EXPECT_EQ(canvas.nodes().size(), 1u);
+}
+
+TEST_F(PrimaryWindowUICapabilityTest, TimelineWindowPublishesOnlyThroughALiveUpdater)
+{
+    auto created = UI::UIContext::Create(window, {.nodeCapacity = 32, .rootCapacity = 1,
+        .paintSnapshotCapacity = 256, .canvasCommandCapacity = 256});
+    ASSERT_TRUE(created);
+    context = std::move(*created);
+    CapabilityState state;
+    auto epoch = state.beginGameStateEnterPhase(context.get());
+    ASSERT_TRUE(epoch);
+    auto builder = state.rootBuilder(*epoch);
+    ASSERT_TRUE(builder);
+    auto root = builder->createRoot();
+    ASSERT_TRUE(root);
+    auto tree = builder->treeUpdater(*root);
+    ASSERT_TRUE(tree);
+    std::array<UI::UITrackKey, 256> keys{};
+    for (usize i = 0; i < keys.size(); ++i) keys[i] = {.key = i + 1, .time = static_cast<float>(i)};
+    UI::UITrackEditor track;
+    ASSERT_TRUE(tree->buildTrackEditor(track, root->rootNodeId(), {.kind = UI::UITrackKind::Timeline,
+        .size = {320, 120}, .duration = 256, .keys = keys, .keyCapacity = 512}));
+    ASSERT_TRUE(state.finishPhase(*epoch, CapabilityPhase::GameStateEnter));
+    ASSERT_TRUE(context->publication().commitLayout({320, 120}));
+    const auto before = context->statistics().activeCanvasCommandCount;
+    EXPECT_EQ(before, 20u + UI::UITrackEditor::TimelineMarkerCapacity);
+    ASSERT_TRUE(track.setVisibleTimeRange({120, 126}));
+    auto expired = tree->syncControl(track);
+    ASSERT_FALSE(expired);
+    EXPECT_EQ(expired.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, before);
+    auto next = state.beginUIUpdatePhase(context.get());
+    ASSERT_TRUE(next);
+    auto current = state.treeUpdater(*next, CapabilityPhase::UIUpdate, *root);
+    ASSERT_TRUE(current);
+    ASSERT_TRUE(current->syncControl(track));
+    ASSERT_TRUE(state.finishPhase(*next, CapabilityPhase::UIUpdate));
+    ASSERT_TRUE(context->publication().commitLayout({320, 120}));
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, 18u + 7u);
+    EXPECT_EQ(track.sample(255)->key, 256u);
+}
+
+TEST_F(PrimaryWindowUICapabilityTest, GraphModelAndVisibleTitlesRespectUpdaterLifetime)
+{
+    auto created = UI::UIContext::Create(window, {.nodeCapacity = 8, .rootCapacity = 1,
+        .paintSnapshotCapacity = 64, .canvasCommandCapacity = 16, .routedPointerListenerCapacity = 8});
+    ASSERT_TRUE(created);
+    context = std::move(*created);
+    CapabilityState state;
+    auto epoch = state.beginGameStateEnterPhase(context.get());
+    ASSERT_TRUE(epoch);
+    auto builder = state.rootBuilder(*epoch);
+    ASSERT_TRUE(builder);
+    auto root = builder->createRoot();
+    ASSERT_TRUE(root);
+    auto tree = builder->treeUpdater(*root);
+    ASSERT_TRUE(tree);
+    UI::UIZoomCanvas canvas;
+    ASSERT_TRUE(tree->buildZoomCanvas(canvas, root->rootNodeId(), {.size = {192, 96}, .grid = 0,
+        .graph = {.nodes = 256, .links = 0, .commands = 8}}));
+    for (usize i = 0; i < 256; ++i)
+        ASSERT_TRUE(tree->addGraphNode(canvas, {i + 1, {static_cast<float>(96 * i + 8), 8, 80, 40}}, "Tile"));
+    EXPECT_EQ(context->liveNodeCount(), 2u);
+    ASSERT_TRUE(tree->syncControl(canvas));
+    ASSERT_TRUE(state.finishPhase(*epoch, CapabilityPhase::GameStateEnter));
+    ASSERT_TRUE(context->publication().commitLayout({192, 96}));
+    EXPECT_EQ(canvas.graphViewStatistics().visibleTitles, 2u);
+    EXPECT_EQ(context->liveNodeCount(), 4u);
+    ASSERT_TRUE(canvas.setView({.pan = {-24480, 0}}));
+    auto added = tree->addGraphNode(canvas, {257, {0, 0, 64, 32}}, "Stale");
+    auto removed = tree->removeGraphNode(canvas, 256);
+    auto synced = tree->syncControl(canvas);
+    ASSERT_FALSE(added);
+    ASSERT_FALSE(removed);
+    ASSERT_FALSE(synced);
+    EXPECT_EQ(added.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
+    EXPECT_EQ(removed.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
+    EXPECT_EQ(synced.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
+    EXPECT_EQ(canvas.nodes().size(), 256u);
+    EXPECT_EQ(canvas.graphViewStatistics().visibleTitles, 2u);
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, 8u);
+    auto next = state.beginUIUpdatePhase(context.get());
+    ASSERT_TRUE(next);
+    auto current = state.treeUpdater(*next, CapabilityPhase::UIUpdate, *root);
+    ASSERT_TRUE(current);
+    ASSERT_TRUE(current->removeGraphNode(canvas, 256));
+    ASSERT_TRUE(current->addGraphNode(canvas, {257, {24488, 8, 80, 40}}, "Last"));
+    ASSERT_TRUE(current->syncControl(canvas));
+    ASSERT_TRUE(state.finishPhase(*next, CapabilityPhase::UIUpdate));
+    ASSERT_TRUE(context->publication().commitLayout({192, 96}));
+    EXPECT_EQ(canvas.graphViewStatistics().visibleTitles, 1u);
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, 4u);
+    EXPECT_EQ(context->publication().committedSemantics().entries().back().name, "Last");
+    EXPECT_EQ(context->liveNodeCount(), 4u);
+}
+
+TEST_F(PrimaryWindowUICapabilityTest, CanvasChunksRefreshOnlyThroughALiveUpdater)
+{
+    CapabilityState state;
+    auto epoch = state.beginGameStateEnterPhase(context.get());
+    ASSERT_TRUE(epoch);
+    auto builder = state.rootBuilder(*epoch);
+    ASSERT_TRUE(builder);
+    auto root = builder->createRoot();
+    ASSERT_TRUE(root);
+    auto tree = builder->treeUpdater(*root);
+    ASSERT_TRUE(tree);
+    struct Model { mutable usize calls = 0; mutable UI::UICanvasChunkKey last{}; } model;
+    UI::UIZoomCanvas canvas;
+    auto built = tree->buildZoomCanvas(canvas, root->rootNodeId(), {.size = {128, 64}, .grid = 0,
+        .chunks = {.chunkSize = 64, .state = &model,
+            .image = [](const void* opaque, UI::UICanvasChunkKey key) noexcept -> std::optional<UI::UIImageSource> {
+                const auto& data = *static_cast<const Model*>(opaque);
+                ++data.calls;
+                data.last = key;
+                return runtimeIconContent().source;
+            }}});
+    ASSERT_TRUE(built) << built.error().message;
+    ASSERT_EQ(model.calls, 2u);
+    ASSERT_TRUE(state.finishPhase(*epoch, CapabilityPhase::GameStateEnter));
+    ASSERT_TRUE(context->publication().commitLayout({128, 64}));
+
+    canvas.invalidateChunk(0, 0);
+    auto expired = tree->syncControl(canvas);
+    ASSERT_FALSE(expired);
+    EXPECT_EQ(expired.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
+    EXPECT_EQ(model.calls, 2u);
+    auto next = state.beginUIUpdatePhase(context.get());
+    ASSERT_TRUE(next);
+    auto current = state.treeUpdater(*next, CapabilityPhase::UIUpdate, *root);
+    ASSERT_TRUE(current);
+    ASSERT_TRUE(current->syncControl(canvas));
+    EXPECT_EQ(model.calls, 3u);
+    EXPECT_EQ(model.last, UI::UICanvasChunkKey{});
+    ASSERT_TRUE(state.finishPhase(*next, CapabilityPhase::UIUpdate));
+}
+
 TEST_F(PrimaryWindowUICapabilityTest, ButtonPaintFacadeRoundTripsAndExpiresWithPhase)
 {
     constexpr UI::UIButtonPaint ButtonPaint{
@@ -2551,6 +2737,54 @@ TEST_F(PrimaryWindowUICapabilityTest, ButtonActionWrongKindFailureIsStickyAndPre
     auto finish = state.finishPhase(*epoch, CapabilityPhase::GameStateEnter);
     ASSERT_FALSE(finish.has_value());
     EXPECT_EQ(finish.error().code, wrongKind.error().code);
+}
+
+TEST_F(PrimaryWindowUICapabilityTest, DragDropUsesOnlyTheLiveUpdaterForRegistrationAndRoutesAfterThePhase)
+{
+    CapabilityState state;
+    const auto epoch = state.beginGameStateEnterPhase(context.get()).value();
+    auto builder = state.rootBuilder(epoch).value();
+    auto root = builder.createRoot().value();
+    auto tree = builder.treeUpdater(root).value();
+    UI::UILayoutStyle layout;
+    layout.size = {UI::UILayoutLength::Px(200), UI::UILayoutLength::Px(60)};
+    ASSERT_TRUE(tree.setLayoutStyle(root.rootNodeId(), layout));
+    layout.size.width = UI::UILayoutLength::Px(80);
+    layout.placement = UI::UILayoutPlacement::Overlay;
+    auto source = tree.createElement(root.rootNodeId(), UI::makeButtonElement("From", layout)).value();
+    layout.overlay.offset.x = UI::UILayoutLength::Px(100);
+    auto target = tree.createElement(root.rootNodeId(), UI::makeButtonElement("To", layout)).value();
+
+    UI::UINodeId received{};
+    UI::UIDragDropConfig config{.state = &received,
+        .pick = [](const void*, const UI::UIRoutedPointerEvent&) noexcept { return UI::UIDragPayload{1, 2}; },
+        .accept = [](const void*, const UI::UIDragPreview& item) noexcept { return item.target != item.source; },
+        .notify = [](void* data, UI::UIDragPhase phase, const UI::UIDragPreview& item) noexcept {
+            if (phase == UI::UIDragPhase::Drop) *static_cast<UI::UINodeId*>(data) = item.target;
+        }};
+    UI::UIDragDrop drag;
+    ASSERT_TRUE(drag.bind(tree, source, config));
+    ASSERT_TRUE(state.finishPhase(epoch, CapabilityPhase::GameStateEnter));
+    UI::UIDragDrop expired;
+    auto status = expired.bind(tree, target, config);
+    ASSERT_FALSE(status);
+    EXPECT_EQ(status.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
+    EXPECT_EQ(context->statistics().activeRoutedPointerListenerCount, 4u);
+    ASSERT_TRUE(context->publication().commitLayout({200, 60}));
+    using Kind = UI::UIRoutedPointerEventKind;
+    auto down = context->input().routePointerInput({.platformFrame = {1}, .sourceSequence = 1, .window = window,
+                                                  .kind = Kind::ButtonDown, .position = {10, 10}});
+    ASSERT_TRUE(down);
+    EXPECT_TRUE(down->consumed);
+    EXPECT_TRUE(down->claimedPointerButtons.test(static_cast<usize>(Platform::PointerButton::Primary)));
+    auto up = context->input().routePointerInput({.platformFrame = {2}, .sourceSequence = 2, .window = window,
+                                                .kind = Kind::ButtonUp, .position = {110, 10}});
+    ASSERT_TRUE(up);
+    EXPECT_TRUE(up->consumed);
+    EXPECT_TRUE(up->routedThroughPointerCapture);
+    EXPECT_EQ(up->routedTarget.node, source);
+    EXPECT_EQ(up->pointQuery.target.node, target);
+    EXPECT_EQ(received, target);
 }
 
 TEST_F(PrimaryWindowUICapabilityTest, RoutedPointerListenerSurvivesItsRegistrationPhase)
@@ -2773,6 +3007,92 @@ TEST_F(PrimaryWindowUICapabilityTest, UpdateCapabilityMutatesOwnedTreeThenExpire
     EXPECT_EQ(expired.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
 }
 
+TEST_F(PrimaryWindowUICapabilityTest, MenuCanWaitForPublishedButtonSemanticsWithoutFailingUpdate)
+{
+    CapabilityState state;
+    auto enter = state.beginGameStateEnterPhase(context.get());
+    ASSERT_TRUE(enter);
+    auto builder = state.rootBuilder(*enter);
+    ASSERT_TRUE(builder);
+    auto root = builder->createRoot();
+    ASSERT_TRUE(root);
+    auto tree = builder->treeUpdater(*root);
+    ASSERT_TRUE(tree);
+    auto button = tree->createElement(root->rootNodeId(), UI::makeButtonElement("Start", fixedSize(80.0F, 40.0F)));
+    ASSERT_TRUE(button);
+    ASSERT_TRUE(state.finishPhase(*enter, CapabilityPhase::GameStateEnter));
+
+    constexpr auto phase = CapabilityPhase::UIUpdate;
+    {
+        auto epoch = state.beginUIUpdatePhase(context.get());
+        ASSERT_TRUE(epoch);
+        auto view = state.committedSemantics(*epoch, phase);
+        ASSERT_TRUE(view);
+        const auto entries = view->entries();
+        EXPECT_EQ(std::ranges::find(entries, *button, &UI::UISemanticsEntry::node), entries.end());
+        auto updater = state.treeUpdater(*epoch, phase, *root);
+        ASSERT_TRUE(updater);
+        EXPECT_EQ(updater->hasCommittedLayout(*button), false);
+        EXPECT_EQ(updater->isEnabled(*button), true);
+        EXPECT_TRUE(state.finishPhase(*epoch, phase));
+    }
+    // A direct rect probe for the same live but unpublished button fails the phase.
+    {
+        auto epoch = state.beginUIUpdatePhase(context.get());
+        ASSERT_TRUE(epoch);
+        auto updater = state.treeUpdater(*epoch, phase, *root);
+        ASSERT_TRUE(updater);
+        auto rect = updater->committedLayoutRect(*button);
+        ASSERT_FALSE(rect);
+        EXPECT_EQ(rect.error().code, UI::UIErrorCode::InvalidNode);
+        const auto blocked = updater->hasCommittedLayout(*button);
+        ASSERT_FALSE(blocked);
+        EXPECT_EQ(blocked.error().code, UI::UIErrorCode::InvalidNode);
+        auto result = state.finishPhase(*epoch, phase);
+        ASSERT_FALSE(result);
+        EXPECT_EQ(result.error().code, UI::UIErrorCode::InvalidNode);
+    }
+
+    ASSERT_TRUE(context->publication().commitLayout({.width = 320.0F, .height = 180.0F}));
+    auto epoch = state.beginUIUpdatePhase(context.get());
+    ASSERT_TRUE(epoch);
+    auto view = state.committedSemantics(*epoch, phase);
+    ASSERT_TRUE(view);
+    const auto entries = view->entries();
+    const auto item = std::ranges::find(entries, *button, &UI::UISemanticsEntry::node);
+    ASSERT_NE(item, entries.end());
+    ASSERT_TRUE(item->enabled);
+    auto updater = state.treeUpdater(*epoch, phase, *root);
+    ASSERT_TRUE(updater);
+    EXPECT_EQ(updater->hasCommittedLayout(*button), true);
+    EXPECT_EQ(updater->committedLayoutRect(*button), item->worldRect);
+    ASSERT_TRUE(updater->requestFocus(*button));
+    EXPECT_EQ(updater->focusedNode(), *button);
+    EXPECT_TRUE(state.finishPhase(*epoch, phase));
+}
+
+TEST_F(PrimaryWindowUICapabilityTest, LayoutPresenceRejectsAnotherRootAndPreservesThePhaseError)
+{
+    CapabilityState state;
+    auto enter = state.beginGameStateEnterPhase(context.get());
+    ASSERT_TRUE(enter);
+    auto builder = state.rootBuilder(*enter);
+    ASSERT_TRUE(builder);
+    auto root = builder->createRoot();
+    auto other = builder->createRoot();
+    ASSERT_TRUE(root);
+    ASSERT_TRUE(other);
+    auto tree = builder->treeUpdater(*root);
+    ASSERT_TRUE(tree);
+    EXPECT_EQ(tree->hasCommittedLayout(root->rootNodeId()), false);
+    auto foreign = tree->hasCommittedLayout(other->rootNodeId());
+    ASSERT_FALSE(foreign);
+    EXPECT_EQ(foreign.error().code, UI::UIErrorCode::InvalidNode);
+    auto result = state.finishPhase(*enter, CapabilityPhase::GameStateEnter);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, UI::UIErrorCode::InvalidNode);
+}
+
 TEST_F(PrimaryWindowUICapabilityTest, CommittedLayoutRectCopiesPreviousPublishedWorldRectAndExpires)
 {
     CapabilityState state;
@@ -2807,6 +3127,9 @@ TEST_F(PrimaryWindowUICapabilityTest, CommittedLayoutRectCopiesPreviousPublished
     auto expired = updateTree->committedLayoutRect(*panel);
     ASSERT_FALSE(expired.has_value());
     EXPECT_EQ(expired.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
+    auto expiredQuery = updateTree->hasCommittedLayout(*panel);
+    ASSERT_FALSE(expiredQuery);
+    EXPECT_EQ(expiredQuery.error().code, RuntimeErrorCode::UIPhaseCapabilityExpired);
 }
 
 TEST_F(PrimaryWindowUICapabilityTest, SetBoxPaintFailureIsStickyAcrossContextAndPreventsLaterMutation)

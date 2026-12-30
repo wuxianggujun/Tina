@@ -1,6 +1,9 @@
 #include "detail/UIContextImpl.hpp"
+#include "detail/UIControlCanvas.hpp"
 
 #include <tina/ui/UIAuthoring.hpp>
+
+#include <cassert>
 
 namespace Tina::UI {
 
@@ -441,7 +444,7 @@ bool UITreeUpdater::isAlive(UINodeId node) const noexcept
     return m_context != nullptr && m_context->m_impl->isAliveInRoot(m_root, node);
 }
 
-Core::Result<UILogicalRect> UITreeUpdater::committedLayoutRect(UINodeId node) const
+Core::Result<const UILogicalRect*> UITreeUpdater::findCommittedLayoutRect(UINodeId node) const
 {
     if (m_context == nullptr)
     {
@@ -452,12 +455,30 @@ Core::Result<UILogicalRect> UITreeUpdater::committedLayoutRect(UINodeId node) co
         return Core::failure(UIErrorCode::InvalidNode,
                              "UI committed layout query requires a live node in the updater root");
     }
-    for (const UICommittedLayoutEntry& entry : m_context->m_impl->committedLayout().entries())
+    const auto* entry = m_context->m_impl->committedLayoutEntryFor(node);
+    return entry != nullptr ? &entry->worldRect : nullptr;
+}
+
+Core::Result<bool> UITreeUpdater::hasCommittedLayout(UINodeId node) const
+{
+    auto rect = findCommittedLayoutRect(node);
+    if (!rect)
     {
-        if (entry.node == node)
-        {
-            return entry.worldRect;
-        }
+        return Core::failure(std::move(rect.error()));
+    }
+    return *rect != nullptr;
+}
+
+Core::Result<UILogicalRect> UITreeUpdater::committedLayoutRect(UINodeId node) const
+{
+    auto rect = findCommittedLayoutRect(node);
+    if (!rect)
+    {
+        return Core::failure(std::move(rect.error()));
+    }
+    if (*rect != nullptr)
+    {
+        return **rect;
     }
     return Core::failure(UIErrorCode::InvalidNode,
                          "UI node is absent from the committed layout snapshot");
@@ -470,6 +491,93 @@ Core::Status UITreeUpdater::setCanvasCommands(UINodeId node, std::span<const UIC
         return fail(UIErrorCode::WrongContext, "UI tree updater is not bound to a context");
     }
     return m_context->m_impl->setCanvasCommandsFromUpdater(m_root, node, commands);
+}
+
+Core::Status UITreeUpdater::setLabeledCanvas(UINodeId canvas, std::span<const UICanvasCommand> commands,
+    std::span<Detail::UICanvasLabel> labels, std::span<UINodeId> dirtyScratch)
+{
+    if (labels.empty()) return setCanvasCommands(canvas, commands);
+    if (!m_context) return fail(UIErrorCode::WrongContext, "UI tree updater is not bound to a context");
+    auto& context = *m_context->m_impl;
+    if (auto status = context.ensureOwnerThread(); !status) return status;
+    context.drainDeferredRootDestroys();
+    if (!isAlive(canvas)) return fail(UIErrorCode::InvalidNode, "Canvas has expired");
+    assert(dirtyScratch.size() > labels.size());
+
+    // Only UIZoomCanvas supplies these distinct, private label children. Its
+    // model already validated the UTF-8 and bounded the projected pixel sizes.
+    usize changed = 0;
+    for (auto& label : labels)
+    {
+        const auto index = label.id.index();
+        const auto* record = context.contains(label.id) ? context.recordByIndex(index) : nullptr;
+        if (!record || record->parentIndex != canvas.index() || record->kind != Detail::BuiltinElementKind::Label)
+            return fail(UIErrorCode::InvalidNode, "Canvas title has expired");
+        const auto& text = context.textStatesByIndex[index];
+        label.textChanged = context.textViewFor(index) != label.title;
+        label.resized = label.textChanged && text.allocation.capacity != label.title.size();
+        label.replacement = {};
+        if (label.textChanged && !label.title.empty())
+        {
+            auto measured = context.measureWidgetText(label.title, text.style);
+            if (!measured) return Core::failure(measured.error());
+            context.textMetricsScratchByNodeIndex[index] = *measured;
+        }
+        const auto& layout = context.layoutStylesByIndex[index];
+        if (label.textChanged || layout.overlay.offset != label.offset || layout.size != label.size)
+            dirtyScratch[changed++] = label.id;
+    }
+    if (!changed) return setCanvasCommands(canvas, commands);
+    auto& storage = context.canvasCommandStorage;
+    const bool repaint = !storage.matches(canvas.index(), commands);
+    if (repaint)
+    {
+        if (auto status = storage.preflightReplace(canvas.index(), commands); !status) return status;
+        dirtyScratch[changed] = canvas;
+    }
+
+    // Lend the old ranges to the allocator without overwriting their bytes.
+    // Equal-size substitutions stay in place, even in a completely full pool.
+    auto& pool = context.textStorage;
+    for (const auto& label : labels)
+        if (label.resized) pool.release(context.textStatesByIndex[label.id.index()].allocation);
+    auto rollback = Core::makeScopeExit([&]() noexcept {
+        for (const auto& label : labels)
+            if (label.resized) pool.release(label.replacement);
+        for (const auto& label : labels)
+            if (label.resized) pool.restoreReleased(context.textStatesByIndex[label.id.index()].allocation);
+    });
+    for (auto& label : labels)
+    {
+        if (!label.resized || label.title.empty()) continue;
+        auto allocation = pool.allocate(static_cast<u32>(label.title.size()));
+        if (!allocation) return Core::failure(allocation.error());
+        label.replacement = *allocation;
+    }
+    if (auto status = context.markLayoutAndPaintDirtyBatch(dirtyScratch.first(changed),
+            dirtyScratch.first(changed + (repaint ? 1 : 0))); !status) return status;
+    if (repaint)
+        if (auto status = storage.replace(canvas.index(), commands); !status) return status;
+    rollback.release();
+
+    // No fallible work or callbacks after the canvas replacement.
+    for (const auto& label : labels)
+    {
+        const auto index = label.id.index();
+        auto& layout = context.layoutStylesByIndex[index];
+        layout.overlay.offset = label.offset;
+        layout.size = label.size;
+        layout.visibility = label.title.empty() ? UIVisibility::Collapsed : UIVisibility::Visible;
+        if (!label.textChanged) continue;
+        auto& text = context.textStatesByIndex[index];
+        if (label.resized) text.allocation = label.replacement;
+        pool.write(text.allocation, label.title);
+        text.length = static_cast<u32>(label.title.size());
+        text.hasContent = !label.title.empty();
+        text.metrics = text.hasContent ? context.textMetricsScratchByNodeIndex[index] : UITextMetrics{};
+        text.overflow = UITextOverflow::Ellipsis;
+    }
+    return Core::success();
 }
 
 Core::Status UITreeUpdater::setLayoutStyle(UINodeId node, const UILayoutStyle& style)
@@ -542,6 +650,19 @@ Core::Status UITreeUpdater::clearFocus()
         return fail(UIErrorCode::WrongContext, "UI tree updater is not bound to a context");
     }
     return m_context->m_impl->clearFocusFromUpdater(m_root);
+}
+
+u64 UITreeUpdater::textActivityRevision() const noexcept
+{
+    return m_context->m_impl->textActivityRevision;
+}
+
+UITreeUpdater::TextActivity UITreeUpdater::textActivitySince(UINodeId editor, u64 revision) const noexcept
+{
+    if (!isAlive(editor)) return TextActivity::None;
+    const auto* input = m_context->m_impl->behaviorStateStorage.tryTextInputState(editor.index());
+    if (!input || input->lastActivity <= revision) return TextActivity::None;
+    return input->submitted ? TextActivity::Submitted : TextActivity::Changed;
 }
 
 Core::Result<UINodeId> UITreeUpdater::focusedNode() const
@@ -1656,10 +1777,10 @@ Core::Result<UIListViewMetrics> UITreeUpdater::listViewMetrics(UINodeId listView
     return m_context->m_impl->listViewMetricsFromUpdater(m_root, listView);
 }
 
-Core::Status UITreeUpdater::setListViewSelectedIndex(UINodeId listView, u64 logicalIndex)
+Core::Status UITreeUpdater::setListViewSelectedIndex(UINodeId listView, u64 logicalIndex, UISelectionMode mode)
 {
     return m_context != nullptr
-               ? m_context->m_impl->setListViewSelectedIndexFromUpdater(m_root, listView, logicalIndex)
+               ? m_context->m_impl->setListViewSelectedIndexFromUpdater(m_root, listView, logicalIndex, mode)
                : fail(UIErrorCode::WrongContext, "UI tree updater is not bound to a context");
 }
 
@@ -2008,9 +2129,9 @@ Core::Result<UINodeId> UITreeUpdater::treeViewMaterializedItemNode(
         m_root, treeView, logicalIndex);
 }
 
-Core::Status UITreeUpdater::setTreeViewSelectedIndex(UINodeId treeView, u64 logicalIndex)
+Core::Status UITreeUpdater::setTreeViewSelectedIndex(UINodeId treeView, u64 logicalIndex, UISelectionMode mode)
 {
-    return m_context != nullptr ? m_context->m_impl->setTreeViewSelectedIndexFromUpdater(m_root, treeView, logicalIndex)
+    return m_context != nullptr ? m_context->m_impl->setTreeViewSelectedIndexFromUpdater(m_root, treeView, logicalIndex, mode)
                                 : fail(UIErrorCode::WrongContext, "UI tree updater is not bound to a context");
 }
 

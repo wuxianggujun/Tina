@@ -1,10 +1,14 @@
 #include "detail/UIContextImpl.hpp"
 
+#include <algorithm>
+#include <array>
+#include <charconv>
+
 namespace Tina::UI {
 
 [[nodiscard]] bool UIContext::Impl::resolveSemanticsSnapshotSource(
     UINodeId node, Detail::UISemanticsSnapshotSource& source,
-    bool useCandidateVirtualGridPresentation) noexcept
+    bool useCandidateVirtualGridPresentation, std::span<char> imageNameBuffer) noexcept
 {
     const u32 nodeIndex = node.index();
     const NodeRecord* record = recordByIndex(nodeIndex);
@@ -106,7 +110,8 @@ namespace Tina::UI {
         entry.virtualItemKey = item.key;
         entry.virtualItemIndex = item.logicalIndex;
         entry.selected = item.bound && isSelectedListViewItem(node);
-        entry.focused = entry.enabled && entry.selected && defaultActionFocusButton == listViewForItem(node);
+        entry.focused = entry.enabled && entry.selected && defaultActionFocusButton == listViewForItem(node) &&
+                        listViewStatesByNodeIndex[defaultActionFocusButton.index()].selection.key == item.key;
     } else if (record->kind == BuiltinElementKind::VirtualGridView)
     {
         const VirtualGridViewLayoutScratch* layout =
@@ -127,9 +132,9 @@ namespace Tina::UI {
             entry.virtualItemIndex = item->logicalIndex;
             entry.selected = item->bound &&
                              isSelectedVirtualGridViewItem(node);
-            entry.focused = entry.enabled && entry.selected &&
-                            defaultActionFocusButton ==
-                                virtualGridViewForItem(node);
+            const auto* view = virtualGridViewStorage.tryView(item->virtualGridView);
+            entry.focused = entry.enabled && entry.selected && view != nullptr &&
+                            view->selection.key == item->key && defaultActionFocusButton == item->virtualGridView;
         }
     } else if (record->kind == BuiltinElementKind::DataGrid)
     {
@@ -181,7 +186,8 @@ namespace Tina::UI {
         entry.expandable = item.bound && item.expandable;
         entry.expanded = item.bound && item.expanded;
         entry.selected = item.bound && isSelectedTreeViewItem(node);
-        entry.focused = entry.enabled && entry.selected && defaultActionFocusButton == treeViewForItem(node);
+        entry.focused = entry.enabled && entry.selected && defaultActionFocusButton == treeViewForItem(node) &&
+                        treeViewStatesByNodeIndex[defaultActionFocusButton.index()].selection.key == item.key;
     }
 
     source.name = semanticsNameSourceFor(nodeIndex);
@@ -204,6 +210,26 @@ namespace Tina::UI {
                 useCandidateVirtualGridPresentation
                     ? item->presentation
                     : item->committedPresentation;
+            if (!state.hasExplicitName && source.name.empty() &&
+                (presentation.preview || presentation.icon))
+            {
+                source.name = presentation.imageAccessibleName;
+                if (source.name.empty() && entry.virtualItemKey != InvalidUIVirtualGridViewItemKey)
+                {
+                    // The builder consumes each view before resolving the next
+                    // node. Keep generated names out of the retained text pool.
+                    constexpr std::string_view prefix = "Item ";
+                    char* const start = imageNameBuffer.data();
+                    std::copy(prefix.begin(), prefix.end(), start);
+                    const auto result = std::to_chars(start + prefix.size(), start + imageNameBuffer.size(),
+                                                      entry.virtualItemKey);
+                    if (result.ec != std::errc{})
+                    {
+                        return false;
+                    }
+                    source.name = std::string_view(start, result.ptr);
+                }
+            }
             if (!presentation.statusLabel.empty())
             {
                 source.description = presentation.statusLabel;
@@ -234,6 +260,7 @@ namespace Tina::UI {
     struct SourceContext final {
         Impl* impl = nullptr;
         bool useCandidateVirtualGridPresentation = false;
+        std::array<char, 32> imageNameBuffer{};
     } sourceContext{
         .impl = this,
         .useCandidateVirtualGridPresentation =
@@ -248,7 +275,7 @@ namespace Tina::UI {
                 auto& snapshot = *static_cast<SourceContext*>(context);
                 return snapshot.impl->resolveSemanticsSnapshotSource(
                     node, source,
-                    snapshot.useCandidateVirtualGridPresentation);
+                    snapshot.useCandidateVirtualGridPresentation, snapshot.imageNameBuffer);
             },
         });
 }

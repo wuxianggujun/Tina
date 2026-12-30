@@ -210,21 +210,12 @@ namespace Tina::UI {
                     "UI Checkbox paint inset or indicator presentation is invalid");
     }
     UICheckboxPaint& currentPaint = checkboxPaintsByNodeIndex[checkbox.index()];
-    if (currentPaint == paint)
+    if (currentPaint == paint &&
+        (styleOverridesByNodeIndex[checkbox.index()] & static_cast<u16>(UIStyleOverride::CheckboxPaint)) != 0)
     {
-        if ((styleOverridesByNodeIndex[checkbox.index()] &
-             static_cast<u16>(UIStyleOverride::CheckboxPaint)) != 0)
-        {
-            return Core::success();
-        }
-        if (Core::Status dirty = markPaintDirty(checkbox); !dirty)
-        {
-            return dirty;
-        }
-        detachThemeBinding(checkbox.index(), ThemeBindingCheckboxPaint);
         return Core::success();
     }
-    if (Core::Status dirty = markPaintDirty(checkbox); !dirty)
+    if (Core::Status dirty = markPaintDirtyBatch({checkbox}, PaintInvalidation::VisualOnly); !dirty)
     {
         return dirty;
     }
@@ -944,7 +935,8 @@ void UIContext::Impl::applyTextEditPointerSelection(
         detachThemeBinding(slider.index(), ThemeBindingSliderPaint);
         return Core::success();
     }
-    if (Core::Status dirty = markPaintDirty(slider); !dirty)
+    // The whole node stays targetable. Pointer mapping reads the track metrics directly.
+    if (Core::Status dirty = markPaintDirtyBatch({slider}, PaintInvalidation::VisualOnly); !dirty)
     {
         return dirty;
     }
@@ -1683,7 +1675,7 @@ void UIContext::Impl::applyTextEditPointerSelection(
         detachThemeBinding(progressBar.index(), ThemeBindingProgressBarPaint);
         return Core::success();
     }
-    if (Core::Status dirty = markPaintDirty(progressBar); !dirty)
+    if (Core::Status dirty = markPaintDirtyBatch({progressBar}, PaintInvalidation::VisualOnly); !dirty)
     {
         return dirty;
     }
@@ -1886,11 +1878,7 @@ void UIContext::Impl::applyTextEditPointerSelection(
             const bool nextSelected = childIndex == radioButton.index();
             if (state.selected != nextSelected)
             {
-                if (!dirtyQueueStorage.isQueued(childIndex))
-                {
-                    dirtyQueueStorage.enqueue(idForIndex(childIndex));
-                }
-                dirtyQueueStorage.flags(childIndex) |= UIDirty::Paint | UIDirty::Semantics;
+                dirtyQueueStorage.enqueue(idForIndex(childIndex), UIDirty::Paint | UIDirty::Semantics);
                 state.selected = nextSelected;
             }
         }
@@ -1930,15 +1918,16 @@ void UIContext::Impl::applyTextEditPointerSelection(
                     "UI RadioButton paint metrics must be finite and non-negative");
     }
     RadioButtonState& state = radioButtonStatesByNodeIndex[radioButton.index()];
-    if (state.paint == paint)
+    if (state.paint == paint &&
+        (styleOverridesByNodeIndex[radioButton.index()] & static_cast<u16>(UIStyleOverride::RadioButtonPaint)) != 0)
     {
-        detachThemeBinding(radioButton.index(), ThemeBindingRadioButtonPaint);
         return Core::success();
     }
     const bool layoutChanged = state.paint.indicatorExtent != paint.indicatorExtent ||
                                state.paint.labelGap != paint.labelGap ||
                                state.paint.indicatorVisible != paint.indicatorVisible;
-    Core::Status dirty = layoutChanged ? markLayoutStyleDirty(radioButton) : markPaintDirty(radioButton);
+    Core::Status dirty = layoutChanged ? markLayoutStyleDirty(radioButton)
+                                       : markPaintDirtyBatch({radioButton}, PaintInvalidation::VisualOnly);
     if (!dirty)
     {
         return dirty;

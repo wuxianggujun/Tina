@@ -1,4 +1,5 @@
 #include "detail/UIContextImpl.hpp"
+#include "detail/UISelectionWriter.hpp"
 
 #include <utility>
 
@@ -72,10 +73,12 @@ namespace Tina::UI {
     }
     const ListViewItemState& itemState = listViewItemStatesByNodeIndex[item.index()];
     const ListViewState& listState = listViewStatesByNodeIndex[listView.index()];
+    if (const auto* multi = listState.dataSource.multiSelection)
+        return itemState.bound && itemState.enabled && multi->contains(itemState.key);
     return itemState.bound && listState.selection.hasValue() && itemState.key == listState.selection.key;
 }
 
-[[nodiscard]] Core::Status UIContext::Impl::selectCommittedListViewItem(UINodeId item)
+[[nodiscard]] Core::Status UIContext::Impl::selectCommittedListViewItem(UINodeId item, UISelectionMode mode)
 {
     const UINodeId listView = listViewForItem(item);
     if (!listView.hasValue() || item.index() >= listViewItemStatesByNodeIndex.size() ||
@@ -93,7 +96,7 @@ namespace Tina::UI {
         .key = itemState.committedKey,
         .logicalIndex = itemState.committedLogicalIndex,
     };
-    if (selection == listState.selection)
+    if (selection == listState.selection && listState.dataSource.multiSelection == nullptr)
     {
         return Core::success();
     }
@@ -101,7 +104,9 @@ namespace Tina::UI {
     {
         return dirty;
     }
-    listState.selection = selection;
+    auto changed = Detail::UISelectionWriter::apply(listState, selection, mode);
+    if (!changed && changed.error().code == UIErrorCode::CapacityExceeded) return Core::success();
+    if (!changed) return Core::failure(changed.error());
     return Core::success();
 }
 
@@ -189,9 +194,15 @@ namespace Tina::UI {
         virtualGridViewStorage.tryView(virtualGridView);
     const VirtualGridViewItemState* itemState =
         virtualGridViewStorage.tryItem(item);
-    return view != nullptr && itemState != nullptr && itemState->bound &&
-           view->selection.hasValue() &&
-           itemState->key == view->selection.key;
+    if (view == nullptr || itemState == nullptr || !itemState->bound ||
+        !itemState->enabled || !view->selection.hasValue())
+    {
+        return false;
+    }
+    const auto& source = view->dataSource;
+    return itemState->key == view->selection.key ||
+           (source.isSelectionMember != nullptr &&
+            source.isSelectionMember(source.state, view->selection.key, itemState->key));
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::selectCommittedVirtualGridViewItem(
@@ -380,10 +391,9 @@ namespace Tina::UI {
     return parentRecord != nullptr && parentRecord->kind == BuiltinElementKind::TreeView ? parent : UINodeId{};
 }
 
-[[nodiscard]] bool UIContext::Impl::pointWithinCommittedTreeDisclosure(UINodeId item, UILogicalPoint point,
-                                                      std::span<const UICommittedHitEntry> entries) const noexcept
+[[nodiscard]] bool UIContext::Impl::pointWithinCommittedTreeDisclosure(
+    UINodeId treeView, UINodeId item, UILogicalPoint point, std::span<const UICommittedHitEntry> entries) const noexcept
 {
-    const UINodeId treeView = treeViewForItem(item);
     if (!treeView.hasValue() || item.index() >= treeViewItemStatesByNodeIndex.size() ||
         treeView.index() >= treeViewStatesByNodeIndex.size())
     {
@@ -394,14 +404,14 @@ namespace Tina::UI {
     {
         return false;
     }
-    const u32 entryIndex = findHitEntryIndex(item, entries);
+    const u32 entryIndex = findHitEntryIndex(item, entries, hitEntryIndexByNodeIndex);
     if (entryIndex >= entries.size())
     {
         return false;
     }
     const UICommittedHitEntry& entry = entries[entryIndex];
     const UILogicalRect disclosure = makeTreeViewDisclosureRect(
-        entry.worldRect, treeViewStatesByNodeIndex[treeView.index()].style, itemState.committedLevel);
+        entry.worldRect, treeViewStatesByNodeIndex[treeView.index()].committedDisclosure, itemState.committedLevel);
     return containsPointHalfOpen(entry.worldRect, point) && containsPointHalfOpen(disclosure, point) &&
            containsPointHalfOpen(entry.effectiveClip, point);
 }
@@ -415,10 +425,12 @@ namespace Tina::UI {
     }
     const TreeViewItemState& itemState = treeViewItemStatesByNodeIndex[item.index()];
     const TreeViewState& treeState = treeViewStatesByNodeIndex[treeView.index()];
+    if (const auto* multi = treeState.dataSource.multiSelection)
+        return itemState.bound && itemState.enabled && multi->contains(itemState.key);
     return itemState.bound && treeState.selection.hasValue() && itemState.key == treeState.selection.key;
 }
 
-[[nodiscard]] Core::Status UIContext::Impl::selectCommittedTreeViewItem(UINodeId item)
+[[nodiscard]] Core::Status UIContext::Impl::selectCommittedTreeViewItem(UINodeId item, UISelectionMode mode)
 {
     const UINodeId treeView = treeViewForItem(item);
     if (!treeView.hasValue() || item.index() >= treeViewItemStatesByNodeIndex.size() ||
@@ -437,7 +449,7 @@ namespace Tina::UI {
         .logicalIndex = itemState.committedLogicalIndex,
         .level = itemState.committedLevel,
     };
-    if (selection == treeState.selection)
+    if (selection == treeState.selection && treeState.dataSource.multiSelection == nullptr)
     {
         return Core::success();
     }
@@ -445,7 +457,9 @@ namespace Tina::UI {
     {
         return dirty;
     }
-    treeState.selection = selection;
+    auto changed = Detail::UISelectionWriter::apply(treeState, selection, mode);
+    if (!changed && changed.error().code == UIErrorCode::CapacityExceeded) return Core::success();
+    if (!changed) return Core::failure(changed.error());
     return Core::success();
 }
 
@@ -505,8 +519,8 @@ namespace Tina::UI {
 
     UINodeId previousPopup{};
     UINodeId previousDropdown{};
-    const UINodeId previousMenu = open ? menuStorage.rootMenu() : UINodeId{};
-    const UINodeId previousMenuAnchor = menuPlacementAnchor(previousMenu);
+    const auto closingMenus = open ? Detail::activeMenuPath(menuStorage, menuBranchScratch)
+                                   : std::span<const UINodeId>{};
     if (open && activePopupNode.hasValue() && activePopupNode != popup && contains(activePopupNode) &&
         activePopupNode.index() < popupStatesByNodeIndex.size() &&
         popupStatesByNodeIndex[activePopupNode.index()].open)
@@ -515,9 +529,7 @@ namespace Tina::UI {
         previousDropdown = dropdownForPopup(previousPopup);
     }
     if (Core::Status dirty = markMenuMutationLayoutDirty(
-            {popup, dropdown, previousPopup, previousDropdown,
-             previousMenu, previousMenuAnchor},
-            {previousMenu});
+            {popup, dropdown, previousPopup, previousDropdown}, closingMenus);
         !dirty)
     {
         return dirty;
@@ -527,19 +539,19 @@ namespace Tina::UI {
     {
         popupStatesByNodeIndex[previousPopup.index()].open = false;
     }
-    const bool focusWasInClosingPopup =
+    const bool focusWasInClosingOverlay =
         (!open && isNodeWithinSubtree(popup, defaultActionFocusButton)) ||
         (previousPopup.hasValue() && isNodeWithinSubtree(previousPopup, defaultActionFocusButton)) ||
-        (previousMenu.hasValue() &&
-         isNodeWithinSubtree(previousMenu, defaultActionFocusButton));
+        isFocusWithinMenuBranch(closingMenus);
     if (open)
     {
-        focusRestoreByNodeIndex[popup.index()] = defaultActionFocusButton;
+        focusRestoreByNodeIndex[popup.index()] =
+            focusWasInClosingOverlay ? dropdown : defaultActionFocusButton;
         popupState.open = true;
         activePopupNode = popup;
-        if (previousMenu.hasValue())
+        if (!closingMenus.empty())
         {
-            static_cast<void>(menuStorage.close(previousMenu));
+            menuStorage.closeBranchValidated(closingMenus, {});
             menuCommandPressLatch.clear();
         }
     } else
@@ -554,7 +566,7 @@ namespace Tina::UI {
     dropdownCommandPressLatch.clear();
     menuCommandPressLatch.clear();
 
-    if (focusWasInClosingPopup)
+    if (focusWasInClosingOverlay)
     {
         UINodeId nextFocus = open ? dropdown : focusRestoreByNodeIndex[popup.index()];
         if (!nextFocus.hasValue() || !contains(nextFocus) || !isNodeEnabled(nextFocus))
@@ -898,15 +910,15 @@ namespace Tina::UI {
     return Core::success();
 }
 
-[[nodiscard]] Core::Result<UIListViewItemDescriptor> UIContext::Impl::resolveListViewLogicalItem(UINodeId listView,
-                                                                               u64 logicalIndex) const
+[[nodiscard]] Core::Result<UIListViewItemDescriptor> UIContext::Impl::resolveListViewLogicalItem(
+    UINodeId listView, u64 logicalIndex, std::optional<u64> knownCount) const
 {
     const ListViewState& state = listViewStatesByNodeIndex[listView.index()];
     if (!state.dataSource.hasValue())
     {
         return fail(UIErrorCode::InvalidControlValue, "UI ListView has no data source");
     }
-    const u64 itemCount = state.dataSource.itemCount(state.dataSource.state);
+    const u64 itemCount = knownCount ? *knownCount : state.dataSource.itemCount(state.dataSource.state);
     if (logicalIndex >= itemCount)
     {
         return fail(UIErrorCode::InvalidControlValue, "UI ListView logical item index is out of range");
@@ -946,7 +958,9 @@ namespace Tina::UI {
         return dirty;
     }
     ListViewState& state = listViewStatesByNodeIndex[listView.index()];
+    Detail::UISelectionWriter::clear(state.dataSource.multiSelection);
     state.dataSource = source;
+    Detail::UISelectionWriter::clear(source.multiSelection);
     state.selection = {};
     state.pendingActivation = {};
     state.requestedScrollOffset = 0.0F;
@@ -973,6 +987,7 @@ namespace Tina::UI {
     {
         return dirty;
     }
+    Detail::UISelectionWriter::clear(state.dataSource.multiSelection);
     state.dataSource = {};
     state.selection = {};
     state.pendingActivation = {};
@@ -991,7 +1006,37 @@ namespace Tina::UI {
     {
         return valid;
     }
-    return markLayoutStyleDirty(listView);
+    auto& state = listViewStatesByNodeIndex[listView.index()];
+    const auto& source = state.dataSource;
+    auto cursor = state.selection;
+    if (source.multiSelection && cursor.hasValue())
+    {
+        const auto count = source.itemCount(source.state);
+        UIListViewItemDescriptor item{};
+        const auto matches = [&](u64 i) {
+            return i < count && source.resolveItem(source.state, i, item) && item.key == cursor.key;
+        };
+        if (!matches(cursor.logicalIndex))
+        {
+            std::optional<u64> index;
+            if (source.findVisibleIndex)
+            {
+                index = source.findVisibleIndex(source.state, cursor.key);
+                if (index && !matches(*index))
+                    return fail(UIErrorCode::InvalidControlValue, "Invalid list key lookup");
+            }
+            else
+            {
+                for (u64 i = 0; i < count; ++i)
+                    if (matches(i)) { index = i; break; }
+            }
+            if (index) cursor.logicalIndex = *index;
+            else cursor = {};
+        }
+    }
+    if (auto dirty = markLayoutStyleDirty(listView); !dirty) return dirty;
+    state.selection = cursor;
+    return Core::success();
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::setListViewStyleFromUpdater(UINodeId updaterRoot, UINodeId listView,
@@ -1115,7 +1160,7 @@ namespace Tina::UI {
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::setListViewSelectedIndexFromUpdater(UINodeId updaterRoot, UINodeId listView,
-                                                              u64 logicalIndex)
+                                                              u64 logicalIndex, UISelectionMode mode)
 {
     if (Core::Status ownerThread = ensureOwnerThread(); !ownerThread)
     {
@@ -1133,7 +1178,7 @@ namespace Tina::UI {
     }
     ListViewState& state = listViewStatesByNodeIndex[listView.index()];
     const UIListViewSelection next{.key = descriptor->key, .logicalIndex = logicalIndex};
-    if (state.selection == next)
+    if (state.selection == next && state.dataSource.multiSelection == nullptr)
     {
         return Core::success();
     }
@@ -1141,7 +1186,8 @@ namespace Tina::UI {
     {
         return dirty;
     }
-    state.selection = next;
+    auto changed = Detail::UISelectionWriter::apply(state, next, mode);
+    if (!changed) return Core::failure(changed.error());
     return Core::success();
 }
 
@@ -1157,7 +1203,7 @@ namespace Tina::UI {
         return valid;
     }
     ListViewState& state = listViewStatesByNodeIndex[listView.index()];
-    if (!state.selection.hasValue())
+    if (!state.selection.hasValue() && state.dataSource.multiSelection == nullptr)
     {
         return Core::success();
     }
@@ -1165,6 +1211,7 @@ namespace Tina::UI {
     {
         return dirty;
     }
+    Detail::UISelectionWriter::clear(state.dataSource.multiSelection);
     state.selection = {};
     return Core::success();
 }
@@ -1268,7 +1315,7 @@ Core::Result<UIListViewSelection> UIContext::Impl::takeListViewActivationFromUpd
 
 [[nodiscard]] Core::Result<UIVirtualGridViewItemDescriptor>
 UIContext::Impl::resolveVirtualGridViewLogicalItem(
-    UINodeId virtualGridView, u64 logicalIndex) const
+    UINodeId virtualGridView, u64 logicalIndex, std::optional<u64> knownCount) const
 {
     const VirtualGridViewState* state =
         virtualGridViewStorage.tryView(virtualGridView);
@@ -1277,8 +1324,7 @@ UIContext::Impl::resolveVirtualGridViewLogicalItem(
         return fail(UIErrorCode::InvalidControlValue,
                     "UI VirtualGridView has no data source");
     }
-    const u64 itemCount =
-        state->dataSource.itemCount(state->dataSource.state);
+    const u64 itemCount = knownCount ? *knownCount : state->dataSource.itemCount(state->dataSource.state);
     if (logicalIndex >= itemCount)
     {
         return fail(UIErrorCode::InvalidControlValue,
@@ -1291,15 +1337,25 @@ UIContext::Impl::resolveVirtualGridViewLogicalItem(
         return fail(UIErrorCode::InvalidControlValue,
                     "UI VirtualGridView data source failed to resolve an item");
     }
+    if (descriptor.label.size() > (std::numeric_limits<u32>::max)() ||
+        descriptor.presentation.secondaryLabel.size() > (std::numeric_limits<u32>::max)() ||
+        descriptor.presentation.statusLabel.size() > (std::numeric_limits<u32>::max)() ||
+        descriptor.presentation.imageAccessibleName.size() > (std::numeric_limits<u32>::max)())
+    {
+        return fail(UIErrorCode::CapacityExceeded, "UI VirtualGridView item labels are too large");
+    }
     if (descriptor.key == InvalidUIVirtualGridViewItemKey ||
+        !Detail::isValidImageSampling(descriptor.presentation.sampling) ||
         containsLineBreak(descriptor.label) ||
         containsLineBreak(descriptor.presentation.secondaryLabel) ||
+        containsLineBreak(descriptor.presentation.imageAccessibleName) ||
         containsLineBreak(descriptor.presentation.statusLabel))
     {
         return fail(UIErrorCode::InvalidControlValue,
-                    "UI VirtualGridView item requires non-zero key and single-line labels");
+                    "UI VirtualGridView item requires non-zero key, valid sampling and single-line labels");
     }
     if (!Core::isStrictUtf8WithoutNul(descriptor.label) ||
+        !Core::isStrictUtf8WithoutNul(descriptor.presentation.imageAccessibleName) ||
         !Core::isStrictUtf8WithoutNul(descriptor.presentation.secondaryLabel) ||
         !Core::isStrictUtf8WithoutNul(descriptor.presentation.statusLabel))
     {
@@ -1570,20 +1626,13 @@ UIContext::Impl::virtualGridViewMaterializedItemNodeFromUpdater(
     {
         return UINodeId{};
     }
-    for (u32 ordinal = 0; ordinal < state->linkedMaterializedItemCount;
-         ++ordinal)
-    {
-        const UINodeId itemNode =
-            virtualGridViewStorage.itemAt(virtualGridView, ordinal);
-        const Detail::VirtualGridViewItemState* item =
-            virtualGridViewStorage.tryItem(itemNode);
-        if (item != nullptr && item->committedBound &&
-            item->committedLogicalIndex == logicalIndex)
-        {
-            return itemNode;
-        }
-    }
-    return UINodeId{};
+    // The materialized window is contiguous, including overscan. Validate
+    // against the published binding even if a newer layout was rejected.
+    const auto ordinal = static_cast<u32>(logicalIndex - metrics.firstMaterializedIndex);
+    const UINodeId itemNode = virtualGridViewStorage.itemAt(virtualGridView, ordinal);
+    const auto* item = virtualGridViewStorage.tryItem(itemNode);
+    return item != nullptr && item->committedBound && item->committedLogicalIndex == logicalIndex
+               ? itemNode : UINodeId{};
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::setVirtualGridViewSelectedIndexFromUpdater(
@@ -1605,6 +1654,10 @@ UIContext::Impl::virtualGridViewMaterializedItemNodeFromUpdater(
     if (!descriptor)
     {
         return Core::failure(descriptor.error());
+    }
+    if (!descriptor->enabled)
+    {
+        return fail(UIErrorCode::InvalidControlValue, "UI VirtualGridView cannot select a disabled item");
     }
     VirtualGridViewState* state =
         virtualGridViewStorage.tryView(virtualGridView);
@@ -1928,34 +1981,32 @@ Core::Result<UIVirtualGridViewSelection> UIContext::Impl::takeVirtualGridViewAct
     {
         return Core::success();
     }
+    if (!dataGridStorage.collectFixedPools(dataGrid, dataGridPoolScratch))
+    {
+        return fail(Core::CoreErrorCode::Internal, "UI DataGrid fixed-pool relationship is invalid");
+    }
     if (Core::Status dirty = markLayoutStyleDirty(dataGrid); !dirty)
     {
         return dirty;
     }
     state->style = *normalized;
-    for (u32 column = 0; column < state->columnCapacity; ++column)
+    for (const UINodeId header : dataGridPoolScratch.columns)
     {
-        const UINodeId header = dataGridStorage.columnAt(dataGrid, column);
         configureCollectionRowLayout(
             layoutStylesByIndex[header.index()], state->style.columnHeaderHeight);
         textStatesByIndex[header.index()].overflow =
             state->style.headerTextOverflow;
     }
-    for (u32 rowOrdinal = 0; rowOrdinal < state->materializedRowCapacity;
-         ++rowOrdinal)
+    for (const UINodeId row : dataGridPoolScratch.rows)
     {
-        const UINodeId row = dataGridStorage.rowAt(dataGrid, rowOrdinal);
         configureCollectionRowLayout(
             layoutStylesByIndex[row.index()], state->style.rowHeight);
-        for (u32 column = 0; column < state->columnCapacity; ++column)
-        {
-            const UINodeId cell =
-                dataGridStorage.cellAt(dataGrid, rowOrdinal, column);
-            configureCollectionRowLayout(
-                layoutStylesByIndex[cell.index()], state->style.rowHeight);
-            textStatesByIndex[cell.index()].overflow =
-                state->style.cellTextOverflow;
-        }
+    }
+    for (const UINodeId cell : dataGridPoolScratch.cells)
+    {
+        configureCollectionRowLayout(
+            layoutStylesByIndex[cell.index()], state->style.rowHeight);
+        textStatesByIndex[cell.index()].overflow = state->style.cellTextOverflow;
     }
     return Core::success();
 }
@@ -2256,15 +2307,15 @@ UIContext::Impl::dataGridSelectionFromUpdater(
     return Core::success();
 }
 
-[[nodiscard]] Core::Result<UITreeViewItemDescriptor> UIContext::Impl::resolveTreeViewLogicalItem(UINodeId treeView,
-                                                                                u64 logicalIndex) const
+[[nodiscard]] Core::Result<UITreeViewItemDescriptor> UIContext::Impl::resolveTreeViewLogicalItem(
+    UINodeId treeView, u64 logicalIndex, std::optional<u64> knownCount) const
 {
     const TreeViewState& state = treeViewStatesByNodeIndex[treeView.index()];
     if (!state.dataSource.hasValue())
     {
         return fail(UIErrorCode::InvalidControlValue, "UI TreeView has no data source");
     }
-    const u64 itemCount = state.dataSource.itemCount(state.dataSource.state);
+    const u64 itemCount = knownCount ? *knownCount : state.dataSource.itemCount(state.dataSource.state);
     if (logicalIndex >= itemCount)
     {
         return fail(UIErrorCode::InvalidControlValue, "UI TreeView logical item index is out of range");
@@ -2305,7 +2356,9 @@ UIContext::Impl::dataGridSelectionFromUpdater(
         return dirty;
     }
     TreeViewState& state = treeViewStatesByNodeIndex[treeView.index()];
+    Detail::UISelectionWriter::clear(state.dataSource.multiSelection);
     state.dataSource = source;
+    Detail::UISelectionWriter::clear(source.multiSelection);
     state.selection = {};
     state.pendingActivation = {};
     state.requestedScrollOffset = 0.0F;
@@ -2332,6 +2385,7 @@ UIContext::Impl::dataGridSelectionFromUpdater(
     {
         return dirty;
     }
+    Detail::UISelectionWriter::clear(state.dataSource.multiSelection);
     state.dataSource = {};
     state.selection = {};
     state.pendingActivation = {};
@@ -2391,6 +2445,7 @@ UIContext::Impl::dataGridSelectionFromUpdater(
         }
         configureCollectionRowLayout(layoutStylesByIndex[child], state.style.rowHeight,
                                      layoutStylesByIndex[child].padding.left);
+        textStatesByIndex[child].overflow = state.style.rowTextOverflow;
         child = childRecord->nextSiblingIndex;
     }
     return Core::success();
@@ -2516,7 +2571,7 @@ UIContext::Impl::dataGridSelectionFromUpdater(
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::setTreeViewSelectedIndexFromUpdater(UINodeId updaterRoot, UINodeId treeView,
-                                                               u64 logicalIndex)
+                                                               u64 logicalIndex, UISelectionMode mode)
 {
     if (Core::Status ownerThread = ensureOwnerThread(); !ownerThread)
     {
@@ -2538,7 +2593,7 @@ UIContext::Impl::dataGridSelectionFromUpdater(
         .logicalIndex = logicalIndex,
         .level = descriptor->level,
     };
-    if (state.selection == next)
+    if (state.selection == next && state.dataSource.multiSelection == nullptr)
     {
         return Core::success();
     }
@@ -2546,7 +2601,8 @@ UIContext::Impl::dataGridSelectionFromUpdater(
     {
         return dirty;
     }
-    state.selection = next;
+    auto changed = Detail::UISelectionWriter::apply(state, next, mode);
+    if (!changed) return Core::failure(changed.error());
     return Core::success();
 }
 
@@ -2562,7 +2618,7 @@ UIContext::Impl::dataGridSelectionFromUpdater(
         return valid;
     }
     TreeViewState& state = treeViewStatesByNodeIndex[treeView.index()];
-    if (!state.selection.hasValue())
+    if (!state.selection.hasValue() && state.dataSource.multiSelection == nullptr)
     {
         return Core::success();
     }
@@ -2570,6 +2626,7 @@ UIContext::Impl::dataGridSelectionFromUpdater(
     {
         return dirty;
     }
+    Detail::UISelectionWriter::clear(state.dataSource.multiSelection);
     state.selection = {};
     return Core::success();
 }

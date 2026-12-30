@@ -1,4 +1,5 @@
 #include "UIContextImpl.hpp"
+#include "UINumberFieldStep.hpp"
 
 #include <tina/core/text/ParseFloat.hpp>
 #include <tina/core/text/Utf8.hpp>
@@ -809,18 +810,11 @@ Core::Result<UINumberFieldState>
 stepNumberFieldValue(float value, i32 stepCount,
                      const UINumberFieldValueSpec& spec) noexcept
 {
-    auto normalized = normalizeNumberFieldValue(value, spec);
-    if (!normalized)
-    {
-        return Core::failure(normalized.error());
-    }
-    const double stepped = static_cast<double>(*normalized) +
-                           static_cast<double>(stepCount) *
-                               static_cast<double>(spec.step);
-    const double clamped = (std::clamp)(
-        stepped, static_cast<double>(spec.minValue),
-        static_cast<double>(spec.maxValue));
-    return synchronizeNumberFieldValue(static_cast<float>(clamped), spec);
+    auto stepped = Detail::steppedNumber(value, stepCount, spec);
+    if (!stepped) return Core::failure(stepped.error());
+    auto text = formatNumberFieldValue(*stepped, spec);
+    if (!text) return Core::failure(text.error());
+    return UINumberFieldState{.value = *stepped, .text = *text};
 }
 
 Core::Result<UIComponentBuildBudget>

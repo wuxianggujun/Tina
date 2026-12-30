@@ -30,15 +30,9 @@ struct DisplayText final {
     }
 };
 
-Core::Result<UITextRasterBatch> raster(const UITextEditPaintState& state, std::string_view text)
+Core::Result<UITextShapeView> shape(const UITextPaintRasterSource& source, std::string_view text, UITextStyle style)
 {
-    return state.rasterSource.rasterizer->raster(
-        state.rasterSource.face, text, state.style, state.rasterSource.scale);
-}
-
-Core::Result<UITextShapeView> shape(const UITextEditPaintState& state, std::string_view text)
-{
-    return state.rasterSource.rasterizer->shape(state.rasterSource.face, text, state.style);
+    return source.rasterizer->shape(source.face, text, style);
 }
 
 bool hasRaster(const UITextEditPaintState& state) noexcept
@@ -102,15 +96,15 @@ try
     const auto count = Core::countStrictUtf8CodepointsWithoutNul(display.text);
     if (!count) { return Core::failure(UIErrorCode::InvalidText, "TextEdit display text is not strict UTF-8"); }
     scratch.visualLines.resize(state.multilineEnabled ? static_cast<usize>(*count) + 1U : 1U);
-    std::span<const UITextScalarMetrics> scalars{};
-    if (hasRaster(state))
-    {
-        auto batch = shape(state, display.text);
-        if (!batch) { return Core::failure(batch.error()); }
-        scalars = batch->scalars;
-    }
     if (state.multilineEnabled)
     {
+        std::span<const UITextScalarMetrics> scalars{};
+        if (hasRaster(state))
+        {
+            auto batch = shape(state.rasterSource, display.text, state.style);
+            if (!batch) { return Core::failure(batch.error()); }
+            scalars = batch->scalars;
+        }
         UITextEditVisualLayout layout{};
         if (!buildTextEditVisualLayout(display.text, state.availableWidth,
             (std::numeric_limits<float>::max)(), state.style.logicalSize * state.style.lineHeightScale,
@@ -123,8 +117,7 @@ try
     else
     {
         scratch.visualLines[0] = {.beginCodepoint = 0, .endCodepoint = *count,
-            .endByte = static_cast<u32>(display.text.size()),
-            .rightToLeft = scalars.empty() ? state.style.direction == UITextDirection::RightToLeft : scalars.front().paragraphRightToLeft};
+            .endByte = static_cast<u32>(display.text.size())};
         display.lineCount = 1;
     }
     display.lines = std::span<const UITextEditVisualLine>(scratch.visualLines).first(display.lineCount);
@@ -139,7 +132,22 @@ catch (const std::length_error&)
     return Core::failure(UIErrorCode::CapacityExceeded, "TextEdit display exceeds addressable storage");
 }
 
-bool hasSelectionOnLine(const UITextEditVisualLine& line, UITextSelection selection) noexcept
+UITextStyle styleForLine(const UITextEditPaintState& state, const UITextEditVisualLine& line) noexcept
+{
+    // A single line includes the entire paragraph, even during composition.
+    // Its shaper can resolve Auto directly. Wrapped rows need the paragraph's
+    // resolved direction because their first strong character may differ.
+    auto style = state.style;
+    if (state.multilineEnabled)
+    {
+        style.direction = line.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
+    }
+    return style;
+}
+
+// Both intervals are half-open. A caret, an empty row or a selected LF alone
+// has no grapheme to highlight, even at a shared soft-wrap boundary.
+bool selectionIntersects(const UITextEditVisualLine& line, UITextSelection selection) noexcept
 {
     const auto [begin, end] = std::minmax(selection.anchorCodepoint, selection.caretCodepoint);
     return (std::max)(line.beginCodepoint, begin) < (std::min)(line.endCodepoint, end);
@@ -159,10 +167,11 @@ void selectionRanges(std::string_view lineText, const UITextEditVisualLine& line
     float pendingLeft = 0.0F;
     float pendingRight = 0.0F;
     constexpr float JoinTolerance = 1.0F / 1024.0F;
-    while (nextGraphemeCluster(lineText, byte, scalar, cluster))
+    // Clusters advance in logical order even for BiDi text. Check the next
+    // start so a cluster crossing the selection end is still painted whole.
+    while (line.beginCodepoint + scalar < selectionEnd && nextGraphemeCluster(lineText, byte, scalar, cluster))
     {
-        if (line.beginCodepoint + cluster.endCodepoint <= selectionBegin ||
-            line.beginCodepoint + cluster.beginCodepoint >= selectionEnd) { continue; }
+        if (line.beginCodepoint + cluster.endCodepoint <= selectionBegin) { continue; }
         float left = (std::numeric_limits<float>::max)();
         float right = -(std::numeric_limits<float>::max)();
         for (u32 index = cluster.beginCodepoint; index < cluster.endCodepoint; ++index)
@@ -282,21 +291,23 @@ Core::Result<usize> UITextEditPaintEmitter::countEntries(
         const auto row = display.rowText(line);
         if (!row) { return Core::failure(UIErrorCode::InvalidText, "Invalid TextEdit paint row range"); }
         const auto text = *row;
-        auto lineState = state;
-        lineState.style.direction = line.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
+        const auto lineStyle = styleForLine(state, line);
         if (!state.textColor.isTransparent())
         {
-            auto glyphCount = UITextPaintEmitter::countEntries(scratch.lineLayout, text, lineState.style, state.rasterSource,
+            auto glyphCount = UITextPaintEmitter::countEntries(scratch.lineLayout, text, lineStyle, state.rasterSource,
                                                                0, UITextWrapMode::NoWrap, {});
             if (!glyphCount) { return Core::failure(glyphCount.error()); }
             count += *glyphCount;
         }
-        if (state.textColor.isTransparent() && state.preeditActive)
+        else if (state.preeditActive)
         {
+            // Composition collapses the display selection, but its tint can
+            // still produce visible glyphs over transparent committed text.
             const usize beginByte = line.beginByte;
             if (hasRaster(state))
             {
-                auto batch = raster(lineState, text);
+                const auto& source = state.rasterSource;
+                auto batch = source.rasterizer->raster(source.face, text, lineStyle, source.scale);
                 if (!batch) { return Core::failure(batch.error()); }
                 for (const auto& glyph : batch->glyphs)
                 {
@@ -307,17 +318,16 @@ Core::Result<usize> UITextEditPaintEmitter::countEntries(
             }
             else
             {
-                const usize endByte = beginByte + text.size();
                 const usize tintBegin = (std::max)(beginByte, display.tint.byteBegin);
-                const usize tintEnd = (std::min)(endByte, display.tint.byteEnd);
+                const usize tintEnd = (std::min)(beginByte + text.size(), display.tint.byteEnd);
                 if (tintBegin < tintEnd) { count += countDrawableTextCodepoints(display.text.substr(tintBegin, tintEnd - tintBegin)); }
             }
         }
-        if (!hasSelectionOnLine(line, display.selection)) { continue; }
+        if (!selectionIntersects(line, display.selection)) { continue; }
         std::span<const UITextScalarMetrics> scalars{};
         if (hasRaster(state))
         {
-            auto run = shape(lineState, text);
+            auto run = shape(state.rasterSource, text, lineStyle);
             if (!run) { return Core::failure(run.error()); }
             scalars = run->scalars;
         }
@@ -354,13 +364,14 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
                 state.textColor, cursor.x, cursor.y, state.rasterSource, &cursor); !status)
             { return Core::failure(status.error()); }
         }
+        const bool trailingMarker = plan.showEllipsis && !plan.rightToLeft;
         if (auto status = UITextPaintEmitter::append(scratch.lineLayout, output, layout, ordinal, plan.visibleText, lineStyle,
-            state.textColor, cursor.x, startY, state.rasterSource, &cursor, state.availableWidth,
+            state.textColor, cursor.x, startY, state.rasterSource, trailingMarker ? &cursor : nullptr, state.availableWidth,
             state.textWrapMode, state.textLineClamp); !status) { return Core::failure(status.error()); }
-        if (plan.showEllipsis && !plan.rightToLeft)
+        if (trailingMarker)
         {
             if (auto status = UITextPaintEmitter::append(scratch.lineLayout, output, layout, ordinal, UITextEllipsisUtf8, state.style,
-                state.textColor, cursor.x, cursor.y, state.rasterSource, &cursor); !status)
+                state.textColor, cursor.x, cursor.y, state.rasterSource, nullptr); !status)
             { return Core::failure(status.error()); }
         }
         return UITextEditPaintResult{};
@@ -405,16 +416,15 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
         const auto row = display.rowText(line);
         if (!row) { return Core::failure(UIErrorCode::InvalidText, "Invalid TextEdit paint row range"); }
         const auto text = *row;
-        auto lineState = state;
-        lineState.style.direction = line.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
+        const auto lineStyle = styleForLine(state, line);
         const float y = startY + line.top - rows.scroll;
-        const bool hasSelection = hasSelectionOnLine(line, display.selection);
+        const bool hasSelection = selectionIntersects(line, display.selection);
         std::span<const UITextScalarMetrics> scalars{};
         float lineWidth = static_cast<float>(line.endCodepoint - line.beginCodepoint) * fallback;
         float baselineY = y;
         if (followsGlyphRun && (index == selectedLine || hasSelection))
         {
-            auto batch = shape(lineState, text);
+            auto batch = shape(state.rasterSource, text, lineStyle);
             if (!batch) { return Core::failure(batch.error()); }
             scalars = batch->scalars;
             lineWidth = batch->metrics.measuredSize.width;
@@ -481,7 +491,7 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
                 output.push_back(UICommittedPaintEntry{.node = layout.node,
                     .worldRect = {lineX + left, y, right - left, height}, .effectiveClip = layout.effectiveClip,
                     .paintOrdinal = ordinal++, .solidFill = state.selectionColor, .kind = UICommittedPaintKind::SolidQuad,
-                    .glyphRunOrigin = runOrigin, .glyphPixelSnap = pixelSnap, .followsGlyphRun = followsGlyphRun});
+                    .glyphPixelSnap = pixelSnap, .followsGlyphRun = followsGlyphRun, .glyphRunOrigin = runOrigin});
             });
             if (exhausted) { return Core::failure(UIErrorCode::CapacityExceeded, "Text selection paint budget exhausted"); }
         }
@@ -489,7 +499,7 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
         const UITextPaintRangeTint localTint{
             display.tint.byteBegin > beginByte ? display.tint.byteBegin - beginByte : 0,
             display.tint.byteEnd > beginByte ? display.tint.byteEnd - beginByte : 0, display.tint.color};
-        if (auto status = UITextPaintEmitter::append(scratch.lineLayout, output, layout, ordinal, text, lineState.style,
+        if (auto status = UITextPaintEmitter::append(scratch.lineLayout, output, layout, ordinal, text, lineStyle,
             state.textColor, lineX, y, state.rasterSource, nullptr, 0, UITextWrapMode::NoWrap, {}, localTint); !status)
         { return Core::failure(status.error()); }
     }
@@ -498,8 +508,8 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
         if (output.size() == output.capacity()) { return Core::failure(UIErrorCode::CapacityExceeded, "Text caret paint budget exhausted"); }
         output.push_back(UICommittedPaintEntry{.node = layout.node, .worldRect = caret->worldRect,
             .effectiveClip = caret->effectiveClip, .paintOrdinal = ordinal++, .solidFill = state.caretColor,
-            .kind = UICommittedPaintKind::SolidQuad, .glyphRunOrigin = caretRunOrigin,
-            .glyphPixelSnap = pixelSnap, .followsGlyphRun = followsGlyphRun});
+            .kind = UICommittedPaintKind::SolidQuad, .glyphPixelSnap = pixelSnap,
+            .followsGlyphRun = followsGlyphRun, .glyphRunOrigin = caretRunOrigin});
     }
     return UITextEditPaintResult{caret, scrollX, rows.scroll};
 }

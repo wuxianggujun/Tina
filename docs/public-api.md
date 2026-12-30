@@ -2,6 +2,17 @@
 
 ## 本次接口迁移
 
+- DataGrid 的表头和单元格使用 `UICommittedPaintEntry::gridPart` 区分背景、右线和底线。`worldRect` 保存
+  完整单元格，圆角内层填充保留内收矩形。分隔线的像素范围见 DisplayList 的 `bounds`。网格条目只允许无旋转的
+  SolidQuad，只有 `Background` 允许圆角和边框标记，圆角外框和内层填充的 `gridPart` 必须一致。
+  其他条目保持默认值 `None`。读取快照的程序需与 SDK 一起重编。
+- 直角边框的 `UICommittedPaintEntry` 用 `borderEdge` 标识上、左、下、右边，`borderWidth` 保存逻辑边宽。
+  此时 `worldRect` 记录完整外框，单条边的实际像素范围见 DisplayList 的 `bounds`。仅无旋转、无圆角的
+  SolidQuad 支持该标记，外框宽高都必须大于两倍边宽。其余条目保持 `None` 和 0。读取快照的程序需与 SDK 一起重编。
+  手工指定初始化字形条目时，`glyphPixelSnap` 现在紧随 `glyphImageKind`，位于 `glyphDistanceRange` 之前。
+- `UICommittedPaintEntry::roundedBorderInset` 仅用于圆角边框紧随其后的内层填充，单位是逻辑像素。
+  手工构造快照时，其余条目保持默认值 0。内层必须与前一条外框的节点、布局序号、裁剪和内收矩形匹配，
+  配对无效会返回 `InvalidArgument`。正常使用 `UIBoxPaint` 的调用方无需改动。
 - `ShaderBinaryProfile::Glsl330` 和 `GpuShaderBinaryProfile::Glsl330` 对应 `glsl330`。Shader schema v5 要求重新烹制所有 Shader 资产。
 - `AudioEngineConfig::streamSlotCapacity` 独立控制流式并发。设置为 0 只允许 clip。默认容量、槽回收与计数见 [音频](audio.md#流式内存预算)。
 - `Scene::resolveWorldCamera2DInput` 读取已更新的 WorldTransform，`RenderCamera2D::fromInput` 应用像素吸附。地图需求和渲染使用相同坐标。
@@ -654,8 +665,14 @@ static instance batch。backend 在同步 submit 中分别按 `Texture2D`、`Mes
 边界按 logical 法向构造四角并分别应用 X/Y framebuffer scale，随后以 exact SolidQuad 发布，不公开
 `rotationRadians`/rotated-quad 兼容 API。
 ImageQuad 携带 normalized UV、premultiplied tint、packet-local Texture2D ref 与 Linear/Nearest sampling，
-相邻兼容 command 才合并 batch。四角 radius、exact vertices 与 ellipse stroke 均计入 paint-order checksum，
-backend 验证其有限性、凸性、bounds 覆盖与最大半径/描边宽度。
+相邻兼容 command 才合并 batch。四类命令的混合模式均计入 paint-order checksum，仅切换
+PremultipliedAlpha 与 Additive 也会改变校验值。四角 radius、exact vertices 与 ellipse stroke
+同样计入校验，backend 验证其有限性、凸性、bounds 覆盖与最大半径/描边宽度。
+
+使用自定义 PMR 内存池时，给 `UIDisplayListBuilder::Create()` 的裁剪索引预留空间。
+令 `N = min(commandCount, clipCount, batchCount)`。当前实现中，N 小于 32 时无需额外空间，
+否则裁剪存储块增加 `8 × N` 字节，主窗口默认容量下每个 builder 增加 32 KiB。
+索引按帧内实际出现的不同矩形数建立，绘制时无需再次分配，裁剪 ID 始终按首次出现顺序分配。
 
 ## UI
 
@@ -694,7 +711,7 @@ SplitView/Splitter、TabView/Tab。
 Button 与 RadioButton descriptor 可直接使用与 text 互斥的 Image intrinsic content；此时控件必须显式发布
 semantics name 并关闭 content-as-name，使图标、control chrome 与交互状态共享同一 retained node。其他带行为
 Element 不接受 Image content。创建后可用 `setImage` / `clearImage` / `image` 替换或释放同一份 bounded
-Image slot；与 intrinsic text 互斥，VirtualGridView item 除外。
+Image slot。虚拟列表、树和网格的私有行由数据源提供图片，可同时显示文字与图片。
 
 `UILayoutStyle::containerLayout` 为 direct `Flow` child 选择 Flex 或固定容量 Grid。Flex 使用父级
 `flexContainer` 与子项 `flexItem`，并可用 `UIFlexWrap::Wrap` 按最终主轴约束分行；
@@ -733,9 +750,64 @@ ASCII whitespace 边界或 UTF-8 codepoint 边界换行并重新测量高度。`
 `UITextLineClamp::maximumLines` 只约束普通 `Words` 文本；零表示无限，正值在存在隐藏行时按 grapheme cluster
 缩短最后可见行并追加 U+2026。它会重算 intrinsic height 和 paint run，但 Semantics name 保留完整 authored text；
 TextEdit 与 `NoWrap` 明确拒绝非零 clamp。Runtime updater 对应提供 set/query facade。
-虚拟集合通过 `UIListViewStyle::rowTextOverflow`、`UIVirtualGridViewStyle::itemTextOverflow` 以及
+虚拟集合通过 `UIListViewStyle::rowTextOverflow`、`UITreeViewStyle::rowTextOverflow`、`UIVirtualGridViewStyle::itemTextOverflow` 以及
 `UIDataGridStyle::headerTextOverflow/cellTextOverflow` 将相同策略应用到私有 materialized 节点，不要求 DataSource
 预先截断 label/header/cell text。`UITheme::typography` 是 display/title/section/body/control/caption 六级命名字号 ramp。
+
+`UIListViewItemDescriptor::icon` 与 `UITreeViewItemDescriptor::icon` 使用可选的 `UIImageSource`。
+行样式的 `iconExtent` 必须有限且为正，`iconGap` 必须有限且非负。数据源负责虚拟行图片，直接设置、清除或改色会失败。
+`UITreeViewDataSource::findVisibleIndex` 和 `UIListViewDataSource::findVisibleIndex` 为可选反向查询，
+用于定位主选项和多选锚点。
+未提供时可扫描当前可见投影。提供后空结果代表不可见，成功定位仍须通过索引、稳定键和启用状态检查。
+
+通用编辑控件在 `UIPropertyGrid.hpp`、`UIDockLayout.hpp`、`UITrackEditor.hpp` 和 `UIZoomCanvas.hpp`。
+控制器地址在绑定期间必须稳定，输入结束后通过 sync 发布变更。PrimaryWindowUITreeUpdater 提供对应的
+build、syncControl、属性写入和图节点增删接口，仍检查阶段、epoch 及未结束的构建事务。
+面包屑直接返回 UIBreadcrumbParts，快捷键框由 buildShortcutField、shortcutValue 和 setShortcutValue 管理。
+UIRoutedPointerEvent 的 currentRect 和 localPosition 取自当前监听节点的已提交命中快照。
+UIListViewDataSource 与 UITreeViewDataSource 的 multiSelection 是可选的独占借用，绑定或清除时重置。
+setListViewSelectedIndex、setTreeViewSelectedIndex 及键盘导航可传 UISelectionMode。详见 [控件说明](ui.md#属性编辑停靠与画布交互)。
+
+`UITrackConfig::keyCapacity` 在构建时确定容量，零表示按初始键数量和 128 中的较大值预留。
+`UITrackEditor::keyCapacity()` 返回实际容量，`InlineKeyCapacity` 为 128。时间轴允许最多 100,000 个键，
+曲线和渐变保留 128 个键的上限。时间轴的 `setVisibleTimeRange(UITrackTimeRange{first, last})` 和
+`visibleTimeRange()` 使用绝对时间闭区间。非时间轴、无效区间或拖动中设置均失败且不修改视图。
+`keys()` 始终返回完整有序数据。参见[时间轴的可见区间与密集关键帧](ui.md#时间轴的可见区间与密集关键帧)。
+
+`UIZoomCanvas.hpp` 中的 `UIZoomCanvasConfig::chunks` 可选绑定 `UICanvasChunkSource`。宿主按
+`UICanvasChunkKey{column, row, level}` 返回图片描述或空值。画布缓存至多 256 个可见块，按缩放和视口选择层级。
+`invalidateChunk(column, row)` 使用第 0 级坐标标记局部更新，`invalidate()` 刷新全部。普通 updater 和
+Runtime 仍共用原来的构建与同步接口。参见[地图分块](ui.md#缩放画布的地图分块)。
+
+`UIZoomCanvasConfig::graph` 使用 `UIGraphCapacity` 在构建时确定节点、连线、标题字节和可见图形命令预算。
+`graphCapacity()` 返回该配置。默认 32 个节点、64 条连线，上限分别为 `MaximumNodeCapacity`（16,384）和
+`MaximumLinkCapacity`（65,536）。`addNode` 复制标题，`sync` 按需创建并复用可见标题元素。
+`nodes()` 和 `links()` 返回完整模型。`graphViewStatistics()` 返回最后一次成功同步的 `UIGraphViewStatistics`，
+同步失败后模型编辑仍然有效。Runtime 继续通过 `addGraphNode`、`removeGraphNode` 和 `syncControl` 操作。
+参见[缩放画布的节点图](ui.md#缩放画布的节点图)。
+
+`UIDragDrop.hpp` 提供同一 UI 根内的跨控件拖放。控制器的 `bind(tree, source, config)` 借用已有节点，
+用四个监听槽接收输入，支持普通和 Runtime tree updater。按下时复制 `UIDragPayload` 的非零类型与稳定键，
+每次移动和松手都沿已提交的物理命中路径验证目标。宿主用 `preview()` 绘制反馈，仅在 Drop 提交业务修改。
+参见[跨控件拖放](ui.md#同一棵-ui-树内的跨控件拖放)。
+
+`UIDockLayout::saveLayout(output)` 返回实际字节数，`MaxLayoutBytes` 可容纳任意有效布局。
+缓冲区过小时返回 `CapacityExceeded` 并保留输出。`restoreLayout(bytes)` 只接受完整的 TDCK schema 1
+小端快照，按稳定键恢复同一组面板。`resetLayout()` 恢复本次构建的初始顺序和激活项。
+三项操作均要求已挂载且未拖动。恢复失败、恢复相同布局或重复重置不会改变 revision。
+宿主负责持久化和调用原有的 sync 接口，见[保存和恢复停靠布局](ui.md#保存和恢复停靠布局)。
+
+`UITilePalette` 是 `VirtualGridView` 的图集选块组件，`Create(config)` 校验图集和切片尺寸，`dataSource()` 借用该对象，
+`tileAt(column, row)` 与 `tileForKey(key)` 返回可选图块。坐标从零开始，键为图集行优先序号加一，只在该图集绑定内有效。
+`UIVirtualGridViewItemPresentation::sampling` 默认 Linear，图块默认 Nearest。无标题图片可使用 `imageAccessibleName`。
+没有显式名称、标题和图片名称的纯图片项使用 `Item ` 加十进制稳定键生成语义名称。
+`UITilePalette::setStampAnchor(key)` 固定矩形一角，无效或禁用键返回失败且保留原锚点。
+`stampForKey(primary)` 根据图集坐标返回可选的 `UITileStamp`，未固定锚点时为单块，端点不可用时为空。
+`firstColumn()/firstRow()` 给出左上角，`columns()/rows()` 给出宽高。局部 `keyAt(column, row)` 对越界或禁用格返回空值，
+`contains(key)` 仅匹配选区内的启用格。印章保留创建时的边界，借用图集元数据，使用期间元数据必须有效。
+设置或清除锚点（`clearStampAnchor()`）后调用 `invalidateVirtualGridViewItems()` 刷新所绑定的网格。
+`UIVirtualGridViewDataSource::isSelectionMember` 是可选的纯查询，根据主选中键判断其他启用项是否属于选区，
+可在样式、绘制及语义解析时多次调用。焦点和激活始终只指向主选中项。`setVirtualGridViewSelectedIndex` 拒绝禁用项。
 
 `UIVirtualGridViewDataSource` 以 stable non-zero item key 暴露 logical item；创建时固定 materialized item pool，
 layout 按 `minimumItemWidth` 响应式计算等宽列，只提供纵向滚动。`UIDataGridDataSource` 分离 row/column/cell descriptor；
@@ -783,6 +855,11 @@ paint/text setter 只将对应属性转为局部覆盖，其余属性继续跟�
 的 selection 值快照。未激活时返回成功且 `hasValue() == false` 的 selection。每个集合只保留最后一次，
 读取、替换或清除数据源会清空快照。单击、程序选择和滚动不产生 Activate。导航器在激活时校验索引、
 enabled 和稳定键。原地改变数据或筛选条件时，调用方应丢弃旧结果或在执行前重新核对键和当前选择。
+
+`UITreeUpdater` 和 `PrimaryWindowUITreeUpdater` 的 `hasCommittedLayout(node)` 返回 `Core::Result<bool>`。
+当前根下的存活节点尚未进入最近一次成功发布的布局时，查询成功且值为 `false`，Runtime 可正常结束本阶段。
+跨根或失效节点返回 `InvalidNode`，Runtime 仍检查线程、阶段和已有错误。查询只读，不触发布局。
+`true` 也涵盖 Hidden 和 Collapsed 节点，不能据此推断可聚焦或待提交的修改已经生效。
 
 `UITreeUpdater::committedLayoutRect(node)` 与 phase-scoped
 `PrimaryWindowUITreeUpdater::committedLayoutRect(node)` 复制上一轮成功 layout publication 的 `worldRect`。
@@ -973,8 +1050,11 @@ source-pixel 与 destination-logical insets，首版只支持 Stretch。命令�
 `UIWidgetKind` 已删除；私有实现 kind 不属于 authoring/inspection ABI。`UIBoxPaint::primitive` 支持
 Rectangle/Ellipse/Line；Ellipse 使用 Element layout rect，Line 使用 Element-local geometry。
 `UIBoxPaint::cornerRadii` 使用同一强类型四角 logical 半径，只圆化 Rectangle 自身 chrome，不建立子树 clip；
-UI→Render 逐角投影并夹紧到已有 `UIPixelCornerRadii`。NineSlice 在 committed paint 中按 row-major 精确展开1..9个 Image
-entry，小目标按两侧 destination inset 比例压缩并消除零面积 patch；paint/DisplayList 容量不足不截断。
+UI→Render 逐角投影并夹紧到已有 `UIPixelCornerRadii`。NineSlice 在 committed paint 中按行优先顺序发布 0 至 9 个 Image
+entry，小目标按两侧 destination inset 比例压缩并消除零面积 patch。paint/DisplayList 容量不足不截断。
+Canvas 命令始终占用 retained 槽，绘制容量只计入通过[包围盒裁剪](ui.md#实际绘制链路)的图元或分片。
+部分可见时保留完整几何、采样范围和原始顺序。预留布局诊断快照时，固定视口裁剪区下的内容可在提交后平移，
+因此这类 Canvas 仍为区外图元预留绘制容量。
 四角非法值在 descriptor/setter/Canvas assign 和 bridge 边界 fail-closed；rounded clip 仍是后续扩展。startup-only 强类型 StyleClass/ColorToken、node-local state、
 literal/token-backed BoxFill stylesheet，以及运行期 ColorToken getter/setter 与固定 reverse-dependency
 更新路径与 stylesheet imageTint 已开放；更广 opacity/其他属性面仍未开放。token update 按依赖链
@@ -1097,7 +1177,9 @@ commit 但不显示。
 `buildUIDisplayList()`，拥有一次完整的 builder transaction：`beginFrame()` 失败时调用方已开启的
 transaction 保持不变，一旦 `beginFrame()` 成功，任何校验、转换或容量失败都会把这次 build 整体回滚。
 `UIRenderViewportMapping` 故意不携带 content-scale 状态 —— logical 与 framebuffer 两个 extent 本身就是
-权威的缩放对。图片解析走调用方拥有并复用的固定 scratch `UIRenderImageResolutionCacheEntry`，
+权威的缩放对。图片解析使用调用方提供的固定工作区 `UIRenderImageResolutionCacheEntry`。
+没有图片或视口为空时不写工作区。有图片时，构建器只重置所用范围内的槽位状态，查询也限于该范围。工作区可跨帧复用，
+其中的旧纹理引用不能作为解析结果读取。请从返回的 `displayList` 读取本帧绘制命令。
 `UIRenderDisplayListBuildStatistics` 把 missing resolver、unavailable、extent mismatch 三种跳过分别计数，
 所以贴图没出来时能区分是哪一种。layout debug overlay 只追加 Render command，绝不向 retained 结构、
 hit testing 或 semantics 插入节点。返回的 `displayList` view 借用 builder 的固定存储并遵守它的单缓冲失效

@@ -19,7 +19,7 @@ UIContext::Impl::Impl(Platform::WindowId owner, UIContextCapacityConfig capaciti
                             .maxRulesPerBucket = capacities.styleRulesPerBucketCapacity,
                         },
                         allocationLedger->resource()),
-      motionTrackStorage(capacities.motionTrackCapacity, allocationLedger->resource()),
+      motionTrackStorage(capacities.nodeCapacity, capacities.motionTrackCapacity, allocationLedger->resource()),
       timelineStorage(capacities.nodeCapacity, capacities.timelineCapacity,
                       capacities.timelineTrackCapacity, capacities.timelineKeyframeCapacity,
                       capacities.activeTimelineCapacity, allocationLedger->resource()),
@@ -52,7 +52,8 @@ UIContext::Impl::Impl(Platform::WindowId owner, UIContextCapacityConfig capaciti
       localSolidFillCacheByIndex(&allocationLedger->resource()),
       localTextColorCacheByIndex(&allocationLedger->resource()), textStatesByIndex(&allocationLedger->resource()),
       semanticsStatesByNodeIndex(&allocationLedger->resource()),
-      paintSnapshotBuilder(capacities.paintSnapshotCapacity),
+      paintSnapshotBuilder(capacities.paintSnapshotCapacity, capacities.layoutSnapshotCapacity,
+                           allocationLedger->resource()),
       semanticsSnapshotBuilder(capacities.nodeCapacity, capacities.nodeCapacity, allocationLedger->resource()),
       canvasCommandStorage(capacities.nodeCapacity, capacities.canvasCommandCapacity, allocationLedger->resource()),
       imageContentStorage(capacities.nodeCapacity, capacities.imageContentCapacity, allocationLedger->resource()),
@@ -78,7 +79,7 @@ UIContext::Impl::Impl(Platform::WindowId owner, UIContextCapacityConfig capaciti
       menuStorage(capacities.componentStates.menuCapacity,
                   capacities.componentStates.menuItemCapacity,
                   allocationLedger->resource()),
-      menuMutationNodeScratch(&allocationLedger->resource()),
+      menuBranchScratch(&allocationLedger->resource()),
       listViewStatesByNodeIndex(&allocationLedger->resource()),
       listViewLayoutScratchByNodeIndex(&allocationLedger->resource()), listViewItemStatesByNodeIndex(&allocationLedger->resource()),
       virtualGridViewStorage(
@@ -92,18 +93,17 @@ UIContext::Impl::Impl(Platform::WindowId owner, UIContextCapacityConfig capaciti
           capacities.componentStates.dataGridRowCapacity,
           capacities.componentStates.dataGridCellCapacity,
           capacities.nodeCapacity, allocationLedger->resource()),
-      dataGridColumnLinkScratch(&allocationLedger->resource()),
-      dataGridRowLinkScratch(&allocationLedger->resource()),
-      dataGridCellLinkScratch(&allocationLedger->resource()),
+      dataGridPoolScratch(allocationLedger->resource()),
       dataGridColumnWidthScratch(&allocationLedger->resource()),
       treeViewStatesByNodeIndex(&allocationLedger->resource()), treeViewLayoutScratchByNodeIndex(&allocationLedger->resource()),
       treeViewItemStatesByNodeIndex(&allocationLedger->resource()),
       textStorage(capacities.textByteCapacity, capacities.nodeCapacity * 2U, allocationLedger->resource()),
       textFallbackFaces(&allocationLedger->resource()),
       dirtyQueueStorage(capacities.nodeCapacity, capacities.dirtyQueueCapacity, allocationLedger->resource()),
+      dirtyBatchByIndex(&allocationLedger->resource()),
       layoutScratchByIndex(&allocationLedger->resource()),
       layoutWorkByIndex(&allocationLedger->resource()), layoutOrderScratch(&allocationLedger->resource()),
-      committedLayoutEntryIndexByNodeIndex(&allocationLedger->resource()),
+      committedLayoutIndexByNodeIndex(&allocationLedger->resource()),
       hitEntryIndexByNodeIndex(&allocationLedger->resource()),
       routedPointerListenerRegistry(capacities.nodeCapacity, capacities.routedPointerListenerCapacity,
                                     allocationLedger->resource()),
@@ -126,8 +126,8 @@ UIContext::Impl::Impl(Platform::WindowId owner, UIContextCapacityConfig capaciti
                                   std::pmr::vector<UILayoutDebugEntry>(&allocationLedger->resource())},
       committedHitBuffers{std::pmr::vector<UICommittedHitEntry>(&allocationLedger->resource()),
                           std::pmr::vector<UICommittedHitEntry>(&allocationLedger->resource())},
-      committedPaintBuffers{std::pmr::vector<UICommittedPaintEntry>(&allocationLedger->resource()),
-                            std::pmr::vector<UICommittedPaintEntry>(&allocationLedger->resource())},
+      publishedPaint(&allocationLedger->resource()),
+      candidatePaint(&allocationLedger->resource()),
       committedSemanticsBuffers{std::pmr::vector<UISemanticsEntry>(&allocationLedger->resource()),
                                 std::pmr::vector<UISemanticsEntry>(&allocationLedger->resource())},
       committedSemanticsTextBuffers{std::pmr::vector<char>(&allocationLedger->resource()),
@@ -205,14 +205,14 @@ UIContext::Impl::Create(Platform::WindowId ownerWindow, NormalizedUIContextCapac
     impl->motionClock = &impl->motionDefaultClock;
     impl->timelineLayoutNodeScratch.reserve(normalized.timelineTrackCapacity);
     impl->timelinePaintNodeScratch.reserve(normalized.timelineTrackCapacity);
-    impl->menuMutationNodeScratch.reserve(normalized.nodeCapacity);
+    impl->menuBranchScratch.resize(normalized.componentStates.menuCapacity);
     impl->virtualGridItemLinkScratch.reserve(
         normalized.componentStates.virtualGridItemCapacity);
-    impl->dataGridColumnLinkScratch.reserve(
+    impl->dataGridPoolScratch.columns.reserve(
         normalized.componentStates.dataGridColumnCapacity);
-    impl->dataGridRowLinkScratch.reserve(
+    impl->dataGridPoolScratch.rows.reserve(
         normalized.componentStates.dataGridRowCapacity);
-    impl->dataGridCellLinkScratch.reserve(
+    impl->dataGridPoolScratch.cells.reserve(
         normalized.componentStates.dataGridCellCapacity);
     impl->dataGridColumnWidthScratch.reserve(
         normalized.componentStates.dataGridColumnCapacity);
@@ -283,10 +283,11 @@ UIContext::Impl::Create(Platform::WindowId ownerWindow, NormalizedUIContextCapac
     impl->treeViewLayoutScratchByNodeIndex.resize(normalized.nodeCapacity);
     impl->treeViewItemStatesByNodeIndex.resize(normalized.nodeCapacity);
     impl->componentBuildReservationsByNodeIndex.resize(normalized.nodeCapacity);
+    impl->dirtyBatchByIndex.resize(normalized.nodeCapacity, UIDirty::None);
     impl->layoutScratchByIndex.resize(normalized.nodeCapacity);
     impl->layoutWorkByIndex.resize(normalized.nodeCapacity, 0);
     impl->layoutOrderScratch.reserve(normalized.nodeCapacity);
-    impl->committedLayoutEntryIndexByNodeIndex.resize(normalized.nodeCapacity, InvalidLayoutEntryIndex);
+    impl->committedLayoutIndexByNodeIndex.resize(normalized.nodeCapacity, InvalidNodeIndex);
     impl->hitEntryIndexByNodeIndex.resize(normalized.nodeCapacity, InvalidUIHitEntryIndex);
     impl->routePathScratch.reserve(normalized.routePathCapacity);
     impl->pointerCancelRoutePathScratch.reserve(normalized.routePathCapacity);
@@ -304,8 +305,8 @@ UIContext::Impl::Create(Platform::WindowId ownerWindow, NormalizedUIContextCapac
     impl->committedLayoutDebugBuffers[1].reserve(normalized.layoutDebuggerSnapshotCapacity);
     impl->committedHitBuffers[0].reserve(normalized.hitSnapshotCapacity);
     impl->committedHitBuffers[1].reserve(normalized.hitSnapshotCapacity);
-    impl->committedPaintBuffers[0].reserve(normalized.paintSnapshotCapacity);
-    impl->committedPaintBuffers[1].reserve(normalized.paintSnapshotCapacity);
+    impl->publishedPaint.reserve(normalized.paintSnapshotCapacity);
+    impl->candidatePaint.reserve(normalized.paintSnapshotCapacity);
     impl->committedSemanticsBuffers[0].reserve(normalized.nodeCapacity);
     impl->committedSemanticsBuffers[1].reserve(normalized.nodeCapacity);
     impl->committedSemanticsTextBuffers[0].resize(normalized.textByteCapacity, '\0');
@@ -399,7 +400,7 @@ void UIContext::Impl::detachLifetime(UIContext* context) noexcept
         .committedHitTargetCount = committedHitTargetCount,
         .hitRevision = committedHitRevision,
         .paintOrderRevision = committedHitPaintOrderRevision,
-        .committedPaintNodeCount = committedPaintBuffers[publishedPaintBufferIndex].size(),
+        .committedPaintNodeCount = publishedPaint.size(),
         .paintRevision = committedPaintRevision,
         .committedSemanticsNodeCount = committedSemanticsBuffers[publishedSemanticsBufferIndex].size(),
         .semanticsRevision = committedSemanticsRevision,
@@ -411,6 +412,8 @@ void UIContext::Impl::detachLifetime(UIContext* context) noexcept
         .lastLayoutPassCount = lastLayoutPass.passCount,
         .lastLayoutMeasuredNodeCount = lastLayoutPass.measuredNodeCount,
         .lastLayoutArrangedNodeCount = lastLayoutPass.arrangedNodeCount,
+        .lastLayoutCollectionTextMeasureCount = lastLayoutPass.collectionTextMeasureCount,
+        .lastLayoutCollectionTextReuseCount = lastLayoutPass.collectionTextReuseCount,
         .lastLayoutPercentMeasureFallbackCount = lastLayoutPass.percentMeasureFallbackCount,
         .lastHitRebuildCount = lastHitRebuildCount,
         .lastPaintCacheRebuildCount = lastPaintCacheRebuildCount,

@@ -436,6 +436,75 @@ TEST_F(UISplitViewTest, PointerDragCapturesSplitterAndKeyboardRangeInputUpdatesF
     EXPECT_NEAR(updater.splitViewFraction(nodes.splitView).value(), 0.6F, 0.0001F);
 }
 
+TEST_F(UISplitViewTest, FailedModalPaintPreservesGrabOffsetAndBothCapturesUntilRetry)
+{
+    auto context = createContext({.paintSnapshotCapacity = 1});
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    constexpr UI::UILogicalSize viewport{.width = 300.0F, .height = 100.0F};
+    const auto layout = fixedSize(viewport.width, viewport.height);
+    assertOk(updater.setLayoutStyle(root.rootNodeId(), layout));
+    const auto nodes = createSplitView(updater, root.rootNodeId(),
+                                       {.initialFraction = 0.5F, .splitterExtent = 10.0F}, {}, layout);
+    ASSERT_TRUE(nodes.splitter.hasValue());
+    auto button = updater.createElement(nodes.primaryPane, UI::makeButtonElement());
+    ASSERT_TRUE(button.has_value());
+    assertOk(updater.setLayoutStyle(*button, fixedSize(40.0F, 40.0F)));
+    assertOk(context->publication().commitLayout(viewport));
+
+    // Observe cancellation on the common ancestor of both captured controls.
+    usize primaryCancels = 0;
+    usize secondaryCancels = 0;
+    constexpr Platform::PointerId other = 1;
+    auto listener = context->input().addRoutedPointerListener(
+        {.node = nodes.splitView, .kind = UI::UIRoutedPointerEventKind::PointerCancel,
+         .phases = UI::UIEventPhaseMask::Bubble},
+        UI::UIRoutedPointerCallback{[&](UI::UIRoutedPointerEvent& event) noexcept {
+            if (event.input().pointer == Platform::PrimaryPointerId) ++primaryCancels;
+            if (event.input().pointer == other) ++secondaryCancels;
+        }});
+    ASSERT_TRUE(listener.has_value());
+    auto press = pointerInput(window, UI::UIRoutedPointerEventKind::ButtonDown, 1, {10.0F, 10.0F});
+    press.pointer = other;
+    ASSERT_TRUE(context->input().routePointerInput(press).has_value());
+    const float grabX = updater.splitViewMetrics(nodes.splitView)->splitterRect.x + 7.0F;
+    ASSERT_TRUE(context->input().routePointerInput(pointerInput(
+        window, UI::UIRoutedPointerEventKind::ButtonDown, 2, {grabX, 50.0F})).has_value());
+    ASSERT_EQ(context->input().pointerCapture(Platform::PrimaryPointerId), nodes.splitter);
+    ASSERT_EQ(context->input().pointerCapture(other), *button);
+
+    auto modal = updater.createElement(root.rootNodeId(), UI::makeModalElement());
+    ASSERT_TRUE(modal.has_value());
+    auto modalLayout = fixedSize(60.0F, 60.0F);
+    modalLayout.placement = UI::UILayoutPlacement::Overlay;
+    assertOk(updater.setLayoutStyle(*modal, modalLayout));
+    const auto fill = UI::makeSolidBox(UI::rgba8(20, 40, 60));
+    assertOk(updater.setBoxPaint(nodes.primaryPane, fill));
+    assertOk(updater.setBoxPaint(*modal, fill));
+    const auto failed = context->publication().commitLayout(viewport);
+    ASSERT_FALSE(failed.has_value());
+    EXPECT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_FALSE(context->input().activeModal().hasValue());
+    EXPECT_EQ(primaryCancels, 0U);
+    EXPECT_EQ(secondaryCancels, 0U);
+    EXPECT_EQ(context->input().pointerCapture(Platform::PrimaryPointerId), nodes.splitter);
+    EXPECT_EQ(context->input().pointerCapture(other), *button);
+
+    // The failed candidate must not shift the grab to the splitter's leading edge.
+    ASSERT_TRUE(context->input().routePointerInput(pointerInput(
+        window, UI::UIRoutedPointerEventKind::Move, 3, {220.0F, 50.0F})).has_value());
+    EXPECT_NEAR(updater.splitViewFraction(nodes.splitView).value(), 213.0F / 290.0F, 0.0001F);
+    assertOk(updater.setBoxPaint(nodes.primaryPane, {}));
+    assertOk(context->publication().commitLayout(viewport));
+    EXPECT_EQ(context->input().activeModal(), *modal);
+    EXPECT_FALSE(updater.isSplitterDragging(nodes.splitter).value());
+    EXPECT_FALSE(context->input().pointerCapture(Platform::PrimaryPointerId).hasValue());
+    EXPECT_FALSE(context->input().pointerCapture(other).hasValue());
+    EXPECT_EQ(primaryCancels, 1U);
+    EXPECT_EQ(secondaryCancels, 1U);
+}
+
 TEST_F(UISplitViewTest, FailedCommitKeepsPublishedMetricsUntilACommitSucceeds)
 {
     auto context = createContext({
@@ -469,6 +538,65 @@ TEST_F(UISplitViewTest, FailedCommitKeepsPublishedMetricsUntilACommitSucceeds)
     assertOk(context->publication().commitLayout({.width = 200.0F, .height = 100.0F}));
     EXPECT_NEAR(updater.splitViewMetrics(nodes.splitView).value().fraction, 0.75F,
                 0.0001F);
+}
+
+TEST_F(UISplitViewTest, NestedScrollAndSplitMetricsPublishTogetherOnlyAfterPaintSucceeds)
+{
+    auto context = createContext({.paintSnapshotCapacity = 1});
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    constexpr UI::UILogicalSize viewport{.width = 210.0F, .height = 100.0F};
+    const auto layout = fixedSize(viewport.width, viewport.height);
+    assertOk(updater.setLayoutStyle(root.rootNodeId(), layout));
+    const auto nodes = createSplitView(updater, root.rootNodeId(), {.splitterExtent = 10.0F}, {}, layout);
+    ASSERT_TRUE(nodes.splitView.hasValue());
+    auto scroll = updater.createElement(nodes.primaryPane, UI::makeScrollViewElement(fixedSize(80.0F, 80.0F)));
+    ASSERT_TRUE(scroll.has_value());
+    assertOk(updater.setScrollViewStyle(*scroll, {.scrollBarVisibility = UI::UIScrollBarVisibility::Hidden}));
+    ASSERT_TRUE(updater.createElement(*scroll, UI::makePanelElement(fixedSize(80.0F, 240.0F))).has_value());
+    assertOk(context->publication().commitLayout(viewport));
+    const auto oldSplit = updater.splitViewMetrics(nodes.splitView).value();
+    const auto oldScroll = updater.scrollViewMetrics(*scroll).value();
+    const auto revision = context->publication().committedLayout().layoutRevision();
+    ASSERT_FLOAT_EQ(oldSplit.primaryRect.width, 100.0F);
+    ASSERT_FLOAT_EQ(oldScroll.maxOffsetY(), 160.0F);
+
+    // Overflow after Arrange has computed a new split and clamped the scroll candidate.
+    assertOk(updater.setSplitViewFraction(nodes.splitView, 0.75F));
+    assertOk(updater.setScrollViewOffset(*scroll, {.y = 300.0F}));
+    const auto fill = UI::makeSolidBox(UI::rgba8(20, 40, 60));
+    assertOk(updater.setBoxPaint(nodes.primaryPane, fill));
+    assertOk(updater.setBoxPaint(nodes.secondaryPane, fill));
+    const auto failed = context->publication().commitLayout(viewport);
+    ASSERT_FALSE(failed.has_value());
+    EXPECT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(context->publication().committedLayout().layoutRevision(), revision);
+    EXPECT_EQ(updater.splitViewMetrics(nodes.splitView).value(), oldSplit);
+    EXPECT_EQ(updater.scrollViewMetrics(*scroll).value(), oldScroll);
+    EXPECT_FLOAT_EQ(updater.scrollViewOffset(*scroll).value().y, 300.0F);
+
+    assertOk(updater.setBoxPaint(nodes.secondaryPane, {}));
+    assertOk(context->publication().commitLayout(viewport));
+    EXPECT_EQ(context->publication().committedLayout().layoutRevision(), revision + 1);
+    EXPECT_FLOAT_EQ(updater.splitViewMetrics(nodes.splitView).value().primaryRect.width, 150.0F);
+    EXPECT_FLOAT_EQ(updater.scrollViewMetrics(*scroll).value().offset.y, 160.0F);
+    EXPECT_FLOAT_EQ(updater.scrollViewOffset(*scroll).value().y, 160.0F);
+
+    const auto warmed = context->statistics();
+    for (int frame = 0; frame < 64; ++frame)
+    {
+        const float fraction = frame % 2 == 0 ? 0.5F : 0.75F;
+        const float offset = static_cast<float>(frame);
+        assertOk(updater.setSplitViewFraction(nodes.splitView, fraction));
+        assertOk(updater.setScrollViewOffset(*scroll, {.y = offset}));
+        assertOk(context->publication().commitLayout(viewport));
+        EXPECT_FLOAT_EQ(updater.splitViewMetrics(nodes.splitView).value().fraction, fraction);
+        EXPECT_FLOAT_EQ(updater.scrollViewMetrics(*scroll).value().offset.y, offset);
+    }
+    const auto finalStats = context->statistics();
+    EXPECT_EQ(finalStats.pmrAllocationCount, warmed.pmrAllocationCount);
+    EXPECT_EQ(finalStats.pmrCurrentBytes, warmed.pmrCurrentBytes);
 }
 
 TEST_F(UISplitViewTest, SplitterPublishesFocusedRangeSemanticsAndAccessibilityUsesSharedMutation)

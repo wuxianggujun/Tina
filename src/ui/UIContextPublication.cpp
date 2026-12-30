@@ -117,140 +117,134 @@ namespace {
     return Core::success();
 }
 
-void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& order) noexcept
+void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayoutEntry> entries) noexcept
 {
-    for (const u32 index : order)
+    // All builders succeeded. Publish offsets and per-control state in the
+    // same pass, including hidden nodes and deferred overlay layers.
+    for (const UICommittedLayoutEntry& entry : entries)
     {
-        const NodeRecord* record = recordByIndex(index);
-        if (record == nullptr || record->kind != BuiltinElementKind::ScrollView ||
-            index >= scrollViewLayoutScratchByNodeIndex.size())
-        {
-            continue;
-        }
-        UIScrollBehaviorState* state = behaviorStateStorage.tryScrollState(index);
-        if (state == nullptr)
-        {
-            continue;
-        }
-        const ScrollViewLayoutScratch& layout = scrollViewLayoutScratchByNodeIndex[index];
-        state->requestedOffset = layout.metrics.offset;
-        state->committedMetrics = layout.metrics;
-        state->committedViewportRect = layout.viewportRect;
-    }
-    for (const u32 index : order)
-    {
-        const NodeRecord* record = recordByIndex(index);
-        if (record == nullptr || record->kind != BuiltinElementKind::Popup || index >= popupStatesByNodeIndex.size() ||
-            index >= popupLayoutScratchByNodeIndex.size())
-        {
-            continue;
-        }
-        popupStatesByNodeIndex[index].committedMetrics = popupLayoutScratchByNodeIndex[index].metrics;
-    }
-    for (const u32 index : order)
-    {
-        const NodeRecord* record = recordByIndex(index);
-        if (record == nullptr || record->kind != BuiltinElementKind::Tooltip ||
-            !tooltipStorage.containsTooltip(idForIndex(index)))
-        {
-            continue;
-        }
-        tooltipStorage.publishMetrics(index);
-    }
-    for (const u32 index : order)
-    {
-        const NodeRecord* record = recordByIndex(index);
-        if (record == nullptr || record->kind != BuiltinElementKind::SplitView ||
-            !splitViewStorage.containsSplitView(idForIndex(index)))
-        {
-            continue;
-        }
-        splitViewStorage.publishMetrics(index);
-    }
-    for (const u32 index : order)
-    {
-        const NodeRecord* record = recordByIndex(index);
-        if (record == nullptr || record->kind != BuiltinElementKind::TabView ||
-            !tabViewStorage.containsTabView(idForIndex(index)))
-        {
-            continue;
-        }
-        tabViewStorage.publishMetrics(index);
-    }
-    for (const u32 index : order)
-    {
-        const NodeRecord* record = recordByIndex(index);
-        if (record == nullptr || record->kind != BuiltinElementKind::Menu ||
-            !menuStorage.containsMenu(idForIndex(index)))
-        {
-            continue;
-        }
-        menuStorage.publishMetrics(index);
-    }
-    for (const u32 index : order)
-    {
-        const NodeRecord* record = recordByIndex(index);
+        const UINodeId node = entry.node;
+        const u32 index = node.index();
+        committedLayoutIndexByNodeIndex[index] = entry.paintOrdinal;
+        const NodeRecord* record = nodes.tryGet(node.storageId());
         if (record == nullptr)
         {
             continue;
         }
-        if (record->kind == BuiltinElementKind::ListView && index < listViewStatesByNodeIndex.size() &&
-            index < listViewLayoutScratchByNodeIndex.size())
+        switch (record->kind)
         {
-            ListViewState& state = listViewStatesByNodeIndex[index];
-            state.requestedScrollOffset = listViewLayoutScratchByNodeIndex[index].metrics.scrollOffset;
-            state.committedMetrics = listViewLayoutScratchByNodeIndex[index].metrics;
-            state.committedViewportRect = listViewLayoutScratchByNodeIndex[index].viewportRect;
-        } else if (record->kind == BuiltinElementKind::ListViewItem && index < listViewItemStatesByNodeIndex.size())
-        {
-            ListViewItemState& item = listViewItemStatesByNodeIndex[index];
-            item.committedKey = item.key;
-            item.committedLogicalIndex = item.logicalIndex;
-            item.committedBound = item.bound;
-            item.committedEnabled = item.enabled;
-        } else if (record->kind == BuiltinElementKind::VirtualGridView)
-        {
-            VirtualGridViewState* state =
-                virtualGridViewStorage.tryView(idForIndex(index));
-            VirtualGridViewLayoutScratch* layout =
-                virtualGridViewStorage.tryLayoutScratch(idForIndex(index));
-            if (state != nullptr && layout != nullptr)
+        case BuiltinElementKind::ScrollView:
+            if (index < scrollViewLayoutScratchByNodeIndex.size())
             {
-                state->requestedScrollOffset =
-                    layout->metrics.scrollOffset;
-                virtualGridViewStorage.publishMetrics(idForIndex(index));
-                virtualGridViewStorage.publishItemBindings(
-                    idForIndex(index));
+                if (auto* state = behaviorStateStorage.tryScrollState(index))
+                {
+                    const auto& layout = scrollViewLayoutScratchByNodeIndex[index];
+                    state->requestedOffset = layout.metrics.offset;
+                    state->committedMetrics = layout.metrics;
+                    state->committedViewportRect = layout.viewportRect;
+                }
             }
-        } else if (record->kind == BuiltinElementKind::DataGrid)
+            break;
+        case BuiltinElementKind::Popup:
+            if (index < popupStatesByNodeIndex.size() && index < popupLayoutScratchByNodeIndex.size())
+            {
+                popupStatesByNodeIndex[index].committedMetrics = popupLayoutScratchByNodeIndex[index].metrics;
+            }
+            break;
+        case BuiltinElementKind::Tooltip:
+            if (tooltipStorage.containsTooltip(node))
+            {
+                tooltipStorage.publishMetrics(index);
+            }
+            break;
+        case BuiltinElementKind::SplitView:
+            if (splitViewStorage.containsSplitView(node))
+            {
+                splitViewStorage.publishMetrics(index);
+            }
+            break;
+        case BuiltinElementKind::TabView:
+            if (tabViewStorage.containsTabView(node))
+            {
+                tabViewStorage.publishMetrics(index);
+            }
+            break;
+        case BuiltinElementKind::Menu:
+            if (menuStorage.containsMenu(node))
+            {
+                menuStorage.publishMetrics(index);
+            }
+            break;
+        case BuiltinElementKind::ListView:
+            if (index < listViewStatesByNodeIndex.size() && index < listViewLayoutScratchByNodeIndex.size())
+            {
+                ListViewState& state = listViewStatesByNodeIndex[index];
+                const auto& layout = listViewLayoutScratchByNodeIndex[index];
+                state.requestedScrollOffset = layout.metrics.scrollOffset;
+                state.committedMetrics = layout.metrics;
+                state.committedViewportRect = layout.viewportRect;
+            }
+            break;
+        case BuiltinElementKind::ListViewItem:
+            if (index < listViewItemStatesByNodeIndex.size())
+            {
+                ListViewItemState& item = listViewItemStatesByNodeIndex[index];
+                item.committedKey = item.key;
+                item.committedLogicalIndex = item.logicalIndex;
+                item.committedBound = item.bound;
+                item.committedEnabled = item.enabled;
+            }
+            break;
+        case BuiltinElementKind::VirtualGridView:
         {
-            const UINodeId dataGrid = idForIndex(index);
-            DataGridState* state = dataGridStorage.tryGrid(dataGrid);
-            DataGridLayoutScratch* layout =
-                dataGridStorage.tryLayoutScratch(dataGrid);
+            VirtualGridViewState* state = virtualGridViewStorage.tryView(node);
+            const auto* layout = virtualGridViewStorage.tryLayoutScratch(node);
             if (state != nullptr && layout != nullptr)
             {
                 state->requestedScrollOffset = layout->metrics.scrollOffset;
-                dataGridStorage.publishMetrics(dataGrid);
-                dataGridStorage.publishBindings(dataGrid);
+                virtualGridViewStorage.publishMetrics(node);
+                virtualGridViewStorage.publishItemBindings(node);
             }
-        } else if (record->kind == BuiltinElementKind::TreeView && index < treeViewStatesByNodeIndex.size() &&
-                   index < treeViewLayoutScratchByNodeIndex.size())
+            break;
+        }
+        case BuiltinElementKind::DataGrid:
         {
-            TreeViewState& state = treeViewStatesByNodeIndex[index];
-            state.requestedScrollOffset = treeViewLayoutScratchByNodeIndex[index].metrics.scrollOffset;
-            state.committedMetrics = treeViewLayoutScratchByNodeIndex[index].metrics;
-            state.committedViewportRect = treeViewLayoutScratchByNodeIndex[index].viewportRect;
-        } else if (record->kind == BuiltinElementKind::TreeViewItem && index < treeViewItemStatesByNodeIndex.size())
-        {
-            TreeViewItemState& item = treeViewItemStatesByNodeIndex[index];
-            item.committedKey = item.key;
-            item.committedLogicalIndex = item.logicalIndex;
-            item.committedLevel = item.level;
-            item.committedBound = item.bound;
-            item.committedEnabled = item.enabled;
-            item.committedExpandable = item.expandable;
-            item.committedExpanded = item.expanded;
+            DataGridState* state = dataGridStorage.tryGrid(node);
+            const auto* layout = dataGridStorage.tryLayoutScratch(node);
+            if (state != nullptr && layout != nullptr)
+            {
+                state->requestedScrollOffset = layout->metrics.scrollOffset;
+                dataGridStorage.publishMetrics(node);
+                dataGridStorage.publishBindings(node);
+            }
+            break;
+        }
+        case BuiltinElementKind::TreeView:
+            if (index < treeViewStatesByNodeIndex.size() && index < treeViewLayoutScratchByNodeIndex.size())
+            {
+                TreeViewState& state = treeViewStatesByNodeIndex[index];
+                const auto& layout = treeViewLayoutScratchByNodeIndex[index];
+                state.requestedScrollOffset = layout.metrics.scrollOffset;
+                state.committedMetrics = layout.metrics;
+                state.committedViewportRect = layout.viewportRect;
+                state.committedDisclosure = Detail::TreeViewDisclosureStyle{state.style};
+            }
+            break;
+        case BuiltinElementKind::TreeViewItem:
+            if (index < treeViewItemStatesByNodeIndex.size())
+            {
+                TreeViewItemState& item = treeViewItemStatesByNodeIndex[index];
+                item.committedKey = item.key;
+                item.committedLogicalIndex = item.logicalIndex;
+                item.committedLevel = item.level;
+                item.committedBound = item.bound;
+                item.committedEnabled = item.enabled;
+                item.committedExpandable = item.expandable;
+                item.committedExpanded = item.expanded;
+            }
+            break;
+        default:
+            break;
         }
     }
 }
@@ -380,40 +374,40 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
         std::pmr::vector<UICommittedLayoutEntry>& writeLayout = committedLayoutBuffers[writeLayoutBufferIndex];
         writeLayout.clear();
 
-        buildLayoutOrder(layoutOrderScratch);
+        // Structure contains every live slot in preorder. The layout buffer
+        // itself is in paint order, with modal and popup subtrees deferred.
+        const usize structureIndex = structureNeedsCommit ? writeStructureBufferIndex : publishedBufferIndex;
+        layoutOrderScratch.restore(committedBuffers[structureIndex], allowLayoutReuse);
+        const auto& order = layoutOrderScratch.order();
         pass.passCount = 0U;
         layoutSafeInsets_ = safeInsets;
-        prepareLayoutState(viewportSize, layoutOrderScratch, allowLayoutReuse);
+        prepareLayoutState(viewportSize, order, allowLayoutReuse);
         constexpr usize MaximumResolvedLayoutPasses = 8U;
         std::array<Detail::ResolvedLayoutStateFingerprint,
                    MaximumResolvedLayoutPasses + 1U>
             resolvedStateHistory{};
         usize resolvedStateHistoryCount = 1U;
         resolvedStateHistory[0] =
-            resolvedLayoutStateFingerprint(layoutOrderScratch);
+            resolvedLayoutStateFingerprint(order);
         Detail::ResolvedLayoutDelta lastResolvedDelta{};
-        bool layoutStabilized = layoutOrderScratch.empty();
+        bool layoutStabilized = order.empty();
         for (usize resolvedPass = 0U;
              resolvedPass < MaximumResolvedLayoutPasses && !layoutStabilized;
              ++resolvedPass)
         {
             if (resolvedPass != 0U)
             {
-                for (const u32 index : layoutOrderScratch)
-                {
-                    layoutWorkByIndex[index] =
-                        LayoutWorkMeasure | LayoutWorkArrange;
-                }
+                initializeLayoutWork(order, false);
             }
             ++pass.passCount;
-            measureLayout(layoutOrderScratch, pass);
+            measureLayout(order, pass);
             if (Core::Status arranged =
-                    arrangeLayout(viewportSize, layoutOrderScratch, pass);
+                    arrangeLayout(viewportSize, order, pass);
                 !arranged)
             {
                 return arranged;
             }
-            auto delta = refreshResolvedLayoutAfterArrange(layoutOrderScratch);
+            auto delta = refreshResolvedLayoutAfterArrange(order);
             if (!delta)
             {
                 return Core::failure(delta.error());
@@ -426,7 +420,7 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
             }
 
             const Detail::ResolvedLayoutStateFingerprint fingerprint =
-                resolvedLayoutStateFingerprint(layoutOrderScratch);
+                resolvedLayoutStateFingerprint(order);
             usize repeatedStateIndex = resolvedStateHistoryCount;
             for (usize historyIndex = 0;
                  historyIndex < resolvedStateHistoryCount;
@@ -456,11 +450,11 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
                 "UI resolved layout convergence pass budget exhausted",
                 lastResolvedDelta);
         }
-        if (Core::Status candidateStatus = validateLayoutCandidate(layoutOrderScratch); !candidateStatus)
+        if (Core::Status candidateStatus = validateLayoutCandidate(order); !candidateStatus)
         {
             return candidateStatus;
         }
-        buildCommittedLayout(writeLayout, layoutOrderScratch);
+        buildCommittedLayout(writeLayout, order);
         candidateLayoutEntries = std::span<const UICommittedLayoutEntry>(writeLayout.data(), writeLayout.size());
         // Text, font metrics and content geometry all invalidate layout. A
         // paint-only commit can read the published rows without reshaping.
@@ -473,6 +467,12 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
             writeLayoutDebugBufferIndex = 1 - publishedLayoutDebugBufferIndex;
             buildCommittedLayoutDebug(committedLayoutDebugBuffers[writeLayoutDebugBufferIndex],
                                       candidateLayoutEntries);
+        }
+        // Text, metrics and content-box changes all invalidate layout. Focus,
+        // selection and wheel updates can paint the published visual rows.
+        if (Core::Status status = buildTextEditVisualState(candidateLayoutEntries); !status)
+        {
+            return status;
         }
     } else
     {
@@ -511,18 +511,10 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
 
     const UINodeId previousDefaultActionFocus = defaultActionFocusButton;
     const UINodeId previousTextInputFocus = textInputFocus;
-    const UINodeId previousArmedPrimaryButton = armedPrimaryButton;
-    const bool previousArmedPrimaryButtonPressed = armedPrimaryButtonPressed;
-    const UINodeId previousHoveredPrimaryControl = hoveredPrimaryControl;
     const Detail::UIDefaultActionPressState previousDefaultActionPressState =
         defaultActionPressState;
-    const UINodeId previousArmedSlider = armedSlider;
-    const UINodeId previousArmedScrollView = armedScrollView;
-    const UIScrollAxes previousArmedScrollAxis = armedScrollAxis;
-    const float previousScrollDragGrabOffset = scrollDragGrabOffset;
-    const bool previousScrollThumbDragActive = scrollThumbDragActive;
-    const UINodeId previousArmedTextEdit = armedTextEdit;
-    const UINodeId previousCapturedPointer = capturedPointerNode;
+    // Snapshot the complete active slot too, including drag offsets and disclosure state.
+    savePointerInteractionState(activePointerState);
     const auto previousPointerInteractionStates = pointerInteractionStates;
     const Platform::PointerId previousActivePointerState = activePointerState;
     const usize previousPublishedHitBufferIndex = publishedHitBufferIndex;
@@ -557,19 +549,10 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
     auto focusRollback = Core::makeScopeExit([&]() noexcept {
         defaultActionFocusButton = previousDefaultActionFocus;
         textInputFocus = previousTextInputFocus;
-        armedPrimaryButton = previousArmedPrimaryButton;
-        armedPrimaryButtonPressed = previousArmedPrimaryButtonPressed;
-        hoveredPrimaryControl = previousHoveredPrimaryControl;
         defaultActionPressState = previousDefaultActionPressState;
-        armedSlider = previousArmedSlider;
-        armedScrollView = previousArmedScrollView;
-        armedScrollAxis = previousArmedScrollAxis;
-        scrollDragGrabOffset = previousScrollDragGrabOffset;
-        scrollThumbDragActive = previousScrollThumbDragActive;
-        armedTextEdit = previousArmedTextEdit;
-        capturedPointerNode = previousCapturedPointer;
         pointerInteractionStates = previousPointerInteractionStates;
         activePointerState = previousActivePointerState;
+        restorePointerInteractionState(pointerInteractionStates[activePointerState]);
         imeComposition = previousImeComposition;
         for (usize saved = 0; saved < focusRestoreRollbackCount; ++saved)
         {
@@ -592,19 +575,17 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
         }
     });
 
-    const auto firstFocusCandidateWithin = [&](u32 scopeEntryIndex) noexcept {
+    const auto firstFocusEntryWithin = [&](u32 scopeEntryIndex) noexcept {
         for (u32 entryIndex = 0; entryIndex < candidateHitEntries.size(); ++entryIndex)
         {
-            const UICommittedHitEntry& entry = candidateHitEntries[entryIndex];
-            if (entry.policy == UIPointerHitPolicy::Targetable && contains(entry.node) &&
-                isNodeEnabled(entry.node) && hasBehavior(entry.behaviors, UIElementBehavior::Focusable) &&
-                hitEntryAllowedByModal(entry, candidateActiveModalEntryIndex) &&
+            if (Detail::hitEntryAllowsKeyboardFocus(entryIndex, candidateHitEntries, scopeEntryIndex) &&
+                isNodeEnabled(candidateHitEntries[entryIndex].node) &&
                 hitEntryIsWithinScope(entryIndex, scopeEntryIndex, candidateHitEntries))
             {
-                return entry.node;
+                return entryIndex;
             }
         }
-        return UINodeId{};
+        return InvalidUIHitEntryIndex;
     };
 
     UINodeId desiredFocus = defaultActionFocusButton;
@@ -623,11 +604,25 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
             }
         }
 
-        const u32 previousModalCandidateEntry = findHitEntryIndex(activeModalNode, candidateHitEntries);
+        // Follow enclosing Modals only. Each parent precedes its children in the hit snapshot.
+        const auto hasModalAncestor = [](std::span<const UICommittedHitEntry> entries, u32 modalIndex,
+                                         UINodeId ancestor) noexcept {
+            while (ancestor.hasValue() && modalIndex < entries.size())
+            {
+                modalIndex = Detail::enclosingModalEntryIndex(modalIndex, entries);
+                if (modalIndex >= entries.size())
+                {
+                    break;
+                }
+                if (entries[modalIndex].node == ancestor)
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
         const bool openingNestedModal =
-            candidateActiveModalEntryIndex < candidateHitEntries.size() &&
-            previousModalCandidateEntry < candidateHitEntries.size() &&
-            hitEntryIsWithinScope(candidateActiveModalEntryIndex, previousModalCandidateEntry, candidateHitEntries);
+            hasModalAncestor(candidateHitEntries, candidateActiveModalEntryIndex, activeModalNode);
         if (openingNestedModal)
         {
             restoreFocus = defaultActionFocusButton;
@@ -640,32 +635,45 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
 
         if (candidateActiveModalNode.hasValue())
         {
-            const bool returningToExistingModal =
-                candidateActiveModalNode.index() < focusRestoreByNodeIndex.size() &&
-                focusRestoreByNodeIndex[candidateActiveModalNode.index()].hasValue() && !openingNestedModal;
+            // An outer Modal opened without prior focus has an empty restore slot.
+            // Its published ancestry survives even if the inner Modal was destroyed.
+            const bool returningToExistingModal = !openingNestedModal &&
+                ((candidateActiveModalNode.index() < focusRestoreByNodeIndex.size() &&
+                  focusRestoreByNodeIndex[candidateActiveModalNode.index()].hasValue()) ||
+                 hasModalAncestor(committedHitBuffers[previousPublishedHitBufferIndex],
+                                  committedActiveModalEntryIndex, candidateActiveModalNode));
+            desiredFocus = returningToExistingModal ? restoreFocus : defaultActionFocusButton;
             if (!returningToExistingModal)
             {
                 setFocusRestore(candidateActiveModalNode.index(), restoreFocus);
+            } else if (!focusRestoreByNodeIndex[candidateActiveModalNode.index()].hasValue() &&
+                       contains(restoreFocus) && !isNodeWithinSubtree(candidateActiveModalNode, restoreFocus))
+            {
+                // A layer opened underneath another in the same publication never
+                // owned focus. Keep the external target even if temporarily hidden.
+                setFocusRestore(candidateActiveModalNode.index(), restoreFocus);
+                desiredFocus = {};
             }
-            desiredFocus = returningToExistingModal ? restoreFocus : defaultActionFocusButton;
         } else
         {
             desiredFocus = restoreFocus;
         }
     }
 
-    if (!isKeyboardFocusCandidate(desiredFocus, candidateHitEntries, candidateActiveModalEntryIndex))
+    // Reuse the validated entry for text input, including a Modal's first eligible control.
+    u32 desiredFocusEntryIndex =
+        keyboardFocusEntryIndex(desiredFocus, candidateHitEntries, candidateActiveModalEntryIndex);
+    if (desiredFocusEntryIndex == InvalidUIHitEntryIndex && candidateActiveModalNode.hasValue())
     {
-        desiredFocus = candidateActiveModalNode.hasValue()
-                           ? firstFocusCandidateWithin(candidateActiveModalEntryIndex)
-                           : UINodeId{};
+        desiredFocusEntryIndex = firstFocusEntryWithin(candidateActiveModalEntryIndex);
     }
-
-    const u32 desiredFocusEntryIndex = findHitEntryIndex(desiredFocus, candidateHitEntries);
-    const bool desiredFocusIsTextEdit = desiredFocusEntryIndex < candidateHitEntries.size() &&
-                                        hasBehavior(candidateHitEntries[desiredFocusEntryIndex].behaviors,
-                                                    UIElementBehavior::TextInput);
-    const UINodeId desiredTextFocus = desiredFocusIsTextEdit ? desiredFocus : UINodeId{};
+    const auto* focusEntry = desiredFocusEntryIndex < candidateHitEntries.size()
+                                 ? &candidateHitEntries[desiredFocusEntryIndex]
+                                 : nullptr;
+    desiredFocus = focusEntry ? focusEntry->node : UINodeId{};
+    const UINodeId desiredTextFocus = focusEntry && hasBehavior(focusEntry->behaviors, UIElementBehavior::TextInput)
+                                          ? desiredFocus
+                                          : UINodeId{};
     const bool focusChanged = desiredFocus != defaultActionFocusButton || desiredTextFocus != textInputFocus;
     if (focusChanged)
     {
@@ -680,22 +688,58 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
         semanticsNeedsCommit = true;
     }
 
-    savePointerInteractionState(activePointerState);
+    // A materialized node can keep its ID and hit rect while changing logical
+    // targets. Compare bindings before publishControlLayoutState replaces them.
+    const auto invalidatedBinding = [this](UINodeId node) noexcept {
+        const NodeRecord* record = nodes.tryGet(node.storageId());
+        if (record == nullptr)
+        {
+            return true;
+        }
+        const auto invalidItem = [](const auto& item) noexcept {
+            return !item.bound || !item.enabled || item.key != item.committedKey;
+        };
+        switch (record->kind)
+        {
+        case BuiltinElementKind::ListViewItem:
+            return node.index() >= listViewItemStatesByNodeIndex.size() ||
+                   invalidItem(listViewItemStatesByNodeIndex[node.index()]);
+        case BuiltinElementKind::TreeViewItem:
+            return node.index() >= treeViewItemStatesByNodeIndex.size() ||
+                   invalidItem(treeViewItemStatesByNodeIndex[node.index()]);
+        case BuiltinElementKind::VirtualGridViewItem:
+        {
+            const auto* item = virtualGridViewStorage.tryItem(node);
+            return item == nullptr || invalidItem(*item);
+        }
+        case BuiltinElementKind::DataGridCell:
+        {
+            const auto* cell = dataGridStorage.tryCell(node);
+            if (cell == nullptr || !cell->committedBound || !cell->bound)
+            {
+                return true;
+            }
+            const auto* row = dataGridStorage.tryRow(cell->row);
+            const auto* column = dataGridStorage.tryColumn(cell->column);
+            return row == nullptr || invalidItem(*row) || column == nullptr || !column->bound ||
+                   column->key != column->committedKey;
+        }
+        default:
+            return false;
+        }
+    };
     std::array<bool, Platform::PointerCapacity> clearPointerCaptureByPointer{};
-    bool anyPointerInteractionCleared = false;
     for (usize pointerIndex = 0; pointerIndex < Platform::PointerCapacity; ++pointerIndex)
     {
         PointerInteractionState& pointerState = pointerInteractionStates[pointerIndex];
         const bool clearTextEdit =
             pointerState.armedTextEdit.hasValue() &&
-            (!isLiveTextEdit(pointerState.armedTextEdit) ||
-             !isKeyboardFocusCandidate(pointerState.armedTextEdit, candidateHitEntries,
-                                       candidateActiveModalEntryIndex) ||
-             pointerState.armedTextEdit != desiredFocus);
-        const bool clearButton =
-            pointerState.armedPrimaryButton.hasValue() &&
-            !isPointerInteractionCandidate(pointerState.armedPrimaryButton, candidateHitEntries,
-                                            candidateActiveModalEntryIndex);
+            (pointerState.armedTextEdit != desiredFocus || !isLiveTextEdit(pointerState.armedTextEdit));
+        const UINodeId button = pointerState.armedPrimaryButton;
+        const bool buttonInvalidated = layoutNeedsCommit && button.hasValue() && invalidatedBinding(button);
+        const bool clearButton = button.hasValue() &&
+            (buttonInvalidated || !isPointerInteractionCandidate(button, candidateHitEntries,
+                                                                candidateActiveModalEntryIndex));
         const bool clearSlider =
             pointerState.armedSlider.hasValue() &&
             !isPointerInteractionCandidate(pointerState.armedSlider, candidateHitEntries,
@@ -708,10 +752,12 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
             pointerState.hoveredPrimaryControl.hasValue() &&
             !isPointerInteractionCandidate(pointerState.hoveredPrimaryControl, candidateHitEntries,
                                             candidateActiveModalEntryIndex);
-        const bool clearCapture =
-            pointerState.capturedPointerNode.hasValue() &&
-            !isPointerCaptureCandidate(pointerState.capturedPointerNode, candidateHitEntries,
-                                        candidateActiveModalEntryIndex);
+        const UINodeId capture = pointerState.capturedPointerNode;
+        const bool captureInvalidated = layoutNeedsCommit && capture.hasValue() &&
+            (capture == button ? buttonInvalidated : invalidatedBinding(capture));
+        const bool clearCapture = capture.hasValue() &&
+            (captureInvalidated || pointerCaptureEntryIndex(capture, candidateHitEntries,
+                                                            candidateActiveModalEntryIndex) == InvalidUIHitEntryIndex);
         if (clearTextEdit)
         {
             pointerState.armedTextEdit = {};
@@ -738,64 +784,10 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
         {
             pointerState.hoveredPrimaryControl = {};
         }
-        if (clearCapture)
-        {
-            clearPointerCaptureByPointer[pointerIndex] = true;
-        }
-        anyPointerInteractionCleared = anyPointerInteractionCleared || clearTextEdit || clearButton ||
-                                       clearSlider || clearScroll || clearHover;
+        clearPointerCaptureByPointer[pointerIndex] = clearCapture;
+        paintNeedsCommit = paintNeedsCommit || clearTextEdit || clearButton || clearSlider || clearScroll || clearHover;
     }
     restorePointerInteractionState(pointerInteractionStates[activePointerState]);
-
-    const bool clearTextEditArm =
-        armedTextEdit.hasValue() &&
-        (!isLiveTextEdit(armedTextEdit) ||
-         !isKeyboardFocusCandidate(armedTextEdit, candidateHitEntries, candidateActiveModalEntryIndex) ||
-         armedTextEdit != desiredFocus);
-    const bool clearPrimaryButtonArm =
-        armedPrimaryButton.hasValue() &&
-        !isPointerInteractionCandidate(armedPrimaryButton, candidateHitEntries, candidateActiveModalEntryIndex);
-    const bool clearSliderArm =
-        armedSlider.hasValue() &&
-        !isPointerInteractionCandidate(armedSlider, candidateHitEntries, candidateActiveModalEntryIndex);
-    const bool clearScrollViewArm =
-        armedScrollView.hasValue() &&
-        !isPointerInteractionCandidate(armedScrollView, candidateHitEntries, candidateActiveModalEntryIndex);
-    const bool clearControlHover =
-        hoveredPrimaryControl.hasValue() &&
-        !isPointerInteractionCandidate(hoveredPrimaryControl, candidateHitEntries, candidateActiveModalEntryIndex);
-    const bool clearPointerCapture =
-        capturedPointerNode.hasValue() &&
-        !isPointerCaptureCandidate(capturedPointerNode, candidateHitEntries, candidateActiveModalEntryIndex);
-    if (anyPointerInteractionCleared)
-    {
-        paintNeedsCommit = true;
-    }
-    if (clearTextEditArm)
-    {
-        armedTextEdit = {};
-        paintNeedsCommit = true;
-    }
-    if (clearPrimaryButtonArm || clearSliderArm || clearScrollViewArm || clearControlHover)
-    {
-        if (clearPrimaryButtonArm)
-        {
-            clearArmedPrimaryButton();
-        }
-        if (clearSliderArm)
-        {
-            clearArmedSlider();
-        }
-        if (clearScrollViewArm)
-        {
-            clearArmedScrollView();
-        }
-        if (clearControlHover)
-        {
-            clearHoveredPrimaryControl();
-        }
-        paintNeedsCommit = true;
-    }
 
     struct TextEditDragRollback final {
         UINodeId node;
@@ -849,22 +841,12 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
         }
     }
 
-    usize writePaintBufferIndex = publishedPaintBufferIndex;
     PaintCacheRebuildStatistics candidatePaintCacheStatistics{};
     if (paintNeedsCommit)
     {
         styleInteractionCachesMayNeedRollback = true;
-        candidatePaintCacheStatistics =
-            rebuildDirtyPaintCaches(candidateLayoutEntries, styleInteractionCandidates);
-        auto paintCapacity = validatePaintCandidateCapacity(candidateLayoutEntries, layoutNeedsCommit);
-        if (!paintCapacity)
-        {
-            return Core::failure(paintCapacity.error());
-        }
-        writePaintBufferIndex = 1 - publishedPaintBufferIndex;
-        if (Core::Status status =
-                buildCommittedPaint(
-                    committedPaintBuffers[writePaintBufferIndex], candidateLayoutEntries, layoutNeedsCommit);
+        candidatePaintCacheStatistics = rebuildDirtyPaintCaches(styleInteractionCandidates);
+        if (Core::Status status = buildCommittedPaint(candidatePaint, candidateLayoutEntries, layoutNeedsCommit);
             !status)
         {
             return status;
@@ -937,16 +919,10 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
     }
     if (layoutNeedsCommit)
     {
+        // Publish rows and clamped scroll only with their matching layout.
         textEditVisualLinesByNodeIndex.swap(candidateTextEditVisualLinesByNodeIndex);
         textEditVisualLayoutsByNodeIndex.swap(candidateTextEditVisualLayoutsByNodeIndex);
         textEditScrollYByNodeIndex.swap(candidateTextEditScrollYByNodeIndex);
-
-        // Unused slots can retain old offsets because lookup verifies the full
-        // node ID against the entry in the newly published buffer.
-        for (u32 index = 0; index < candidateLayoutEntries.size(); ++index)
-        {
-            committedLayoutEntryIndexByNodeIndex[candidateLayoutEntries[index].node.index()] = index;
-        }
         publishedLayoutBufferIndex = writeLayoutBufferIndex;
         ++committedLayoutRevision;
         committedLayoutStructureRevision = candidateStructureRevision;
@@ -973,7 +949,12 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
     }
     if (paintNeedsCommit)
     {
-        publishedPaintBufferIndex = writePaintBufferIndex;
+        paintSnapshotBuilder.publish(publishedPaint, candidatePaint);
+        // Motion can finish or be cancelled without a per-node dirty entry.
+        if (motionTrackStorage.activeCount() != 0 || timelineStorage.activeCount() != 0)
+        {
+            paintSnapshotBuilder.invalidate();
+        }
         ++committedPaintRevision;
         committedPaintStructureRevision = candidateStructureRevision;
         committedPaintLayoutRevision = candidateLayoutRevision;
@@ -1008,7 +989,7 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
     lastStyleCandidateRuleCount = candidatePaintCacheStatistics.styleCandidateRuleCount;
     if (layoutNeedsCommit)
     {
-        publishControlLayoutState(layoutOrderScratch);
+        publishControlLayoutState(candidateLayoutEntries);
         layoutReuseCacheValid = true;
     }
     clearDirtyState();
@@ -1018,25 +999,27 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
     pendingDestroyedModalRestoreFocus = {};
     hasPendingDestroyedModalRestoreFocus = false;
     focusRollback.release();
-    if (clearPointerCapture)
-    {
-        const auto& previousHitEntries = committedHitBuffers[previousPublishedHitBufferIndex];
-        dispatchPointerCancelToCapture(previousHitEntries);
-    }
+    // Dispatch only after publication succeeds, along each capture's previous route.
     const Platform::PointerId restorePointer = activePointerState;
+    const auto& previousHitEntries = committedHitBuffers[previousPublishedHitBufferIndex];
     for (Platform::PointerId pointer = 0; pointer < Platform::PointerCapacity; ++pointer)
     {
-        if (!clearPointerCaptureByPointer[pointer] || pointer == Platform::PrimaryPointerId)
+        if (!clearPointerCaptureByPointer[pointer])
         {
             continue;
         }
-        loadPointerInteractionState(pointer);
-        const auto& previousHitEntries = committedHitBuffers[previousPublishedHitBufferIndex];
+        if (pointer != activePointerState)
+        {
+            loadPointerInteractionState(pointer);
+        }
         dispatchPointerCancelToCapture(previousHitEntries);
         savePointerInteractionState(pointer);
     }
-    restorePointerInteractionState(pointerInteractionStates[restorePointer]);
-    activePointerState = restorePointer;
+    if (activePointerState != restorePointer)
+    {
+        restorePointerInteractionState(pointerInteractionStates[restorePointer]);
+        activePointerState = restorePointer;
+    }
     return Core::success();
 }
 
@@ -1087,9 +1070,8 @@ UIContext::Impl::committedLayoutDebugSnapshot() const noexcept
 
 [[nodiscard]] UICommittedPaintView UIContext::Impl::committedPaint() const noexcept
 {
-    const std::pmr::vector<UICommittedPaintEntry>& entries = committedPaintBuffers[publishedPaintBufferIndex];
     return UICommittedPaintView{
-        std::span<const UICommittedPaintEntry>(entries.data(), entries.size()),
+        publishedPaint,
         committedPaintViewportSize,
         committedPaintStructureRevision,
         committedPaintLayoutRevision,

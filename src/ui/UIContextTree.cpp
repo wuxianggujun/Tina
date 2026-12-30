@@ -1361,9 +1361,7 @@ UIContext::Impl::createDataGridComposite(
                     "UI DataGrid state initialization failed");
     }
 
-    dataGridColumnLinkScratch.clear();
-    dataGridRowLinkScratch.clear();
-    dataGridCellLinkScratch.clear();
+    dataGridPoolScratch.clear();
     for (u32 columnOrdinal = 0;
          columnOrdinal < normalized->columnCapacity; ++columnOrdinal)
     {
@@ -1379,7 +1377,7 @@ UIContext::Impl::createDataGridComposite(
             state->style.columnHeaderHeight);
         textStatesByIndex[column.index()].overflow =
             state->style.headerTextOverflow;
-        dataGridColumnLinkScratch.push_back(column);
+        dataGridPoolScratch.columns.push_back(column);
     }
     for (u32 rowOrdinal = 0;
          rowOrdinal < normalized->materializedRowCapacity; ++rowOrdinal)
@@ -1393,7 +1391,7 @@ UIContext::Impl::createDataGridComposite(
         const UINodeId row = *rowResult;
         configureCollectionRowLayout(
             layoutStylesByIndex[row.index()], state->style.rowHeight);
-        dataGridRowLinkScratch.push_back(row);
+        dataGridPoolScratch.rows.push_back(row);
         for (u32 columnOrdinal = 0;
              columnOrdinal < normalized->columnCapacity; ++columnOrdinal)
         {
@@ -1408,12 +1406,12 @@ UIContext::Impl::createDataGridComposite(
                 layoutStylesByIndex[cell.index()], state->style.rowHeight);
             textStatesByIndex[cell.index()].overflow =
                 state->style.cellTextOverflow;
-            dataGridCellLinkScratch.push_back(cell);
+            dataGridPoolScratch.cells.push_back(cell);
         }
     }
     if (!dataGridStorage.linkFixedPools(
-            dataGrid, dataGridColumnLinkScratch,
-            dataGridRowLinkScratch, dataGridCellLinkScratch))
+            dataGrid, dataGridPoolScratch.columns,
+            dataGridPoolScratch.rows, dataGridPoolScratch.cells))
     {
         return fail(Core::CoreErrorCode::Internal,
                     "UI DataGrid fixed-pool linkage failed");
@@ -1464,6 +1462,7 @@ UIContext::Impl::createTreeViewComposite(UINodeId parent, UITreeViewCreateConfig
         const UINodeId item = *itemResult;
         UILayoutStyle& itemLayout = layoutStylesByIndex[item.index()];
         configureCollectionRowLayout(itemLayout, state.style.rowHeight);
+        textStatesByIndex[item.index()].overflow = state.style.rowTextOverflow;
     }
     rollback.release();
     return treeView;
@@ -2314,6 +2313,8 @@ void UIContext::Impl::unlinkFromTree(u32 index, NodeRecord& record) noexcept
 
 void UIContext::Impl::eraseDetachedSubtree(u32 index) noexcept
 {
+    const auto& committedEntries = committedHitBuffers[publishedHitBufferIndex];
+    u32 modalIndex = committedActiveModalEntryIndex;
     u32 currentIndex = index;
     while (currentIndex != InvalidNodeIndex)
     {
@@ -2352,20 +2353,22 @@ void UIContext::Impl::eraseDetachedSubtree(u32 index) noexcept
         if (record->kind == BuiltinElementKind::Modal)
         {
             hardDismissAllTooltipsNoFail(true);
-        }
-        if (record->kind == BuiltinElementKind::Modal && currentIndex < focusRestoreByNodeIndex.size())
-        {
-            const auto& committedEntries = committedHitBuffers[publishedHitBufferIndex];
-            const u32 destroyedModalEntryIndex = findHitEntryIndex(node, committedEntries);
-            if (committedActiveModalEntryIndex < committedEntries.size() &&
-                destroyedModalEntryIndex < committedEntries.size() &&
-                hitEntryIsWithinScope(committedActiveModalEntryIndex, destroyedModalEntryIndex, committedEntries))
+            // Post-order removal reaches the active Modal first. Earlier destroy calls
+            // in this same publication may already have removed inner layers.
+            while (modalIndex < committedEntries.size() && !contains(committedEntries[modalIndex].node))
             {
-                // Post-order destruction visits the active Modal before its
-                // committed Modal ancestors. The last stored value therefore
-                // restores through every removed layer to the surviving scope.
-                pendingDestroyedModalRestoreFocus = focusRestoreByNodeIndex[currentIndex];
-                hasPendingDestroyedModalRestoreFocus = true;
+                modalIndex = Detail::enclosingModalEntryIndex(modalIndex, committedEntries);
+            }
+            if (modalIndex < committedEntries.size() && committedEntries[modalIndex].node == node)
+            {
+                modalIndex = Detail::enclosingModalEntryIndex(modalIndex, committedEntries);
+                // Layers opened together only saved focus on the innermost Modal.
+                const UINodeId restore = focusRestoreByNodeIndex[currentIndex];
+                if (restore.hasValue() || !hasPendingDestroyedModalRestoreFocus)
+                {
+                    pendingDestroyedModalRestoreFocus = restore;
+                    hasPendingDestroyedModalRestoreFocus = true;
+                }
             }
         }
         if (record->kind == BuiltinElementKind::DropdownItem)
@@ -2618,16 +2621,15 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
     const bool hardDismissBarrier =
         nodeRecord->kind == BuiltinElementKind::Modal ||
         normalizedStyle->visibility != UIVisibility::Visible;
-    const UINodeId menuToClose =
-        hardDismissBarrier
-            ? nodeRecord->kind == BuiltinElementKind::Modal
-                  ? menuStorage.rootMenu()
-                  : firstActiveMenuBranchAffectedBy(node, true)
-            : UINodeId{};
-    const bool closeActiveMenu = menuToClose.hasValue();
-    const Core::Status dirtyStatus = closeActiveMenu
-                                         ? markMenuMutationLayoutDirty(
-                                               {node}, {menuToClose})
+    std::span<const UINodeId> closingMenus;
+    if (hardDismissBarrier)
+    {
+        closingMenus = nodeRecord->kind == BuiltinElementKind::Modal
+                           ? Detail::activeMenuPath(menuStorage, menuBranchScratch)
+                           : activeMenuBranchAffectedBySubtree(node);
+    }
+    const Core::Status dirtyStatus = !closingMenus.empty()
+                                         ? markMenuMutationLayoutDirty({node}, closingMenus)
                                          : markStylePropertyDirty(
                                                node, UIStylePropertyKind::LayoutStyle);
     if (!dirtyStatus)
@@ -2635,12 +2637,9 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
         return dirtyStatus;
     }
     currentStyle = *normalizedStyle;
-    if (closeActiveMenu)
+    if (!closingMenus.empty())
     {
-        if (Core::Status closed = setMenuOpenState(menuToClose, false); !closed)
-        {
-            return closed;
-        }
+        closeDirtyMenuBranch(closingMenus);
     }
     if (hardDismissBarrier)
     {
@@ -2756,7 +2755,7 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
     }
 
     UINodeId popupToClose{};
-    UINodeId menuToClose{};
+    std::span<const UINodeId> closingMenus;
     if (!enabled)
     {
         if ((*nodeResult)->kind == BuiltinElementKind::Dropdown)
@@ -2771,7 +2770,7 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
         {
             popupToClose = node;
         }
-        menuToClose = firstActiveMenuBranchAffectedBy(node, true);
+        closingMenus = activeMenuBranchAffectedBySubtree(node);
     }
 
     // Dirty capacity is reserved before interaction state changes so a
@@ -2783,10 +2782,7 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
         addRouteLayoutDirtyReservationCandidates(popupToClose);
         addRouteLayoutDirtyReservationCandidates(dropdownForPopup(popupToClose));
     }
-    if (menuToClose.hasValue())
-    {
-        addActiveMenuBranchDirtyReservationCandidates(menuToClose);
-    }
+    addMenuBranchDirtyReservationCandidates(closingMenus);
     if (Core::Status reservation = reserveRouteDirtyQueueSlots(); !reservation)
     {
         releaseRouteDirtyQueueReservations();
@@ -2804,16 +2800,19 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
             return closed;
         }
     }
-    if (menuToClose.hasValue())
+    if (!closingMenus.empty())
     {
-        if (Core::Status closed = setMenuOpenState(menuToClose, false); !closed)
+        if (Core::Status dirty = markMenuMutationLayoutDirty({}, closingMenus); !dirty)
         {
-            return closed;
+            return dirty;
         }
+        closeDirtyMenuBranch(closingMenus);
     }
     if (!enabled && isAnyPointerCapturedInSubtree(node))
     {
-        dispatchPointerCancelForCurrentCapture();
+        // The active pointer can belong to a different drag. Notify each
+        // affected holder before its capture is cleared by the disable.
+        dispatchPointerCancelForSubtree(node);
         if (!contains(node))
         {
             return Core::success();
@@ -3142,7 +3141,8 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
     if (Core::Status status = preflightPaintDirtyBatch({node}); !status) { return status; }
     // Both capacity checks completed before either payload or dirty state changes.
     if (Core::Status status = canvasCommandStorage.replace(node.index(), commands); !status) { return status; }
-    return markPaintDirty(node);
+    // Canvas primitives have no independent semantics. Preserve any pending node state changes.
+    return markPaintDirtyBatch({node}, PaintInvalidation::VisualOnly);
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::setImageFromUpdater(UINodeId updaterRoot, UINodeId node,
@@ -3167,10 +3167,10 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
         return fail(UIErrorCode::InvalidNode, "UI node is not owned by the updater root");
     }
     const NodeRecord* record = recordByIndex(node.index());
-    if (record != nullptr && record->kind == BuiltinElementKind::VirtualGridViewItem)
+    if (record != nullptr && ownsCollectionImage(record->kind))
     {
         return fail(UIErrorCode::InvalidElementDescriptor,
-                    "UI VirtualGridView item images are owned by the data source");
+                    "UI collection item images are owned by the data source");
     }
     if (node.index() < textStatesByIndex.size() && textStatesByIndex[node.index()].hasContent)
     {
@@ -3222,7 +3222,8 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
     {
         return Core::success();
     }
-    return markPaintDirty(node);
+    // Accessible names come from the node, never from the texture or atlas region.
+    return markPaintDirtyBatch({node}, PaintInvalidation::VisualOnly);
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::clearImageFromUpdater(UINodeId updaterRoot, UINodeId node)
@@ -3246,10 +3247,10 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
         return fail(UIErrorCode::InvalidNode, "UI node is not owned by the updater root");
     }
     const NodeRecord* record = recordByIndex(node.index());
-    if (record != nullptr && record->kind == BuiltinElementKind::VirtualGridViewItem)
+    if (record != nullptr && ownsCollectionImage(record->kind))
     {
         return fail(UIErrorCode::InvalidElementDescriptor,
-                    "UI VirtualGridView item images are owned by the data source");
+                    "UI collection item images are owned by the data source");
     }
     if (imageContentStorage.get(node.index()) == nullptr)
     {
@@ -3355,8 +3356,8 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
     {
         return Core::success();
     }
-    if (Core::Status dirtyStatus =
-            markStylePropertyDirty(node, UIStylePropertyKind::ColorOrOpacity);
+    // Box chrome can disappear entirely without changing the node's semantic bounds or state.
+    if (Core::Status dirtyStatus = markPaintDirtyBatch({node}, PaintInvalidation::VisualOnly);
         !dirtyStatus)
     {
         return dirtyStatus;
@@ -3393,6 +3394,11 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
     {
         return fail(UIErrorCode::InvalidNode, "UI node is not owned by the updater root");
     }
+    if (ownsCollectionImage((*nodeResult)->kind))
+    {
+        return fail(UIErrorCode::InvalidElementDescriptor,
+                    "UI collection item images are owned by the data source");
+    }
     const UIImageContent* current = imageContentStorage.get(node.index());
     if (current == nullptr)
     {
@@ -3425,10 +3431,8 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
         }
         return Core::success();
     }
-    // Dirty metadata: ImageTint → ColorOrOpacity (Paint only, no Measure).
-    // Local setter detaches stylesheet image tint (override wins).
-    if (Core::Status dirtyStatus =
-            markStylePropertyDirty(node, UIStylePropertyKind::ColorOrOpacity);
+    // Zero alpha suppresses the image quad, not the node's semantics.
+    if (Core::Status dirtyStatus = markPaintDirtyBatch({node}, PaintInvalidation::VisualOnly);
         !dirtyStatus)
     {
         return dirtyStatus;
@@ -3502,21 +3506,12 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
         return fail(Core::CoreErrorCode::Internal, "UI Button paint index is out of range");
     }
     UIButtonPaint& currentPaint = buttonPaintsByNodeIndex[button.index()];
-    if (currentPaint == paint)
+    if (currentPaint == paint &&
+        (styleOverridesByNodeIndex[button.index()] & static_cast<u16>(UIStyleOverride::ButtonPaint)) != 0)
     {
-        if ((styleOverridesByNodeIndex[button.index()] &
-             static_cast<u16>(UIStyleOverride::ButtonPaint)) != 0)
-        {
-            return Core::success();
-        }
-        if (Core::Status dirty = markPaintDirty(button); !dirty)
-        {
-            return dirty;
-        }
-        detachThemeBinding(button.index(), ThemeBindingButtonPaint);
         return Core::success();
     }
-    if (Core::Status dirty = markPaintDirty(button); !dirty)
+    if (Core::Status dirty = markPaintDirtyBatch({button}, PaintInvalidation::VisualOnly); !dirty)
     {
         return dirty;
     }

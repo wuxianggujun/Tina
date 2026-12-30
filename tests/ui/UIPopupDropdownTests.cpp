@@ -305,14 +305,38 @@ TEST_F(UIPopupDropdownTest, LayoutPublishesPopupSubtreesAfterNormalContentInStab
     const std::array expectedLayoutOrdinals{
         0U, 1U, 2U, 6U, 7U, 8U, 9U, 13U, 3U, 4U, 5U, 10U, 11U, 12U,
     };
-    const UI::UICommittedLayoutView layout = localContext->publication().committedLayout();
-    ASSERT_EQ(layout.size(), expectedOrder.size());
-    for (usize index = 0; index < expectedOrder.size(); ++index)
-    {
-        EXPECT_EQ(layout.entries()[index].node, expectedOrder[index]) << "index=" << index;
-        EXPECT_EQ(layout.entries()[index].layoutOrdinal, expectedLayoutOrdinals[index]) << "index=" << index;
-        EXPECT_EQ(layout.entries()[index].paintOrdinal, index) << "index=" << index;
-    }
+    const auto checkOrder = [&]() {
+        const auto layout = localContext->publication().committedLayout();
+        const auto structure = localContext->publication().committedStructure();
+        ASSERT_EQ(layout.size(), expectedOrder.size());
+        ASSERT_EQ(structure.size(), layout.size());
+        for (usize index = 0; index < expectedOrder.size(); ++index)
+        {
+            const auto& entry = layout.entries()[index];
+            EXPECT_EQ(entry.node, expectedOrder[index]) << index;
+            EXPECT_EQ(entry.layoutOrdinal, expectedLayoutOrdinals[index]) << index;
+            EXPECT_EQ(entry.paintOrdinal, index) << index;
+            EXPECT_EQ(structure.entries()[expectedLayoutOrdinals[index]].node, entry.node) << index;
+        }
+    };
+    checkOrder();
+
+    // A four-slot path crosses the first deferred popup. Slot three in the
+    // paint buffer is first.after, whereas in preorder it is first.popup.
+    const auto revision = localContext->publication().committedStructure().revision();
+    const auto allocations = localContext->statistics().pmrAllocationCount;
+    ASSERT_TRUE(firstUpdater.setPopupOpen(first.popup, true));
+    ASSERT_TRUE(firstUpdater.setLayoutStyle(first.secondItem, fixedSize(110.0F, 26.0F)));
+    ASSERT_TRUE(secondUpdater.setLayoutStyle(second.before, fixedSize(120.0F, 34.0F)));
+    ASSERT_TRUE(localContext->publication().commitLayout({320.0F, 240.0F}));
+    checkOrder();
+    const auto updated = localContext->publication().committedLayout();
+    ASSERT_EQ(updated.size(), expectedOrder.size());
+    EXPECT_EQ(updated.structureRevision(), revision);
+    EXPECT_EQ(updated.entries()[8].effectiveVisibility, UI::UIVisibility::Visible);
+    EXPECT_EQ(updated.entries()[11].effectiveVisibility, UI::UIVisibility::Collapsed);
+    EXPECT_FLOAT_EQ(updated.entries()[6].worldRect.y, 34.0F);
+    EXPECT_EQ(localContext->statistics().pmrAllocationCount, allocations);
 }
 
 TEST_F(UIPopupDropdownTest, AutoPlacementMatchesAnchorAndClampsToViewport)
@@ -479,6 +503,133 @@ TEST_F(UIPopupDropdownTest, AcceptArrowEscapeAndTabExitShareOneStateMachine)
     EXPECT_TRUE(context->input().routeDropdownCommand(UI::UIDropdownCommand::ExitNext, false)->consumed);
 }
 
+TEST_F(UIPopupDropdownTest, ArrowsPreferSelectionSkipLiveDisabledItemsAndStopAtBothEnds)
+{
+    const DropdownTree tree = createDropdownTree(updater, root.rootNodeId());
+    ASSERT_TRUE(tree.after.hasValue());
+    const auto third = updater.createElement(tree.popup, UI::makeDropdownItemElement());
+    ASSERT_TRUE(third.has_value());
+    assertOk(updater.setLayoutStyle(*third, fixedSize(120.0F, 26.0F)));
+    assertOk(updater.setLayoutStyle(tree.popup, popupSize(120.0F, 78.0F)));
+    assertOk(updater.setDropdownSelectedItem(tree.dropdown, tree.secondItem));
+    assertOk(updater.setDropdownOpen(tree.dropdown, true));
+    assertOk(context->publication().commitLayout({.width = 180.0F, .height = 220.0F}));
+    auto input = context->input();
+    const auto step = [&](UI::UIDropdownCommand command, UI::UINodeId expected, bool changed) {
+        const auto down = input.routeDropdownCommand(command, true);
+        ASSERT_TRUE(down.has_value());
+        EXPECT_TRUE(down->consumed);
+        EXPECT_EQ(down->changed, changed);
+        EXPECT_EQ(down->focus, expected);
+        const auto held = input.routeDropdownCommand(command, true);
+        ASSERT_TRUE(held.has_value());
+        EXPECT_TRUE(held->consumed);
+        EXPECT_FALSE(held->changed);
+        EXPECT_EQ(held->focus, expected);
+        const auto up = input.routeDropdownCommand(command, false);
+        ASSERT_TRUE(up.has_value());
+        EXPECT_TRUE(up->consumed);
+    };
+
+    using Command = UI::UIDropdownCommand;
+    assertOk(input.requestFocus(tree.dropdown));
+    step(Command::PreviousItem, tree.secondItem, true);
+    step(Command::NextItem, *third, true);
+    step(Command::NextItem, *third, false);
+    assertOk(updater.setEnabled(tree.secondItem, false));
+    step(Command::PreviousItem, tree.firstItem, true);
+    step(Command::PreviousItem, tree.firstItem, false);
+    step(Command::NextItem, *third, true);
+    assertOk(input.requestFocus(tree.dropdown));
+    step(Command::PreviousItem, *third, true);
+    assertOk(input.requestFocus(tree.dropdown));
+    step(Command::NextItem, tree.firstItem, true);
+    EXPECT_EQ(updater.dropdownSelectedItem(tree.dropdown).value(), tree.secondItem);
+}
+
+TEST_F(UIPopupDropdownTest, TabExitsFromTriggerWrapWithinScopeAndSkipLiveDisabledButtons)
+{
+    const auto scope = updater.createElement(root.rootNodeId(), UI::makePanelElement());
+    const auto outside = updater.createElement(root.rootNodeId(), UI::makeButtonElement());
+    ASSERT_TRUE(scope && outside);
+    ASSERT_TRUE(updater.setFocusScopeMode(*scope, UI::UIFocusScopeMode::Contain));
+    ASSERT_TRUE(updater.setLayoutStyle(*scope, fixedSize(160.0F, 140.0F)));
+    ASSERT_TRUE(updater.setLayoutStyle(*outside, fixedSize(120.0F, 28.0F)));
+    const DropdownTree tree = createDropdownTree(updater, *scope);
+    ASSERT_TRUE(tree.after.hasValue());
+    ASSERT_TRUE(updater.setDropdownSelectedItem(tree.dropdown, tree.firstItem));
+    auto input = context->input();
+    using Command = UI::UIDropdownCommand;
+    const auto checkExit = [&](Command command, bool disableBefore, bool disableAfter, UI::UINodeId expected) {
+        ASSERT_TRUE(updater.setEnabled(tree.before, true));
+        ASSERT_TRUE(updater.setEnabled(tree.after, true));
+        ASSERT_TRUE(updater.setDropdownOpen(tree.dropdown, true));
+        ASSERT_TRUE(context->publication().commitLayout({180.0F, 200.0F}));
+        ASSERT_TRUE(input.requestFocus(tree.secondItem));
+        ASSERT_TRUE(updater.setEnabled(tree.before, !disableBefore));
+        ASSERT_TRUE(updater.setEnabled(tree.after, !disableAfter));
+        const auto allocations = context->statistics().pmrAllocationCount;
+        const auto down = input.routeDropdownCommand(command, true);
+        ASSERT_TRUE(down && down->consumed && down->changed);
+        EXPECT_EQ(down->focus, expected);
+        EXPECT_FALSE(input.activePopup().hasValue());
+        const auto held = input.routeDropdownCommand(command, true);
+        ASSERT_TRUE(held && held->consumed && !held->changed);
+        EXPECT_EQ(held->focus, expected);
+        const auto up = input.routeDropdownCommand(command, false);
+        ASSERT_TRUE(up && up->consumed);
+        EXPECT_EQ(context->statistics().pmrAllocationCount, allocations);
+        ASSERT_TRUE(context->publication().commitLayout({180.0F, 200.0F}));
+        EXPECT_EQ(input.defaultActionFocus(), expected);
+        EXPECT_EQ(updater.dropdownSelectedItem(tree.dropdown).value(), tree.firstItem);
+    };
+
+    ASSERT_NO_FATAL_FAILURE(checkExit(Command::ExitPrevious, false, false, tree.before));
+    ASSERT_NO_FATAL_FAILURE(checkExit(Command::ExitNext, false, true, tree.before));
+    ASSERT_NO_FATAL_FAILURE(checkExit(Command::ExitPrevious, true, false, tree.after));
+    ASSERT_NO_FATAL_FAILURE(checkExit(Command::ExitNext, true, true, tree.dropdown));
+    ASSERT_NO_FATAL_FAILURE(checkExit(Command::ExitPrevious, true, true, tree.dropdown));
+}
+
+TEST_F(UIPopupDropdownTest, ReplacingPopupRestoresTheNewDropdownOnlyForFocusInsideTheOldPopup)
+{
+    const auto first = createDropdownTree(updater, root.rootNodeId());
+    const auto second = createDropdownTree(updater, root.rootNodeId());
+    ASSERT_TRUE(first.after.hasValue() && second.after.hasValue());
+    const auto commit = [&] { return context->publication().commitLayout({320, 280}); };
+    ASSERT_TRUE(commit());
+    const auto allocations = context->statistics().pmrAllocationCount;
+
+    const auto replaceAndDismiss = [&](UI::UINodeId expectedFocus) {
+        ASSERT_TRUE(updater.setDropdownOpen(second.dropdown, true));
+        EXPECT_FALSE(updater.isPopupOpen(first.popup).value());
+        EXPECT_EQ(context->input().activePopup(), second.popup);
+        EXPECT_EQ(context->input().defaultActionFocus(), expectedFocus);
+        ASSERT_TRUE(commit());
+        EXPECT_EQ(context->input().defaultActionFocus(), expectedFocus);
+
+        const auto next = context->input().routeDropdownCommand(UI::UIDropdownCommand::NextItem, true);
+        ASSERT_TRUE(next && next->focus == second.firstItem);
+        const auto dismissed = context->input().routeDropdownCommand(UI::UIDropdownCommand::Dismiss, true);
+        ASSERT_TRUE(dismissed && dismissed->changed);
+        EXPECT_EQ(dismissed->focus, expectedFocus);
+        EXPECT_FALSE(context->input().activePopup().hasValue());
+        ASSERT_TRUE(commit());
+        EXPECT_EQ(context->input().defaultActionFocus(), expectedFocus);
+    };
+
+    ASSERT_TRUE(updater.setDropdownOpen(first.dropdown, true));
+    ASSERT_TRUE(commit());
+    ASSERT_TRUE(context->input().requestFocus(first.secondItem));
+    ASSERT_NO_FATAL_FAILURE(replaceAndDismiss(second.dropdown));
+
+    ASSERT_TRUE(context->input().requestFocus(first.before));
+    ASSERT_TRUE(updater.setDropdownOpen(first.dropdown, true));
+    ASSERT_TRUE(commit());
+    ASSERT_NO_FATAL_FAILURE(replaceAndDismiss(first.before));
+    EXPECT_EQ(context->statistics().pmrAllocationCount, allocations);
+}
+
 TEST_F(UIPopupDropdownTest, DisableAndDestroyClosePopupAndCleanSelection)
 {
     const DropdownTree tree = createDropdownTree(updater, root.rootNodeId());
@@ -502,6 +653,39 @@ TEST_F(UIPopupDropdownTest, DisableAndDestroyClosePopupAndCleanSelection)
     assertOk(updater.destroy(tree.popup));
     EXPECT_FALSE(context->input().activePopup().hasValue());
     EXPECT_FALSE(updater.isDropdownOpen(tree.dropdown).value());
+}
+
+TEST_F(UIPopupDropdownTest, SelectedTextPaintsWithoutLocalPlaceholderAndClearsWithSelection)
+{
+    const DropdownTree tree = createDropdownTree(updater, root.rootNodeId());
+    constexpr u32 TextColor = 0x2968C2;
+    assertOk(updater.setText(tree.dropdown, ""));
+    assertOk(updater.setTextStyle(tree.dropdown, {.color = UI::rgb(TextColor)}));
+
+    const auto expectGlyphs = [&](usize expectedCount, u8 alpha = 255) {
+        assertOk(context->publication().commitLayout({.width = 180.0F, .height = 180.0F}));
+        usize count = 0;
+        for (const auto& entry : context->publication().committedPaint().entries())
+        {
+            if (entry.node == tree.dropdown && entry.kind == UI::UICommittedPaintKind::Glyph)
+            {
+                EXPECT_EQ(entry.solidFill, UI::premultiply(UI::rgb(TextColor, alpha)));
+                ++count;
+            }
+        }
+        EXPECT_EQ(count, expectedCount);
+    };
+
+    expectGlyphs(0);
+    assertOk(updater.setDropdownSelectedItem(tree.dropdown, tree.firstItem));
+    expectGlyphs(5); // First
+    assertOk(updater.setDropdownSelectedItem(tree.dropdown, tree.secondItem));
+    expectGlyphs(6); // Second
+    assertOk(updater.setEnabled(tree.dropdown, false));
+    expectGlyphs(6, 140);
+    assertOk(updater.setEnabled(tree.dropdown, true));
+    assertOk(updater.setDropdownSelectedItem(tree.dropdown, {}));
+    expectGlyphs(0);
 }
 
 TEST_F(UIPopupDropdownTest, ThemeAndSemanticsExposeComboListValueAndSelection)

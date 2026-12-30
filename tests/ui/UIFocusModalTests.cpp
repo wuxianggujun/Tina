@@ -289,6 +289,122 @@ TEST_F(UIFocusModalTest, NestedModalTraversalRestoresEachFocusLayer)
     EXPECT_EQ(context->input().defaultActionFocus(), background);
 }
 
+TEST_F(UIFocusModalTest, ModalsOpenedTogetherRestoreBackgroundAcrossDestructionAndRejectedCommit)
+{
+    enum class Close { Subtree, SeparateCalls, SeparateCommits };
+    for (const auto close : {Close::Subtree, Close::SeparateCalls, Close::SeparateCommits})
+    {
+        SCOPED_TRACE(static_cast<int>(close));
+        auto context = createContext(window, {.nodeCapacity = 16,
+                                              .rootCapacity = 1,
+                                              .dirtyQueueCapacity = 16,
+                                              .paintSnapshotCapacity = 1,
+                                              .routePathCapacity = 8,
+                                              .buttonActionCapacity = 4});
+        ASSERT_NE(context, nullptr);
+        auto root = createRoot(*context);
+        auto updater = createUpdater(*context, root);
+        const auto commit = [&] { return context->publication().commitLayout({200.0F, 200.0F}); };
+        const auto first = createButton(updater, root.rootNodeId());
+        const auto background = createButton(updater, root.rootNodeId());
+        expectOk(updater.setLayoutStyle(first, fixedSize(80.0F, 20.0F)));
+        expectOk(updater.setLayoutStyle(background, fixedSize(80.0F, 20.0F)));
+        expectOk(updater.setBoxPaint(first, solidFill()));
+        expectOk(commit());
+        expectOk(context->input().requestFocus(background));
+
+        const auto outer = createModal(updater, root.rootNodeId());
+        const auto outerButton = createButton(updater, outer);
+        const auto host = createPanel(updater, outer);
+        const auto inner = createModal(updater, host);
+        const auto innerButton = createButton(updater, inner);
+        for (const auto layer : {outer, host, inner})
+        {
+            expectOk(updater.setLayoutStyle(layer, overlay(0.0F, 0.0F, 120.0F, 100.0F)));
+        }
+        for (const auto button : {outerButton, innerButton})
+        {
+            expectOk(updater.setLayoutStyle(button, fixedSize(80.0F, 20.0F)));
+        }
+        expectOk(commit());
+        ASSERT_EQ(context->input().defaultActionFocus(), innerButton);
+
+        expectOk(updater.destroy(close == Close::Subtree ? outer : inner));
+        expectOk(updater.setBoxPaint(background, solidFill()));
+        const auto rejected = commit();
+        ASSERT_FALSE(rejected.has_value());
+        ASSERT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
+        EXPECT_EQ(context->publication().committedHit().activeModalNode(), inner);
+        expectOk(updater.setBoxPaint(background, {}));
+        if (close == Close::SeparateCommits)
+        {
+            auto hidden = fixedSize(80.0F, 20.0F);
+            hidden.visibility = UI::UIVisibility::Hidden;
+            expectOk(updater.setLayoutStyle(background, hidden));
+            expectOk(commit());
+            EXPECT_EQ(context->input().activeModal(), outer);
+            EXPECT_EQ(context->input().defaultActionFocus(), outerButton);
+            expectOk(updater.setLayoutStyle(background, fixedSize(80.0F, 20.0F)));
+        }
+        if (close != Close::Subtree)
+        {
+            expectOk(updater.destroy(outer));
+        }
+        expectOk(commit());
+        EXPECT_FALSE(context->input().activeModal().hasValue());
+        EXPECT_EQ(context->input().defaultActionFocus(), background);
+    }
+}
+
+TEST_F(UIFocusModalTest, ModalTextFocusSurvivesRepaintAndReturnsAfterNestedButton)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto publish = [&] { expectOk(context->publication().commitLayout({200.0F, 200.0F})); };
+    const auto modal = createModal(updater, root.rootNodeId());
+    expectOk(updater.setLayoutStyle(modal, overlay(0.0F, 0.0F, 180.0F, 180.0F)));
+    const auto disabled = createButton(updater, modal);
+    expectOk(updater.setLayoutStyle(disabled, fixedSize(80.0F, 24.0F)));
+    expectOk(updater.setEnabled(disabled, false));
+    const auto field = updater.createElement(modal, UI::makeTextEditElement());
+    ASSERT_TRUE(field.has_value());
+    expectOk(updater.setLayoutStyle(*field, fixedSize(100.0F, 24.0F)));
+    publish();
+    ASSERT_EQ(context->input().defaultActionFocus(), *field);
+    const auto caret = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(caret.has_value());
+
+    const auto revision = context->publication().committedHit().hitRevision();
+    const auto paint = context->publication().committedPaint().paintRevision();
+    expectOk(updater.setBoxPaint(modal, solidFill()));
+    publish();
+    EXPECT_GT(context->publication().committedPaint().paintRevision(), paint);
+    EXPECT_EQ(context->publication().committedHit().hitRevision(), revision);
+    EXPECT_EQ(context->publication().committedTextInputCaretRect(), caret);
+
+    const auto nested = createModal(updater, modal);
+    expectOk(updater.setLayoutStyle(nested, overlay(0.0F, 0.0F, 120.0F, 60.0F)));
+    const auto button = createButton(updater, nested);
+    expectOk(updater.setLayoutStyle(button, fixedSize(80.0F, 24.0F)));
+    publish();
+    EXPECT_EQ(context->input().defaultActionFocus(), button);
+    EXPECT_FALSE(context->publication().committedTextInputCaretRect());
+
+    // An earlier eligible button would win a fresh search. Restore the saved field instead.
+    expectOk(updater.setEnabled(disabled, true));
+    expectOk(updater.destroy(nested));
+    publish();
+    EXPECT_EQ(context->input().defaultActionFocus(), *field);
+    EXPECT_EQ(context->publication().committedTextInputCaretRect(), caret);
+
+    expectOk(updater.destroy(modal));
+    publish();
+    EXPECT_FALSE(context->input().defaultActionFocus().hasValue());
+    EXPECT_FALSE(context->publication().committedTextInputCaretRect());
+}
+
 TEST_F(UIFocusModalTest, ReleasingModalRootRestoresFocusToAnotherRoot)
 {
     auto context = createContext(window);
@@ -369,6 +485,91 @@ TEST_F(UIFocusModalTest, ContainScopeCyclesWithoutDependingOnRouteDepthCapacity)
     EXPECT_FALSE(context->input().activeFocusScope().hasValue());
 }
 
+TEST_F(UIFocusModalTest, TabUsesPublishedFocusIndexAfterRejectedLayoutShiftsTheCandidateIndices)
+{
+    auto context = createContext(window, UI::UIContextCapacityConfig{
+                                             .nodeCapacity = 8,
+                                             .rootCapacity = 1,
+                                             .dirtyQueueCapacity = 8,
+                                             .paintSnapshotCapacity = 1,
+                                             .routePathCapacity = 8,
+                                             .buttonActionCapacity = 4,
+                                         });
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto spacer = createPanel(updater, root.rootNodeId());
+    const auto scope = createPanel(updater, root.rootNodeId());
+    const auto first = createButton(updater, scope);
+    const auto second = createButton(updater, scope);
+    const auto outside = createButton(updater, root.rootNodeId());
+    expectOk(updater.setFocusScopeMode(scope, UI::UIFocusScopeMode::Contain));
+    for (const auto node : {spacer, first, second, outside})
+    {
+        expectOk(updater.setLayoutStyle(node, fixedSize(40.0F, 20.0F)));
+    }
+    expectOk(context->publication().commitLayout({.width = 200.0F, .height = 200.0F}));
+    expectOk(updater.requestFocus(second));
+    const auto revision = context->publication().committedHit().hitRevision();
+
+    // The candidate index for second now points at first in the published snapshot.
+    auto hidden = fixedSize(40.0F, 20.0F);
+    hidden.visibility = UI::UIVisibility::Hidden;
+    expectOk(updater.setLayoutStyle(spacer, hidden));
+    expectOk(updater.setBoxPaint(first, solidFill()));
+    expectOk(updater.setBoxPaint(second, solidFill()));
+    const auto failed = context->publication().commitLayout({.width = 200.0F, .height = 200.0F});
+    ASSERT_FALSE(failed.has_value());
+    ASSERT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(context->publication().committedHit().hitRevision(), revision);
+    auto step = context->input().routeDefaultActionFocusStep(false);
+    ASSERT_TRUE(step.has_value());
+    EXPECT_EQ(step->focus, first);
+    step = context->input().routeDefaultActionFocusStep(true);
+    ASSERT_TRUE(step.has_value());
+    EXPECT_EQ(step->focus, second);
+    EXPECT_EQ(context->input().activeFocusScope(), scope);
+
+    // The candidate index for outside points inside the published scope at second.
+    expectOk(updater.requestFocus(outside));
+    EXPECT_FALSE(context->input().activeFocusScope().hasValue());
+    expectOk(context->input().clearFocus());
+    EXPECT_FALSE(context->input().activeFocusScope().hasValue());
+}
+
+TEST_F(UIFocusModalTest, TabHandlesEmptyAndSingleCandidateCyclesInBothDirections)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto first = createButton(updater, root.rootNodeId());
+    const auto last = createButton(updater, root.rootNodeId());
+    expectOk(context->publication().commitLayout({.width = 200.0F, .height = 200.0F}));
+
+    auto step = context->input().routeDefaultActionFocusStep(true);
+    ASSERT_TRUE(step.has_value());
+    EXPECT_EQ(step->focus, last);
+    expectOk(updater.setEnabled(first, false));
+    for (const bool reverse : {false, true})
+    {
+        step = context->input().routeDefaultActionFocusStep(reverse);
+        ASSERT_TRUE(step.has_value());
+        EXPECT_TRUE(step->consumed);
+        EXPECT_FALSE(step->moved);
+        EXPECT_EQ(step->focus, last);
+    }
+    expectOk(updater.setEnabled(last, false));
+    for (const bool reverse : {false, true})
+    {
+        step = context->input().routeDefaultActionFocusStep(reverse);
+        ASSERT_TRUE(step.has_value());
+        EXPECT_FALSE(step->consumed);
+        EXPECT_FALSE(step->moved);
+        EXPECT_FALSE(step->focus.hasValue());
+    }
+}
+
 TEST_F(UIFocusModalTest, ExplicitFocusRejectsUncommittedHiddenDisabledAndModalOutsideTargets)
 {
     auto context = createContext(window);
@@ -423,6 +624,45 @@ TEST_F(UIFocusModalTest, ExplicitFocusRejectsUncommittedHiddenDisabledAndModalOu
     expectOk(context->input().clearFocus());
     EXPECT_FALSE(context->input().defaultActionFocus().hasValue());
     EXPECT_EQ(context->input().activeFocusScope(), modal);
+}
+
+TEST_F(UIFocusModalTest, RejectedLayoutKeepsSpatialNavigationOnPublishedFocusAndGeometry)
+{
+    auto context = createContext(window, UI::UIContextCapacityConfig{
+                                             .nodeCapacity = 8,
+                                             .rootCapacity = 1,
+                                             .dirtyQueueCapacity = 8,
+                                             .paintSnapshotCapacity = 1,
+                                             .routePathCapacity = 8,
+                                             .buttonActionCapacity = 4,
+                                         });
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto spacer = createPanel(updater, root.rootNodeId());
+    const auto right = createButton(updater, root.rootNodeId());
+    const auto origin = createButton(updater, root.rootNodeId());
+    auto style = overlay(150.0F, 0.0F, 20.0F, 20.0F);
+    expectOk(updater.setLayoutStyle(spacer, style));
+    expectOk(updater.setLayoutStyle(right, overlay(80.0F, 0.0F, 40.0F, 40.0F)));
+    expectOk(updater.setLayoutStyle(origin, overlay(0.0F, 0.0F, 40.0F, 40.0F)));
+    expectOk(context->publication().commitLayout({.width = 200.0F, .height = 100.0F}));
+    expectOk(context->input().requestFocus(origin));
+
+    // The candidate index for origin now points to right in the published buffer.
+    style.visibility = UI::UIVisibility::Hidden;
+    expectOk(updater.setLayoutStyle(spacer, style));
+    expectOk(updater.setBoxPaint(right, solidFill()));
+    expectOk(updater.setBoxPaint(origin, solidFill()));
+    const auto failed = context->publication().commitLayout({.width = 200.0F, .height = 100.0F});
+    ASSERT_FALSE(failed.has_value());
+    ASSERT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
+    ASSERT_EQ(context->input().defaultActionFocus(), origin);
+    const auto step = context->input().routeFocusNavigation(UI::UIFocusNavigationDirection::Right);
+    ASSERT_TRUE(step.has_value());
+    EXPECT_TRUE(step->moved);
+    EXPECT_EQ(step->focus, right);
+    EXPECT_EQ(context->input().defaultActionFocus(), right);
 }
 
 TEST_F(UIFocusModalTest, FailedPaintCommitDoesNotPublishModalFocusOrCapture)

@@ -5,6 +5,7 @@
 
 #include <array>
 #include <memory>
+#include <numbers>
 #include <vector>
 
 namespace Tina::Tests {
@@ -202,6 +203,83 @@ TEST_F(UINineSliceTest, FullNineSliceExpandsToNineCommittedImagesInRowMajorOrder
             }
         }
     }
+}
+
+TEST_F(UINineSliceTest, CanvasClipCountsVisiblePatchesAndRollsBackWhenMoreBecomeVisible)
+{
+    auto context = createContext({
+        .nodeCapacity = 2, .rootCapacity = 1, .paintSnapshotCapacity = 4, .canvasCommandCapacity = 1,
+    });
+    ASSERT_NE(context, nullptr);
+    auto root = context->authoring().rootBuilder().createRoot().value();
+    auto updater = context->authoring().treeUpdater(root).value();
+    auto layout = fixedSize(80, 70);
+    layout.placement = UI::UILayoutPlacement::Overlay;
+    auto descriptor = UI::makePanelElement(layout);
+    const auto command = nineSliceCommand();
+    descriptor.visual.canvas = std::span(&command, 1);
+    const auto canvas = updater.createElement(root.rootNodeId(), descriptor);
+    ASSERT_TRUE(canvas);
+    ASSERT_TRUE(context->publication().commitLayout({56, 44}));
+    const auto original = context->publication().committedPaint();
+    const auto entries = original.entries();
+    ASSERT_EQ(entries.size(), 4U);
+    EXPECT_EQ(entries[0].imageProjectionEnd, (UI::UILogicalPoint{20, 32}));
+    EXPECT_EQ(entries[1].imageProjectionEnd, (UI::UILogicalPoint{56, 32}));
+    EXPECT_EQ(entries[2].imageProjectionEnd, (UI::UILogicalPoint{20, 44}));
+    EXPECT_EQ(entries[3].imageProjectionEnd, (UI::UILogicalPoint{56, 44}));
+    EXPECT_EQ(entries[3].imageSource.sourcePixels, (UI::UIImagePixelRect{9, 12, 18, 16}));
+    EXPECT_EQ(entries[3].paintOrdinal, 4U);
+
+    const auto rejected = context->publication().commitLayout({60, 44});
+    ASSERT_FALSE(rejected);
+    EXPECT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
+    const auto retained = context->publication().committedPaint();
+    EXPECT_EQ(retained.paintRevision(), original.paintRevision());
+    EXPECT_EQ(retained.entries().data(), entries.data());
+    EXPECT_EQ(context->publication().committedLayout().layoutRevision(), original.layoutRevision());
+
+    ASSERT_TRUE(context->publication().commitLayout({19.5F, 31.5F}));
+    const auto retry = context->publication().committedPaint().entries();
+    ASSERT_EQ(retry.size(), 1U);
+    EXPECT_EQ(retry[0].worldRect, (UI::UILogicalRect{10, 20, 10, 12}));
+    EXPECT_EQ(retry[0].imageSource.sourcePixels, (UI::UIImagePixelRect{4, 6, 5, 6}));
+    EXPECT_EQ(retry[0].imageProjectionEnd, (UI::UILogicalPoint{20, 32}));
+    EXPECT_EQ(retry[0].imageBoundsProjection, UI::UICommittedImageBoundsProjection::SharedBoundary);
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, 1U);
+}
+
+TEST_F(UINineSliceTest, CanvasImageReplacementChecksRotationBeforeDiscardingOffscreenBounds)
+{
+    auto context = createContext({
+        .nodeCapacity = 2, .rootCapacity = 1, .paintSnapshotCapacity = 1, .canvasCommandCapacity = 2,
+    });
+    ASSERT_NE(context, nullptr);
+    auto root = context->authoring().rootBuilder().createRoot().value();
+    auto updater = context->authoring().treeUpdater(root).value();
+    const auto canvas = updater.createElement(root.rootNodeId(), UI::makePanelElement(fixedSize(40, 30)));
+    ASSERT_TRUE(canvas);
+    const UI::UICanvasCommand image{
+        .kind = UI::UICanvasCommandKind::Image, .bounds = {45, 0, 10, 12}, .color = UI::rgb(0xFFFFFF),
+        .imageSource = imageSource(), .rotationPivotX = 0, .rotationPivotY = 0,
+    };
+    std::array commands{image, image};
+    ASSERT_TRUE(updater.setCanvasCommands(*canvas, commands));
+    ASSERT_TRUE(context->publication().commitLayout({80, 80}));
+    ASSERT_TRUE(context->publication().committedPaint().empty());
+    const auto before = context->statistics();
+    commands[1].rotationRadians = std::numbers::pi_v<float> / 2;
+    ASSERT_TRUE(updater.setCanvasCommands(*canvas, commands));
+    ASSERT_TRUE(context->publication().commitLayout({80, 80}));
+    const auto entries = context->publication().committedPaint().entries();
+    ASSERT_EQ(entries.size(), 1U);
+    EXPECT_EQ(entries.front().worldRect, image.bounds);
+    EXPECT_EQ(entries.front().rotationPivot, (UI::UILogicalPoint{45, 0}));
+    EXPECT_EQ(entries.front().imageSource, image.imageSource);
+    EXPECT_EQ(entries.front().imageBoundsProjection, UI::UICommittedImageBoundsProjection::Cover);
+    EXPECT_EQ(context->statistics().layoutRevision, before.layoutRevision);
+    EXPECT_EQ(context->statistics().hitRevision, before.hitRevision);
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, 2U);
 }
 
 TEST_F(UINineSliceTest, ZeroAreaSourceRowsAndColumnsAreEliminated)

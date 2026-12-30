@@ -258,6 +258,74 @@ TEST(BgfxUIDisplayGeometryTest, ExpandsGlyphCommandsWithNormalizedAtlasUv)
     EXPECT_EQ(indices[5], 3U);
 }
 
+TEST(BgfxUIDisplayGeometryTest, PreservesFractionalGlyphEdgesAndRejectsOutOfBoundsBeforeWriting)
+{
+    auto builder = createBuilder(2);
+    ASSERT_TRUE(builder.beginFrame());
+    const UISolidQuadVertices corners{{0.25F, 0.5F}, {7.75F, 0.5F}, {7.75F, 8}, {0.25F, 8}};
+    for (u32 i = 0; i < 2; ++i)
+    {
+        ASSERT_TRUE(builder.addGlyphQuad({.paintOrdinal = i, .bounds = {0, 0, 8, 8},
+            .color = {255, 255, 255, 255}, .atlasUv = {0, 0, 8, 8}, .vertices = corners}));
+    }
+    auto list = builder.commit();
+    ASSERT_TRUE(list);
+    BgfxUIAtlasPageTable pages{};
+    pages.pages[0] = {16, 16};
+    pages.pageCount = 1;
+    std::array<BgfxUIDisplayVertex, 8> vertices{};
+    std::array<u32, 12> indices{};
+    ASSERT_TRUE(writeGeometry(*list, vertices, indices, pages));
+    EXPECT_EQ(vertices[0].x, 0.25F);
+    EXPECT_EQ(vertices[0].y, 0.5F);
+    EXPECT_EQ(vertices[2].x, 7.75F);
+    EXPECT_EQ(vertices[2].y, 8.0F);
+
+    auto& corrupt = const_cast<UIDrawCommand&>(list->commands()[1]);
+    corrupt.vertices->topRight.x = corrupt.vertices->bottomRight.x = 8.25F;
+    vertices[0].x = 123.0F;
+    indices[0] = 456;
+    EXPECT_FALSE(checkedGeometryRequirements(*list));
+    EXPECT_FALSE(writeGeometry(*list, vertices, indices, pages));
+    EXPECT_EQ(vertices[0].x, 123.0F);
+    EXPECT_EQ(indices[0], 456U);
+}
+
+TEST(BgfxUIDisplayGeometryTest, MsdfSubpixelTapsStayInsideEachGlyphInTheSameBatch)
+{
+    auto builder = createBuilder(2);
+    ASSERT_TRUE(builder.beginFrame().has_value());
+    ASSERT_TRUE(builder.addGlyphQuad({.paintOrdinal = 1, .bounds = {0, 0, 12, 12},
+        .color = {255, 255, 255, 255}, .atlasUv = {2, 3, 36, 40},
+        .imageKind = UIGlyphImageKind::Msdf, .distanceRange = 4.0F}));
+    ASSERT_TRUE(builder.addGlyphQuad({.paintOrdinal = 2, .bounds = {12, 0, 1, 1},
+        .color = {255, 255, 255, 255}, .atlasUv = {38, 3, 1, 1},
+        .imageKind = UIGlyphImageKind::Msdf, .distanceRange = 4.0F}));
+    const auto list = builder.commit();
+    ASSERT_TRUE(list.has_value());
+    ASSERT_EQ(list->batches().size(), 1U);
+
+    BgfxUIAtlasPageTable pages{};
+    pages.pages[0] = {.width = 64, .height = 128};
+    pages.pageCount = 1;
+    std::array<BgfxUIDisplayVertex, 8> vertices{};
+    std::array<u32, 12> indices{};
+    ASSERT_TRUE(writeGeometry(*list, vertices, indices, pages).has_value());
+    for (usize i = 0; i < vertices.size(); ++i)
+    {
+        const auto& v = vertices[i];
+        EXPECT_FLOAT_EQ(v.glyphImageKind, 1.0F);
+        EXPECT_FLOAT_EQ(v.shapeWidth, 4.0F / 64.0F);
+        EXPECT_FLOAT_EQ(v.shapeHeight, 4.0F / 128.0F);
+        EXPECT_FLOAT_EQ(v.cornerRadiusTopLeft, (i < 4 ? 2.5F : 38.5F) / 64.0F);
+        EXPECT_FLOAT_EQ(v.cornerRadiusTopRight, 3.5F / 128.0F);
+        EXPECT_FLOAT_EQ(v.cornerRadiusBottomRight, (i < 4 ? 37.5F : 38.5F) / 64.0F);
+        EXPECT_FLOAT_EQ(v.cornerRadiusBottomLeft, (i < 4 ? 42.5F : 3.5F) / 128.0F);
+    }
+    EXPECT_FLOAT_EQ(vertices[0].u, 2.0F / 64.0F);
+    EXPECT_FLOAT_EQ(vertices[2].v, 43.0F / 128.0F);
+}
+
 TEST(BgfxUIDisplayGeometryTest, GlyphWithoutAtlasPageFailsWithoutWriting)
 {
     auto builder = createBuilder(1);
@@ -349,6 +417,53 @@ TEST(BgfxUIDisplayGeometryTest, ExpandsImageCommandsWithTheirNormalizedUvWithout
     EXPECT_EQ(indices[5], 3U);
 }
 
+TEST(BgfxUIDisplayGeometryTest, KeepsPerImageSamplingBoundsWithinOneBatchWithoutShrinkingUv)
+{
+    RenderFramePacket packet;
+    ASSERT_TRUE(packet.beginFrame(1));
+    const auto image = internTexture(packet, 93);
+    constexpr std::array sources{
+        UINormalizedUvRect{0.0F, 0.0F, 1.0F / 41.0F, 1.0F},
+        UINormalizedUvRect{},
+        UINormalizedUvRect{1.0F / 41.0F, 5.0F / 47.0F, 1.0F, 6.0F / 47.0F},
+    };
+    for (const auto sampling : {UITextureSampling::Linear, UITextureSampling::Nearest})
+    {
+        auto builder = createBuilder(3);
+        ASSERT_TRUE(builder.beginFrame());
+        u32 ordinal = 0;
+        for (const auto uv : sources)
+        {
+            ASSERT_TRUE(builder.addImageQuad({.paintOrdinal = ++ordinal, .bounds = {0, 0, 51, 59},
+                                              .color = {255, 255, 255, 255}, .texture = image,
+                                              .uv = uv, .sampling = sampling}));
+        }
+        auto list = builder.commit();
+        ASSERT_TRUE(list);
+        std::vector<BgfxUIBatch> draws;
+        ASSERT_TRUE(prepareUIBatches(*list, {51, 59}, {}, draws));
+        ASSERT_EQ(draws.size(), 1U);
+        std::array<BgfxUIDisplayVertex, 12> vertices{};
+        std::array<u32, 18> indices{};
+        writePreparedUIGeometry(*list, draws, vertices, indices, {});
+        for (usize i = 0; i < sources.size(); ++i)
+        {
+            const auto uv = sources[i];
+            EXPECT_EQ(vertices[i * 4].u, uv.u0);
+            EXPECT_EQ(vertices[i * 4].v, uv.v0);
+            EXPECT_EQ(vertices[i * 4 + 2].u, uv.u1);
+            EXPECT_EQ(vertices[i * 4 + 2].v, uv.v1);
+            for (const auto& v : std::span{vertices}.subspan(i * 4, 4))
+            {
+                EXPECT_EQ(v.cornerRadiusTopLeft, uv.u0);
+                EXPECT_EQ(v.cornerRadiusTopRight, uv.v0);
+                EXPECT_EQ(v.cornerRadiusBottomRight, i == 1 ? 0.0F : uv.u1);
+                EXPECT_EQ(v.cornerRadiusBottomLeft, i == 1 ? 0.0F : uv.v1);
+            }
+        }
+    }
+}
+
 TEST(BgfxUIDisplayGeometryTest, CopiesExplicitSolidQuadVerticesExactly)
 {
     auto builder = createBuilder(1);
@@ -384,6 +499,47 @@ TEST(BgfxUIDisplayGeometryTest, CopiesExplicitSolidQuadVerticesExactly)
                  0x40102040U, 0.0F, 1.0F);
     constexpr std::array<u32, 6> ExpectedIndices{0, 1, 2, 0, 2, 3};
     EXPECT_EQ(indices, ExpectedIndices);
+}
+
+TEST(BgfxUIDisplayGeometryTest, LineCoveragePreservesThinStrokesAndSnapsOnePixelRules)
+{
+    auto builder = createBuilder(3);
+    ASSERT_TRUE(builder.beginFrame());
+    const std::array lines{
+        UISolidQuadVertices{{2, 4.5F}, {12, 4.5F}, {12, 5.5F}, {2, 5.5F}},
+        UISolidQuadVertices{{2, 4}, {12, 4}, {12, 4.25F}, {2, 4.25F}},
+        UISolidQuadVertices{{2, 4}, {6, 7}, {6, 9}, {2, 6}}};
+    for (u32 i = 0; i < lines.size(); ++i)
+    {
+        ASSERT_TRUE(builder.addSolidQuad({.paintOrdinal = i, .bounds = {0, 0, 16, 16},
+            .color = {64, 32, 16, 64}, .vertices = lines[i], .lineCoverage = true}));
+    }
+    auto list = builder.commit();
+    ASSERT_TRUE(list);
+    ASSERT_EQ(list->batches().size(), 1U);
+    std::array<BgfxUIDisplayVertex, 12> vertices{};
+    std::array<u32, 18> indices{};
+    ASSERT_TRUE(writeGeometry(*list, vertices, indices));
+    EXPECT_FLOAT_EQ(vertices[0].shapeParameter, 0.0F);
+    EXPECT_FLOAT_EQ(vertices[0].y, 5.0F);
+    EXPECT_FLOAT_EQ(vertices[2].y, 6.0F);
+    EXPECT_FLOAT_EQ(vertices[4].shapeParameter, -0.5F);
+    EXPECT_FLOAT_EQ(vertices[4].y, 3.5F);
+    EXPECT_FLOAT_EQ(vertices[6].y, 4.75F);
+    EXPECT_FLOAT_EQ(vertices[4].v, -0.5F);
+    EXPECT_FLOAT_EQ(vertices[6].v, 0.75F);
+    EXPECT_FLOAT_EQ(vertices[8].shapeWidth, 4.0F);
+    EXPECT_FLOAT_EQ(vertices[8].shapeHeight, 1.6F);
+    EXPECT_FLOAT_EQ(vertices[8].x, 1.5F);
+    EXPECT_FLOAT_EQ(vertices[8].y, 2.75F);
+    EXPECT_FLOAT_EQ(vertices[8].v, -0.7F);
+}
+
+TEST(BgfxUIDisplayGeometryTest, RejectsLineCoverageWithoutExplicitCorners)
+{
+    auto builder = createBuilder(1);
+    ASSERT_TRUE(builder.beginFrame());
+    EXPECT_FALSE(builder.addSolidQuad({.bounds = {0, 0, 10, 10}, .lineCoverage = true}));
 }
 
 TEST(BgfxUIDisplayGeometryTest, EncodesFilledAndStrokedEllipsesInShapeParameter)

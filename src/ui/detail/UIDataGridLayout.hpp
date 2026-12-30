@@ -264,45 +264,4 @@ resolveDataGridLayout(const DataGridLayoutInput& input) noexcept
     return normalizeFloat(static_cast<float>(offset));
 }
 
-[[nodiscard]] inline UILogicalRect resolveDataGridHeaderCellRect(
-    const DataGridLayoutPlan& plan, std::span<const float> columnWidths,
-    u32 logicalColumn) noexcept
-{
-    if (logicalColumn >= columnWidths.size() ||
-        logicalColumn >= plan.logicalColumnCount)
-    {
-        return {};
-    }
-    return UILogicalRect{
-        .x = normalizeFloat(
-            plan.headerContentRect.x +
-            resolveDataGridColumnOffset(columnWidths, logicalColumn)),
-        .y = plan.headerContentRect.y,
-        .width = columnWidths[logicalColumn],
-        .height = plan.headerContentRect.height,
-    };
-}
-
-[[nodiscard]] inline UILogicalRect resolveDataGridCellRect(
-    const DataGridLayoutPlan& plan, std::span<const float> columnWidths,
-    u64 logicalRow, u32 logicalColumn) noexcept
-{
-    if (logicalRow >= plan.logicalRowCount ||
-        logicalColumn >= columnWidths.size() ||
-        logicalColumn >= plan.logicalColumnCount)
-    {
-        return {};
-    }
-    return UILogicalRect{
-        .x = normalizeFloat(
-            plan.bodyContentRect.x +
-            resolveDataGridColumnOffset(columnWidths, logicalColumn)),
-        .y = normalizeFloat(
-            plan.bodyContentRect.y +
-            static_cast<float>(logicalRow) * plan.rowHeight),
-        .width = columnWidths[logicalColumn],
-        .height = plan.rowHeight,
-    };
-}
-
 } // namespace Tina::UI::Detail

@@ -11,10 +11,10 @@ namespace {
 
 using WindowPool = Core::GenerationPool<int, Platform::WindowRegistryTag>;
 
-[[nodiscard]] Core::AssetId imageAssetId()
+[[nodiscard]] Core::AssetId imageAssetId(std::byte tag = std::byte{0x42})
 {
     Core::AssetId::Bytes bytes{};
-    bytes[0] = std::byte{0x42};
+    bytes[0] = tag;
     return *Core::AssetId::fromBytes(bytes);
 }
 
@@ -345,6 +345,7 @@ TEST_F(UIImageTest, RuntimeImageTintIsPaintOnlyAndNoOpPreservesDirty)
     EXPECT_FALSE(afterNoOp.layoutDirty);
     EXPECT_FALSE(afterNoOp.hitDirty);
     EXPECT_FALSE(afterNoOp.paintDirty);
+    EXPECT_FALSE(afterNoOp.semanticsDirty);
     EXPECT_EQ(afterNoOp.paintRevision, afterCommit.paintRevision);
 
     ASSERT_TRUE(updater.setImageTint(*image, UI::rgba8(16, 32, 48, 255)).has_value());
@@ -352,9 +353,11 @@ TEST_F(UIImageTest, RuntimeImageTintIsPaintOnlyAndNoOpPreservesDirty)
     EXPECT_FALSE(afterTint.layoutDirty);
     EXPECT_FALSE(afterTint.hitDirty);
     EXPECT_TRUE(afterTint.paintDirty);
-    // markPaintDirty also dirties Semantics phase (shared paint invalidation path).
+    EXPECT_FALSE(afterTint.semanticsDirty);
 
     ASSERT_TRUE(context->publication().commitLayout({.width = 160.0F, .height = 80.0F}).has_value());
+    EXPECT_EQ(context->statistics().semanticsRevision, afterCommit.semanticsRevision);
+    EXPECT_EQ(context->statistics().paintRevision, afterCommit.paintRevision + 1);
     const UI::UICommittedPaintView paint = context->publication().committedPaint();
     const auto paintEntry = std::ranges::find_if(
         paint, [image](const UI::UICommittedPaintEntry& entry) { return entry.node == *image; });
@@ -369,6 +372,85 @@ TEST_F(UIImageTest, RuntimeImageTintIsPaintOnlyAndNoOpPreservesDirty)
     const Core::Status rejected = updater.setImageTint(root.rootNodeId(), UI::rgba8(1, 2, 3, 4));
     ASSERT_FALSE(rejected.has_value());
     EXPECT_EQ(rejected.error().code, UI::UIErrorCode::InvalidElementDescriptor);
+}
+
+TEST_F(UIImageTest, TransparentTintAndAtlasReplacementPreservePublishedImageSemantics)
+{
+    auto context = createContext();
+    ASSERT_NE(context, nullptr);
+    auto root = context->authoring().rootBuilder().createRoot();
+    ASSERT_TRUE(root);
+    auto updater = context->authoring().treeUpdater(*root);
+    ASSERT_TRUE(updater);
+    auto image = updater->createElement(root->rootNodeId(), UI::makeImageElement(imageContent(), "Potion"));
+    ASSERT_TRUE(image);
+    ASSERT_TRUE(context->publication().commitLayout({160.0F, 80.0F}));
+    const auto initial = context->statistics();
+
+    ASSERT_TRUE(updater->setImageTint(*image, UI::rgba8(255, 255, 255, 0)));
+    ASSERT_TRUE(context->publication().commitLayout({160.0F, 80.0F}));
+    EXPECT_TRUE(context->publication().committedPaint().entries().empty());
+    EXPECT_EQ(context->statistics().semanticsRevision, initial.semanticsRevision);
+    const auto semantics = context->publication().committedSemantics();
+    ASSERT_EQ(semantics.size(), 1U);
+    EXPECT_EQ(semantics.entries().front().name, "Potion");
+
+    auto replacement = imageContent();
+    replacement.source.texture = imageAssetId(std::byte{0x43});
+    replacement.source.sourcePixels.y = 32;
+    replacement.sampling = UI::UIImageSampling::Linear;
+    ASSERT_TRUE(updater->setImage(*image, replacement));
+    EXPECT_FALSE(context->statistics().semanticsDirty);
+    ASSERT_TRUE(context->publication().commitLayout({160.0F, 80.0F}));
+    const auto paint = context->publication().committedPaint();
+    ASSERT_EQ(paint.entries().size(), 1U);
+    EXPECT_EQ(paint.entries().front().imageSource, replacement.source);
+    EXPECT_EQ(paint.entries().front().imageSampling, replacement.sampling);
+    EXPECT_EQ(paint.entries().front().solidFill, UI::premultiply(replacement.tint));
+    const auto after = context->statistics();
+    EXPECT_EQ(after.paintRevision, initial.paintRevision + 2);
+    EXPECT_EQ(after.layoutRevision, initial.layoutRevision);
+    EXPECT_EQ(after.hitRevision, initial.hitRevision);
+    EXPECT_EQ(after.semanticsRevision, initial.semanticsRevision);
+    EXPECT_EQ(after.pmrAllocationCount, initial.pmrAllocationCount);
+}
+
+TEST_F(UIImageTest, ImageUpdatesPreservePendingRadioSelection)
+{
+    auto context = createContext();
+    ASSERT_NE(context, nullptr);
+    auto root = context->authoring().rootBuilder().createRoot();
+    ASSERT_TRUE(root);
+    auto updater = context->authoring().treeUpdater(*root);
+    ASSERT_TRUE(updater);
+    auto descriptor = UI::makeRadioButtonElement({}, fixedSize(40.0F, 40.0F));
+    descriptor.text.reset();
+    descriptor.image = imageContent();
+    descriptor.semantics.name = "Move";
+    descriptor.semantics.useContentAsName = false;
+    const auto radio = updater->createElement(root->rootNodeId(), descriptor);
+    ASSERT_TRUE(radio);
+    ASSERT_TRUE(context->publication().commitLayout({160.0F, 80.0F}));
+    const auto before = context->statistics();
+
+    auto selected = imageContent();
+    selected.source.sourcePixels.y = 32;
+    const auto tint = UI::rgba8(40, 80, 120, 255);
+    ASSERT_TRUE(updater->setImage(*radio, selected));
+    ASSERT_TRUE(updater->setRadioButtonSelected(*radio, true));
+    ASSERT_TRUE(updater->setImageTint(*radio, tint));
+    EXPECT_TRUE(context->statistics().semanticsDirty);
+    ASSERT_TRUE(context->publication().commitLayout({160.0F, 80.0F}));
+    EXPECT_EQ(context->statistics().semanticsRevision, before.semanticsRevision + 1);
+    const auto semantics = context->publication().committedSemantics();
+    ASSERT_EQ(semantics.size(), 1U);
+    EXPECT_TRUE(semantics.entries().front().checked);
+    EXPECT_EQ(semantics.entries().front().name, "Move");
+    const auto paint = context->publication().committedPaint();
+    const auto icon = std::ranges::find(paint, UI::UICommittedPaintKind::Image, &UI::UICommittedPaintEntry::kind);
+    ASSERT_NE(icon, paint.end());
+    EXPECT_EQ(icon->imageSource, selected.source);
+    EXPECT_EQ(icon->solidFill, UI::premultiply(tint));
 }
 
 TEST_F(UIImageTest, CapacityFailureRollsBackNodeAndStorage)
@@ -428,11 +510,11 @@ TEST_F(UIImageTest, SetImageReplacesRetainedContentAndDirtiesLayoutWhenIntrinsic
     EXPECT_FALSE(context->statistics().paintDirty);
 
     UI::UIImageContent sameSize = first;
-    sameSize.source.texture = imageAssetId();
     sameSize.sampling = UI::UIImageSampling::Linear;
     ASSERT_TRUE(updater.setImage(*panel, sameSize).has_value());
     EXPECT_FALSE(context->statistics().layoutDirty);
     EXPECT_TRUE(context->statistics().paintDirty);
+    EXPECT_FALSE(context->statistics().semanticsDirty);
 
     ASSERT_TRUE(context->publication().commitLayout({.width = 160.0F, .height = 80.0F}).has_value());
     UI::UIImageContent larger = first;

@@ -9,9 +9,11 @@ namespace Tina::UI::Detail {
 
 UITooltipStateStorage::UITooltipStateStorage(usize capacity,
                                              std::pmr::memory_resource& resource)
-    : states_(capacity, resource), rollbackStates_(&resource)
+    : states_(capacity, resource), anchors_(capacity, resource),
+      suppressed_(&resource), rollbackSuppressed_(&resource)
 {
-    rollbackStates_.reserve(capacity);
+    suppressed_.reserve(capacity);
+    rollbackSuppressed_.reserve(capacity);
 }
 
 usize UITooltipStateStorage::capacity() const noexcept
@@ -81,40 +83,21 @@ bool UITooltipStateStorage::initializeTooltip(UINodeId tooltip,
 
 void UITooltipStateStorage::resetNode(u32 nodeIndex) noexcept
 {
-    TooltipState* nodeState = states_.tryGetByIndex(nodeIndex);
-    const UINodeId tooltip = nodeState != nullptr ? nodeState->node : UINodeId{};
-    if (tooltip.hasValue())
+    // Only slot initialization may discard an arbitrary generation. A Tooltip
+    // cannot itself be an anchor. Dismissal on removal never schedules reshow.
+    if (const auto* state = states_.tryGetByIndex(nodeIndex))
     {
-        static_cast<void>(unlinkTooltip(tooltip));
-        if (presentation_.active == tooltip)
-        {
-            presentation_.active = {};
-        }
-        if (presentation_.pending == tooltip)
-        {
-            cancelPendingOpen();
-        }
-        if (presentation_.manual == tooltip)
-        {
-            presentation_.manual = {};
-        }
+        static_cast<void>(releaseNode(state->node, {}));
     }
-
-    for (TooltipState& state : states_.states())
+    else if (const auto* link = anchors_.tryGetByIndex(nodeIndex))
     {
-        if (state.anchor.hasValue() && state.anchor.index() == nodeIndex)
-        {
-            state.anchor = {};
-            state.suppressedUntilTriggerReset = false;
-            break;
-        }
+        static_cast<void>(releaseNode(link->node, {}));
     }
     if (presentation_.hoveredAnchor.hasValue() &&
         presentation_.hoveredAnchor.index() == nodeIndex)
     {
         presentation_.hoveredAnchor = {};
     }
-    static_cast<void>(states_.eraseByIndex(nodeIndex));
 }
 
 bool UITooltipStateStorage::releaseNode(UINodeId node,
@@ -125,18 +108,22 @@ bool UITooltipStateStorage::releaseNode(UINodeId node,
         return false;
     }
 
-    bool changed = false;
-    if (containsTooltip(node))
+    if (presentation_.hoveredAnchor == node)
     {
-        changed = dismiss(node, false, now) || changed;
-        static_cast<void>(unlinkTooltip(node));
+        presentation_.hoveredAnchor = {};
     }
-    if (const UINodeId tooltip = tooltipForAnchor(node); tooltip.hasValue())
+    const bool removingTooltip = containsTooltip(node);
+    const UINodeId tooltip = removingTooltip ? node : tooltipForAnchor(node);
+    if (!tooltip.hasValue())
     {
-        changed = dismiss(tooltip, false, now) || changed;
-        static_cast<void>(unlinkAnchor(node));
+        return false;
     }
-    resetNode(node.index());
+    const bool changed = dismiss(tooltip, false, now);
+    static_cast<void>(unlinkTooltip(tooltip));
+    if (removingTooltip)
+    {
+        static_cast<void>(states_.erase(node));
+    }
     return changed;
 }
 
@@ -150,26 +137,14 @@ bool UITooltipStateStorage::hasRelationship(UINodeId tooltip,
 
 UINodeId UITooltipStateStorage::tooltipForAnchor(UINodeId anchor) const noexcept
 {
-    if (!anchor.hasValue())
-    {
-        return {};
-    }
-    for (const TooltipState& state : states_.states())
-    {
-        if (state.anchor == anchor)
-        {
-            return state.node;
-        }
-    }
-    return {};
+    const AnchorLink* link = anchors_.tryGet(anchor);
+    return link != nullptr ? link->tooltip : UINodeId{};
 }
 
 UINodeId UITooltipStateStorage::anchorForTooltip(UINodeId tooltip) const noexcept
 {
     const TooltipState* state = tryState(tooltip);
-    return state != nullptr && hasRelationship(tooltip, state->anchor)
-               ? state->anchor
-               : UINodeId{};
+    return state != nullptr ? state->anchor : UINodeId{};
 }
 
 void UITooltipStateStorage::linkValidated(UINodeId tooltip, UINodeId anchor) noexcept
@@ -177,11 +152,17 @@ void UITooltipStateStorage::linkValidated(UINodeId tooltip, UINodeId anchor) noe
     assert(containsTooltip(tooltip));
     assert(anchor.hasValue());
     static_cast<void>(unlinkTooltip(tooltip));
-    static_cast<void>(unlinkAnchor(anchor));
+    if (const UINodeId previous = tooltipForAnchor(anchor); previous.hasValue())
+    {
+        static_cast<void>(unlinkTooltip(previous));
+    }
     TooltipState* state = tryState(tooltip);
     assert(state != nullptr);
+    // One link per tooltip, so unlinking first guarantees room at capacity.
+    const bool inserted = anchors_.insertOrAssign({.node = anchor, .tooltip = tooltip});
+    assert(inserted);
+    static_cast<void>(inserted);
     state->anchor = anchor;
-    state->suppressedUntilTriggerReset = false;
 }
 
 UINodeId UITooltipStateStorage::unlinkTooltip(UINodeId tooltip) noexcept
@@ -192,24 +173,14 @@ UINodeId UITooltipStateStorage::unlinkTooltip(UINodeId tooltip) noexcept
         return {};
     }
     const UINodeId anchor = state->anchor;
+    if (anchor.hasValue())
+    {
+        assert(tooltipForAnchor(anchor) == tooltip);
+        static_cast<void>(anchors_.erase(anchor));
+    }
     state->anchor = {};
-    state->suppressedUntilTriggerReset = false;
+    clearSuppression(*state);
     return anchor;
-}
-
-UINodeId UITooltipStateStorage::unlinkAnchor(UINodeId anchor) noexcept
-{
-    if (!anchor.hasValue())
-    {
-        return {};
-    }
-    const UINodeId tooltip = tooltipForAnchor(anchor);
-    if (TooltipState* state = tryState(tooltip); state != nullptr && state->anchor == anchor)
-    {
-        state->anchor = {};
-        state->suppressedUntilTriggerReset = false;
-    }
-    return tooltip;
 }
 
 void UITooltipStateStorage::setHoveredAnchor(UINodeId anchor) noexcept
@@ -275,17 +246,19 @@ bool UITooltipStateStorage::rawTriggerActive(const TooltipState& state,
            (hasTooltipTrigger(state.config.triggers, UITooltipTrigger::KeyboardFocus) &&
             focusedAnchor == state.anchor) ||
            (hasTooltipTrigger(state.config.triggers, UITooltipTrigger::Manual) &&
-            state.manualRequested && presentation_.manual == state.node);
+            presentation_.manual == state.node);
 }
 
 void UITooltipStateStorage::clearResettableSuppression(UINodeId focusedAnchor) noexcept
 {
-    for (TooltipState& state : states_.states())
+    // Walk backwards so a moved tail entry has already been evaluated.
+    for (usize i = suppressed_.size(); i != 0; --i)
     {
-        if (state.node.hasValue() && state.suppressedUntilTriggerReset &&
-            !rawTriggerActive(state, focusedAnchor))
+        TooltipState* state = tryState(suppressed_[i - 1]);
+        assert(state != nullptr && state->suppressionSlot == i);
+        if (!rawTriggerActive(*state, focusedAnchor))
         {
-            state.suppressedUntilTriggerReset = false;
+            clearSuppression(*state);
         }
     }
 }
@@ -304,18 +277,8 @@ bool UITooltipStateStorage::activate(UINodeId tooltip) noexcept
     {
         return false;
     }
-    bool changed = false;
-    if (presentation_.active.hasValue() && presentation_.active != tooltip)
-    {
-        if (TooltipState* previous = tryState(presentation_.active); previous != nullptr)
-        {
-            changed = previous->open || changed;
-            previous->open = false;
-        }
-    }
-    changed = changed || !state->open || presentation_.active != tooltip;
-    state->open = true;
-    state->suppressedUntilTriggerReset = false;
+    const bool changed = presentation_.active != tooltip;
+    clearSuppression(*state);
     presentation_.active = tooltip;
     cancelPendingOpen();
     presentation_.closeDeadline = {};
@@ -344,10 +307,11 @@ bool UITooltipStateStorage::deactivate(UINodeId tooltip, bool suppressState,
         presentation_.closeDeadline = {};
         return false;
     }
-    const bool changed = state->open || presentation_.active == tooltip;
-    state->open = false;
-    state->suppressedUntilTriggerReset =
-        state->suppressedUntilTriggerReset || suppressState;
+    const bool changed = presentation_.active == tooltip;
+    if (suppressState)
+    {
+        suppress(tooltip);
+    }
     if (presentation_.active == tooltip)
     {
         presentation_.active = {};
@@ -375,10 +339,31 @@ bool UITooltipStateStorage::deactivate(UINodeId tooltip, bool suppressState,
 
 void UITooltipStateStorage::suppress(UINodeId tooltip) noexcept
 {
-    if (TooltipState* state = tryState(tooltip); state != nullptr)
+    if (TooltipState* state = tryState(tooltip); state != nullptr && state->suppressionSlot == 0)
     {
-        state->suppressedUntilTriggerReset = true;
+        assert(suppressed_.size() < capacity());
+        suppressed_.push_back(tooltip);
+        state->suppressionSlot = suppressed_.size();
     }
+}
+
+void UITooltipStateStorage::clearSuppression(TooltipState& state) noexcept
+{
+    const usize slot = state.suppressionSlot;
+    if (slot == 0)
+    {
+        return;
+    }
+    assert(slot <= suppressed_.size() && suppressed_[slot - 1] == state.node);
+    if (slot != suppressed_.size())
+    {
+        TooltipState* tail = tryState(suppressed_.back());
+        assert(tail != nullptr);
+        suppressed_[slot - 1] = tail->node;
+        tail->suppressionSlot = slot;
+    }
+    suppressed_.pop_back();
+    state.suppressionSlot = 0;
 }
 
 bool UITooltipStateStorage::requestManual(UINodeId tooltip, bool eligible) noexcept
@@ -388,16 +373,8 @@ bool UITooltipStateStorage::requestManual(UINodeId tooltip, bool eligible) noexc
     {
         return false;
     }
-    if (presentation_.manual.hasValue() && presentation_.manual != tooltip)
-    {
-        if (TooltipState* previous = tryState(presentation_.manual); previous != nullptr)
-        {
-            previous->manualRequested = false;
-        }
-    }
     presentation_.manual = tooltip;
-    state->manualRequested = true;
-    state->suppressedUntilTriggerReset = false;
+    clearSuppression(*state);
     return eligible ? activate(tooltip) : true;
 }
 
@@ -409,9 +386,10 @@ bool UITooltipStateStorage::dismiss(UINodeId tooltip, bool suppressState,
     {
         return false;
     }
-    state->manualRequested = false;
-    state->suppressedUntilTriggerReset =
-        state->suppressedUntilTriggerReset || suppressState;
+    if (suppressState)
+    {
+        suppress(tooltip);
+    }
     if (presentation_.manual == tooltip)
     {
         presentation_.manual = {};
@@ -420,8 +398,8 @@ bool UITooltipStateStorage::dismiss(UINodeId tooltip, bool suppressState,
     {
         cancelPendingOpen();
     }
-    return presentation_.active == tooltip || state->open
-               ? deactivate(tooltip, suppressState, false, now)
+    return presentation_.active == tooltip
+               ? deactivate(tooltip, false, false, now)
                : false;
 }
 
@@ -435,17 +413,7 @@ bool UITooltipStateStorage::hardDismiss(UINodeId focusedAnchor, bool suppressSta
         suppress(tooltipForAnchor(presentation_.hoveredAnchor));
         suppress(tooltipForAnchor(focusedAnchor));
     }
-    bool changed = false;
-    for (TooltipState& state : states_.states())
-    {
-        if (!state.node.hasValue())
-        {
-            continue;
-        }
-        changed = changed || state.open;
-        state.open = false;
-        state.manualRequested = false;
-    }
+    const bool changed = presentation_.active.hasValue();
     presentation_.active = {};
     cancelPendingOpen();
     presentation_.manual = {};
@@ -463,8 +431,8 @@ UINodeId UITooltipStateStorage::desiredTooltip(
                                   UITooltipTrigger trigger) noexcept {
         const TooltipState* state = tryState(value.tooltip);
         return state != nullptr && value.eligible &&
-                       (trigger != UITooltipTrigger::Manual || state->manualRequested) &&
-                       !state->suppressedUntilTriggerReset &&
+                       (trigger != UITooltipTrigger::Manual || presentation_.manual == value.tooltip) &&
+                       state->suppressionSlot == 0 &&
                        hasTooltipTrigger(state->config.triggers, trigger)
                    ? value.tooltip
                    : UINodeId{};
@@ -495,10 +463,6 @@ bool UITooltipStateStorage::advance(const UITooltipAdvanceInput& input) noexcept
     if (presentation_.active.hasValue() &&
         (input.active.tooltip != presentation_.active || !input.active.eligible))
     {
-        if (TooltipState* active = tryState(presentation_.active); active != nullptr)
-        {
-            active->manualRequested = false;
-        }
         if (presentation_.manual == presentation_.active)
         {
             presentation_.manual = {};
@@ -579,14 +543,25 @@ UITooltipMetrics UITooltipStateStorage::committedMetrics(UINodeId tooltip) const
 
 void UITooltipStateStorage::beginCommitTransaction() noexcept
 {
-    rollbackStates_.assign(states_.states().begin(), states_.states().end());
+    rollbackSuppressed_.assign(suppressed_.begin(), suppressed_.end());
     rollbackPresentation_ = presentation_;
 }
 
 void UITooltipStateStorage::rollbackCommitTransaction() noexcept
 {
-    assert(rollbackStates_.size() == states_.size());
-    std::copy(rollbackStates_.begin(), rollbackStates_.end(), states_.states().begin());
+    for (const UINodeId node : suppressed_)
+    {
+        TooltipState* state = tryState(node);
+        assert(state != nullptr);
+        state->suppressionSlot = 0;
+    }
+    suppressed_.swap(rollbackSuppressed_);
+    for (usize i = 0; i < suppressed_.size(); ++i)
+    {
+        TooltipState* state = tryState(suppressed_[i]);
+        assert(state != nullptr);
+        state->suppressionSlot = i + 1;
+    }
     presentation_ = rollbackPresentation_;
 }
 

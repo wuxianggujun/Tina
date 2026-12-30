@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include "detail/UITextEditPaintEmitter.hpp"
+
 #include <tina/core/id/GenerationPool.hpp>
 #include <tina/ui/UI.hpp>
 #include <tina/ui/UIAccessibility.hpp>
@@ -7,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <memory_resource>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -103,7 +106,8 @@ class ProportionalTextRasterizer final : public UI::IUITextRasterizer {
         u32 byte = 0;
         // A 1x1 opaque cell per codepoint keeps the atlas paint path active, so
         // each drawable codepoint still produces exactly one paint entry.
-        forEachCodepoint(utf8, [this, &x, &byte](u32 codepoint) {
+        const bool rtl = style.direction == UI::UITextDirection::RightToLeft;
+        forEachCodepoint(utf8, [this, &x, &byte, rtl](u32 codepoint) {
             const u32 bytes = codepoint < 0x80 ? 1U : codepoint < 0x800 ? 2U : codepoint < 0x10000 ? 3U : 4U;
             const float advance = advanceFor(codepoint);
             m_glyphs.push_back(UI::UITextGlyphRaster{
@@ -119,7 +123,8 @@ class ProportionalTextRasterizer final : public UI::IUITextRasterizer {
             });
             m_scalars.push_back(UI::UITextScalarMetrics{
                 .advance = advance, .visualStartX = x, .visualEndX = x + advance,
-                .clusterByteBegin = byte, .clusterByteEnd = byte + bytes, .hasVisualPosition = true});
+                .clusterByteBegin = byte, .clusterByteEnd = byte + bytes,
+                .paragraphRightToLeft = rtl, .hasVisualPosition = true});
             x += advance;
             byte += bytes;
         });
@@ -613,6 +618,62 @@ TEST(UITextEllipsisTest, TruncationSearchesRealPrefixWidthsNotAUniformAdvance)
         // the budget by any single advance would keep a different count.
         EXPECT_EQ(glyphEntryCount(context, label), 1U + 1U);
     });
+}
+
+TEST(UITextEllipsisTest, RasterizedMarkerUsesThePrecedingRunAdvanceInBothDirections)
+{
+    ProportionalTextRasterizer rasterizer;
+    auto face = rasterizer.openFace({}, 0);
+    ASSERT_TRUE(face);
+    auto atlas = UI::UIGlyphAtlas::Create({.width = 32, .height = 32, .maxGlyphs = 2});
+    ASSERT_TRUE(atlas);
+    UI::Detail::UITextEditPaintScratch scratch{*std::pmr::get_default_resource()};
+    std::pmr::vector<UI::UICommittedPaintEntry> output;
+    output.reserve(3);
+    UI::Detail::UITextEditPaintState state{};
+    state.committedText = "WWWW";
+    state.textColor = UI::premultiply(UI::rgb(0xFFFFFF));
+    state.rasterSource = {&rasterizer, *face, atlas->get()};
+    state.availableWidth = 32.0F;
+    state.overflow = UI::UITextOverflow::Ellipsis;
+    UI::UICommittedLayoutEntry layout{};
+    layout.contentPlacement.origin = {3.0F, 7.0F};
+    layout.effectiveClip = layout.contentPlacement.contentBox = {3.0F, 7.0F, 32.0F, 100.0F};
+    for (const bool rtl : {false, true})
+    {
+        SCOPED_TRACE(rtl);
+        state.style.direction = rtl ? UI::UITextDirection::RightToLeft : UI::UITextDirection::LeftToRight;
+        const float firstAdvance = rtl ? ProportionalTextRasterizer::EllipsisAdvance
+                                       : ProportionalTextRasterizer::WideAdvance;
+        u32 ordinal = 0;
+        output.clear();
+        ASSERT_TRUE(UI::Detail::UITextEditPaintEmitter::append(scratch, output, layout, ordinal, state));
+        ASSERT_EQ(output.size(), 2U);
+        EXPECT_FLOAT_EQ(output[0].worldRect.x, 3.0F);
+        EXPECT_FLOAT_EQ(output[1].worldRect.x, 3.0F + firstAdvance);
+
+        // Row one is independent. Row two must position its second run even without a returned cursor.
+        for (const bool requestEnd : {false, true})
+        {
+            SCOPED_TRACE(requestEnd);
+            output.clear();
+            ordinal = 0;
+            UI::Detail::UITextPaintCursor cursor{.baseX = 3.0F};
+            ASSERT_TRUE(UI::Detail::UITextPaintEmitter::append(scratch.lineLayout, output, layout, ordinal,
+                state.committedText, state.style, state.textColor, 3.0F, 7.0F, state.rasterSource,
+                requestEnd ? &cursor : nullptr, state.availableWidth, UI::UITextWrapMode::Words, {.maximumLines = 2}));
+            ASSERT_EQ(output.size(), 3U);
+            EXPECT_FLOAT_EQ(output[1].worldRect.x, 3.0F);
+            EXPECT_FLOAT_EQ(output[2].worldRect.x, 3.0F + firstAdvance);
+            const float rowTop = 7.0F + state.style.logicalSize * state.style.lineHeightScale;
+            EXPECT_FLOAT_EQ(output[2].glyphRunOrigin.y, rowTop + state.style.logicalSize * state.style.lineHeightScale);
+            if (requestEnd)
+            {
+                EXPECT_FLOAT_EQ(cursor.x, 35.0F);
+                EXPECT_FLOAT_EQ(cursor.y, rowTop);
+            }
+        }
+    }
 }
 
 TEST(UITextEllipsisTest, SettingTheSameOverflowIsANoOp)

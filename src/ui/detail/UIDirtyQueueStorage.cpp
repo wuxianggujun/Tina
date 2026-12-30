@@ -6,12 +6,11 @@ namespace Tina::UI::Detail {
 
 UIDirtyQueueStorage::UIDirtyQueueStorage(usize nodeCapacity, usize queueCapacity,
                                          std::pmr::memory_resource& resource)
-    : flagsByNodeIndex_(&resource), queuedByNodeIndex_(&resource), reservedByNodeIndex_(&resource),
+    : flagsByNodeIndex_(&resource), reservedByNodeIndex_(&resource),
       queue_(&resource), routeCandidateScratch_(&resource), routeCandidateByNodeIndex_(&resource),
       queueCapacity_(queueCapacity)
 {
     flagsByNodeIndex_.resize(nodeCapacity, UIDirty::None);
-    queuedByNodeIndex_.resize(nodeCapacity, 0);
     reservedByNodeIndex_.resize(nodeCapacity, 0);
     queue_.reserve(queueCapacity);
     routeCandidateScratch_.reserve(nodeCapacity);
@@ -43,11 +42,6 @@ usize UIDirtyQueueStorage::highWater() const noexcept
     return highWater_;
 }
 
-UIDirty& UIDirtyQueueStorage::flags(u32 nodeIndex) noexcept
-{
-    return flagsByNodeIndex_[nodeIndex];
-}
-
 UIDirty UIDirtyQueueStorage::flags(u32 nodeIndex) const noexcept
 {
     return flagsByNodeIndex_[nodeIndex];
@@ -55,7 +49,7 @@ UIDirty UIDirtyQueueStorage::flags(u32 nodeIndex) const noexcept
 
 bool UIDirtyQueueStorage::isQueued(u32 nodeIndex) const noexcept
 {
-    return nodeIndex < queuedByNodeIndex_.size() && queuedByNodeIndex_[nodeIndex] != 0;
+    return nodeIndex < flagsByNodeIndex_.size() && anyDirty(flagsByNodeIndex_[nodeIndex]);
 }
 
 bool UIDirtyQueueStorage::isReserved(u32 nodeIndex) const noexcept
@@ -75,7 +69,6 @@ void UIDirtyQueueStorage::resetNode(u32 nodeIndex) noexcept
         return;
     }
     flagsByNodeIndex_[nodeIndex] = UIDirty::None;
-    queuedByNodeIndex_[nodeIndex] = 0;
     consumeReservation(nodeIndex);
     routeCandidateByNodeIndex_[nodeIndex] = 0;
 }
@@ -89,14 +82,14 @@ void UIDirtyQueueStorage::compact(UIDirtyQueueEntryClassifier classifier) noexce
     usize writeIndex = 0;
     for (const UINodeId queued : queue_)
     {
-        if (!queued.hasValue() || queued.index() >= queuedByNodeIndex_.size())
+        if (!queued.hasValue() || queued.index() >= flagsByNodeIndex_.size())
         {
             continue;
         }
         const UIDirtyQueueEntryDisposition disposition = classifier.classify(classifier.context, queued);
         if (disposition == UIDirtyQueueEntryDisposition::DiscardCurrent)
         {
-            queuedByNodeIndex_[queued.index()] = 0;
+            flagsByNodeIndex_[queued.index()] = UIDirty::None;
             continue;
         }
         if (disposition == UIDirtyQueueEntryDisposition::DiscardStale)
@@ -115,7 +108,7 @@ usize UIDirtyQueueStorage::validCount(UIDirtyQueueEntryClassifier classifier) co
         return 0;
     }
     return static_cast<usize>(std::count_if(queue_.begin(), queue_.end(), [&](UINodeId queued) noexcept {
-        return queued.hasValue() && queued.index() < queuedByNodeIndex_.size() &&
+        return queued.hasValue() && queued.index() < flagsByNodeIndex_.size() &&
                classifier.classify(classifier.context, queued) == UIDirtyQueueEntryDisposition::Keep;
     }));
 }
@@ -135,7 +128,7 @@ void UIDirtyQueueStorage::consumeReservation(u32 nodeIndex) noexcept
 
 void UIDirtyQueueStorage::reserve(u32 nodeIndex) noexcept
 {
-    if (nodeIndex >= reservedByNodeIndex_.size() || queuedByNodeIndex_[nodeIndex] != 0 ||
+    if (nodeIndex >= reservedByNodeIndex_.size() || isQueued(nodeIndex) ||
         reservedByNodeIndex_[nodeIndex] != 0)
     {
         return;
@@ -144,17 +137,26 @@ void UIDirtyQueueStorage::reserve(u32 nodeIndex) noexcept
     ++reservationCount_;
 }
 
-void UIDirtyQueueStorage::enqueue(UINodeId node)
+void UIDirtyQueueStorage::enqueue(UINodeId node, UIDirty dirty)
 {
     const u32 nodeIndex = node.index();
-    if (nodeIndex >= queuedByNodeIndex_.size() || queuedByNodeIndex_[nodeIndex] != 0)
+    if (!node.hasValue() || nodeIndex >= flagsByNodeIndex_.size() || !anyDirty(dirty))
     {
         return;
     }
-    consumeReservation(nodeIndex);
-    queue_.push_back(node);
-    queuedByNodeIndex_[nodeIndex] = 1;
-    highWater_ = (std::max)(highWater_, queue_.size());
+    UIDirty& pending = flagsByNodeIndex_[nodeIndex];
+    if (!anyDirty(pending))
+    {
+        queue_.push_back(node);
+        consumeReservation(nodeIndex);
+        highWater_ = (std::max)(highWater_, queue_.size());
+    }
+    pending |= dirty;
+}
+
+std::span<const UINodeId> UIDirtyQueueStorage::queuedNodes() const noexcept
+{
+    return queue_;
 }
 
 void UIDirtyQueueStorage::addRouteCandidate(UINodeId node)
@@ -188,11 +190,32 @@ void UIDirtyQueueStorage::releaseRouteReservations() noexcept
     routeCandidateScratch_.clear();
 }
 
-void UIDirtyQueueStorage::clearQueuedDirtyState() noexcept
+usize UIDirtyQueueStorage::clearQueuedDirtyState() noexcept
 {
-    std::fill(flagsByNodeIndex_.begin(), flagsByNodeIndex_.end(), UIDirty::None);
-    std::fill(queuedByNodeIndex_.begin(), queuedByNodeIndex_.end(), 0);
+    if (queue_.empty())
+    {
+        return 0;
+    }
+
+    // Prefer a contiguous fill once reading the queued IDs alone would span
+    // as many bytes as the entire mask array.
+    usize writes = 0;
+    if (queuedNodes().size_bytes() >= std::span{flagsByNodeIndex_}.size_bytes())
+    {
+        std::fill(flagsByNodeIndex_.begin(), flagsByNodeIndex_.end(), UIDirty::None);
+        writes = flagsByNodeIndex_.size();
+    } else
+    {
+        // Unlike compaction, successful publication retires every generation.
+        // Repeated indices are safe. Reservations belong to the route, not here.
+        for (const UINodeId& node : queue_)
+        {
+            flagsByNodeIndex_[node.index()] = UIDirty::None;
+            ++writes;
+        }
+    }
     queue_.clear();
+    return writes;
 }
 
 } // namespace Tina::UI::Detail

@@ -474,6 +474,90 @@ TEST_F(UIScrollViewTest, WheelConsumesOnlyTheNearestScrollableAncestorThatCanMov
     EXPECT_EQ(updater.scrollViewOffset(outer).value(), (UI::UIScrollOffset{.x = 0.0F, .y = 20.0F}));
 }
 
+TEST_F(UIScrollViewTest, ScrollBarColorsReuseSnapshotsWithoutMaskingOffsetChanges)
+{
+    const auto tree = createVerticalScrollTree(updater, root.rootNodeId());
+    ASSERT_TRUE(tree.scrollView.hasValue());
+    const auto publish = [&] { assertOk(context->publication().commitLayout({100.0F, 100.0F})); };
+    publish();
+    const auto before = context->statistics();
+    const auto metrics = updater.scrollViewMetrics(tree.scrollView).value();
+    auto paint = visibleScrollPaint();
+    paint.trackColor = UI::rgba8(20, 60, 120, 128);
+    const auto checkSnapshot = [&](float offset) {
+        const auto entries = context->publication().committedPaint().entries();
+        ASSERT_EQ(entries.size(), 2U);
+        EXPECT_EQ(entries[0].solidFill, UI::premultiply(paint.trackColor));
+        EXPECT_EQ(entries[1].solidFill, UI::premultiply(paint.thumbColor));
+        EXPECT_FLOAT_EQ(entries[1].worldRect.y, offset * 0.5F);
+        const auto* semantics = findSemanticsEntry(context->publication().committedSemantics(), tree.scrollView);
+        ASSERT_NE(semantics, nullptr);
+        EXPECT_FLOAT_EQ(semantics->value, offset);
+        EXPECT_FLOAT_EQ(semantics->maxValue, 100.0F);
+    };
+
+    assertOk(updater.setScrollViewPaint(tree.scrollView, paint));
+    publish();
+    checkSnapshot(0.0F);
+    const auto tinted = context->statistics();
+    EXPECT_EQ(tinted.paintRevision, before.paintRevision + 1U);
+    EXPECT_EQ(tinted.layoutRevision, before.layoutRevision);
+    EXPECT_EQ(tinted.hitRevision, before.hitRevision);
+    EXPECT_EQ(tinted.semanticsRevision, before.semanticsRevision);
+    EXPECT_EQ(tinted.pmrAllocationCount, before.pmrAllocationCount);
+    EXPECT_EQ(updater.scrollViewMetrics(tree.scrollView).value(), metrics);
+    assertOk(updater.setScrollViewPaint(tree.scrollView, paint));
+    EXPECT_FALSE(context->statistics().paintDirty);
+
+    paint.thumbColor = UI::rgb(0xFFA020);
+    assertOk(updater.setScrollViewPaint(tree.scrollView, paint));
+    assertOk(updater.setScrollViewOffset(tree.scrollView, {.y = 40.0F}));
+    publish();
+    checkSnapshot(40.0F);
+    EXPECT_EQ(context->statistics().semanticsRevision, before.semanticsRevision + 1U);
+
+    assertOk(updater.setScrollViewOffset(tree.scrollView, {.y = 80.0F}));
+    paint.trackColor = UI::rgb(0x202020);
+    assertOk(updater.setScrollViewPaint(tree.scrollView, paint));
+    publish();
+    checkSnapshot(80.0F);
+    EXPECT_EQ(context->statistics().semanticsRevision, before.semanticsRevision + 2U);
+}
+
+TEST_F(UIScrollViewTest, ScrollBarDimensionsUpdateViewportClipAndThumbHit)
+{
+    const auto tree = createVerticalScrollTree(updater, root.rootNodeId());
+    ASSERT_TRUE(tree.scrollView.hasValue());
+    assertOk(updater.setPointerHitPolicy(tree.content, UI::UIPointerHitPolicy::Targetable));
+    auto paint = visibleScrollPaint();
+    assertOk(updater.setScrollViewPaint(tree.scrollView, paint));
+    assertOk(context->publication().commitLayout({100.0F, 100.0F}));
+    constexpr UI::UILogicalPoint point{.x = 85.0F, .y = 65.0F};
+    EXPECT_EQ(context->input().queryPointerHit(point).target.node, tree.content);
+
+    paint.thickness = 16.0F;
+    assertOk(updater.setScrollViewPaint(tree.scrollView, paint));
+    assertOk(context->publication().commitLayout({100.0F, 100.0F}));
+    EXPECT_FLOAT_EQ(updater.scrollViewMetrics(tree.scrollView).value().viewportSize.width, 84.0F);
+    const auto* content = findLayoutEntry(context->publication().committedLayout(), tree.content);
+    ASSERT_NE(content, nullptr);
+    EXPECT_FLOAT_EQ(content->effectiveClip.width, 84.0F);
+    EXPECT_EQ(context->input().queryPointerHit(point).target.node, tree.scrollView);
+
+    paint.minThumbExtent = 70.0F;
+    assertOk(updater.setScrollViewPaint(tree.scrollView, paint));
+    assertOk(context->publication().commitLayout({100.0F, 100.0F}));
+    const auto entries = context->publication().committedPaint().entries();
+    ASSERT_EQ(entries.size(), 2U);
+    EXPECT_EQ(entries[1].worldRect, (UI::UILogicalRect{.x = 84.0F, .y = 0.0F, .width = 16.0F, .height = 70.0F}));
+    auto down = context->input().routePointerInput(
+        pointerInput(window, UI::UIRoutedPointerEventKind::ButtonDown, 1, point));
+    ASSERT_TRUE(down.has_value());
+    EXPECT_TRUE(updater.isScrollViewDragging(tree.scrollView).value());
+    EXPECT_EQ(updater.scrollViewOffset(tree.scrollView).value(), UI::UIScrollOffset{});
+    assertOk(context->input().cancelPointerInteraction(window));
+}
+
 TEST_F(UIScrollViewTest, ThumbDragCapturesPointerPublishesActivePaintAndReleasesOnUp)
 {
     assertOk(updater.setLayoutStyle(root.rootNodeId(), fixedSize(100.0F, 100.0F)));
@@ -501,6 +585,17 @@ TEST_F(UIScrollViewTest, ThumbDragCapturesPointerPublishesActivePaintAndReleases
     const UI::UISemanticsEntry* draggingSemantics = findSemanticsEntry(context->publication().committedSemantics(), tree.scrollView);
     ASSERT_NE(draggingSemantics, nullptr);
     EXPECT_TRUE(draggingSemantics->focused);
+
+    const auto beforeTint = context->statistics();
+    auto activePaint = paint;
+    activePaint.draggingThumbColor = UI::rgba8(180, 80, 200, 128);
+    assertOk(updater.setScrollViewPaint(tree.scrollView, activePaint));
+    assertOk(context->publication().commitLayout({100.0F, 100.0F}));
+    ASSERT_EQ(context->publication().committedPaint().size(), 2U);
+    EXPECT_EQ(context->publication().committedPaint().entries()[1].solidFill,
+              UI::premultiply(activePaint.draggingThumbColor));
+    EXPECT_EQ(context->statistics().semanticsRevision, beforeTint.semanticsRevision);
+    EXPECT_EQ(context->input().pointerCapture(Platform::PrimaryPointerId), tree.scrollView);
 
     auto move = context->input().routePointerInput(
         pointerInput(window, UI::UIRoutedPointerEventKind::Move, 2, {.x = 95.0F, .y = 75.0F}));
@@ -700,7 +795,8 @@ TEST(UIScrollViewStandaloneTest, ThemeInheritanceAndLocalPaintOverrideRemainInde
     ASSERT_TRUE(windowsResult.has_value());
     auto windowResult = windowsResult->tryEmplace(1);
     ASSERT_TRUE(windowResult.has_value());
-    auto contextResult = UI::UIContext::Create(*windowResult, {.nodeCapacity = 2, .rootCapacity = 1});
+    auto contextResult = UI::UIContext::Create(*windowResult,
+                                              {.nodeCapacity = 2, .rootCapacity = 1, .dirtyQueueCapacity = 1});
     ASSERT_TRUE(contextResult.has_value()) << contextResult.error().message;
     auto context = std::move(*contextResult);
     auto root = createRoot(*context);
@@ -709,12 +805,28 @@ TEST(UIScrollViewStandaloneTest, ThemeInheritanceAndLocalPaintOverrideRemainInde
     auto scrollResult = updater.createElement(root.rootNodeId(), UI::makeScrollViewElement());
     ASSERT_TRUE(scrollResult.has_value()) << scrollResult.error().message;
 
-    EXPECT_EQ(updater.scrollViewPaint(*scrollResult).value(), UI::makeScrollViewPaint(UI::makeModernDesktopTheme()));
-    assertOk(context->style().setProductTheme(UI::makeModernDesktopTheme(UI::UIColorScheme::Light)));
-    EXPECT_EQ(updater.scrollViewPaint(*scrollResult).value(), UI::makeScrollViewPaint(UI::makeModernDesktopTheme(UI::UIColorScheme::Light)));
+    const auto publish = [&] { assertOk(context->publication().commitLayout({100.0F, 100.0F})); };
+    publish();
+    const auto original = UI::makeScrollViewPaint(UI::makeModernDesktopTheme());
+    EXPECT_EQ(updater.scrollViewPaint(*scrollResult).value(), original);
+    auto localPaint = original;
+    localPaint.thumbColor = UI::rgb(0x22AACC);
+    assertOk(updater.setBoxPaint(root.rootNodeId(), solidFill(10, 20, 30)));
+    const auto rejected = updater.setScrollViewPaint(*scrollResult, localPaint);
+    ASSERT_FALSE(rejected.has_value());
+    EXPECT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(updater.scrollViewPaint(*scrollResult).value(), original);
+    publish();
 
-    const UI::UIScrollViewPaint localPaint = visibleScrollPaint();
+    assertOk(context->style().setProductTheme(UI::makeModernDesktopTheme(UI::UIColorScheme::Light)));
+    EXPECT_EQ(updater.scrollViewPaint(*scrollResult).value(),
+              UI::makeScrollViewPaint(UI::makeModernDesktopTheme(UI::UIColorScheme::Light)));
+    publish();
+
+    const auto beforeRetry = context->statistics();
     assertOk(updater.setScrollViewPaint(*scrollResult, localPaint));
+    publish();
+    EXPECT_EQ(context->statistics().semanticsRevision, beforeRetry.semanticsRevision);
     assertOk(context->style().setProductTheme(UI::makeModernDesktopTheme()));
     EXPECT_EQ(updater.scrollViewPaint(*scrollResult).value(), localPaint);
 }

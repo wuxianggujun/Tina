@@ -70,6 +70,66 @@ tina_cook_catalog(mygame
 
 SDK 需包含 `tina_assetc`（生产时开启 `TINA_BUILD_TOOLS`），或设置 `TINA_ASSETC_EXECUTABLE`。交叉编译必须提供构建机可执行的 host tool，不能运行目标架构产物。没有 cooker 时直接配置失败，没有启动时 cook 兼容分支。
 
+## 像素精灵图集
+
+以一张 64×32 的 PNG 为例，横向切成两个 32×32 的 Sprite。0.5.0 的自定义构建期 cooker 可以用
+`<tina/asset/MediaCook.hpp>` 中的公开接口配置采样。下面的函数接收源文件和资源根目录的 UTF-8 绝对路径。
+
+```cpp
+#include <tina/asset/MediaCook.hpp>
+
+auto cookSheet(std::string_view png, std::string_view sourceRoot)
+{
+    return Tina::Asset::cookTextureFileToCatalogSourceResult(
+        png, Tina::AssetFormat::TargetPlatform::WindowsX64,
+        {.sourceRootUtf8 = sourceRoot}, {},
+        {.filter = Tina::AssetFormat::Texture2DFilterMode::Point,
+         .wrap = Tina::AssetFormat::Texture2DWrapMode::Clamp,
+         .mipmaps = false, .columns = 2, .rows = 1});
+}
+```
+
+检查返回值，将成功结果的 `request.assets` 合入同一平台的 Catalog 请求，再发布。此例应得到一张单层
+Texture2D 和两个引用它的 Sprite。用 `parseTexture2DPayload` 检查层数为 1、min/mag 为 Point、U/V 为
+Clamp、mipFilter 为 None。运行时给 Sprite2D 使用各自的 Sprite AssetId，共享纹理按 cooked sampler 上传。
+切格必须整除图片宽高，格间没有留白，启用 mip 会被拒绝。
+
+已安装的 0.4.0 只有四参数 PNG 导入函数，默认生成完整 mip 链。若需指定像素采样，可在自定义离线工具中
+解析导入结果的 Texture2D payload，用 `basePixels()` 构造单层 `Texture2DLevelDesc`，保留原格式与颜色空间，
+按上述采样参数调用 `writeTexture2DPayloadBytes`，成功后再替换原 payload。像素视图借用原数据，写完前要保持
+原数据有效。Sprite 的 UV 和对纹理的依赖需单独声明。此流程仍会临时生成 mip，但无需把像素写进文本 recipe。
+
+## 桌面 UI 字体与 HUD
+
+使用轮廓字体时，SDK 需要 `Desktop` 和 `UIFreetype` 能力。将包含所需字符的字体随游戏部署到可执行文件旁的
+`assets/ui-font.otf`。开发时可用 `TINA_UI_FONT_PATH` 优先指定字体。直接调用单参数 `CreateEngine` 时，
+UI 可以提交布局，但文本会显示占位方块。
+
+在 `platforms/desktop/main.cpp` 文件头加入 `#include <tina/desktop/UiFontFile.hpp>`，在 `run()` 中用以下代码
+替换创建 `host` 的那一行，保留后续的 `if (!host)` 检查。这里假设 HUD 必须显示文字，因此缺少字体时直接报错。
+
+```cpp
+auto font = Tina::Desktop::resolveUiFontBytes();
+if (!font)
+{
+    writeError(font.error());
+    return 1;
+}
+if (!font->bytes || font->bytes->empty())
+{
+    std::cerr << "Missing HUD font: assets/ui-font.otf or TINA_UI_FONT_PATH\n";
+    return 1;
+}
+Tina::Desktop::CreateEngineOptions options{};
+options.uiFontBytes = std::move(font->bytes);
+options.uiFontAtlasBytes = std::move(font->atlasBytes);
+options.uiFallbackFontBytes = std::move(font->fallbackBytes);
+auto host = Tina::Desktop::CreateEngine(*config, std::move(options));
+```
+
+主窗口的 UI 根节点默认占满可用窗口。让根节点保持透明，把 HUD 底色、边框和内边距放在包住文字的内容面板上，
+否则背景会遮住整个游戏画面。调整窗口大小时，确认底色只覆盖面板，中文和数字均显示为字形。
+
 ## 运行与验证
 
 完整 build 后启动 `build/bin/Release/desktop/mygame.exe`（Windows）。模板创建空窗口，关闭窗口结束；这是引擎启动模板，不是完整玩法 Demo。

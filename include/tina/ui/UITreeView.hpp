@@ -1,10 +1,14 @@
 #pragma once
 
 #include <tina/core/base/Types.hpp>
+#include <tina/ui/UIImageSource.hpp>
 #include <tina/ui/UILayout.hpp>
 #include <tina/ui/UIScrollView.hpp>
+#include <tina/ui/UISelection.hpp>
+#include <tina/ui/UIText.hpp>
 
 #include <compare>
+#include <optional>
 #include <string_view>
 
 namespace Tina::UI {
@@ -19,6 +23,8 @@ struct UITreeViewItemDescriptor final {
     bool enabled = true;
     bool expandable = false;
     bool expanded = false;
+    // Drawn between the disclosure and label, outside the disclosure hit area.
+    std::optional<UIImageSource> icon{};
 };
 
 // Owner-thread data source borrowed by a TreeView. itemCount/resolveItem expose
@@ -31,11 +37,16 @@ struct UITreeViewDataSource final {
     using ResolveItemOperation = bool (*)(const void* state, u64 logicalIndex,
                                           UITreeViewItemDescriptor& output) noexcept;
     using SetItemExpandedOperation = bool (*)(void* state, UITreeViewItemKey key, bool expanded) noexcept;
+    // Optional reverse lookup in the visible projection. An empty result means
+    // the key is hidden or absent. The view verifies a returned index and key.
+    using FindVisibleIndexOperation = std::optional<u64> (*)(const void* state, UITreeViewItemKey key) noexcept;
 
     void* state = nullptr;
     ItemCountOperation itemCount = nullptr;
     ResolveItemOperation resolveItem = nullptr;
     SetItemExpandedOperation setItemExpanded = nullptr;
+    FindVisibleIndexOperation findVisibleIndex = nullptr;
+    UIMultiSelection* multiSelection = nullptr;
 
     [[nodiscard]] constexpr bool hasValue() const noexcept
     {
@@ -67,6 +78,10 @@ struct UITreeViewStyle final {
     float indentation = 18.0F;
     float disclosureExtent = 12.0F;
     float disclosureGap = 6.0F;
+    // Only paint truncates. Accessible names always use the full label.
+    UITextOverflow rowTextOverflow = UITextOverflow::Clip;
+    float iconExtent = 16.0F;
+    float iconGap = 6.0F;
 
     auto operator<=>(const UITreeViewStyle&) const = default;
 };

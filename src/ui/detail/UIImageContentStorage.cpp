@@ -42,6 +42,7 @@ Core::Status UIImageContentStorage::assign(u32 nodeIndex, const UIImageContent& 
                              "UI image content capacity has been exhausted");
     }
 
+    snapshotBeforeWrite();
     const u32 slotIndex = freeHead_;
     Slot& slot = slots_[slotIndex];
     freeHead_ = slot.next;
@@ -90,7 +91,11 @@ Core::Status UIImageContentStorage::replace(u32 nodeIndex, const UIImageContent&
         return Core::failure(Core::CoreErrorCode::Internal,
                              "UI image content storage slot ownership is invalid");
     }
-    slots_[slotIndex].content = content;
+    if (slots_[slotIndex].content != content)
+    {
+        snapshotBeforeWrite();
+        slots_[slotIndex].content = content;
+    }
     return Core::success();
 }
 
@@ -107,7 +112,11 @@ Core::Status UIImageContentStorage::setTint(u32 nodeIndex, UIStraightSrgba8Color
         return Core::failure(UIErrorCode::InvalidElementDescriptor,
                              "UI node does not own image content storage");
     }
-    slots_[slotIndex].content.tint = tint;
+    if (slots_[slotIndex].content.tint != tint)
+    {
+        snapshotBeforeWrite();
+        slots_[slotIndex].content.tint = tint;
+    }
     return Core::success();
 }
 
@@ -118,7 +127,12 @@ void UIImageContentStorage::release(u32 nodeIndex) noexcept
         return;
     }
     const u32 slotIndex = slotByNodeIndex_[nodeIndex];
-    if (slotIndex == InvalidSlot || slotIndex >= slots_.size())
+    if (slotIndex == InvalidSlot)
+    {
+        return;
+    }
+    snapshotBeforeWrite();
+    if (slotIndex >= slots_.size())
     {
         slotByNodeIndex_[nodeIndex] = InvalidSlot;
         return;
@@ -138,24 +152,36 @@ void UIImageContentStorage::release(u32 nodeIndex) noexcept
 void UIImageContentStorage::beginCandidateTransaction() noexcept
 {
     assert(!candidateTransactionActive_);
+    candidateTransactionActive_ = true;
+    candidateHasSnapshot_ = false;
+}
+
+void UIImageContentStorage::snapshotBeforeWrite() noexcept
+{
+    if (!candidateTransactionActive_ || candidateHasSnapshot_)
+    {
+        return;
+    }
     std::copy(slotByNodeIndex_.begin(), slotByNodeIndex_.end(),
               rollbackSlotByNodeIndex_.begin());
     std::copy(slots_.begin(), slots_.end(), rollbackSlots_.begin());
     rollbackFreeHead_ = freeHead_;
     rollbackActiveCount_ = activeCount_;
     rollbackHighWater_ = highWater_;
-    candidateTransactionActive_ = true;
+    candidateHasSnapshot_ = true;
 }
 
 void UIImageContentStorage::commitCandidateTransaction() noexcept
 {
     candidateTransactionActive_ = false;
+    candidateHasSnapshot_ = false;
 }
 
 void UIImageContentStorage::rollbackCandidateTransaction() noexcept
 {
-    if (!candidateTransactionActive_)
+    if (!candidateHasSnapshot_)
     {
+        candidateTransactionActive_ = false;
         return;
     }
     assert(slotByNodeIndex_.size() == rollbackSlotByNodeIndex_.size());
@@ -167,6 +193,7 @@ void UIImageContentStorage::rollbackCandidateTransaction() noexcept
     activeCount_ = rollbackActiveCount_;
     highWater_ = rollbackHighWater_;
     candidateTransactionActive_ = false;
+    candidateHasSnapshot_ = false;
 }
 
 const UIImageContent* UIImageContentStorage::get(u32 nodeIndex) const noexcept
@@ -185,7 +212,12 @@ const UIImageContent* UIImageContentStorage::get(u32 nodeIndex) const noexcept
 
 UIImageContent* UIImageContentStorage::getMutable(u32 nodeIndex) noexcept
 {
-    return const_cast<UIImageContent*>(std::as_const(*this).get(nodeIndex));
+    auto* content = const_cast<UIImageContent*>(std::as_const(*this).get(nodeIndex));
+    if (content != nullptr)
+    {
+        snapshotBeforeWrite();
+    }
+    return content;
 }
 
 usize UIImageContentStorage::capacity() const noexcept

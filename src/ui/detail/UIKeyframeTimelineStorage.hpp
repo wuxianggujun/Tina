@@ -5,6 +5,7 @@
 #include <tina/core/time/MonotonicClock.hpp>
 #include <tina/ui/UIMotion.hpp>
 
+#include <array>
 #include <limits>
 #include <memory_resource>
 #include <span>
@@ -62,9 +63,34 @@ class UIKeyframeTimelineStorage final {
         std::pmr::memory_resource& resource);
 
     [[nodiscard]] Core::Result<UITimelineId> create(const UITimelineDesc& desc);
-    [[nodiscard]] Core::Status preflightReplace(
-        UITimelineId timeline, const UITimelineDesc& desc) const;
-    [[nodiscard]] Core::Status replace(UITimelineId timeline, const UITimelineDesc& desc);
+
+    // Only the old active definition needs dirty entries. Reserve them after
+    // validating the replacement, with no fallible work left before commit.
+    template <typename MarkActiveDirty>
+    [[nodiscard]] Core::Status replace(
+        UITimelineId timeline, const UITimelineDesc& desc, MarkActiveDirty&& markActiveDirty)
+    {
+        const auto active = isActive(timeline);
+        if (!active)
+        {
+            return Core::failure(active.error());
+        }
+        const TimelineSlot& slot = timelines_[timeline.index()];
+        if (Core::Status status = validateDefinition(desc, slot.trackCount, slot.keyframeCount); !status)
+        {
+            return status;
+        }
+        if (*active)
+        {
+            if (Core::Status status = markActiveDirty(); !status)
+            {
+                return status;
+            }
+        }
+        commitReplacement(timeline.index(), desc);
+        return Core::success();
+    }
+
     [[nodiscard]] Core::Status preflightPlay(UITimelineId timeline) const;
     [[nodiscard]] Core::Status play(UITimelineId timeline, Core::MonotonicTimePoint now);
     [[nodiscard]] Core::Status snapToFinal(UITimelineId timeline) noexcept;
@@ -131,19 +157,24 @@ class UIKeyframeTimelineStorage final {
         bool active = false;
     };
 
+    // The search cursor is committed or discarded with its interpolated value.
+    struct TrackPresentation final {
+        UIKeyframeValue value{};
+        u32 segmentStart = InvalidSlot;
+    };
+
     struct TrackSlot final {
         UINodeId node{};
         UIAnimatableProperty property = UIAnimatableProperty::BackgroundColor;
         UIKeyframeValueKind valueKind = UIKeyframeValueKind::Color;
-        UIKeyframeValue presentation{};
-        UIKeyframeValue candidatePresentation{};
+        TrackPresentation presentation{};
+        TrackPresentation candidatePresentation{};
         UIKeyframeValue effectiveStart{};
         u32 nextFree = InvalidSlot;
         u32 nextInTimeline = InvalidSlot;
         u32 firstKeyframe = InvalidSlot;
         u32 lastKeyframe = InvalidSlot;
         u32 timelineIndex = InvalidSlot;
-        usize keyframeCount = 0;
         bool occupied = false;
         bool hasCandidatePresentation = false;
         bool hasEffectiveStart = false;
@@ -156,19 +187,15 @@ class UIKeyframeTimelineStorage final {
         bool occupied = false;
     };
 
-    struct DefinitionCounts final {
-        usize tracks = 0;
-        usize keyframes = 0;
-    };
-
     struct SampledTrack final {
-        UIKeyframeValue value{};
+        TrackPresentation presentation{};
         usize segmentCount = 0;
     };
 
-    [[nodiscard]] Core::Result<DefinitionCounts> validateDefinition(
+    [[nodiscard]] Core::Status validateDefinition(
         const UITimelineDesc& desc, usize reclaimTracks = 0,
-        usize reclaimKeyframes = 0) const;
+        usize reclaimKeyframes = 0);
+    void commitReplacement(u32 timelineIndex, const UITimelineDesc& desc) noexcept;
     [[nodiscard]] TimelineSlot* resolve(UITimelineId timeline) noexcept;
     [[nodiscard]] const TimelineSlot* resolve(UITimelineId timeline) const noexcept;
     [[nodiscard]] UITimelineId idFor(u32 timelineIndex) const noexcept;
@@ -185,29 +212,28 @@ class UIKeyframeTimelineStorage final {
     [[nodiscard]] Core::Status preflightPlay(u32 timelineIndex) const;
     void activate(u32 timelineIndex, Core::MonotonicTimePoint now) noexcept;
     void deactivate(u32 timelineIndex) noexcept;
-    [[nodiscard]] usize sampleTimeline(
-        u32 timelineIndex, Core::MonotonicTimePoint now) noexcept;
     [[nodiscard]] SampledTrack sampleTrackValue(
         const TrackSlot& track, float normalizedTime) const noexcept;
-    [[nodiscard]] usize sampleTrack(TrackSlot& track, float normalizedTime) noexcept;
     void appendFinalTargets(const TimelineSlot& timeline,
                             UINodeId excludedNode = {}) noexcept;
 
     [[nodiscard]] UIKeyframeValue firstValue(const TrackSlot& track) const noexcept;
     [[nodiscard]] UIKeyframeValue finalValue(const TrackSlot& track) const noexcept;
-    [[nodiscard]] usize ownerLookupIndex(
-        UINodeId node, UIAnimatableProperty property) const noexcept;
+    using OwnerSlots = std::array<u32, PropertyCount>;
+    [[nodiscard]] const OwnerSlots* activeOwnerSlots(const UINodeId& node) const noexcept;
+    [[nodiscard]] const TrackSlot* resolvePresentationOwner(
+        const UINodeId& node, u32 trackIndex) const noexcept;
     void publishOwners(const TimelineSlot& timeline) noexcept;
     void clearOwners(const TimelineSlot& timeline) noexcept;
 
     u64 ownerToken_ = 0;
-    usize nodeCapacity_ = 0;
     usize activeCapacity_ = 0;
     std::pmr::vector<TimelineSlot> timelines_;
     std::pmr::vector<TrackSlot> tracks_;
     std::pmr::vector<KeyframeSlot> keyframes_;
     std::pmr::vector<u32> activeTimelineIndices_;
-    std::pmr::vector<u32> ownerTrackByNodeProperty_;
+    std::pmr::vector<OwnerSlots> ownerTracksByNode_;
+    std::pmr::vector<u16> definitionPropertyMasks_;
     std::pmr::vector<Target> lastTargets_;
     std::pmr::vector<u32> candidateTrackIndices_;
     std::pmr::vector<u32> candidateCompletedTimelineIndices_;

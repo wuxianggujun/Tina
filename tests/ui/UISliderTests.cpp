@@ -258,6 +258,10 @@ TEST(UISliderTest, PointerMappingUsesThePaintTrackAndThumbCenter)
     assertOk(updater.setLayoutStyle(root.rootNodeId(), fixedSize(100.0F, 40.0F)));
     assertOk(updater.setLayoutStyle(slider, fixedSize(100.0F, 20.0F)));
     assertOk(updater.setBoxPaint(slider, solidFill(20, 30, 40)));
+    assertOk(updater.setSliderRange(slider, 0.0F, 100.0F, 1.0F));
+    assertOk(updater.setSliderValue(slider, 25.0F));
+    assertOk(context->publication().commitLayout({100.0F, 40.0F}));
+    const auto before = context->statistics();
     assertOk(updater.setSliderPaint(
         slider,
         UI::UISliderPaint{
@@ -265,11 +269,20 @@ TEST(UISliderTest, PointerMappingUsesThePaintTrackAndThumbCenter)
             .thumbColor = {.red = 235, .green = 240, .blue = 245, .alpha = 255},
             .draggingThumbColor = {.red = 255, .green = 200, .blue = 40, .alpha = 255},
             .contentInset = 4.0F,
+            .trackThickness = 2.0F,
             .thumbExtent = 8.0F,
         }));
-    assertOk(updater.setSliderRange(slider, 0.0F, 100.0F, 1.0F));
-    assertOk(updater.setSliderValue(slider, 25.0F));
     assertOk(context->publication().commitLayout({.width = 100.0F, .height = 40.0F}));
+    const auto after = context->statistics();
+    EXPECT_EQ(after.paintRevision, before.paintRevision + 1U);
+    EXPECT_EQ(after.layoutRevision, before.layoutRevision);
+    EXPECT_EQ(after.hitRevision, before.hitRevision);
+    EXPECT_EQ(after.semanticsRevision, before.semanticsRevision);
+    const auto paint = context->publication().committedPaint().entries();
+    ASSERT_EQ(paint.size(), 3U);
+    EXPECT_FLOAT_EQ(paint[1].worldRect.height, 2.0F);
+    EXPECT_FLOAT_EQ(paint[2].worldRect.x, 23.0F);
+    EXPECT_FLOAT_EQ(paint[2].worldRect.width, 8.0F);
 
     // The committed thumb is x=23..31, so its center is x=27. Mapping must
     // use the same inset/center span and keep the value at 25.
@@ -293,6 +306,100 @@ TEST(UISliderTest, PointerMappingUsesThePaintTrackAndThumbCenter)
     value = updater.sliderValue(slider);
     ASSERT_TRUE(value.has_value());
     EXPECT_FLOAT_EQ(*value, 25.0F);
+}
+
+TEST(UISliderTest, ColorsReuseSemanticsWithoutMaskingValueOrRangeChanges)
+{
+    auto windows = WindowPool::Create(1);
+    ASSERT_TRUE(windows.has_value());
+    auto context = createContext(*windows->tryEmplace(1));
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto slider = createSlider(*context, root.rootNodeId());
+    assertOk(updater.setLayoutStyle(slider, fixedSize(100.0F, 20.0F)));
+    assertOk(updater.setSliderValue(slider, 0.5F));
+    const auto publish = [&] { assertOk(context->publication().commitLayout({100.0F, 40.0F})); };
+    publish();
+    const auto before = context->statistics();
+    UI::UISliderPaint paint{
+        .trackColor = UI::rgb(0x303030),
+        .filledTrackColor = UI::rgba8(40, 160, 220, 128),
+        .thumbColor = UI::rgb(0xE0E0E0),
+    };
+    const auto checkSnapshot = [&](float value, float maximum, float fillWidth) {
+        const auto entries = context->publication().committedPaint().entries();
+        ASSERT_EQ(entries.size(), 3U);
+        EXPECT_EQ(entries[0].solidFill, UI::premultiply(paint.trackColor));
+        EXPECT_EQ(entries[1].solidFill, UI::premultiply(paint.filledTrackColor));
+        EXPECT_EQ(entries[2].solidFill, UI::premultiply(paint.thumbColor));
+        EXPECT_FLOAT_EQ(entries[1].worldRect.width, fillWidth);
+        EXPECT_FLOAT_EQ(entries[2].worldRect.x, fillWidth);
+        const auto semantics = context->publication().committedSemantics().entries();
+        ASSERT_EQ(semantics.size(), 1U);
+        EXPECT_EQ(semantics.front().node, slider);
+        EXPECT_FLOAT_EQ(semantics.front().value, value);
+        EXPECT_FLOAT_EQ(semantics.front().maxValue, maximum);
+    };
+    assertOk(updater.setSliderPaint(slider, paint));
+    publish();
+    checkSnapshot(0.5F, 1.0F, 44.0F);
+    const auto tinted = context->statistics();
+    EXPECT_EQ(tinted.paintRevision, before.paintRevision + 1U);
+    EXPECT_EQ(tinted.semanticsRevision, before.semanticsRevision);
+    EXPECT_EQ(tinted.pmrAllocationCount, before.pmrAllocationCount);
+    assertOk(updater.setSliderPaint(slider, paint));
+    EXPECT_FALSE(context->statistics().paintDirty);
+
+    paint.thumbColor = UI::rgb(0xFFCC22);
+    assertOk(updater.setSliderPaint(slider, paint));
+    assertOk(updater.setSliderValue(slider, 0.75F));
+    publish();
+    checkSnapshot(0.75F, 1.0F, 66.0F);
+    EXPECT_EQ(context->statistics().semanticsRevision, before.semanticsRevision + 1U);
+
+    assertOk(updater.setSliderRange(slider, 0.0F, 3.0F));
+    paint.filledTrackColor = UI::rgb(0x336699);
+    assertOk(updater.setSliderPaint(slider, paint));
+    publish();
+    checkSnapshot(0.75F, 3.0F, 22.0F);
+    EXPECT_EQ(context->statistics().semanticsRevision, before.semanticsRevision + 2U);
+}
+
+TEST(UISliderTest, RejectedPaintChangePreservesThemeBindingUntilRetry)
+{
+    auto windows = WindowPool::Create(1);
+    ASSERT_TRUE(windows.has_value());
+    auto context = UI::UIContext::Create(*windows->tryEmplace(1),
+                                        {.nodeCapacity = 4, .rootCapacity = 1, .dirtyQueueCapacity = 1});
+    ASSERT_TRUE(context.has_value());
+    auto root = createRoot(**context);
+    auto updater = createUpdater(**context, root);
+    const auto first = createSlider(**context, root.rootNodeId());
+    const auto second = createSlider(**context, root.rootNodeId());
+    const auto publish = [&] { assertOk((*context)->publication().commitLayout({200.0F, 60.0F})); };
+    publish();
+    const auto original = updater.sliderPaint(second).value();
+    auto custom = original;
+    custom.filledTrackColor = UI::rgb(0x22AACC);
+    assertOk(updater.setSliderPaint(first, custom));
+    const auto rejected = updater.setSliderPaint(second, custom);
+    ASSERT_FALSE(rejected.has_value());
+    EXPECT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(updater.sliderPaint(second).value(), original);
+    publish();
+
+    auto theme = (*context)->style().productTheme();
+    theme.colors.primary = UI::rgb(0xCC5522);
+    assertOk((*context)->style().setProductTheme(theme));
+    EXPECT_EQ(updater.sliderPaint(first).value(), custom);
+    EXPECT_EQ(updater.sliderPaint(second).value().filledTrackColor, theme.colors.primary);
+    publish();
+    const auto before = (*context)->statistics();
+    assertOk(updater.setSliderPaint(second, custom));
+    publish();
+    EXPECT_EQ(updater.sliderPaint(second).value(), custom);
+    EXPECT_EQ((*context)->statistics().semanticsRevision, before.semanticsRevision);
 }
 
 TEST(UISliderTest, PaintPublishesTrackFillThumbAndPressedResetState)

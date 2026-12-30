@@ -113,6 +113,10 @@ struct UIContextStatistics final {
     usize lastLayoutPassCount = 0;
     usize lastLayoutMeasuredNodeCount = 0;
     usize lastLayoutArrangedNodeCount = 0;
+    // Non-empty labels bound to virtual rows, cards, headers and cells during
+    // the last published layout. These exclude general layout and paint work.
+    usize lastLayoutCollectionTextMeasureCount = 0;
+    usize lastLayoutCollectionTextReuseCount = 0;
     // Percent values skipped while an Auto axis lacked a definite Measure
     // basis. Arrange may still resolve them once against the final content box.
     usize lastLayoutPercentMeasureFallbackCount = 0;
