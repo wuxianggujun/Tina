@@ -412,6 +412,13 @@ TEST_F(UIFocusModalTest, TabUsesPublishedFocusIndexAfterRejectedLayoutShiftsTheC
     step = context->input().routeDefaultActionFocusStep(true);
     ASSERT_TRUE(step.has_value());
     EXPECT_EQ(step->focus, second);
+    EXPECT_EQ(context->input().activeFocusScope(), scope);
+
+    // The candidate index for outside points inside the published scope at second.
+    expectOk(updater.requestFocus(outside));
+    EXPECT_FALSE(context->input().activeFocusScope().hasValue());
+    expectOk(context->input().clearFocus());
+    EXPECT_FALSE(context->input().activeFocusScope().hasValue());
 }
 
 TEST_F(UIFocusModalTest, TabHandlesEmptyAndSingleCandidateCyclesInBothDirections)

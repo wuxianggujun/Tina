@@ -1057,7 +1057,7 @@ UIContext::Impl::routeDefaultActionRelease(Platform::PlatformFrameId platformFra
 [[nodiscard]] UINodeId UIContext::Impl::activeFocusScope() const noexcept
 {
     const auto& entries = committedHitBuffers[publishedHitBufferIndex];
-    const u32 focusEntryIndex = findHitEntryIndex(defaultActionFocus(), entries);
+    const u32 focusEntryIndex = findHitEntryIndex(defaultActionFocus(), entries, hitEntryIndexByNodeIndex);
     if (focusEntryIndex < entries.size())
     {
         const u32 scopeEntryIndex = entries[focusEntryIndex].focusScopeEntryIndex;

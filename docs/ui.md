@@ -745,6 +745,7 @@ Down/Up 之间变化不会泄漏半个 transition。read-only 或边界值目标
 
 `UIFocusScopeMode::Contain` 将 Tab/Shift+Tab 限制在已提交的焦点范围内。按键沿已发布的命中顺序
 向前或向后查找，到边界后循环，找到可用控件即停止。范围内仅有当前控件时仍消费按键，焦点不移动。
+`activeFocusScope()` 返回当前焦点最近的已发布范围。没有有效焦点或范围时返回活动 Modal，若无 Modal 则返回空节点。
 显式调用 `requestFocus()` 时，未提交、隐藏、禁用、不可命中、不可聚焦或处于活动模态框外的节点会被拒绝。
 最后绘制的 committed visible Modal 是 active Modal，屏蔽下层 hit/Tab 并消费 backdrop 输入；嵌套 Modal
 逐层保存/恢复 focus，跨 root Modal 释放后也恢复原 root 的有效焦点。commit 的 Modal/focus/capture
