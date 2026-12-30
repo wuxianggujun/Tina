@@ -265,6 +265,12 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
     };
     const auto writeBackup = [&](Tina::Editor::EditorDocumentKey key,
                                  std::span<const std::byte> bytes) {
+        // Recovery uses the same limit. Leave any previous backup intact if
+        // this revision cannot be read back.
+        if (bytes.size() > autosaveMaximumBytes()) {
+            authoringFeedback_ = "Autosave failed: backup exceeds the size limit";
+            return false;
+        }
         return publishBackup(key, [&](std::string_view path, std::string_view) {
             return Tina::Core::writeFile(
                 path, bytes, Tina::Core::WriteFileConfig{.atomicReplace = true, .createParents = true});
@@ -415,9 +421,8 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
                     authoringFeedback_ += backup.error().message;
                     return BackupOutcome::Failed;
                 }
-                if (backup->assetId != key.assetId ||
-                    backup->cookedBytes.size() > autosaveMaximumBytes()) {
-                    authoringFeedback_ = "Animation autosave failed: invalid clip ID or backup size";
+                if (backup->assetId != key.assetId) {
+                    authoringFeedback_ = "Animation autosave failed: invalid clip ID";
                     return BackupOutcome::Failed;
                 }
                 if (!writeBackup(key, backup->cookedBytes)) return BackupOutcome::Failed;
