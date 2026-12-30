@@ -192,8 +192,12 @@ auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) con
                    ? CommandPaletteAvailability{.enabled = true}
                    : CommandPaletteAvailability{
                          .enabled = false, .reason = "Nothing to redo"};
-    case EditorCommand::Save:
     case EditorCommand::SaveAs:
+        if (prefab2DEditingContext() && !temporaryProjectActive()) {
+            return {.enabled = false, .reason = "Use Save to publish the Prefab to the project Catalog"};
+        }
+        return {.enabled = true};
+    case EditorCommand::Save:
     case EditorCommand::CloseActiveDocument:
         return {.enabled = true};
     case EditorCommand::SceneCopy:

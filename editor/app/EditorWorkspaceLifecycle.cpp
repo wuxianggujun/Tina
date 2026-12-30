@@ -1530,7 +1530,7 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
                 ? findDocumentSession(*pendingDirtyCloseKey_)
                 : nullptr;
         if (auto status = tree->requestFocus(
-                session != nullptr && session->hasDocumentPath()
+                prefab2DEditingContext() || (session != nullptr && session->hasDocumentPath())
                     ? dirtyCloseDialog_.actions[DirtyCloseSaveActionIndex]
                     : dirtyClosePathInput_);
             !status) {

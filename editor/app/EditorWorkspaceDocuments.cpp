@@ -573,6 +573,8 @@ auto EditorWorkspaceState::showDirtyCloseModal(
             "Dirty-close confirmation requires a modified unpinned document");
     }
     const WorkspaceSessionState* session = findDocumentSession(tab->key);
+    const bool savesToCatalog = prefab2DEditingContext();
+    const bool canSaveDirectly = savesToCatalog || (session != nullptr && session->hasDocumentPath());
     try {
         std::string title = "Save changes to ";
         title += tab->title;
@@ -584,12 +586,13 @@ auto EditorWorkspaceState::showDirtyCloseModal(
         return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
                                    "Dirty-close title allocation failed");
     }
-    if (auto status = tree.setText(
-            dirtyCloseMessage_,
-            session != nullptr && session->hasDocumentPath()
-                ? "Save the canonical document, discard the edits, or cancel closing."
-                : "Choose a Save As destination, discard the edits, or cancel closing.");
-        !status) {
+    std::string_view message = "Choose a Save As destination, discard the edits, or cancel closing.";
+    if (savesToCatalog) {
+        message = "Save the Prefab to the project Catalog, discard the edits, or cancel closing.";
+    } else if (canSaveDirectly) {
+        message = "Save the canonical document, discard the edits, or cancel closing.";
+    }
+    if (auto status = tree.setText(dirtyCloseMessage_, message); !status) {
         return status;
     }
     if (auto status = tree.setText(
@@ -598,12 +601,12 @@ auto EditorWorkspaceState::showDirtyCloseModal(
         !status) {
         return status;
     }
-    if (auto status = tree.setEnabled(dirtyClosePathInput_, session != nullptr); !status) {
+    if (auto status = tree.setEnabled(dirtyClosePathInput_, session != nullptr && !savesToCatalog);
+        !status) {
         return status;
     }
     if (auto status = tree.setText(
-            dirtyCloseDialog_.actions[DirtyCloseSaveActionIndex],
-            session != nullptr && session->hasDocumentPath() ? "Save" : "Save As");
+            dirtyCloseDialog_.actions[DirtyCloseSaveActionIndex], canSaveDirectly ? "Save" : "Save As");
         !status) {
         return status;
     }
@@ -713,7 +716,7 @@ auto EditorWorkspaceState::confirmDirtyCloseSave(
     }
 
     Tina::Core::Status saveStatus = Tina::Core::success();
-    if (session->hasDocumentPath()) {
+    if (prefab2DEditingContext() || session->hasDocumentPath()) {
         saveStatus = saveActiveDocument();
     } else {
         auto path = tree.text(dirtyClosePathInput_);
@@ -923,6 +926,11 @@ auto EditorWorkspaceState::requestNativeSaveAsPath(std::string_view currentPathU
             Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
             "Active Editor document does not support Save As");
     }
+    if (prefab2DEditingContext()) {
+        return Tina::Core::failure(
+            Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
+            "Use Save to publish this Prefab to the project Catalog");
+    }
 
     if (tab->key.kind == Tina::Editor::EditorDocumentKind::TileMap2D) {
         auto location = makeSaveDialogLocation(currentPathUtf8, {}, true);
@@ -1008,8 +1016,7 @@ auto EditorWorkspaceState::saveActiveDocument(
             Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
             "Active Editor document does not support persistence");
     }
-    if (tab->key.kind == Tina::Editor::EditorDocumentKind::World2D &&
-        tab->key.assetId) {
+    if (prefab2DEditingContext()) {
         std::vector<Tina::AssetFormat::World2DEntityDesc> storage;
         auto snapshot = document_.parseCurrentSnapshot(storage);
         if (!snapshot) {
@@ -1019,13 +1026,12 @@ auto EditorWorkspaceState::saveActiveDocument(
             !status) {
             return Tina::Core::failure(std::move(status.error()));
         }
-        if (auto status = publishPrefab2DToCatalog(tab->key.assetId, storage);
-            !status) {
-            return status;
-        }
         auto preparedBaseline = captureSavedBaseline(document_);
         if (!preparedBaseline) {
             return Tina::Core::failure(std::move(preparedBaseline.error()));
+        }
+        if (auto status = publishPrefab2DToCatalog(tab->key.assetId, storage); !status) {
+            return status;
         }
         session->savedBaseline = std::move(*preparedBaseline);
         ++counters_.authoringSaves;

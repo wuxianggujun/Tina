@@ -369,6 +369,9 @@ viewport 画布右键使用同一套对象操作：位移小于 5 logical px 打
 
 打开项目后，修改过的 World2D、World3D、TileMap、Fx2D 和 SpriteAnimation 标签会按设置间隔（默认 5 分钟）原子备份到 `<project>/.tina/cache/autosave/`。后台标签也会备份。Catalog 的 2D Prefab 和 3D 场景按 AssetId 分开保存原始编辑快照。动画备份包含帧的 Sprite 引用、时长、播放模式和事件。TileMap 缓存包同时保存地图根、Tileset 引用和全部非空区块，发布一次即可替换整张地图的备份。打开项目时检查基础场景、固定地图和固定动画。首次打开 Catalog 场景、TileMap、Fx2D 或 SpriteAnimation 标签时按 AssetId 检查备份。发现可恢复的备份时提示 Restore、Discard 或 Keep Backup。恢复后可继续编辑并手动保存，成功保存会清理对应备份。
 
+Catalog 2D Prefab 使用 Save 发布到项目 Catalog。关闭有未保存修改的 Prefab 时，确认窗口的 Save 执行同一发布流程，无需选择文件路径。
+普通项目中的 Prefab 标签不提供文件 Save As。临时项目的整体保存仍可选择项目目录。
+
 Fx2D 备份在缓存包内记录效果的 AssetId。恢复时会拒绝归属不符的备份以及缺少归属信息的旧版备份，保留当前文档和备份文件。手动保存的效果资源不受影响。
 
 恢复提示从排队起就会暂缓手动刷新 Catalog、切换项目和提交新的导入 Catalog，Source 目录监听也会暂停轮询。

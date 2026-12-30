@@ -1217,6 +1217,7 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     publishWorkspaceSessionCounters();
     const bool dirty = counters_.documentDirty;
     const bool pathConfigured = counters_.documentPathConfigured;
+    const bool savesToCatalog = prefab2DEditingContext();
     const bool selectionEditable = authoringEnabled() && !assetInspectorActive_ &&
                                    stableEntityIdForHierarchyItem(selectionKey_) != 0U &&
                                    !tileMapEditingContext();
@@ -1292,7 +1293,9 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
         }
     }
     std::string statusDocument = std::move(documentKindLabel);
-    statusDocument += pathConfigured ? (dirty ? "  |  Modified" : "  |  Saved") : "  |  Unsaved";
+    statusDocument += (pathConfigured || savesToCatalog)
+        ? (dirty ? "  |  Modified" : "  |  Saved")
+        : "  |  Unsaved";
     statusDocument += "  |  ";
     statusDocument += std::to_string(activeDocumentItemCount());
     statusDocument += ' ';
@@ -1704,13 +1707,13 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
         sourceImportState() ==
             Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle;
     if (auto status = tree.setEnabled(
-            saveAsButton_, documentCanSave || temporaryProjectCanSave);
+            saveAsButton_, (documentCanSave && !savesToCatalog) || temporaryProjectCanSave);
         !status) {
         return status;
     }
     if (auto status = tree.setEnabled(
             saveButton_, temporaryProjectCanSave ||
-                             (documentCanSave && pathConfigured && dirty));
+                             (documentCanSave && (pathConfigured || savesToCatalog) && dirty));
         !status) {
         return status;
     }
