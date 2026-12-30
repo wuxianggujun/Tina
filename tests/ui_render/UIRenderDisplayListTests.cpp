@@ -8,6 +8,7 @@
 #include <tina/ui/UI.hpp>
 
 #include <array>
+#include <cmath>
 #include <limits>
 #include <memory>
 #include <memory_resource>
@@ -1471,6 +1472,72 @@ TEST_F(UIRenderDisplayListTest, GlyphsKeepFractionalEdgesAndOnlySnapTheSharedRun
                                                     {.framebufferViewport = {0, 0, 150, 150}});
     ASSERT_TRUE(unsnapped);
     EXPECT_NEAR(unsnapped->displayList.commands()[0].vertices->topLeft.y, 3.3F, 0.00001F);
+}
+
+TEST_F(UIRenderDisplayListTest, ScrolledTextEditProjectsSelectionGlyphAndCaretTogether)
+{
+    for (const auto snap : {UI::UITextPixelSnap::None, UI::UITextPixelSnap::Baseline, UI::UITextPixelSnap::RunOrigin})
+    {
+        SCOPED_TRACE(static_cast<int>(snap));
+        // Fixed 5 x 15 cells make the selection and glyph edges directly comparable.
+        auto rasterizer = UI::createPlaceholderTextRasterizer();
+        ASSERT_TRUE(rasterizer);
+        auto created = UI::UIContext::Create(window, {.nodeCapacity = 8, .rootCapacity = 1,
+            .paintSnapshotCapacity = 16, .routePathCapacity = 8, .textByteCapacity = 64}, std::move(*rasterizer));
+        ASSERT_TRUE(created);
+        auto& context = **created;
+        auto root = createRoot(context);
+        auto updater = context.authoring().treeUpdater(root);
+        ASSERT_TRUE(updater);
+        auto descriptor = UI::makeTextEditElement("A中");
+        descriptor.layout.size.width = UI::UILayoutLength::Px(12.25F);
+        descriptor.layout.size.height = UI::UILayoutLength::Px(24.0F);
+        descriptor.layout.padding.left = 2.5F;
+        descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .advanceScale = 0.5F,
+                                               .lineHeightScale = 1.5F, .pixelSnap = snap};
+        auto edit = updater->createElement(root.rootNodeId(), descriptor);
+        ASSERT_TRUE(edit);
+        ASSERT_TRUE(context.publication().commitLayout({100, 100}));
+        ASSERT_TRUE(context.input().requestFocus(*edit));
+        ASSERT_TRUE(updater->setTextSelection(*edit, {.anchorCodepoint = 1, .caretCodepoint = 2}));
+        ASSERT_TRUE(context.publication().commitLayout({100, 100}));
+
+        const auto caret = context.publication().committedTextInputCaretRect();
+        ASSERT_TRUE(caret);
+        // 9.75 available, 10 text + 2 caret. Scrolling by 2.25 leaves the run at x = 0.25.
+        EXPECT_FLOAT_EQ(caret->x, 10.25F);
+        EXPECT_FLOAT_EQ(caret->y, 4.5F);
+        const auto paint = context.publication().committedPaint();
+        auto builder = createBuilder({.commandCount = 16, .clipCount = 16, .batchCount = 16});
+        for (const u32 extent : {100U, 125U, 150U, 175U, 200U})
+        {
+            SCOPED_TRACE(extent);
+            auto result = Integration::buildUIDisplayList(builder, paint, {.framebufferViewport = {0, 0, extent, extent}});
+            ASSERT_TRUE(result) << result.error().message;
+            const auto commands = result->displayList.commands();
+            ASSERT_GE(commands.size(), 4U);
+            const auto row = commands.last(4);
+            ASSERT_TRUE(row[0].vertices && row[2].vertices && row[3].vertices);
+            const auto& selection = *row[0].vertices;
+            const auto& glyph = *row[2].vertices;
+            const auto& cursor = *row[3].vertices;
+            const float scale = static_cast<float>(extent) / 100.0F;
+            const float origin = 0.25F * scale;
+            const float baseline = 19.5F * scale;
+            const float x = snap == UI::UITextPixelSnap::RunOrigin ? std::round(origin) : origin;
+            const float y = snap == UI::UITextPixelSnap::None ? baseline : std::round(baseline);
+            EXPECT_FLOAT_EQ(glyph.topLeft.x, x + 5.0F * scale);
+            EXPECT_FLOAT_EQ(glyph.bottomLeft.y, y);
+            EXPECT_FLOAT_EQ(selection.topLeft.x, glyph.topLeft.x);
+            EXPECT_FLOAT_EQ(selection.topLeft.y, glyph.topLeft.y);
+            EXPECT_FLOAT_EQ(selection.bottomRight.x, glyph.bottomRight.x);
+            EXPECT_FLOAT_EQ(selection.bottomRight.y, glyph.bottomRight.y);
+            EXPECT_FLOAT_EQ(cursor.topLeft.x, selection.topRight.x);
+            EXPECT_FLOAT_EQ(cursor.topLeft.y, glyph.topLeft.y);
+            EXPECT_FLOAT_EQ(cursor.bottomLeft.y, y);
+            EXPECT_FLOAT_EQ(cursor.topRight.x - cursor.topLeft.x, 2.0F * scale);
+        }
+    }
 }
 
 TEST_F(UIRenderDisplayListTest, LayoutDebugTransientTransformMovesOnlyItsSubtree)
