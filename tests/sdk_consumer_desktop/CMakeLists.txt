@@ -24,3 +24,12 @@ add_executable(tina_sdk_desktop_bootstrap_consumer main.cpp)
 target_compile_features(tina_sdk_desktop_bootstrap_consumer PRIVATE cxx_std_23)
 target_link_libraries(tina_sdk_desktop_bootstrap_consumer PRIVATE Tina::GameSDK)
 set_target_properties(tina_sdk_desktop_bootstrap_consumer PROPERTIES CXX_EXTENSIONS OFF)
+
+# Opt in explicitly on a Windows desktop with D3D11. Keep the one-frame
+# bootstrap consumer independent of pixel readback and monitor scaling.
+if(WIN32)
+    add_executable(tina_sdk_dialog_pixel_probe EXCLUDE_FROM_ALL DialogPixelProbe.cpp)
+    target_compile_features(tina_sdk_dialog_pixel_probe PRIVATE cxx_std_23)
+    target_link_libraries(tina_sdk_dialog_pixel_probe PRIVATE Tina::GameSDK)
+    set_target_properties(tina_sdk_dialog_pixel_probe PROPERTIES CXX_EXTENSIONS OFF)
+endif()

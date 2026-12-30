@@ -151,6 +151,30 @@ cleanupStatus=complete
 临时资源状态非零、`buildTreeState` 不是 `absent`，或存在未登记的保留目录，都必须将 gate 标记为收尾未完成，
 不能报告“资源已释放”。无法查询的字段必须写 `unknown` 和原因，不能用 `0` 代替未知状态。
 
+## 安装版 SDK 弹窗像素测试
+
+Windows 的 `tina_sdk_dialog_pixel_probe` 只链接已安装的 `Tina::GameSDK`。它使用隐藏窗口和 D3D11，
+关闭 MSAA。下面的命令在仓库根目录执行，`$sdk` 指向带运行库的独立 Desktop SDK。
+
+```powershell
+$sdk = 'D:/ProgramData/Tina'
+$build = 'out/build/sdk-dialog-pixels'
+cmake -S tests/sdk_consumer_desktop -B $build -G 'Visual Studio 18 2026' -A x64 `
+    "-DCMAKE_PREFIX_PATH=$sdk" -DCMAKE_CONFIGURATION_TYPES=Release
+cmake --build $build --config Release --target tina_sdk_dialog_pixel_probe -- /nr:false /p:VcpkgEnabled=false
+$savedPath = $env:PATH
+try {
+    $env:PATH = "$sdk/dependencies/bin;$savedPath"
+    & "$build/Release/tina_sdk_dialog_pixel_probe.exe"
+    if ($LASTEXITCODE -ne 0) { throw 'Dialog pixel check failed' }
+} finally { $env:PATH = $savedPath }
+```
+
+测试在 683×384 逻辑窗口中打开超高的可滚动弹窗，分别读取初始画面和滚动到底后的 RGBA8 帧。
+预期边界根据窗口、显式宽度和边距计算。逐像素检查遮罩与四边，确认内容区内发生滚动、底部按钮可见，
+内容区外的 RGB 保持不变。系统缩放为 200% 时应报告 `framebuffer=1366x768 marginLTRB=143,32,143,32 borderXY=2,2`。
+其他缩放按实际帧缓冲尺寸换算，不能作为 200% 的实测证据。此项不验证字形质量或跨显示器 DPI 切换。
+
 ## UI 细线读回测试
 
 Windows 上的 `tina_ui_line_coverage_probe` 使用隐藏窗口和 D3D11，关闭 MSAA。与图集颜色测试一样，
