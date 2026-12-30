@@ -386,6 +386,67 @@ TEST_F(UIPaintSnapshotTest, PaintOnlyCommitDoesNotRelayoutOrRebuildHitAndSameVal
     EXPECT_EQ(context->publication().committedHit().hitRevision(), hitRevision);
 }
 
+TEST_F(UIPaintSnapshotTest, BoxChromeReusesSemanticsUntilLayoutOrEnabledStateChanges)
+{
+    auto context = createContext(window, {.nodeCapacity = 3, .rootCapacity = 1});
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto updater = createUpdater(*context, root);
+    auto descriptor = UI::makePanelElement(fixedSize(40.0F, 20.0F));
+    descriptor.semantics = {
+        .mode = UI::UISemanticsMode::Publish, .role = UI::UISemanticsRole::Group, .name = "Inventory",
+    };
+    const auto panel = updater.createElement(root.rootNodeId(), descriptor);
+    ASSERT_TRUE(panel);
+    constexpr UI::UILogicalSize viewport{100.0F, 50.0F};
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const auto initial = context->statistics();
+
+    auto chrome = UI::makeSolidBox(UI::rgb(0x203040), 4.0F);
+    chrome.borderLight = chrome.borderDark = UI::rgb(0x8090A0);
+    chrome.borderWidth = 1.0F;
+    ASSERT_TRUE(updater.setBoxPaint(*panel, chrome));
+    EXPECT_FALSE(context->statistics().semanticsDirty);
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const auto paint = context->publication().committedPaint();
+    ASSERT_EQ(paint.size(), 2U);
+    EXPECT_EQ(paint.entries().front().cornerRadii, chrome.cornerRadii);
+    EXPECT_EQ(paint.entries().front().solidFill, UI::premultiply(chrome.borderLight));
+    EXPECT_EQ(context->statistics().semanticsRevision, initial.semanticsRevision);
+
+    ASSERT_TRUE(updater.setBoxPaint(*panel, {}));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    EXPECT_TRUE(context->publication().committedPaint().empty());
+    const auto cleared = context->statistics();
+    EXPECT_EQ(cleared.paintRevision, initial.paintRevision + 2U);
+    EXPECT_EQ(cleared.semanticsRevision, initial.semanticsRevision);
+    EXPECT_EQ(cleared.layoutRevision, initial.layoutRevision);
+    EXPECT_EQ(cleared.hitRevision, initial.hitRevision);
+    EXPECT_EQ(cleared.pmrAllocationCount, initial.pmrAllocationCount);
+    const auto semantics = context->publication().committedSemantics();
+    ASSERT_EQ(semantics.size(), 1U);
+    EXPECT_EQ(semantics.entries().front().name, "Inventory");
+    EXPECT_TRUE(semantics.entries().front().enabled);
+
+    ASSERT_TRUE(updater.setLayoutStyle(*panel, fixedSize(60.0F, 20.0F)));
+    ASSERT_TRUE(updater.setBoxPaint(*panel, chrome));
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const auto resized = context->publication().committedSemantics();
+    ASSERT_EQ(resized.size(), 1U);
+    EXPECT_EQ(resized.semanticsRevision(), initial.semanticsRevision + 1U);
+    EXPECT_EQ(resized.entries().front().worldRect.width, 60.0F);
+
+    ASSERT_TRUE(updater.setEnabled(*panel, false));
+    ASSERT_TRUE(updater.setBoxPaint(*panel, {}));
+    EXPECT_TRUE(context->statistics().semanticsDirty);
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const auto disabled = context->publication().committedSemantics();
+    ASSERT_EQ(disabled.size(), 1U);
+    EXPECT_EQ(disabled.semanticsRevision(), initial.semanticsRevision + 2U);
+    EXPECT_FALSE(disabled.entries().front().enabled);
+}
+
 TEST_F(UIPaintSnapshotTest, SparsePaintQueueCoalescesWritesAndPreservesTreeOrderWithoutAllocations)
 {
     ObservingMemoryResource resource;

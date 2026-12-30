@@ -509,17 +509,18 @@ TEST(UIDirtySubtreeTest, PhaseDirtyStatsTrackStructureLayoutHitPaintAndSemantics
     EXPECT_TRUE(afterPaint.layoutDirty);
     EXPECT_TRUE(afterPaint.hitDirty);
     EXPECT_TRUE(afterPaint.paintDirty);
-    EXPECT_TRUE(afterPaint.semanticsDirty);
+    // Layout already requires a semantic snapshot at commit. Box paint adds only Paint.
+    EXPECT_FALSE(afterPaint.semanticsDirty);
 
-    auto panelResult = updater.createElement(fixture.root.rootNodeId(), UI::makePanelElement());
-    ASSERT_TRUE(panelResult.has_value());
+    auto checkbox = updater.createElement(fixture.root.rootNodeId(), UI::makeCheckboxElement());
+    ASSERT_TRUE(checkbox.has_value());
+    assertOk(updater.setChecked(*checkbox, true));
     UI::UIContextStatistics afterStructure = fixture.context->statistics();
     EXPECT_TRUE(afterStructure.structureDirty);
     EXPECT_TRUE(afterStructure.layoutDirty);
     EXPECT_TRUE(afterStructure.hitDirty);
     EXPECT_TRUE(afterStructure.paintDirty);
     EXPECT_TRUE(afterStructure.semanticsDirty);
-    static_cast<void>(*panelResult);
 
     assertOk(fixture.context->publication().commitStructure());
     UI::UIContextStatistics afterStructureCommit = fixture.context->statistics();
@@ -537,6 +538,10 @@ TEST(UIDirtySubtreeTest, PhaseDirtyStatsTrackStructureLayoutHitPaintAndSemantics
     EXPECT_FALSE(afterLayoutCommit.paintDirty);
     EXPECT_FALSE(afterLayoutCommit.semanticsDirty);
     EXPECT_EQ(afterLayoutCommit.dirtyQueuePendingCount, 0U);
+    const auto semantics = fixture.context->publication().committedSemantics();
+    ASSERT_EQ(semantics.size(), 1U);
+    EXPECT_EQ(semantics.entries().front().node, *checkbox);
+    EXPECT_TRUE(semantics.entries().front().checked);
 }
 
 // UIDirty declares 11 of the 16 bits in its u16, so it keeps a masked operator~ instead

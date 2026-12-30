@@ -3356,8 +3356,8 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
     {
         return Core::success();
     }
-    if (Core::Status dirtyStatus =
-            markStylePropertyDirty(node, UIStylePropertyKind::ColorOrOpacity);
+    // Box chrome can disappear entirely without changing the node's semantic bounds or state.
+    if (Core::Status dirtyStatus = markPaintDirtyBatch({node}, PaintInvalidation::VisualOnly);
         !dirtyStatus)
     {
         return dirtyStatus;
