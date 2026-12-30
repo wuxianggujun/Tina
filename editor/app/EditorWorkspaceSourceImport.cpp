@@ -571,42 +571,45 @@ try {
     return Core::failure(Core::CoreErrorCode::Internal, "Source import staging failed unexpectedly");
 }
 
-auto EditorWorkspaceState::removeSelectedSourceImport() -> Tina::Core::Status{
-    if (!activeProjectWorkspace_.has_value()) {
-        authoringFeedback_ = "Source import removal requires an open Tina project";
-        return Tina::Core::success();
+const Detail::EditorSourceImportUnit* EditorWorkspaceState::selectedSourceImportUnit() const noexcept
+{
+    const auto& cell = sourceImportSelection_;
+    if (!sourceImportExpanded_ || sourceImportSelectionSyncPending_ || !cell.hasValue() ||
+        cell.logicalRow >= sourceImportUnits_.size() || cell.rowKey != firstSourceImportRowKey_ + cell.logicalRow) {
+        return nullptr;
     }
-    if (sourceImportState() !=
-        Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle) {
-        authoringFeedback_ =
-            "Finish or dismiss the current source import before removing a unit";
-        return Tina::Core::success();
-    }
-    if (!observedSourceImportSelectionIndex_.has_value()) {
-        authoringFeedback_ = "Select a source import unit to remove";
-        return Tina::Core::success();
-    }
+    return &sourceImportUnits_[static_cast<Core::usize>(cell.logicalRow)];
+}
 
-    auto intendedUnits =
-        Tina::EditorApp::Detail::removeEditorSourceImportUnit(
-            sourceImportUnits_,
-            static_cast<Tina::Core::usize>(
-                *observedSourceImportSelectionIndex_));
-    if (!intendedUnits) {
-        return reportAuthoringFailure(
-            "Source import removal rejected: ", intendedUnits.error());
+void EditorWorkspaceState::swapSourceImportUnits(std::vector<Detail::EditorSourceImportUnit>& next) noexcept
+{
+    // Give each published set a disjoint range of keys. A press on a recycled
+    // cell must not activate a different file which now occupies that slot.
+    firstSourceImportRowKey_ += sourceImportUnits_.size();
+    auto& cell = sourceImportSelection_;
+    if (cell.hasValue() && cell.logicalRow < sourceImportUnits_.size()) {
+        const auto index = static_cast<Core::usize>(cell.logicalRow);
+        // Rename edits a copy of the old list in place. Only that unit follows
+        // the new path. Never infer a rename from a matching filename or row.
+        const bool renamed = sourceImportRetry_.renameAssetId && index < sourceImportRetry_.units.size() &&
+            sourceImportRetry_.units[index].mediaAssetId == sourceImportRetry_.renameAssetId;
+        const auto& selected = renamed ? sourceImportRetry_.units[index] : sourceImportUnits_[index];
+        const auto matches = [&selected](const Detail::EditorSourceImportUnit& unit) {
+            return unit.kind == selected.kind && unit.sourcePathUtf8 == selected.sourcePathUtf8;
+        };
+        if (index >= next.size() || !matches(next[index])) {
+            const auto found = std::ranges::find_if(next, matches);
+            if (found == next.end()) cell = {};
+            else cell.logicalRow = static_cast<u64>(found - next.begin());
+        }
+        if (cell.hasValue()) cell.rowKey = firstSourceImportRowKey_ + cell.logicalRow;
+    } else {
+        cell = {};
     }
-    const bool removesFinalUnit = intendedUnits->empty();
-    if (auto status = startSourceImport(*intendedUnits, {}); !status) {
-        return status;
-    }
-    if (sourceImportState() ==
-        Tina::EditorApp::Detail::EditorSourceImportServiceState::Running) {
-        authoringFeedback_ = removesFinalUnit
-            ? "Removing the final source import and checking saved edits"
-            : "Rebuilding the Catalog without the selected source import";
-    }
-    return Tina::Core::success();
+    sourceImportUnits_.swap(next);
+    sourceImportSelectionSyncPending_ = true;
+    sourceImportUiRefreshPending_ = true;
+    if (commandPending(EditorCommand::RemoveSelectedSourceImport)) pendingEditorCommand_.reset();
 }
 
 auto EditorWorkspaceState::cleanupOwnedAuthoringStage(std::string_view catalogRootUtf8) noexcept -> void{
@@ -1103,8 +1106,8 @@ auto EditorWorkspaceState::finalizeSourceImport(
         releaseSourceImportTransaction(cleanup().status);
         return Tina::Core::failure(std::move(committedUnits.error()));
     }
-    retired.units.swap(sourceImportUnits_);
-    sourceImportUnits_.swap(*committedUnits);
+    swapSourceImportUnits(*committedUnits);
+    retired.units.swap(*committedUnits);
     committedPlacement_ = placement;
     retired.retry = std::exchange(sourceImportRetry_, {});
     counters_.sourceImportStateCommitted = true;
@@ -1120,7 +1123,6 @@ auto EditorWorkspaceState::finalizeSourceImport(
     activeImportStatus_ = EditorAssetImportStatus::Committed;
     sourceImportLastFailed_ = false;
     sourceImportFailureMessageUtf8_.clear();
-    sourceImportUiRefreshPending_ = true;
 
     // Only the locked transaction crosses threads. Ingress and Ready have
     // committed, so cancellation and publication retry are no longer legal.
@@ -1615,7 +1617,6 @@ Core::Status EditorWorkspaceState::finishSourceImportCleanup(SourceImportCleanup
     if (!previewAssetBindingsRefreshPending_) {
         authoringFeedback_.swap(completionFeedback);
     }
-    observedSourceImportSelectionIndex_.reset();
     sourceImportObservedPhase_ =
         Tina::EditorApp::Detail::EditorSourceImportPhase::Idle;
     return Tina::Core::success();
@@ -1630,7 +1631,7 @@ auto EditorWorkspaceState::resolveSourceImportRow(
         return false;
     }
     output = UI::UIDataGridRowDescriptor{
-        .key = 30'000U + logicalRow,
+        .key = self->firstSourceImportRowKey_ + logicalRow,
         .enabled = true,
     };
     return true;

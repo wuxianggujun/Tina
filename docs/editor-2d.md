@@ -580,13 +580,15 @@ Editor source import 已完成产品接线。自动化入口使用 strict UTF-8 
 外部 PNG/JPEG 与 WAV/FLAC/MP3/Ogg Vorbis/Opus 在整批预检成功后分别安全复制到 `Source/Imported/Images/` 与 `Source/Imported/Audio/`。左侧 `Source Imports`
 使用三列 DataGrid 显示完整 intended set：`Kind` 固定 88 logical px，显示 Catalog/glTF/Texture/Audio/Audio stream；`Source`
 当前约 190 logical px，显示完整 UTF-8 source path。`Status` 区分排队、导入、等待、提交、未保存和失败，已提交的来源行显示 `Imported`。
-DataGrid 使用固定 3 列、5 行 materialized pool、128 logical px bounded viewport、双轴滚动和 stable
-row selection；`Remove` 只读取 selected logical row。非空集合只常驻显示带数量 Badge 的标题栏，记录表默认
+DataGrid 使用固定 3 列、5 行 materialized pool、128 logical px bounded viewport 和双轴滚动。首次展开时没有选中项。
+导入进度更新保留当前单元格。替换清单时，编辑器按类型和完整源路径找回原记录及选中列，编辑器内改名会跟随新路径。
+移除当前记录或切换项目后清空选择。同一帧换行或替换清单会取消旧的移除请求。非空集合只常驻显示带数量 Badge 的标题栏，记录表默认
 `Collapsed`，用户通过 ChevronRight/ChevronDown 手动展开或收起，收起时 `Remove` 禁用，切换项目后恢复默认收起；百分比高度
 不再向 Auto 父节点传播，避免展开后 DataGrid viewport 超出 materialized row pool 而触发 UI fatal；
 空集合时整段 `Collapsed`，Import 入口仍保留在 Project Assets
-标题栏的小 `+`；`Remove` 在 owner thread 生成删除后的候选集合并启动同一 fresh-stage 事务，不会先打开或重新校验
-被删除的文件，因此已经从磁盘消失的 stale unit 仍可移除。移除最后一个 unit 会从有效 baseline 增量发布零 entry
+标题栏的小 `+`。选中一行后点击 `Remove`，与 Project Assets 共用移除确认框。确认时复核行标识和完整源路径，
+再把排除该记录的候选清单直接移交后台预检。取消不会发起导入。移除过程无需打开目标文件，源文件已经丢失或记录
+尚无 Catalog 输出时仍可移除。移除最后一个 unit 会从有效 baseline 增量发布零 entry
 Catalog 和零 unit import state；没有有效 baseline 的首次 full cook 仍拒绝空集合。Import/Remove、项目切换和 Catalog
 refresh 互斥，隔离 PlaySession active 时列表与 authoring command 同步锁定。Editor 以 4096 unit 为产品上限。
 创建临时项目前和每次启动导入前，Editor 在后台检查原文件与编辑器设置、截图和报告输出的路径冲突。

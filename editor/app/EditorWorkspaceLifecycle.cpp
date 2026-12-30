@@ -1659,21 +1659,15 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
         if (auto status = tree->invalidateDataGridItems(sourceImportGrid_); !status) {
             return status;
         }
-        if (sourceImportUnits_.empty()) {
-            if (auto status = tree->clearDataGridSelection(sourceImportGrid_); !status) {
-                return status;
-            }
-            observedSourceImportSelectionIndex_.reset();
-        } else {
-            const u64 selectedIndex = std::min<u64>(
-                observedSourceImportSelectionIndex_.value_or(0U),
-                static_cast<u64>(sourceImportUnits_.size() - 1U));
-            if (auto status = tree->setDataGridSelectedCell(
-                    sourceImportGrid_, selectedIndex, 0U);
-                !status) {
-                return status;
-            }
-            observedSourceImportSelectionIndex_ = selectedIndex;
+        // Progress and error messages only invalidate cell contents. Replaying
+        // a selection here would overwrite keyboard input routed this frame.
+        if (sourceImportSelectionSyncPending_) {
+            const auto& cell = sourceImportSelection_;
+            auto status = cell.hasValue()
+                ? tree->setDataGridSelectedCell(sourceImportGrid_, cell.logicalRow, cell.logicalColumn)
+                : tree->clearDataGridSelection(sourceImportGrid_);
+            if (!status) return status;
+            sourceImportSelectionSyncPending_ = false;
         }
         // Worker progress also changes status badges without a Catalog change.
         sourceImportUiRefreshPending_ = false;
@@ -1806,22 +1800,13 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     if (!sourceImportSelection) {
         return Tina::Core::failure(std::move(sourceImportSelection.error()));
     }
-    if (sourceImportSelection->hasValue() &&
-        observedSourceImportSelectionIndex_ !=
-            sourceImportSelection->logicalRow) {
-        if (sourceImportSelection->logicalRow >= sourceImportUnits_.size()) {
-            return Tina::Core::failure(
-                Tina::Core::CoreErrorCode::Internal,
-                "Source import DataGrid selected an unavailable intended unit");
-        }
-        observedSourceImportSelectionIndex_ =
-            sourceImportSelection->logicalRow;
-        projectAssetUiDirty_ = true;
-    } else if (!sourceImportSelection->hasValue() &&
-               observedSourceImportSelectionIndex_.has_value()) {
-        observedSourceImportSelectionIndex_.reset();
+    if (sourceImportSelection->rowKey != sourceImportSelection_.rowKey) {
+        // The toolbar action saw the previously published row. A simultaneous
+        // navigation must not silently retarget it to the new selection.
+        if (commandPending(EditorCommand::RemoveSelectedSourceImport)) pendingEditorCommand_.reset();
         projectAssetUiDirty_ = true;
     }
+    sourceImportSelection_ = *sourceImportSelection;
     if (pendingDocumentTabActivation_.has_value()) {
         const u32 index = *pendingDocumentTabActivation_;
         pendingDocumentTabActivation_.reset();

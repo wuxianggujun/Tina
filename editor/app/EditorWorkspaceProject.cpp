@@ -758,10 +758,7 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         return status;
     }
     if (auto status = tree.setEnabled(
-            removeSourceImportButton_,
-            sourceImportExpanded_ && sourceImportEditable &&
-                observedSourceImportSelectionIndex_.has_value() &&
-                *observedSourceImportSelectionIndex_ < sourceImportUnits_.size());
+            removeSourceImportButton_, sourceImportEditable && selectedSourceImportUnit() != nullptr);
         !status) {
         return status;
     }
@@ -1623,7 +1620,8 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     }
     queueAutosaveRestoreScan();
     rememberRecentProject(activeProjectWorkspace_->projectRootUtf8());
-    sourceImportUnits_ = std::move(resolvedCatalog->sourceImportUnits);
+    sourceImportSelection_ = {};
+    swapSourceImportUnits(resolvedCatalog->sourceImportUnits);
     sourceImportUnitOutputs_ = std::move(resolvedCatalog->sourceImportUnitOutputs);
     assetMetadata_ = std::move(resolvedCatalog->assetMetadata);
     publishedProjectCatalog_.reset();
@@ -1635,8 +1633,6 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     sourceImportLastFailed_ = false;
     sourceImportFailureMessageUtf8_.clear();
     counters_.sourceImportIntendedUnits = sourceImportUnits_.size();
-    observedSourceImportSelectionIndex_.reset();
-    sourceImportUiRefreshPending_ = true;
     clearSourceImportCandidate();
     sourceImportPublishPending_ = false;
     previewAssetBindingsFailureFeedbackPending_ = false;

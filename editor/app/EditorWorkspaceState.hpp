@@ -3289,7 +3289,9 @@ struct ProjectAssetDropRequest final {
 };
 
 struct ProjectAssetRemoveConfirmation final {
+    // The grid can also remove an intended unit with no Catalog output.
     Tina::Core::AssetId assetId{};
+    UI::UIDataGridRowKey rowKey{};
     std::string sourcePathUtf8{};
     bool confirming = false;
 };
@@ -5056,7 +5058,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
         const Tina::Core::Error& error) noexcept;
     [[nodiscard]] Tina::Core::Status importSourceFromDialog();
     [[nodiscard]] Tina::Core::Status importStreamAudioFromDialog();
-    [[nodiscard]] Tina::Core::Status removeSelectedSourceImport();
+    void swapSourceImportUnits(std::vector<Detail::EditorSourceImportUnit>& next) noexcept;
+    [[nodiscard]] const Detail::EditorSourceImportUnit* selectedSourceImportUnit() const noexcept;
     [[nodiscard]] static EditorAssetImportStatus
     assetImportStatusForPhase(
         Tina::EditorApp::Detail::EditorSourceImportPhase phase) noexcept;
@@ -5286,7 +5289,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Status hideSceneDeleteConfirmation(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status showProjectAssetRemoveConfirmation(
-        Tina::PrimaryWindowUITreeUpdater& tree, Core::AssetId assetId);
+        Tina::PrimaryWindowUITreeUpdater& tree, std::optional<Core::AssetId> assetId);
     [[nodiscard]] Tina::Core::Status hideProjectAssetRemoveConfirmation(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status showProjectAssetNameDialog(
@@ -6594,7 +6597,9 @@ class EditorWorkspaceState final : public Tina::IGameState {
     u64 observedSnackbarRevision_ = 0;
     std::optional<u32> pendingSelectionStableId_{};
     std::optional<u64> observedProjectAssetSelectionIndex_{};
-    std::optional<u64> observedSourceImportSelectionIndex_{};
+    UI::UIDataGridRowKey firstSourceImportRowKey_ = 1U;
+    UI::UIDataGridSelection sourceImportSelection_{};
+    bool sourceImportSelectionSyncPending_ = false;
     EditorInspectorTools inspectorTools_{};
     std::optional<InspectorTransformInput> inspectorDragInput_{};
     std::optional<Editor::World2DSpriteNodeProperties> inspectorRegionInput_{};

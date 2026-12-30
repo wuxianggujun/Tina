@@ -1378,9 +1378,7 @@ auto EditorWorkspaceState::buildLeftDockUi(
     sourceImportCollapseButton_ = sourceImportCollapseButton->button;
     if (auto status = storeNode(ui.createIconButton(
                                     sourceImportHeader->actions, EditorIcon::Delete,
-                                    "Remove source import", {},
-                                    activeProjectWorkspace_.has_value() &&
-                                        !sourceImportUnits_.empty()),
+                                    "Remove source import...", {}, false),
                                 removeSourceImportButton_);
         !status) {
         return status;
@@ -1434,14 +1432,6 @@ auto EditorWorkspaceState::buildLeftDockUi(
             sourceImportGrid_, sourceImportGridDataSource());
         !status) {
         return status;
-    }
-    if (!sourceImportUnits_.empty()) {
-        if (auto status = ui.tree.setDataGridSelectedCell(
-                sourceImportGrid_, 0U, 0U);
-            !status) {
-            return status;
-        }
-        observedSourceImportSelectionIndex_ = 0U;
     }
 
     UI::UINodeId projectCatalogActions{};

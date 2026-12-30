@@ -818,16 +818,18 @@ auto EditorWorkspaceState::hideSceneDeleteConfirmation(
 }
 
 auto EditorWorkspaceState::showProjectAssetRemoveConfirmation(
-    Tina::PrimaryWindowUITreeUpdater& tree, Core::AssetId assetId) -> Tina::Core::Status
+    Tina::PrimaryWindowUITreeUpdater& tree, std::optional<Core::AssetId> assetId) -> Tina::Core::Status
 {
     if (pendingProjectAssetRemoveConfirmation_.has_value() ||
-        !activeProjectWorkspace_ || projectCatalogOperationPending()) {
+        !activeProjectWorkspace_ || projectCatalogOperationPending() ||
+        (!assetId && (projectBrowserUiRefreshPending_ || previewAssetBindingsRefreshPending_))) {
         return Tina::Core::success();
     }
-    const auto* sourceUnit = sourceImportUnitForAsset(assetId);
-    if (!assetId || sourceUnit == nullptr) {
-        authoringFeedback_ =
-            "Remove unavailable: this Catalog asset has no retained source-import mapping";
+    const auto* sourceUnit = assetId ? sourceImportUnitForAsset(*assetId) : selectedSourceImportUnit();
+    if (!sourceUnit) {
+        authoringFeedback_ = assetId
+            ? "Remove unavailable: this Catalog asset has no retained source-import mapping"
+            : "Select a source import unit to remove";
         return Tina::Core::success();
     }
     try {
@@ -840,7 +842,8 @@ auto EditorWorkspaceState::showProjectAssetRemoveConfirmation(
         if (!folder.empty()) label.append("  ·  ").append(pathToUtf8(folder));
         if (auto status = tree.setText(projectAssetRemoveSource_, label); !status) return status;
         pendingProjectAssetRemoveConfirmation_ = ProjectAssetRemoveConfirmation{
-            .assetId = assetId,
+            .assetId = assetId.value_or(Core::AssetId{}),
+            .rowKey = firstSourceImportRowKey_ + static_cast<u64>(sourceUnit - sourceImportUnits_.data()),
             .sourcePathUtf8 = sourceUnit->sourcePathUtf8,
         };
     } catch (const std::bad_alloc&) {
@@ -2788,7 +2791,7 @@ auto EditorWorkspaceState::executeEditorCommand(
         status = importStreamAudioFromDialog();
         break;
     case EditorCommand::RemoveSelectedSourceImport:
-        status = removeSelectedSourceImport();
+        status = showProjectAssetRemoveConfirmation(tree, std::nullopt);
         break;
     case EditorCommand::OpenSelectedProjectAsset:
     case EditorCommand::RevealProjectAssetDependencies:
@@ -2891,8 +2894,12 @@ auto EditorWorkspaceState::executeEditorCommand(
         }
         pendingProjectAssetRemoveConfirmation_->confirming = true;
         const auto& confirmation = *pendingProjectAssetRemoveConfirmation_;
-        const auto* sourceUnit = sourceImportUnitForAsset(confirmation.assetId);
-        if (!activeProjectWorkspace_ || projectCatalogOperationPending() || sourceUnit == nullptr ||
+        const auto* sourceUnit = confirmation.assetId ? sourceImportUnitForAsset(confirmation.assetId)
+                                                      : selectedSourceImportUnit();
+        const auto unitIndex = sourceUnit ? static_cast<Core::usize>(sourceUnit - sourceImportUnits_.data())
+                                          : sourceImportUnits_.size();
+        if (!activeProjectWorkspace_ || projectCatalogOperationPending() || !sourceUnit ||
+            firstSourceImportRowKey_ + unitIndex != confirmation.rowKey ||
             sourceUnit->sourcePathUtf8 != confirmation.sourcePathUtf8) {
             authoringFeedback_ =
                 "Remove cancelled: the source-import mapping changed before confirmation";
@@ -2900,7 +2907,6 @@ auto EditorWorkspaceState::executeEditorCommand(
             break;
         }
         // Use the exact owner checked above, including for a generated child.
-        const auto unitIndex = static_cast<Core::usize>(sourceUnit - sourceImportUnits_.data());
         auto intendedUnits = Tina::EditorApp::Detail::removeEditorSourceImportUnit(
             sourceImportUnits_, unitIndex);
         if (!intendedUnits) {
@@ -2911,10 +2917,17 @@ auto EditorWorkspaceState::executeEditorCommand(
             }
             break;
         }
-        status = startSourceImport(*intendedUnits, {});
+        // Removal already owns the complete candidate. Pass it directly to
+        // preflight, including the valid empty set after removing the last row.
+        const bool removesFinalUnit = intendedUnits->empty();
+        SourceImportRetry request;
+        request.units = std::move(*intendedUnits);
+        status = startSourceImportPreflight(std::move(request), false);
         if (status && sourceImportState() ==
                           Tina::EditorApp::Detail::EditorSourceImportServiceState::Running) {
-            authoringFeedback_ = "Removing the selected source-import unit";
+            authoringFeedback_ = removesFinalUnit
+                ? "Removing the final source import and checking saved edits"
+                : "Rebuilding the Catalog without the selected source import";
         }
         if (status) {
             status = hideProjectAssetRemoveConfirmation(tree);
@@ -2923,7 +2936,7 @@ auto EditorWorkspaceState::executeEditorCommand(
     }
     case EditorCommand::ProjectAssetRemoveCancel:
         if (pendingProjectAssetRemoveConfirmation_.has_value()) {
-            authoringFeedback_ = "Project Asset removal cancelled";
+            authoringFeedback_ = "Source import removal cancelled";
             status = hideProjectAssetRemoveConfirmation(tree);
         }
         break;
