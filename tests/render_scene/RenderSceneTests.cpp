@@ -1242,8 +1242,9 @@ TEST(RenderSceneBuilderTest, OpaqueBatchSortGroupsInterleavedShaderAndUniformBin
     auto created = RenderSceneBuilder::Create(capacity, storage);
     ASSERT_TRUE(created);
     auto builder = std::move(*created);
-    storage.rejectAllocations = true;
-    for (const bool reverse : {false, true})
+    // The first frame grows the mesh storage on demand. Once warm, both
+    // insertion orders must reuse it without allocating during submit or sort.
+    for (const bool reverse : {false, false, true})
     {
         ASSERT_TRUE(builder.beginFrame(perspectiveFrame()));
         ASSERT_TRUE(builder.writer().setPerspectiveCamera(perspectiveCamera()));
@@ -1254,7 +1255,8 @@ TEST(RenderSceneBuilderTest, OpaqueBatchSortGroupsInterleavedShaderAndUniformBin
             auto item = mesh3D(resources, 1, 1, stableIndex + 1U, 0.0F, 0.0F, 0.0F);
             item.shader = pipeline.shader;
             item.shaderUniforms = pipeline.uniforms;
-            ASSERT_TRUE(builder.writer().addMesh3D(item));
+            const auto submitted = builder.writer().addMesh3D(item);
+            ASSERT_TRUE(submitted) << "index " << index << ": " << submitted.error().message;
         }
         auto committed = builder.commit();
         ASSERT_TRUE(committed) << committed.error().message;
@@ -1276,6 +1278,7 @@ TEST(RenderSceneBuilderTest, OpaqueBatchSortGroupsInterleavedShaderAndUniformBin
             totalBatched += batch.itemCount;
         }
         EXPECT_EQ(totalBatched, itemCount);
+        storage.rejectAllocations = true;
     }
 }
 

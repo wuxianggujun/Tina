@@ -77,8 +77,11 @@ TEST(NullRenderDeviceTextureTest, DistinguishesMipTrafficFromLiveAndPeakPayloads
     const std::array<std::byte, 4> pixel{};
     const std::array levels{Render::Texture2DUploadLevel{.width = 2, .height = 2, .bytes = base},
                             Render::Texture2DUploadLevel{.width = 1, .height = 1, .bytes = pixel}};
-    auto old = gpu.createTexture2D(Render::Texture2DUploadDesc{.levels = levels});
-    ASSERT_TRUE(old);
+    auto old = gpu.createTexture2D(Render::Texture2DUploadDesc{
+        .sampler = {.mipFilter = Render::GpuTextureMipFilterMode::Linear},
+        .levels = levels,
+    });
+    ASSERT_TRUE(old) << old.error().message;
     EXPECT_EQ(gpu.statistics().trackedPayloadBytes(), 20U);
     ASSERT_TRUE(gpu.destroyTexture2D(*old));
     EXPECT_EQ(gpu.statistics().trackedPayloadBytes(), 0U);

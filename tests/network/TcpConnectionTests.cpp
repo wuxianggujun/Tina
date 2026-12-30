@@ -741,20 +741,18 @@ TEST(TcpConnectionTest, LargeTransferArrivesByteExact)
     }
 }
 
-// Forces real backpressure by never draining the server: once both kernel buffers
-// fill, send cannot take everything and the queue must persist across pumps
-// without losing the tail. This is the path partialSendCount counts.
+// A single large send can be accepted in full by Winsock even with a tiny
+// SO_SNDBUF. Keep submitting bounded writes without draining the peer until
+// readiness stalls, then verify the actual bytes and accounting after recovery.
 TEST(TcpConnectionTest, BackpressureKeepsUnsentTailAcrossPumps)
 {
     TestListener listener;
     ASSERT_TRUE(listener.isValid());
-    // Shrink both windows before connecting. Merely sending "something large" was
-    // not reliable -- loopback swallowed 8 MB whole -- so the buffers that bound a
-    // single send are constrained explicitly.
     listener.requestSmallReceiveWindow(2048);
 
-    constexpr Core::usize payloadBytes = 8 * 1024 * 1024;
-    auto config = configFor(listener.endpoint(), payloadBytes, 4096);
+    constexpr Core::usize chunkBytes = 64 * 1024;
+    constexpr Core::usize maxBytes = 8 * 1024 * 1024;
+    auto config = configFor(listener.endpoint(), chunkBytes, 4096);
     config.kernelSendBufferBytes = 2048;
     config.kernelReceiveBufferBytes = 2048;
     auto connection = TcpConnection::Create(config);
@@ -762,51 +760,52 @@ TEST(TcpConnectionTest, BackpressureKeepsUnsentTailAcrossPumps)
     ASSERT_TRUE(pumpUntilConnected(*connection));
     ASSERT_TRUE(listener.acceptOne());
 
-    const std::vector<std::byte> payload(payloadBytes, std::byte{0x5A});
-    ASSERT_TRUE(connection->send(payload).has_value());
-    ASSERT_EQ(connection->statistics().queuedSendBytes, payloadBytes);
-
-    // Pump without reading on the server until the queue stops shrinking for
-    // several consecutive pumps. Requiring a run of no-progress avoids mistaking
-    // a single unchanged reading for a genuine stall.
-    Core::usize previousQueue = payloadBytes;
-    int noProgressStreak = 0;
-    for (int attempt = 0; attempt < 4000 && noProgressStreak < 20; ++attempt) {
+    std::vector<std::byte> chunk(chunkBytes);
+    Core::usize submitted = 0;
+    Core::u64 partialWrites = 0;
+    const auto pumpAndCheck = [&]() {
+        const auto before = connection->statistics().queuedSendBytes;
         ASSERT_TRUE(connection->pump().has_value());
-        const Core::usize queued = connection->statistics().queuedSendBytes;
-        if (queued == 0) {
-            break;
+        const auto stats = connection->statistics();
+        ASSERT_LE(stats.queuedSendBytes, before);
+        if (stats.queuedSendBytes != 0 && stats.queuedSendBytes < before) {
+            ++partialWrites;
         }
-        noProgressStreak = (queued == previousQueue) ? noProgressStreak + 1 : 0;
-        previousQueue = queued;
+        EXPECT_EQ(stats.partialSendCount, partialWrites);
+        EXPECT_EQ(stats.totalSentBytes + stats.queuedSendBytes, submitted);
+    };
+
+    int stalled = 0;
+    for (int attempt = 0; attempt < 4000 && stalled < 20; ++attempt) {
+        if (connection->statistics().queuedSendBytes == 0) {
+            ASSERT_LT(submitted, maxBytes) << "loopback never stalled";
+            for (Core::usize i = 0; i < chunkBytes; ++i) {
+                chunk[i] = static_cast<std::byte>((submitted + i) % 251);
+            }
+            ASSERT_TRUE(connection->send(chunk).has_value());
+            submitted += chunkBytes;
+            ASSERT_EQ(connection->statistics().queuedSendBytes, chunkBytes);
+        }
+        const auto before = connection->statistics().queuedSendBytes;
+        ASSERT_NO_FATAL_FAILURE(pumpAndCheck());
+        stalled = connection->statistics().queuedSendBytes == before ? stalled + 1 : 0;
     }
+    ASSERT_EQ(stalled, 20);
+    ASSERT_GT(connection->statistics().queuedSendBytes, 0U);
+    ASSERT_GT(connection->statistics().totalSentBytes, 0U);
 
-    const auto stats = connection->statistics();
-
-    // Whether a stall is reachable depends on the platform's socket buffers, and
-    // this host absorbs multi-megabyte sends on loopback even with SO_SNDBUF
-    // shrunk. So the invariant asserted here is the one that must hold either way:
-    // no byte is lost or double-counted, whatever the split.
-    EXPECT_EQ(stats.totalSentBytes + stats.queuedSendBytes, payloadBytes);
-
-    if (stats.queuedSendBytes == 0) {
-        // Fully absorbed: partialSendCount may legitimately be zero, and there is
-        // no retained tail to verify.
-        EXPECT_EQ(stats.totalSentBytes, payloadBytes);
-        GTEST_SKIP() << "host absorbed the whole payload; backpressure not reachable here";
+    Core::usize received = 0;
+    for (int attempt = 0; attempt < 20000 && received < submitted; ++attempt) {
+        ASSERT_NO_FATAL_FAILURE(pumpAndCheck());
+        const auto bytes = listener.receiveFromClient(submitted - received, 1);
+        for (const char value : bytes) {
+            ASSERT_EQ(static_cast<Core::u8>(value), received % 251) << "payload diverged at byte " << received;
+            ++received;
+        }
     }
-
-    // A stall did happen, so the split path ran and the tail must survive.
-    EXPECT_GT(stats.partialSendCount, 0U);
-
-    for (int attempt = 0; attempt < 20000 && connection->statistics().queuedSendBytes != 0;
-         ++attempt) {
-        ASSERT_TRUE(connection->pump().has_value());
-        (void)listener.receiveFromClient(64 * 1024, 1);
-    }
-
+    EXPECT_EQ(received, submitted);
     EXPECT_EQ(connection->statistics().queuedSendBytes, 0U);
-    EXPECT_EQ(connection->statistics().totalSentBytes, payloadBytes);
+    EXPECT_EQ(connection->statistics().totalSentBytes, submitted);
 }
 
 // The partial-send path must be verifiable without depending on kernel buffer

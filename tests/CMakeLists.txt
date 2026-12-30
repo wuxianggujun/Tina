@@ -169,6 +169,12 @@ target_link_libraries(tina_tests PRIVATE
     tina_test_main
 )
 set_target_properties(tina_tests PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+    # The Windows crash-report death test resolves a public engine symbol
+    # from the executable's PDB. Keep the production SDK's Release flags intact.
+    target_link_options(tina_tests PRIVATE
+        "$<$<CONFIG:Release,MinSizeRel>:/DEBUG:FULL;/INCREMENTAL:NO;/OPT:REF;/OPT:ICF>")
+endif()
 
 # Independent headless IO contract gate; does not pull unrelated runtime test sources.
 add_executable(tina_package_tests
