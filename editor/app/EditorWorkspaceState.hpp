@@ -4610,6 +4610,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] bool tileMapEditingContext() const noexcept;
     [[nodiscard]] bool playSessionActive() const noexcept;
     [[nodiscard]] bool authoringEnabled() const noexcept;
+    [[nodiscard]] bool workspaceShortcutsBlocked() const noexcept;
     [[nodiscard]] bool playStartReady() const noexcept;
     [[nodiscard]] UI::UIVirtualGridViewDataSource tilePaletteDataSource() const noexcept;
     static u64 tilePaletteItemCount(const void* state) noexcept;
@@ -5384,6 +5385,11 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Status publishRuntimePreviewStatus(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& tree);
+    struct SaveActionAvailability final {
+        bool save = false;
+        bool saveAs = false;
+    };
+    [[nodiscard]] SaveActionAvailability saveActionAvailability() const noexcept;
     [[nodiscard]] Tina::Core::Status refreshSaveActions(Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status refreshPlaySessionUi(
         Tina::PrimaryWindowUITreeUpdater& tree);

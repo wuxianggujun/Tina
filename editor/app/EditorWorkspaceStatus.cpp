@@ -1705,7 +1705,7 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     return refreshMainMenuUi(tree);
 }
 
-auto EditorWorkspaceState::refreshSaveActions(Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+auto EditorWorkspaceState::saveActionAvailability() const noexcept -> SaveActionAvailability
 {
     const auto* session = activeDocumentSession();
     const bool savesToCatalog = prefab2DEditingContext();
@@ -1722,11 +1722,17 @@ auto EditorWorkspaceState::refreshSaveActions(Tina::PrimaryWindowUITreeUpdater& 
     const bool canSave = authoringEnabled() && (temporaryProjectCanSave ||
         (session && (session->hasDocumentPath() || savesToCatalog) && (counters_.documentDirty || draft)));
     const bool canSaveAs = authoringEnabled() && (temporaryProjectCanSave || (session && !savesToCatalog));
+    return {.save = canSave, .saveAs = canSaveAs};
+}
+
+auto EditorWorkspaceState::refreshSaveActions(Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+{
+    const auto available = saveActionAvailability();
     for (const auto node : {saveButton_, fileSaveMenuItem_}) {
-        if (auto status = tree.setEnabled(node, canSave); !status) return status;
+        if (auto status = tree.setEnabled(node, available.save); !status) return status;
     }
     for (const auto node : {saveAsButton_, fileSaveAsMenuItem_}) {
-        if (auto status = tree.setEnabled(node, canSaveAs); !status) return status;
+        if (auto status = tree.setEnabled(node, available.saveAs); !status) return status;
     }
     saveActionsRefreshPending_ = false;
     return Tina::Core::success();

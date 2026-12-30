@@ -37,9 +37,12 @@ Core::Result<u64> PrimaryWindowUICapabilityState::beginGameStateEnterPhase(UI::U
     return beginPhase(PrimaryWindowUIPhase::GameStateEnter, context);
 }
 
-Core::Result<u64> PrimaryWindowUICapabilityState::beginUIUpdatePhase(UI::UIContext* context)
+Core::Result<u64> PrimaryWindowUICapabilityState::beginUIUpdatePhase(UI::UIContext* context,
+                                                                   const Input::TextEditShortcuts& shortcuts)
 {
-    return beginPhase(PrimaryWindowUIPhase::UIUpdate, context);
+    auto epoch = beginPhase(PrimaryWindowUIPhase::UIUpdate, context);
+    if (epoch) textShortcuts_ = shortcuts;
+    return epoch;
 }
 
 Core::Result<u64> PrimaryWindowUICapabilityState::beginPhase(PrimaryWindowUIPhase phase, UI::UIContext* context)
@@ -1255,6 +1258,25 @@ Core::Result<UI::UINodeId> PrimaryWindowUICapabilityState::focusedNode(u64 epoch
         return Core::failure(rememberFirstError(std::move(focus.error()), Operation));
     }
     return *focus;
+}
+
+Core::Result<bool> PrimaryWindowUICapabilityState::focusedTextShortcutPressed(
+    u64 epoch, PrimaryWindowUIPhase phase, const UI::UITreeUpdater& updater, UI::UIShortcut shortcut)
+{
+    constexpr std::string_view Operation = "PrimaryWindowUITreeUpdater::focusedTextShortcutPressed";
+    if (Core::Status status = validate(epoch, phase, true, Operation); !status)
+    {
+        return Core::failure(std::move(status.error()));
+    }
+    if (phase != PrimaryWindowUIPhase::UIUpdate || !textShortcuts_.matches(shortcut) ||
+        context_->text().imeFocus() != textShortcuts_.source || context_->text().imeCompositionActive())
+        return false;
+
+    // A shortcut routed to a different state or a retired node must not
+    // surface in this root, even if another field now occupies its slot.
+    auto focus = updater.focusedNode();
+    if (!focus) return Core::failure(rememberFirstError(std::move(focus.error()), Operation));
+    return *focus == textShortcuts_.source;
 }
 
 Core::Status PrimaryWindowUICapabilityState::setStyleRole(u64 epoch, PrimaryWindowUIPhase phase,

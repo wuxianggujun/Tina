@@ -340,14 +340,18 @@ auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) con
     }
 }
 
+bool EditorWorkspaceState::workspaceShortcutsBlocked() const noexcept
+{
+    return commandPaletteOpen_ || preferencesOpen_ || pendingSceneAddRequest_ ||
+           spriteAssetPickerVisible_ || pendingSceneDeleteConfirmation_ ||
+           pendingProjectAssetRemoveConfirmation_ || pendingDirtyCloseKey_ ||
+           autosaveRecoveryPending() || hierarchyRenameVisible_;
+}
+
 auto EditorWorkspaceState::showCommandPalette(Tina::PrimaryWindowUITreeUpdater& tree)
     -> Tina::Core::Status
 {
-    if (commandPaletteOpen_ || preferencesOpen_ || pendingSceneAddRequest_.has_value() ||
-        spriteAssetPickerVisible_ || pendingSceneDeleteConfirmation_.has_value() ||
-        pendingProjectAssetRemoveConfirmation_.has_value() ||
-        pendingDirtyCloseKey_.has_value() ||
-        pendingAutosaveRestoreKey_.has_value() || hierarchyRenameVisible_) {
+    if (workspaceShortcutsBlocked()) {
         return Tina::Core::success();
     }
     for (const auto modal : {projectAssetRenameDialog_.modal, projectAssetFolderDialog_.modal,

@@ -1196,6 +1196,7 @@ class EngineHostImplementation final {
             }
             m_primaryWindowUIColorScheme.observe(platformFrame->platformEvents());
 
+            Runtime::Input::TextEditShortcuts textShortcuts{};
             {
                 TINA_TRACE_ZONE("Runtime.Input.RouteAndMap");
                 // Resolved per frame rather than cached: the backend owns the
@@ -1210,6 +1211,7 @@ class EngineHostImplementation final {
                     error.addContext("UIInputRouteProducer::produce");
                     return failAfterStartupCommit(gameApplication, std::move(error), frameIndex, simulationTick);
                 }
+                textShortcuts = uiRouteResult->textShortcuts;
                 if (auto mappingStatus = m_actionMapper->mapFrame(*platformFrame, uiRouteResult->consumption,
                                                                   uiRouteResult->claims, frameIndex, simulationTick,
                                                                   &m_lastPresentedCamera2D);
@@ -1465,7 +1467,7 @@ class EngineHostImplementation final {
             }
             renderSceneRollback.release();
 
-            auto updateUIPhase = m_primaryWindowUICapability.beginUIUpdatePhase(*uiContextResult);
+            auto updateUIPhase = m_primaryWindowUICapability.beginUIUpdatePhase(*uiContextResult, textShortcuts);
             if (!updateUIPhase)
             {
                 return failAfterStartupCommit(gameApplication, std::move(updateUIPhase.error()), frameIndex,

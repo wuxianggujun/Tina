@@ -34,6 +34,7 @@ tina_add_runtime_module(tina_runtime
     input/LastPresentedCamera2DLatch.hpp
     input/SimulationActionLatch.cpp
     input/SimulationActionLatch.hpp
+    input/TextEditShortcuts.hpp
     input/UIInputRouteProducer.cpp
     input/UIInputRouteProducer.hpp
     ui/PrimaryWindowUIContextOwner.cpp

@@ -1,4 +1,5 @@
 #include "UIInputRouteProducerTestSupport.hpp"
+#include "../../src/runtime/ui/PrimaryWindowUICapabilityState.hpp"
 
 #include <string_view>
 
@@ -50,6 +51,124 @@ TEST_F(UIInputRouteProducerTest, TextEditUsesModifiersAtEachEdgeIncludingRelease
     ASSERT_TRUE(result) << result.error().message;
     for (usize i = 0; i < 5; ++i) EXPECT_TRUE(result->consumption.isConsumed(i));
     EXPECT_EQ(tree.updater.text(tree.target).value(), "New");
+}
+
+TEST_F(UIInputRouteProducerTest, FocusedTextShortcutSurvivesSameFrameReleaseWithoutActivatingGameplay)
+{
+    using Key = Platform::Key;
+    constexpr auto phase = Runtime::Detail::PrimaryWindowUIPhase::UIUpdate;
+    constexpr UI::UIShortcut save{Key::S, {.control = true}};
+    constexpr UI::UIShortcut saveAs{Key::S, {.control = true, .shift = true}};
+    auto tree = createTextEditRouteTree(window);
+    auto producer = createProducer();
+    auto mapper = createKeyMapper(Key::S);
+    ASSERT_TRUE(tree.context && producer && mapper);
+    ASSERT_TRUE(tree.updater.requestFocus(tree.target));
+    Runtime::Detail::PrimaryWindowUICapabilityState state;
+
+    auto frame = buildFrame(*builder, window, {
+        .frameId = {10},
+        .transitions = {Platform::TextInputTransition{.window = window, .committedUtf8 = "2.5"},
+                        keyDown(window, Key::RightControl), keyDown(window, Key::LeftShift),
+                        keyDown(window, Key::S), keyUp(window, Key::LeftShift),
+                        keyUp(window, Key::S), keyUp(window, Key::RightControl)},
+    });
+    ASSERT_TRUE(frame) << frame.error().message;
+    auto routed = producer->produce(tree.context.get(), *frame, nullptr);
+    ASSERT_TRUE(routed) << routed.error().message;
+    for (usize i = 0; i < 7; ++i) EXPECT_TRUE(routed->consumption.isConsumed(i));
+    ASSERT_TRUE(mapper->mapFrame(*frame, routed->consumption, routed->claims, 0, 0, &lastPresentedCamera2D));
+    auto actions = mapper->simulationActionsForTick(0);
+    ASSERT_TRUE(actions);
+    EXPECT_TRUE(actions->transitions.empty());
+    EXPECT_FALSE(actions->isActive(NavigationAction));
+    ASSERT_TRUE(mapper->completeSimulationTick(0));
+
+    auto epoch = state.beginUIUpdatePhase(tree.context.get(), routed->textShortcuts);
+    ASSERT_TRUE(epoch);
+    auto updater = state.treeUpdater(*epoch, phase, tree.root);
+    ASSERT_TRUE(updater);
+    EXPECT_EQ(updater->text(tree.target), "2.5");
+    EXPECT_EQ(updater->focusedTextShortcutPressed(save), false);
+    EXPECT_EQ(updater->focusedTextShortcutPressed(saveAs), true);
+    EXPECT_EQ(updater->focusedTextShortcutPressed(saveAs), true);
+    ASSERT_TRUE(state.finishPhase(*epoch, phase));
+    EXPECT_FALSE(updater->focusedTextShortcutPressed(saveAs).has_value());
+
+    auto next = state.beginUIUpdatePhase(tree.context.get());
+    ASSERT_TRUE(next);
+    auto nextTree = state.treeUpdater(*next, phase, tree.root);
+    ASSERT_TRUE(nextTree);
+    EXPECT_EQ(nextTree->focusedTextShortcutPressed(saveAs), false);
+    ASSERT_TRUE(state.finishPhase(*next, phase));
+}
+
+TEST_F(UIInputRouteProducerTest, FocusedTextShortcutExcludesEditingKeysRepeatsAltGrAndPreedit)
+{
+    using Key = Platform::Key;
+    auto tree = createTextEditRouteTree(window);
+    auto producer = createProducer();
+    ASSERT_TRUE(tree.context && producer);
+    ASSERT_TRUE(tree.updater.requestFocus(tree.target));
+    auto frame = buildFrame(*builder, window, {
+        .frameId = {10},
+        .transitions = {keyDown(window, Key::S), keyUp(window, Key::S),
+                        keyDown(window, Key::LeftControl), keyDown(window, Key::A), keyUp(window, Key::A),
+                        keyDown(window, Key::V), keyUp(window, Key::V),
+                        keyDown(window, Key::RightAlt), keyDown(window, Key::S), keyUp(window, Key::RightAlt),
+                        Platform::KeyTransition{.window = window, .key = Key::S, .repeat = true},
+                        keyUp(window, Key::S),
+                        Platform::TextCompositionTransition{.window = window, .preeditUtf8 = "ni",
+                            .cursorCodepoint = 2, .stage = Platform::TextCompositionStage::Started},
+                        keyDown(window, Key::S), keyUp(window, Key::S), keyUp(window, Key::LeftControl)},
+    });
+    ASSERT_TRUE(frame) << frame.error().message;
+    auto routed = producer->produce(tree.context.get(), *frame, nullptr);
+    ASSERT_TRUE(routed) << routed.error().message;
+    EXPECT_FALSE(routed->textShortcuts.source.hasValue());
+    EXPECT_TRUE(tree.context->text().imeCompositionActive());
+    EXPECT_EQ(tree.context->text().imePreeditUtf8(), "ni");
+}
+
+TEST_F(UIInputRouteProducerTest, FocusedTextShortcutStaysWithItsFieldAndClearsOnWindowCancel)
+{
+    using Key = Platform::Key;
+    constexpr UI::UIShortcut save{Key::S, {.control = true}};
+    auto tree = createTextEditRouteTree(window);
+    auto producer = createProducer();
+    ASSERT_TRUE(tree.context && producer);
+    ASSERT_TRUE(tree.updater.requestFocus(tree.target));
+    auto frame = buildFrame(*builder, window, {
+        .frameId = {10},
+        .transitions = {keyDown(window, Key::LeftControl), keyDown(window, Key::S), keyUp(window, Key::S),
+                        keyDown(window, Key::P), keyUp(window, Key::P), keyUp(window, Key::LeftControl)},
+    });
+    ASSERT_TRUE(frame) << frame.error().message;
+    auto routed = producer->produce(tree.context.get(), *frame, nullptr);
+    ASSERT_TRUE(routed) << routed.error().message;
+    EXPECT_TRUE(routed->textShortcuts.matches(save));
+    EXPECT_TRUE(routed->textShortcuts.matches({Key::P, {.control = true}}));
+    constexpr auto phase = Runtime::Detail::PrimaryWindowUIPhase::UIUpdate;
+    Runtime::Detail::PrimaryWindowUICapabilityState state;
+    auto epoch = state.beginUIUpdatePhase(tree.context.get(), routed->textShortcuts);
+    ASSERT_TRUE(epoch);
+    auto updater = state.treeUpdater(*epoch, phase, tree.root);
+    ASSERT_TRUE(updater);
+    EXPECT_EQ(updater->focusedTextShortcutPressed(save), true);
+    ASSERT_TRUE(updater->clearFocus());
+    EXPECT_EQ(updater->focusedTextShortcutPressed(save), false);
+    ASSERT_TRUE(state.finishPhase(*epoch, phase));
+
+    ASSERT_TRUE(tree.updater.requestFocus(tree.target));
+    auto cancel = buildFrame(*builder, window, {
+        .frameId = {11},
+        .transitions = {keyDown(window, Key::LeftControl), keyDown(window, Key::S),
+                        Platform::InputCancelTransition{.routedWindow = window}},
+    });
+    ASSERT_TRUE(cancel) << cancel.error().message;
+    auto cancelled = producer->produce(tree.context.get(), *cancel, nullptr);
+    ASSERT_TRUE(cancelled) << cancelled.error().message;
+    EXPECT_FALSE(cancelled->textShortcuts.matches(save));
 }
 
 TEST_F(UIInputRouteProducerTest, FocusedTextEditConsumesEditingKeysAndSubmitsEnterExactlyOnce)

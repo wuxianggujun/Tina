@@ -1,5 +1,7 @@
 #pragma once
 
+#include "TextEditShortcuts.hpp"
+
 #include <tina/core/error/Result.hpp>
 #include <tina/platform/Clipboard.hpp>
 #include <tina/platform/PlatformFrame.hpp>
@@ -19,6 +21,7 @@ namespace Tina::Runtime::Input {
 struct UIInputRouteOutputView final {
     UI::InputTransitionConsumptionView consumption{};
     UI::ContinuousControlClaimsView claims{};
+    TextEditShortcuts textShortcuts{};
 };
 
 // Runtime-private bridge from one validated Platform frame to the vNext UI

@@ -753,6 +753,15 @@ Core::Result<UI::UINodeId> PrimaryWindowUITreeUpdater::focusedNode() const
     return m_state->focusedNode(m_epoch, m_phase, m_updater);
 }
 
+Core::Result<bool> PrimaryWindowUITreeUpdater::focusedTextShortcutPressed(UI::UIShortcut shortcut) const
+{
+    if (m_state == nullptr)
+    {
+        return expiredFacade<bool>("PrimaryWindowUITreeUpdater::focusedTextShortcutPressed");
+    }
+    return m_state->focusedTextShortcutPressed(m_epoch, m_phase, m_updater, shortcut);
+}
+
 Core::Status PrimaryWindowUITreeUpdater::setStyleRole(UI::UINodeId node, UI::UIStyleRoleId role)
 {
     if (m_state == nullptr)

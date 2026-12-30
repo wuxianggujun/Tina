@@ -319,9 +319,30 @@ auto EditorWorkspaceState::processInspectorFieldCommit(
         return Tina::Core::failure(std::move(focus.error()));
     }
     const UI::UINodeId focused = *focus;
+    const bool stale = edit.field.hasValue() && !inspectorFieldIsBeingEdited(edit.field);
+    // TextEdit consumes the physical keys before action mapping. Resolve its
+    // shortcut against the same live draft as the toolbar, before committing
+    // either group. Do not use last frame's enabled bit for the first edit.
+    if (!stale && !pendingEditorCommand_ && focused.hasValue() && focused != lastNonInspectorFocus_ &&
+        !workspaceShortcutsBlocked()) {
+        for (const bool shift : {false, true}) {
+            auto pressed = tree.focusedTextShortcutPressed(
+                {.key = Tina::Platform::Key::S, .modifiers = {.control = true, .shift = shift}});
+            if (!pressed) return Tina::Core::failure(std::move(pressed.error()));
+            if (!*pressed) continue;
+            const auto command = inspectorFieldCommitCommand(focused);
+            if (command && (*command == EditorCommand::FxApplyProperties) == fxEditingContext()) {
+                const auto available = saveActionAvailability();
+                if (shift ? available.saveAs : available.save) {
+                    queueEditorCommand(shift ? EditorCommand::SaveAs : EditorCommand::Save);
+                }
+            }
+            break;
+        }
+    }
     const bool saving = pendingEditorCommand_ == EditorCommand::Save ||
                         pendingEditorCommand_ == EditorCommand::SaveAs;
-    if (edit.field.hasValue() && !inspectorFieldIsBeingEdited(edit.field)) {
+    if (stale) {
         // Another document, revision or selection now owns the same UI nodes.
         if (edit.changed) saveActionsRefreshPending_ = true;
         edit = {};

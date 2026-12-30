@@ -7,6 +7,9 @@ static_assert(!std::is_copy_constructible_v<Tina::PrimaryWindowUIRootBuilder>);
 static_assert(std::is_move_constructible_v<Tina::PrimaryWindowUIRootBuilder>);
 static_assert(!std::is_copy_constructible_v<Tina::PrimaryWindowUITreeUpdater>);
 static_assert(std::is_move_constructible_v<Tina::PrimaryWindowUITreeUpdater>);
+static_assert(std::is_same_v<decltype(std::declval<const Tina::PrimaryWindowUITreeUpdater&>().focusedTextShortcutPressed(
+                                 Tina::UI::UIShortcut{})),
+                             Tina::Core::Result<bool>>);
 static_assert(std::is_same_v<decltype(std::declval<const Tina::PrimaryWindowUITreeUpdater&>().hasCommittedLayout(
                                  std::declval<Tina::UI::UINodeId>())),
                              Tina::Core::Result<bool>>);

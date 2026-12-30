@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../input/TextEditShortcuts.hpp"
+
 #include <tina/runtime/PrimaryWindowUI.hpp>
 #include <tina/ui/UIContextConfig.hpp>
 #include <tina/ui/UIContextStatistics.hpp>
@@ -33,7 +35,8 @@ class PrimaryWindowUICapabilityState final {
     PrimaryWindowUICapabilityState& operator=(PrimaryWindowUICapabilityState&&) = delete;
 
     [[nodiscard]] Core::Result<u64> beginGameStateEnterPhase(UI::UIContext* context);
-    [[nodiscard]] Core::Result<u64> beginUIUpdatePhase(UI::UIContext* context);
+    [[nodiscard]] Core::Result<u64> beginUIUpdatePhase(UI::UIContext* context,
+                                                       const Input::TextEditShortcuts& shortcuts = {});
     [[nodiscard]] Core::Status finishPhase(u64 epoch, PrimaryWindowUIPhase phase);
     void abortPhase(u64 epoch, PrimaryWindowUIPhase phase) noexcept;
 
@@ -184,6 +187,8 @@ class PrimaryWindowUICapabilityState final {
     [[nodiscard]] Core::Status clearFocus(u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater);
     [[nodiscard]] Core::Result<UI::UINodeId> focusedNode(u64 epoch, PrimaryWindowUIPhase phase,
                                                         const UI::UITreeUpdater& updater);
+    [[nodiscard]] Core::Result<bool> focusedTextShortcutPressed(u64 epoch, PrimaryWindowUIPhase phase,
+                                                               const UI::UITreeUpdater& updater, UI::UIShortcut shortcut);
     [[nodiscard]] Core::Status setStyleRole(u64 epoch, PrimaryWindowUIPhase phase, UI::UITreeUpdater& updater,
                                             UI::UINodeId node, UI::UIStyleRoleId role);
     [[nodiscard]] Core::Result<UI::UIStyleRoleId>
@@ -732,6 +737,7 @@ class PrimaryWindowUICapabilityState final {
 
     std::thread::id ownerThreadId_{};
     UI::UIContext* context_ = nullptr;
+    Input::TextEditShortcuts textShortcuts_{};
     u64 epoch_ = 0;
     PrimaryWindowUIPhase phase_ = PrimaryWindowUIPhase::None;
     std::optional<Core::Error> firstError_;

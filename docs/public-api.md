@@ -849,6 +849,11 @@ DataGrid/SplitView/TabView phase-scoped mutation/query，包括集合 DataSource
 paint/text setter 只将对应属性转为局部覆盖，其余属性继续跟随 Theme。Theme metric 非法、owner-thread
 错误或 dirty queue 容量不足均零发布。
 
+`PrimaryWindowUITreeUpdater::focusedTextShortcutPressed(UI::UIShortcut)` 返回 `Core::Result<bool>`。
+在 `updateUI` 内，只有仍持有焦点的原 TextEdit 所属的 root 才能查到本帧未被编辑或剪贴板命令使用的
+`Ctrl+字母` 和 `Ctrl+Shift+字母`。每个字母按首次有效按下时的修饰键匹配，忽略重复、Alt、Super 和输入法组合期间的按键。
+查询不会消耗记录，物理按键仍由 UI 消费。窗口取消输入、输入流重置和下一帧都会清空记录，状态进入阶段查询返回 `false`。
+
 `UITreeUpdater` 与 `PrimaryWindowUITreeUpdater` 的 `setTextEditNavigationTarget(textEdit, target)`
 将单行输入框关联到同一 root 的 ListView、TreeView 或 VirtualGridView，传空 `UINodeId{}` 解除。
 输入框持有焦点、没有 IME 组合且两端均在当前模态范围内可聚焦时，目标接收上下、翻页和 Activate。

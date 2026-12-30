@@ -31,6 +31,7 @@
 #include <tina/ui/UIScrollView.hpp>
 #include <tina/ui/UISearchField.hpp>
 #include <tina/ui/UISemantics.hpp>
+#include <tina/ui/UIShortcut.hpp>
 #include <tina/ui/UISlider.hpp>
 #include <tina/ui/UISnackbar.hpp>
 #include <tina/ui/UISplitView.hpp>
@@ -220,6 +221,12 @@ class PrimaryWindowUITreeUpdater final {
     // elsewhere. Read-only, so products can commit an edit when focus leaves a
     // field without the UI layer growing a per-widget change callback.
     [[nodiscard]] Core::Result<UI::UINodeId> focusedNode() const;
+    // Read-only during updateUI. True for the first non-repeat Ctrl(+Shift)
+    // press of a letter this frame if this root still owns the same focused
+    // TextEdit. Editing, clipboard and IME commands stay private to the field.
+    // The physical inputs remain consumed. Repeated queries return the same
+    // result while focus is unchanged. Always false during state entry.
+    [[nodiscard]] Core::Result<bool> focusedTextShortcutPressed(UI::UIShortcut shortcut) const;
     [[nodiscard]] Core::Status setStyleRole(UI::UINodeId node, UI::UIStyleRoleId role);
     [[nodiscard]] Core::Result<UI::UIStyleRoleId> styleRole(UI::UINodeId node) const;
     [[nodiscard]] Core::Result<UI::UIStraightSrgba8Color>

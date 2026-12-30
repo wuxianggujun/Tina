@@ -864,8 +864,11 @@ Core::Result<UIInputRouteOutputView> UIInputRouteProducer::produce(UI::UIContext
     for (usize i = transitions.size(); i != 0; --i) updateModifiers(transitions[i - 1], true);
     const auto down = [&](Key key) { return held[static_cast<usize>(key)]; };
     bool anyConsumed = false;
+    TextEditShortcuts textShortcuts{};
     for (usize ordinal = 0; ordinal < transitions.size(); ++ordinal)
     {
+        if (textShortcuts.source.hasValue() && textShortcuts.source != context->text().imeFocus())
+            textShortcuts = {};
         updateModifiers(transitions[ordinal], false);
         const UI::UIKeyModifiers modifiers{
             .control = down(Key::LeftControl) || down(Key::RightControl),
@@ -900,6 +903,7 @@ Core::Result<UIInputRouteOutputView> UIInputRouteProducer::produce(UI::UIContext
             cancel != nullptr) {
             if (!cancel->gamepad.has_value()
                 && cancel->routedWindow == context->ownerWindow()) {
+                if (!cancel->pointer) textShortcuts = {};
                 // Forwards the platform's scope verbatim: a single lifted pointer
                 // releases only its own control, while nullopt is the window-wide
                 // teardown focus loss needs.
@@ -962,6 +966,7 @@ Core::Result<UIInputRouteOutputView> UIInputRouteProducer::produce(UI::UIContext
             reset != nullptr) {
             if (!reset->routedWindow.has_value()
                 || *reset->routedWindow == context->ownerWindow()) {
+                textShortcuts = {};
                 for (usize userIndex = 0;
                      userIndex < UI::UIFlowLocalUserCapacity; ++userIndex)
                 {
@@ -1763,6 +1768,12 @@ Core::Result<UIInputRouteOutputView> UIInputRouteProducer::produce(UI::UIContext
                         return Core::failure(std::move(error));
                     }
                 }
+                else if (!key->repeat && modifiers.control && !context->text().imeCompositionActive())
+                {
+                    // Observe only chords left over after editing and clipboard
+                    // commands. The physical key remains consumed for every binding.
+                    textShortcuts.record(context->text().imeFocus(), {key->key, modifiers});
+                }
             }
             stagingWords_[ordinal / BitsPerConsumptionWord] |=
                 u64{1} << (ordinal % BitsPerConsumptionWord);
@@ -2083,6 +2094,7 @@ Core::Result<UIInputRouteOutputView> UIInputRouteProducer::produce(UI::UIContext
                   .controls = std::span<const UI::ContinuousControlClaim>(publishedClaims_),
               }
             : UI::ContinuousControlClaimsView::None(platformFrame.id()),
+        .textShortcuts = textShortcuts,
     };
 }
 

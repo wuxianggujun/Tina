@@ -3071,6 +3071,38 @@ TEST_F(PrimaryWindowUICapabilityTest, MenuCanWaitForPublishedButtonSemanticsWith
     EXPECT_TRUE(state.finishPhase(*epoch, phase));
 }
 
+TEST_F(PrimaryWindowUICapabilityTest, TextShortcutIsVisibleOnlyInTheRootOwningTheOriginalEdit)
+{
+    CapabilityState state;
+    auto enter = state.beginGameStateEnterPhase(context.get());
+    ASSERT_TRUE(enter);
+    auto builder = state.rootBuilder(*enter);
+    ASSERT_TRUE(builder);
+    auto root = builder->createRoot();
+    auto other = builder->createRoot();
+    ASSERT_TRUE(root && other);
+    auto tree = builder->treeUpdater(*root);
+    ASSERT_TRUE(tree);
+    auto field = tree->createElement(root->rootNodeId(), UI::makeTextEditElement());
+    ASSERT_TRUE(field);
+    ASSERT_TRUE(tree->setLayoutStyle(*field, fixedSize(100.0F, 32.0F)));
+    constexpr UI::UIShortcut shortcut{Platform::Key::S, {.control = true}};
+    EXPECT_EQ(tree->focusedTextShortcutPressed(shortcut), false);
+    ASSERT_TRUE(state.finishPhase(*enter, CapabilityPhase::GameStateEnter));
+    ASSERT_TRUE(context->publication().commitLayout({320.0F, 180.0F}));
+    ASSERT_TRUE(context->input().requestFocus(*field));
+    Runtime::Input::TextEditShortcuts shortcuts;
+    shortcuts.record(*field, shortcut);
+    auto epoch = state.beginUIUpdatePhase(context.get(), shortcuts);
+    ASSERT_TRUE(epoch);
+    auto owner = state.treeUpdater(*epoch, CapabilityPhase::UIUpdate, *root);
+    auto foreign = state.treeUpdater(*epoch, CapabilityPhase::UIUpdate, *other);
+    ASSERT_TRUE(owner && foreign);
+    EXPECT_EQ(foreign->focusedTextShortcutPressed(shortcut), false);
+    EXPECT_EQ(owner->focusedTextShortcutPressed(shortcut), true);
+    ASSERT_TRUE(state.finishPhase(*epoch, CapabilityPhase::UIUpdate));
+}
+
 TEST_F(PrimaryWindowUICapabilityTest, LayoutPresenceRejectsAnotherRootAndPreservesThePhaseError)
 {
     CapabilityState state;
