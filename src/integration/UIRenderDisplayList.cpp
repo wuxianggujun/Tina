@@ -579,16 +579,25 @@ struct ProjectedQuad final {
     const float top = static_cast<float>(y0);
     const float right = static_cast<float>(x1);
     const float bottom = static_cast<float>(y1);
-    const double boundsLeft = std::floor(static_cast<double>(left));
-    const double boundsTop = std::floor(static_cast<double>(top));
-    const double boundsRight = std::ceil(static_cast<double>(right));
-    const double boundsBottom = std::ceil(static_cast<double>(bottom));
-    if (boundsRight > maximum || boundsBottom > maximum || boundsLeft < minimum || boundsTop < minimum)
+    if (right > maximum || bottom > maximum || left < minimum || top < minimum)
     {
         return Core::failure(Core::CoreErrorCode::InvalidArgument, "Glyph AABB exceeds framebuffer coordinate representation");
     }
-    return ProjectedQuad{{static_cast<i32>(boundsLeft), static_cast<i32>(boundsTop),
-                          static_cast<u32>(boundsRight - boundsLeft), static_cast<u32>(boundsBottom - boundsTop)},
+    // The checked float edges truncate to exactly representable integers.
+    // Adjust outward only on the fractional side, including below zero.
+    const auto lower = [](float value) noexcept {
+        const i32 pixel = static_cast<i32>(value);
+        return pixel - (value < static_cast<float>(pixel));
+    };
+    const auto upper = [](float value) noexcept {
+        const i32 pixel = static_cast<i32>(value);
+        return pixel + (value > static_cast<float>(pixel));
+    };
+    const i32 boundsLeft = lower(left);
+    const i32 boundsTop = lower(top);
+    return ProjectedQuad{{boundsLeft, boundsTop,
+                          static_cast<u32>(static_cast<i64>(upper(right)) - boundsLeft),
+                          static_cast<u32>(static_cast<i64>(upper(bottom)) - boundsTop)},
                          {{left, top}, {right, top}, {right, bottom}, {left, bottom}}};
 }
 

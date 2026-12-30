@@ -2290,6 +2290,39 @@ TEST_F(UIRenderDisplayListTest, GlyphsKeepFractionalEdgesAndOnlySnapTheSharedRun
     EXPECT_NEAR(unsnapped->displayList.commands()[0].vertices->topLeft.y, 3.3F, 0.00001F);
 }
 
+TEST_F(UIRenderDisplayListTest, GlyphBoundsRoundOutwardAcrossZeroAndGuardFloatOverflow)
+{
+    constexpr UI::UILogicalRect clip{0, 0, 100, 100};
+    constexpr float wide = 2147483648.0F;
+    auto builder = createBuilder({.commandCount = 3, .clipCount = 1, .batchCount = 3});
+    const auto build = [&](const auto& entries) {
+        return Integration::buildUIDisplayList(
+            builder, paintView(entries, {100, 100}), {.framebufferViewport = {0, 0, 100, 100}});
+    };
+    // The projected right edge fits in i32 as a double but rounds to 2^31
+    // as a GPU float. Reject it before converting that edge to an integer.
+    auto overflow = build(std::array{glyphEntry(0, {-2, 0, wide, 4}, clip, {0, 0, 4, 4}, 0)});
+    ASSERT_FALSE(overflow);
+    EXPECT_EQ(overflow.error().code, Core::CoreErrorCode::InvalidArgument);
+
+    const std::array entries{
+        glyphEntry(0, {-0.75F, -1.25F, 1.5F, 2.25F}, clip, {0, 0, 4, 4}, 0),
+        glyphEntry(1, {1.75F, 2, 1.25F, 2.25F}, clip, {0, 0, 4, 4}, 0),
+        glyphEntry(2, {-128, 0, wide, 4}, clip, {0, 0, 4, 4}, 0)};
+    const auto result = build(entries);
+    ASSERT_TRUE(result) << result.error().message;
+    const auto commands = result->displayList.commands();
+    ASSERT_EQ(commands.size(), entries.size());
+    EXPECT_EQ(commands[0].bounds, (Render::UIPixelRect{-1, -2, 2, 3}));
+    ASSERT_TRUE(commands[0].vertices);
+    EXPECT_EQ(commands[0].vertices->topLeft, (Render::UISubpixelPoint{-0.75F, -1.25F}));
+    EXPECT_EQ(commands[0].vertices->bottomRight, (Render::UISubpixelPoint{0.75F, 1}));
+    EXPECT_TRUE(commands[0].clip.hasClip());
+    EXPECT_EQ(commands[1].bounds, (Render::UIPixelRect{1, 2, 2, 3}));
+    EXPECT_FALSE(commands[1].clip.hasClip());
+    EXPECT_EQ(commands[2].bounds, (Render::UIPixelRect{-128, 0, 2147483648U, 4}));
+}
+
 TEST_F(UIRenderDisplayListTest, GlyphSnapTracksEachAxisAcrossModesOriginsAndViewportChanges)
 {
     using Snap = UI::UITextPixelSnap;
