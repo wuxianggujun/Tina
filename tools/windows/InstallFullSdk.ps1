@@ -41,7 +41,8 @@ foreach ($option in @("TINA_BUILD_EDITOR", "TINA_BUILD_TOOLS", "TINA_BUILD_SHADE
 }
 $triplet = Read-Cache "VCPKG_TARGET_TRIPLET"
 if ($triplet -ne "x64-windows") { throw "This publisher requires x64-windows, found $triplet" }
-$dependencies = Join-Path (Read-Cache "VCPKG_INSTALLED_DIR") $triplet
+$installedRoot = Read-Cache "VCPKG_INSTALLED_DIR"
+$dependencies = Join-Path $installedRoot $triplet
 $editorInstall = Join-Path $build "editor/app/cmake_install.cmake"
 $requiredFiles = @($editorInstall, (Join-Path $build "bin/Release/TinaEditor.exe"))
 foreach ($configuration in @("Debug", "Release")) {
@@ -54,6 +55,19 @@ foreach ($configuration in @("Debug", "Release")) {
 foreach ($file in $requiredFiles) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
         throw "Build both SDK configurations and the Release editor before publishing: $file"
+    }
+}
+
+# Unified validation builds also install GoogleTest and GoogleMock. Use vcpkg's
+# ownership list so we exclude their files in both configurations without
+# guessing library names or modifying the producer's working installation.
+$testFiles = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$info = Join-Path $installedRoot 'vcpkg/info'
+if (Test-Path -LiteralPath $info -PathType Container) {
+    foreach ($list in Get-ChildItem -LiteralPath $info -File -Filter "gtest_*_$triplet.list") {
+        foreach ($entry in [IO.File]::ReadLines($list.FullName)) {
+            if (-not $entry.EndsWith('/')) { [void]$testFiles.Add($entry) }
+        }
     }
 }
 
@@ -70,6 +84,7 @@ foreach ($relativeDirectory in @("include", "lib", "bin", "debug/lib", "debug/bi
     }
     foreach ($file in Get-ChildItem -LiteralPath $origin -File -Recurse) {
         $relative = $file.FullName.Substring($dependencies.TrimEnd('\', '/').Length + 1)
+        if ($testFiles.Contains("$triplet/" + $relative.Replace('\', '/'))) { continue }
         $destination = Join-Path $dependencyPrefix $relative
         [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
         Copy-Item -LiteralPath $file.FullName -Destination $destination -Force

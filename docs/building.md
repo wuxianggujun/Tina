@@ -289,7 +289,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\windows\InstallFullS
 已有常驻全功能树时向安装脚本传 `-BuildDirectory` 复用，不另建相同重型图。脚本只安装、不编译/测试/启动程序；
 它验证完整 capability 集，安装 `lib/Debug/Tina.lib` 与 `lib/Release/Tina.lib`、Release Editor、`tina_assetc`、
 `tina_catalog_validate`、`tina_msdfgen` 和 `shaderc`，并复制
-预编译依赖到 `dependencies/`。游戏只需 `CMAKE_PREFIX_PATH=D:/ProgramData/Tina`，不用再次构建引擎或 vcpkg 依赖；
+预编译依赖到 `dependencies/`。复用统一测试构建树时，脚本根据 vcpkg 文件清单跳过 GoogleTest 和 GoogleMock。
+游戏只需 `CMAKE_PREFIX_PATH=D:/ProgramData/Tina`，不用再次构建引擎或 vcpkg 依赖；
 自定义 shader 的 `--shaderc` 使用安装目录的 `bin/shaderc.exe`，不再依赖源码构建树。
 共享 `bin/` 只保留 Release 工具及其 DLL；脚本按本次 Debug 安装清单移除临时工具文件，再发布 Release，
 避免同名 DLL 时间戳相同导致 CMake 错留 Debug 字节。两种配置的运行库仍分别保留在 `dependencies/` 中。
