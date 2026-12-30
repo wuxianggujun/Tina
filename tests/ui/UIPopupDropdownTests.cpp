@@ -547,6 +547,50 @@ TEST_F(UIPopupDropdownTest, ArrowsPreferSelectionSkipLiveDisabledItemsAndStopAtB
     EXPECT_EQ(updater.dropdownSelectedItem(tree.dropdown).value(), tree.secondItem);
 }
 
+TEST_F(UIPopupDropdownTest, TabExitsFromTriggerWrapWithinScopeAndSkipLiveDisabledButtons)
+{
+    const auto scope = updater.createElement(root.rootNodeId(), UI::makePanelElement());
+    const auto outside = updater.createElement(root.rootNodeId(), UI::makeButtonElement());
+    ASSERT_TRUE(scope && outside);
+    ASSERT_TRUE(updater.setFocusScopeMode(*scope, UI::UIFocusScopeMode::Contain));
+    ASSERT_TRUE(updater.setLayoutStyle(*scope, fixedSize(160.0F, 140.0F)));
+    ASSERT_TRUE(updater.setLayoutStyle(*outside, fixedSize(120.0F, 28.0F)));
+    const DropdownTree tree = createDropdownTree(updater, *scope);
+    ASSERT_TRUE(tree.after.hasValue());
+    ASSERT_TRUE(updater.setDropdownSelectedItem(tree.dropdown, tree.firstItem));
+    auto input = context->input();
+    using Command = UI::UIDropdownCommand;
+    const auto checkExit = [&](Command command, bool disableBefore, bool disableAfter, UI::UINodeId expected) {
+        ASSERT_TRUE(updater.setEnabled(tree.before, true));
+        ASSERT_TRUE(updater.setEnabled(tree.after, true));
+        ASSERT_TRUE(updater.setDropdownOpen(tree.dropdown, true));
+        ASSERT_TRUE(context->publication().commitLayout({180.0F, 200.0F}));
+        ASSERT_TRUE(input.requestFocus(tree.secondItem));
+        ASSERT_TRUE(updater.setEnabled(tree.before, !disableBefore));
+        ASSERT_TRUE(updater.setEnabled(tree.after, !disableAfter));
+        const auto allocations = context->statistics().pmrAllocationCount;
+        const auto down = input.routeDropdownCommand(command, true);
+        ASSERT_TRUE(down && down->consumed && down->changed);
+        EXPECT_EQ(down->focus, expected);
+        EXPECT_FALSE(input.activePopup().hasValue());
+        const auto held = input.routeDropdownCommand(command, true);
+        ASSERT_TRUE(held && held->consumed && !held->changed);
+        EXPECT_EQ(held->focus, expected);
+        const auto up = input.routeDropdownCommand(command, false);
+        ASSERT_TRUE(up && up->consumed);
+        EXPECT_EQ(context->statistics().pmrAllocationCount, allocations);
+        ASSERT_TRUE(context->publication().commitLayout({180.0F, 200.0F}));
+        EXPECT_EQ(input.defaultActionFocus(), expected);
+        EXPECT_EQ(updater.dropdownSelectedItem(tree.dropdown).value(), tree.firstItem);
+    };
+
+    ASSERT_NO_FATAL_FAILURE(checkExit(Command::ExitPrevious, false, false, tree.before));
+    ASSERT_NO_FATAL_FAILURE(checkExit(Command::ExitNext, false, true, tree.before));
+    ASSERT_NO_FATAL_FAILURE(checkExit(Command::ExitPrevious, true, false, tree.after));
+    ASSERT_NO_FATAL_FAILURE(checkExit(Command::ExitNext, true, true, tree.dropdown));
+    ASSERT_NO_FATAL_FAILURE(checkExit(Command::ExitPrevious, true, true, tree.dropdown));
+}
+
 TEST_F(UIPopupDropdownTest, ReplacingPopupRestoresTheNewDropdownOnlyForFocusInsideTheOldPopup)
 {
     const auto first = createDropdownTree(updater, root.rootNodeId());

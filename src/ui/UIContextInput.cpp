@@ -1233,45 +1233,38 @@ UIContext::Impl::routeDefaultActionRelease(Platform::PlatformFrameId platformFra
         };
     }
 
-    const u32 dropdownEntryIndex = findHitEntryIndex(dropdown, entries);
-    u32 firstCandidate = InvalidUIHitEntryIndex;
-    u32 lastCandidate = InvalidUIHitEntryIndex;
-    u32 previousCandidate = InvalidUIHitEntryIndex;
-    u32 nextCandidate = InvalidUIHitEntryIndex;
+    const u32 dropdownEntryIndex = findHitEntryIndex(dropdown, entries, hitEntryIndexByNodeIndex);
+    UINodeId exitFocus = dropdown;
     if (dropdownEntryIndex < entries.size())
     {
         const u32 scopeEntryIndex = entries[dropdownEntryIndex].focusScopeEntryIndex;
-        for (u32 entryIndex = 0; entryIndex < entries.size(); ++entryIndex)
+        const bool exitNext = command == UIDropdownCommand::ExitNext;
+        const u32 count = static_cast<u32>(entries.size());
+        // Tab leaves the composite relative to its trigger, even when an option has focus.
+        u32 cursor = dropdownEntryIndex;
+        for (u32 visited = 1; visited < count; ++visited)
         {
-            const UICommittedHitEntry& entry = entries[entryIndex];
-            if (!contains(entry.node) || entry.node == dropdown || isNodeWithinSubtree(popup, entry.node) ||
-                !isNodeEnabled(entry.node) || entry.policy != UIPointerHitPolicy::Targetable ||
-                !hasBehavior(entry.behaviors, UIElementBehavior::Focusable) ||
-                !hitEntryAllowedByModal(entry, committedActiveModalEntryIndex) ||
-                !hitEntryIsWithinScope(entryIndex, scopeEntryIndex, entries))
+            if (exitNext)
+            {
+                cursor = cursor == count - 1 ? 0 : cursor + 1;
+            } else
+            {
+                cursor = cursor == 0 ? count - 1 : cursor - 1;
+            }
+            if (!Detail::hitEntryAllowsKeyboardFocus(cursor, entries, committedActiveModalEntryIndex) ||
+                !hitEntryIsWithinScope(cursor, scopeEntryIndex, entries))
             {
                 continue;
             }
-            if (firstCandidate == InvalidUIHitEntryIndex)
+            const UINodeId candidate = entries[cursor].node;
+            if (isNodeEnabled(candidate) && !isNodeWithinSubtree(popup, candidate))
             {
-                firstCandidate = entryIndex;
-            }
-            lastCandidate = entryIndex;
-            if (entryIndex < dropdownEntryIndex)
-            {
-                previousCandidate = entryIndex;
-            } else if (entryIndex > dropdownEntryIndex && nextCandidate == InvalidUIHitEntryIndex)
-            {
-                nextCandidate = entryIndex;
+                exitFocus = candidate;
+                break;
             }
         }
     }
 
-    const bool exitNext = command == UIDropdownCommand::ExitNext;
-    const u32 exitEntryIndex = exitNext
-                                   ? (nextCandidate != InvalidUIHitEntryIndex ? nextCandidate : firstCandidate)
-                                   : (previousCandidate != InvalidUIHitEntryIndex ? previousCandidate : lastCandidate);
-    const UINodeId exitFocus = exitEntryIndex < entries.size() ? entries[exitEntryIndex].node : dropdown;
     const UINodeId previousFocus = defaultActionFocusButton;
     releaseRouteDirtyQueueReservations();
     auto reservationCleanup = Core::makeScopeExit([this]() noexcept { releaseRouteDirtyQueueReservations(); });
