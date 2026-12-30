@@ -1103,6 +1103,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
             textInputFocus = targetNode;
             defaultActionFocusButton = targetNode;
             armedTextEdit = targetNode;
+            textEditDrag = {.position = input.position, .lastScroll = motionNow()};
             capturedPointerNode = targetNode;
             if (Core::Status selection = updateTextEditSelectionFromPointer(targetNode, input.position, false);
                 !selection)
@@ -1244,6 +1245,12 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
             {
                 return Core::failure(selection.error());
             }
+            if (textEditDragDirection(armedTextEdit, textEditDrag.position) !=
+                textEditDragDirection(armedTextEdit, input.position))
+            {
+                textEditDrag.lastScroll = motionNow();
+            }
+            textEditDrag.position = input.position;
             static_cast<void>(routedEvent.claimPointerButton(Platform::PointerButton::Primary));
         }
     } else if (input.kind == UIRoutedPointerEventKind::Move && hadArmedInteraction &&

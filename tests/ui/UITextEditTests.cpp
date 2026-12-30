@@ -1,5 +1,8 @@
 #include "UITextEditTestSupport.hpp"
 
+#include <tina/core/time/MonotonicClock.hpp>
+
+#include <chrono>
 #include <initializer_list>
 #include <string>
 #include <string_view>
@@ -9,6 +12,25 @@ namespace Tina::Tests {
 namespace {
 
 using namespace UITextEditTestSupport;
+
+class TextEditDragClock final : public Core::IMonotonicClock {
+public:
+    Core::MonotonicTimePoint time{};
+
+    [[nodiscard]] Core::MonotonicTimePoint now() const noexcept override { return time; }
+};
+
+[[nodiscard]] UI::UIElementDescriptor multilineDragDescriptor()
+{
+    auto descriptor = UI::makeTextEditElement("A\nB\nC\nD\nE");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .advanceScale = 0.5F, .lineHeightScale = 1.5F};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    descriptor.textEditMultiline = {
+        .enabled = true, .wrapMode = UI::UITextEditWrapMode::NoWrap, .maximumVisualLines = 5,
+        .verticalScrollEnabled = true,
+    };
+    return descriptor;
+}
 
 TEST_F(UITextEditTest, DefaultsTargetableWhileLabelRemainsReadOnly)
 {
@@ -655,6 +677,127 @@ TEST_F(UITextEditTest, MultilinePaintAndPointerKeepTheSameRowsAcrossFocusAndScro
     ASSERT_TRUE(caret.has_value());
     EXPECT_FLOAT_EQ(caret->x, 0.0F);
     EXPECT_FLOAT_EQ(caret->y, 0.0F);
+}
+
+TEST_F(UITextEditTest, MultilineDragScrollsWithAStationaryPointerAndKeepsTheAnchor)
+{
+    using namespace std::chrono_literals;
+    TextEditDragClock clock;
+    assertOk(context->motion().setMotionClock(&clock));
+    const auto edit = updater.createElement(root.rootNodeId(), multilineDragDescriptor());
+    ASSERT_TRUE(edit.has_value());
+    assertOk(updater.setLayoutStyle(*edit, fixedSize(40.0F, 30.0F)));
+    publishLayout();
+
+    const auto pointer = [&](UI::UIRoutedPointerEventKind kind, u64 sequence, float y) {
+        const auto result = context->input().routePointerInput(makePrimaryPointerInput(window, kind, sequence, 1.0F, y));
+        ASSERT_TRUE(result) << (result ? "" : result.error().message);
+        if (kind == UI::UIRoutedPointerEventKind::Move)
+        {
+            EXPECT_TRUE(result->claimedPointerButtons.test(static_cast<usize>(Platform::PointerButton::Primary)));
+        }
+        else
+        {
+            EXPECT_TRUE(result->consumed);
+        }
+    };
+    const auto expectSelection = [&](u32 caret) {
+        EXPECT_EQ(updater.textSelection(*edit).value(), (UI::UITextSelection{2, caret}));
+    };
+    const auto tick = [&](std::chrono::milliseconds elapsed) {
+        clock.time += elapsed;
+        publishLayout();
+    };
+
+    pointer(UI::UIRoutedPointerEventKind::ButtonDown, 1, 17.0F);
+    pointer(UI::UIRoutedPointerEventKind::Move, 2, 100.0F);
+    tick(49ms);
+    expectSelection(2);
+    tick(1ms);
+    expectSelection(4);
+    tick(50ms);
+    expectSelection(6);
+    tick(50ms);
+    expectSelection(8);
+    const auto bottomRevision = context->statistics().paintRevision;
+    tick(50ms);
+    expectSelection(8);
+    EXPECT_EQ(context->statistics().paintRevision, bottomRevision);
+
+    pointer(UI::UIRoutedPointerEventKind::Move, 3, -20.0F);
+    expectSelection(6);
+    tick(49ms);
+    expectSelection(6);
+    tick(1ms);
+    expectSelection(4);
+    tick(50ms);
+    expectSelection(2);
+    tick(50ms);
+    expectSelection(0);
+    const auto topRevision = context->statistics().paintRevision;
+    tick(50ms);
+    EXPECT_EQ(context->statistics().paintRevision, topRevision);
+
+    pointer(UI::UIRoutedPointerEventKind::Move, 4, 100.0F);
+    tick(50ms);
+    expectSelection(4);
+    pointer(UI::UIRoutedPointerEventKind::ButtonUp, 5, 100.0F);
+    tick(50ms);
+    expectSelection(4);
+    const auto releaseRevision = context->statistics().paintRevision;
+    tick(50ms);
+    EXPECT_EQ(context->statistics().paintRevision, releaseRevision);
+    assertOk(context->motion().setMotionClock(nullptr));
+}
+
+TEST_F(UITextEditTest, FailedDragScrollPaintKeepsPublishedCaretAndCanRetryImmediately)
+{
+    using namespace std::chrono_literals;
+    TextEditDragClock clock;
+    auto rasterizer = std::make_unique<VariableAdvanceTextRasterizer>();
+    auto* probe = rasterizer.get();
+    auto local = UI::UIContext::Create(window,
+        {.nodeCapacity = 4, .rootCapacity = 1, .applyDefaultProductChrome = false},
+        std::move(rasterizer)).value();
+    assertOk(local->motion().setMotionClock(&clock));
+    auto localRoot = createRoot(*local);
+    auto tree = createUpdater(*local, localRoot);
+    const auto edit = tree.createElement(localRoot.rootNodeId(), multilineDragDescriptor()).value();
+    assertOk(tree.setLayoutStyle(edit, fixedSize(40.0F, 30.0F)));
+    const auto label = tree.createElement(localRoot.rootNodeId(), UI::makeLabelElement("i")).value();
+    assertOk(tree.setLayoutStyle(label, fixedSize(40.0F, 15.0F)));
+    constexpr UI::UILogicalSize Viewport{120.0F, 60.0F};
+    assertOk(local->publication().commitLayout(Viewport));
+    const auto down = local->input().routePointerInput(makePrimaryPointerDown(window, 1, 1.0F, 2.0F));
+    ASSERT_TRUE(down && down->consumed);
+    const auto move = local->input().routePointerInput(makePrimaryPointerInput(
+        window, UI::UIRoutedPointerEventKind::Move, 2, 1.0F, 50.0F));
+    ASSERT_TRUE(move && move->claimedPointerButtons.test(static_cast<usize>(Platform::PointerButton::Primary)));
+    const auto composition = local->text().routeTextComposition(
+        window, Platform::PlatformFrameId{3}, 3, "Z", 1, Platform::TextCompositionStage::Started);
+    ASSERT_TRUE(composition && local->text().imeCompositionActive());
+    assertOk(local->publication().commitLayout(Viewport));
+    const auto revision = local->statistics().paintRevision;
+    const auto caret = local->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(caret.has_value());
+    EXPECT_EQ(tree.textSelection(edit).value(), (UI::UITextSelection{0, 2}));
+
+    clock.time += 50ms;
+    probe->failRasterAfterShape = "i";
+    const auto failed = local->publication().commitLayout(Viewport);
+    ASSERT_FALSE(failed);
+    EXPECT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(local->statistics().paintRevision, revision);
+    EXPECT_EQ(local->publication().committedTextInputCaretRect(), caret);
+    EXPECT_EQ(tree.textSelection(edit).value(), (UI::UITextSelection{0, 2}));
+    EXPECT_TRUE(local->text().imeCompositionActive());
+    EXPECT_EQ(local->text().imePreeditUtf8(), "Z");
+
+    probe->failRasterAfterShape.reset();
+    assertOk(local->publication().commitLayout(Viewport));
+    EXPECT_EQ(tree.textSelection(edit).value(), (UI::UITextSelection{0, 4}));
+    EXPECT_FALSE(local->text().imeCompositionActive());
+    EXPECT_GT(local->statistics().paintRevision, revision);
 }
 
 TEST_F(UITextEditTest, MultilineCaretFollowsNavigationAndTypingButAllowsWheelBrowsing)

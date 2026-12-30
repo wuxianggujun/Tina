@@ -401,6 +401,7 @@ UIContext::Impl::PointerInteractionState UIContext::Impl::capturePointerInteract
         .scrollDragGrabOffset = scrollDragGrabOffset,
         .scrollThumbDragActive = scrollThumbDragActive,
         .armedTextEdit = armedTextEdit,
+        .textEditDrag = textEditDrag,
         .capturedPointerNode = capturedPointerNode,
         .lastPointerInput = lastPointerInput,
         .hasLastPointerInput = hasLastPointerInput,
@@ -420,6 +421,7 @@ void UIContext::Impl::restorePointerInteractionState(const PointerInteractionSta
     scrollDragGrabOffset = state.scrollDragGrabOffset;
     scrollThumbDragActive = state.scrollThumbDragActive;
     armedTextEdit = state.armedTextEdit;
+    textEditDrag = state.textEditDrag;
     capturedPointerNode = state.capturedPointerNode;
     lastPointerInput = state.lastPointerInput;
     hasLastPointerInput = state.hasLastPointerInput;

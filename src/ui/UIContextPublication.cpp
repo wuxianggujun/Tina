@@ -324,8 +324,10 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
     bool paintNeedsCommit = isPhaseDirty(PhasePaint) || layoutNeedsCommit || committedPaintRevision == 0;
     bool semanticsNeedsCommit =
         isPhaseDirty(PhaseSemantics) || layoutNeedsCommit || committedSemanticsRevision == 0;
+    // Wait for new geometry to publish before hit testing a scroll step.
+    const auto textEditDragScroll = layoutNeedsCommit ? std::nullopt : findTextEditDragScroll(frameNow);
 
-    if (!layoutNeedsCommit && !hitNeedsCommit && !paintNeedsCommit && !semanticsNeedsCommit)
+    if (!layoutNeedsCommit && !hitNeedsCommit && !paintNeedsCommit && !semanticsNeedsCommit && !textEditDragScroll)
     {
         lastLayoutPass = {};
         lastHitRebuildCount = 0;
@@ -795,6 +797,56 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
         paintNeedsCommit = true;
     }
 
+    struct TextEditDragRollback final {
+        UINodeId node;
+        Detail::UITextInputState* state;
+        UITextSelection selection;
+        Detail::UITextEditCaretAffinity affinity;
+        std::optional<float> preferredX;
+        float scrollY;
+        UINodeId manuallyScrolledNode;
+    };
+    std::optional<TextEditDragRollback> previousDragState;
+    auto dragRollback = Core::makeScopeExit([&]() noexcept {
+        if (previousDragState)
+        {
+            const auto& previous = *previousDragState;
+            const u32 index = previous.node.index();
+            previous.state->selection = previous.selection;
+            textEditCaretAffinityByNodeIndex[index] = previous.affinity;
+            textEditPreferredXByNodeIndex[index] = previous.preferredX;
+            textEditScrollYByNodeIndex[index] = previous.scrollY;
+            manuallyScrolledTextEdit = previous.manuallyScrolledNode;
+        }
+    });
+    if (textEditDragScroll && textInputFocus == previousTextInputFocus &&
+        !clearPointerCaptureByPointer[textEditDragScroll->pointer])
+    {
+        const auto& step = *textEditDragScroll;
+        const auto& pointer = pointerInteractionStates[step.pointer];
+        const UINodeId node = pointer.armedTextEdit;
+        if (node.hasValue() && node == textInputFocus && node == pointer.capturedPointerNode)
+        {
+            const u32 index = node.index();
+            if (auto* state = behaviorStateStorage.tryTextInputState(index))
+            {
+                const auto hit = textEditHitFromPointer(node, step.position, step.offset);
+                previousDragState = TextEditDragRollback{
+                    node, state, state->selection, textEditCaretAffinityByNodeIndex[index],
+                    textEditPreferredXByNodeIndex[index], textEditScrollYByNodeIndex[index],
+                    manuallyScrolledTextEdit,
+                };
+                UITextSelection selection = state->selection;
+                selection.caretCodepoint = hit.codepoint;
+                applyTextEditPointerSelection(node, *state, selection, hit.affinity);
+                resetImeCompositionState();
+                textEditScrollYByNodeIndex[index] = step.offset;
+                manuallyScrolledTextEdit = node;
+                paintNeedsCommit = true;
+            }
+        }
+    }
+
     usize writePaintBufferIndex = publishedPaintBufferIndex;
     PaintCacheRebuildStatistics candidatePaintCacheStatistics{};
     if (paintNeedsCommit)
@@ -834,6 +886,16 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
     // Every fallible candidate builder has succeeded. Commit the sampled
     // presentation and any completed final targets immediately before the
     // corresponding Layout/Hit/Paint/Semantics snapshots are published.
+    if (previousDragState)
+    {
+        const auto pointer = textEditDragScroll->pointer;
+        pointerInteractionStates[pointer].textEditDrag.lastScroll = frameNow;
+        if (pointer == activePointerState)
+        {
+            textEditDrag.lastScroll = frameNow;
+        }
+    }
+    dragRollback.release();
     if (hasTransactionalDirectMotionSample)
     {
         motionTrackStorage.commitCandidateSample();

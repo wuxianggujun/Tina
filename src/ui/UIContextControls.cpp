@@ -570,7 +570,7 @@ namespace Tina::UI {
 }
 
 [[nodiscard]] Detail::UITextEditVisualHit UIContext::Impl::textEditHitFromPointer(
-    UINodeId textEdit, UILogicalPoint position) const noexcept
+    UINodeId textEdit, UILogicalPoint position, std::optional<float> dragScrollY) const noexcept
 {
     if (!isLiveTextEdit(textEdit))
     {
@@ -590,7 +590,16 @@ namespace Tina::UI {
         textEdit.index() < textEditVisualLayoutsByNodeIndex.size() &&
         textEditVisualLayoutsByNodeIndex[textEdit.index()].lineCount != 0)
     {
-        const float relativeY = position.y - placement.origin.y;
+        const float scrollY = dragScrollY.value_or(textEditScrollYByNodeIndex[textEdit.index()]);
+        float relativeY = position.y - placement.origin.y;
+        if (dragScrollY && placement.contentBox.height > 0.0F)
+        {
+            // Hit the viewport edge while dragging outside, then add the
+            // scroll offset. Use the last coordinate inside the lower edge.
+            const float top = placement.contentBox.y - placement.origin.y + scrollY;
+            const float bottom = top + placement.contentBox.height;
+            relativeY = std::clamp(relativeY + scrollY, top, std::nextafter(bottom, top));
+        }
         const WidgetTextState& textState = textStatesByIndex[textEdit.index()];
         const float fallbackAdvance = textState.style.logicalSize * textState.style.advanceScale;
         // Text writes mark this node for measurement before changing storage.
@@ -599,7 +608,7 @@ namespace Tina::UI {
             ? Detail::UITextEditLayoutText::PendingLayout : Detail::UITextEditLayoutText::MatchesLayout;
         return Detail::textEditHitFromVisualPosition(
             textViewFor(textEdit.index()), relativeX, relativeY,
-            textEditScrollYByNodeIndex[textEdit.index()],
+            dragScrollY ? 0.0F : scrollY,
             textEditVisualLayoutsByNodeIndex[textEdit.index()],
             textEditVisualLinesByNodeIndex[textEdit.index()], fallbackAdvance, hitText,
             {}, {textRasterizer.get(), textFace, textState.style});
@@ -631,6 +640,50 @@ namespace Tina::UI {
     };
 }
 
+[[nodiscard]] i32 UIContext::Impl::textEditDragDirection(
+    UINodeId textEdit, UILogicalPoint position) const noexcept
+{
+    const UICommittedLayoutEntry* entry = committedLayoutEntryFor(textEdit);
+    if (entry == nullptr || entry->contentPlacement.contentBox.height <= 0.0F)
+    {
+        return 0;
+    }
+    const UILogicalRect box = entry->contentPlacement.contentBox;
+    return position.y < box.y ? -1 : (position.y >= box.bottom() ? 1 : 0);
+}
+
+[[nodiscard]] std::optional<UIContext::Impl::TextEditDragScroll>
+UIContext::Impl::findTextEditDragScroll(Core::MonotonicTimePoint now) const noexcept
+{
+    const UINodeId node = textInputFocus;
+    if (!isLiveMultilineTextEdit(node) || !isNodeEnabled(node))
+    {
+        return std::nullopt;
+    }
+    const auto& layout = textEditVisualLayoutsByNodeIndex[node.index()];
+    const float current = textEditScrollYByNodeIndex[node.index()];
+    constexpr auto Interval = std::chrono::milliseconds{50};
+    const PointerInteractionState active = capturePointerInteractionState();
+    for (Platform::PointerId pointer = 0; pointer < pointerInteractionStates.size(); ++pointer)
+    {
+        const PointerInteractionState& state = pointer == activePointerState
+            ? active : pointerInteractionStates[pointer];
+        if (state.armedTextEdit != node || state.capturedPointerNode != node ||
+            now < state.textEditDrag.lastScroll || now - state.textEditDrag.lastScroll < Interval)
+        {
+            continue;
+        }
+        const i32 direction = textEditDragDirection(node, state.textEditDrag.position);
+        const float next = std::clamp(current + static_cast<float>(direction) * layout.lineHeight,
+                                      0.0F, layout.maximumScrollY);
+        if (direction != 0 && next != current)
+        {
+            return TextEditDragScroll{pointer, state.textEditDrag.position, next};
+        }
+    }
+    return std::nullopt;
+}
+
 [[nodiscard]] Core::Status UIContext::Impl::updateTextEditSelectionFromPointer(UINodeId textEdit, UILogicalPoint position,
                                                               bool extendSelection)
 {
@@ -644,8 +697,10 @@ namespace Tina::UI {
         return fail(Core::CoreErrorCode::Internal, "UI TextEdit is missing TextInput behavior state");
     }
     UITextSelection next = state->selection;
-    const Detail::UITextEditVisualHit hit =
-        textEditHitFromPointer(textEdit, position);
+    const auto dragScrollY = extendSelection && isLiveMultilineTextEdit(textEdit) &&
+                             textEditDragDirection(textEdit, position) != 0
+        ? std::optional<float>{textEditScrollYByNodeIndex[textEdit.index()]} : std::nullopt;
+    const Detail::UITextEditVisualHit hit = textEditHitFromPointer(textEdit, position, dragScrollY);
     next.caretCodepoint = hit.codepoint;
     if (!extendSelection)
     {
@@ -656,10 +711,7 @@ namespace Tina::UI {
         textEditCaretAffinityByNodeIndex[textEdit.index()] != hit.affinity;
     if (next == state->selection && !affinityChanged)
     {
-        if (textEdit.index() < textEditPreferredXByNodeIndex.size())
-        {
-            textEditPreferredXByNodeIndex[textEdit.index()].reset();
-        }
+        resetTextEditPreferredX(textEdit);
         return Core::success();
     }
     if (Core::Status dirty = markPaintDirty(textEdit); !dirty)
@@ -670,18 +722,21 @@ namespace Tina::UI {
     {
         return composition;
     }
-    state->selection = next;
+    applyTextEditPointerSelection(textEdit, *state, next, hit.affinity);
     if (manuallyScrolledTextEdit == textEdit) { manuallyScrolledTextEdit = {}; }
-    // Pointer caret placement resets preferred-X.
-    if (textEdit.index() < textEditPreferredXByNodeIndex.size())
-    {
-        textEditPreferredXByNodeIndex[textEdit.index()].reset();
-    }
+    return Core::success();
+}
+
+void UIContext::Impl::applyTextEditPointerSelection(
+    UINodeId textEdit, Detail::UITextInputState& state, UITextSelection selection,
+    Detail::UITextEditCaretAffinity affinity) noexcept
+{
+    state.selection = selection;
+    resetTextEditPreferredX(textEdit);
     if (textEdit.index() < textEditCaretAffinityByNodeIndex.size())
     {
-        textEditCaretAffinityByNodeIndex[textEdit.index()] = hit.affinity;
+        textEditCaretAffinityByNodeIndex[textEdit.index()] = affinity;
     }
-    return Core::success();
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::setSliderRangeFromUpdater(UINodeId updaterRoot, UINodeId slider, float minValue,

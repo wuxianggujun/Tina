@@ -320,6 +320,10 @@ struct UIContext::Impl final {
     usize routeDispatchDepth = 0;
     u64 buttonRouteSerial = 0;
     u64 accessibilityActionSequence = 0;
+    struct TextEditDrag final {
+        UILogicalPoint position{};
+        Core::MonotonicTimePoint lastScroll{};
+    };
     struct PointerInteractionState final {
         UINodeId armedPrimaryButton{};
         bool armedPrimaryButtonPressed = false;
@@ -331,6 +335,7 @@ struct UIContext::Impl final {
         float scrollDragGrabOffset = 0.0F;
         bool scrollThumbDragActive = false;
         UINodeId armedTextEdit{};
+        TextEditDrag textEditDrag{};
         UINodeId capturedPointerNode{};
         UIPointerInputEvent lastPointerInput{};
         bool hasLastPointerInput = false;
@@ -349,6 +354,7 @@ struct UIContext::Impl final {
     float scrollDragGrabOffset = 0.0F;
     bool scrollThumbDragActive = false;
     UINodeId armedTextEdit{};
+    TextEditDrag textEditDrag{};
     UINodeId capturedPointerNode{};
     UIPointerInputEvent lastPointerInput{};
     bool hasLastPointerInput = false;
@@ -1744,11 +1750,23 @@ struct UIContext::Impl final {
 
 
     [[nodiscard]] Detail::UITextEditVisualHit textEditHitFromPointer(
-        UINodeId textEdit, UILogicalPoint position) const noexcept;
+        UINodeId textEdit, UILogicalPoint position,
+        std::optional<float> dragScrollY = std::nullopt) const noexcept;
 
 
     [[nodiscard]] Core::Status updateTextEditSelectionFromPointer(UINodeId textEdit, UILogicalPoint position,
                                                                   bool extendSelection);
+
+    [[nodiscard]] i32 textEditDragDirection(UINodeId textEdit, UILogicalPoint position) const noexcept;
+    struct TextEditDragScroll final {
+        Platform::PointerId pointer;
+        UILogicalPoint position;
+        float offset;
+    };
+    [[nodiscard]] std::optional<TextEditDragScroll> findTextEditDragScroll(
+        Core::MonotonicTimePoint now) const noexcept;
+    void applyTextEditPointerSelection(UINodeId textEdit, Detail::UITextInputState& state,
+                                       UITextSelection selection, Detail::UITextEditCaretAffinity affinity) noexcept;
 
 
     [[nodiscard]] Core::Status setSliderRangeFromUpdater(UINodeId updaterRoot, UINodeId slider, float minValue,
