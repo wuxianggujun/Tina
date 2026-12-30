@@ -849,7 +849,8 @@ namespace Tina::UI {
         detachThemeBinding(slider.index(), ThemeBindingSliderPaint);
         return Core::success();
     }
-    if (Core::Status dirty = markPaintDirty(slider); !dirty)
+    // The whole node stays targetable. Pointer mapping reads the track metrics directly.
+    if (Core::Status dirty = markPaintDirtyBatch({slider}, PaintInvalidation::VisualOnly); !dirty)
     {
         return dirty;
     }
