@@ -1314,7 +1314,9 @@ TEST_F(UITextEditTest, MultilineReusesVisualRowsForHitCaretAndWheelUntilResize)
     const auto commit = [&] {
         assertOk(localContext->publication().commitLayout({.width = 100.0F, .height = 40.0F}));
     };
+    probe->shapeCalls = 0;
     commit();
+    EXPECT_EQ(probe->shapeCalls, 1U); // Build the visual rows once for this layout.
     EXPECT_EQ(probe->longestShapedTextBytes, Text.size());
     const auto layoutRevision = localContext->publication().committedLayout().layoutRevision();
 
@@ -1338,7 +1340,8 @@ TEST_F(UITextEditTest, MultilineReusesVisualRowsForHitCaretAndWheelUntilResize)
         commit();
         const auto caret = localContext->publication().committedTextInputCaretRect();
         ASSERT_TRUE(caret.has_value());
-        EXPECT_FLOAT_EQ(caret->y, position == 1U ? 0.0F : 18.0F);
+        // Following the second 18 px row inside a 24 px box scrolls by 12 px.
+        EXPECT_FLOAT_EQ(caret->y, position == 1U ? 0.0F : 6.0F);
     }
     const auto afterMoves = localContext->statistics();
     EXPECT_EQ(afterMoves.pmrAllocationCount, warmed.pmrAllocationCount);
@@ -1351,7 +1354,7 @@ TEST_F(UITextEditTest, MultilineReusesVisualRowsForHitCaretAndWheelUntilResize)
     commit();
     const auto scrolledCaret = localContext->publication().committedTextInputCaretRect();
     ASSERT_TRUE(scrolledCaret.has_value());
-    EXPECT_FLOAT_EQ(scrolledCaret->y, 12.0F);
+    EXPECT_FLOAT_EQ(scrolledCaret->y, 0.0F);
     EXPECT_EQ(localContext->publication().committedLayout().layoutRevision(), layoutRevision);
     EXPECT_LE(probe->longestShapedTextBytes, 2U);
 

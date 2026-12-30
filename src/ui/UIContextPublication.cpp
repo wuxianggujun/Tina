@@ -468,12 +468,6 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
             buildCommittedLayoutDebug(committedLayoutDebugBuffers[writeLayoutDebugBufferIndex],
                                       candidateLayoutEntries);
         }
-        // Text, metrics and content-box changes all invalidate layout. Focus,
-        // selection and wheel updates can paint the published visual rows.
-        if (Core::Status status = buildTextEditVisualState(candidateLayoutEntries); !status)
-        {
-            return status;
-        }
     } else
     {
         const std::pmr::vector<UICommittedLayoutEntry>& currentLayout =
