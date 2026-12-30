@@ -27,20 +27,35 @@ namespace {
 // Full-width BMP ideographs with no kerning. The half-unit inset exercises
 // fractional X phases while the default snap aligns the shared baseline.
 constexpr std::u16string_view Text = u"生命魔法背包装备";
-constexpr u32 Width = 240, Height = 48;
-constexpr float Size = 12.0F;
+constexpr u32 Width = 288, Height = 64;
 constexpr float Inset = 8.5F;
-constexpr std::array Scales{1.0F, 1.25F, 1.5F, 1.75F, 2.0F};
+struct GlyphCase final {
+    const char* name;
+    float logicalSize;
+    float scale;
+};
+constexpr GlyphCase Cases[]{
+    {"Scale100", 12, 1}, {"Scale125", 12, 1.25F}, {"Scale150", 12, 1.5F},
+    {"Scale175", 12, 1.75F}, {"Scale200", 12, 2},
+    // Same 24 px/em with a different origin (12.75 instead of 17 px).
+    {"Em24Fractional", 16, 1.5F},
+    // Either side of the four-tap cutoff, the blend midpoint and single-tap cutoff.
+    {"Em23", 11.5F, 2}, {"Em25", 12.5F, 2}, {"Em27", 13.5F, 2},
+    {"Em29", 14.5F, 2}, {"Em30", 15, 2}, {"Em31", 15.5F, 2},
+};
 
 // Direct unhinted outlines, with no distance field, GPU sampling or atlas UVs.
 // All X phases in this fixture land on the 1/8 pixel grid. Integrate the
 // high-resolution gray samples into the target pixels before comparing ink.
-void referenceCoverage(FT_Face face, float scale, float baseline, std::vector<double>& coverage)
+void referenceCoverage(FT_Face face, GlyphCase sample, float baseline, std::vector<double>& coverage)
 {
     constexpr i32 factor = 8;
-    const i32 em = static_cast<i32>(Size * scale * factor);
+    const float scale = sample.scale;
+    const i32 em = static_cast<i32>(sample.logicalSize * scale * factor);
+    ASSERT_EQ(em, sample.logicalSize * scale * factor);
     ASSERT_EQ(FT_Set_Pixel_Sizes(face, 0, em), 0);
     i32 pen = static_cast<i32>(Inset * scale * factor);
+    ASSERT_EQ(pen, Inset * scale * factor);
     const i32 base = static_cast<i32>(std::lround(baseline * scale)) * factor;
     for (const auto ch : Text)
     {
@@ -68,7 +83,7 @@ void referenceCoverage(FT_Face face, float scale, float baseline, std::vector<do
     }
 }
 
-void compareCoverage(const Rgba8FrameCapture& frame, const std::vector<double>& reference, float scale)
+void compareCoverage(const Rgba8FrameCapture& frame, const std::vector<double>& reference, GlyphCase sample)
 {
     double ink = 0, expected = 0, error = 0, peak = 0;
     usize worst = 0;
@@ -88,7 +103,7 @@ void compareCoverage(const Rgba8FrameCapture& frame, const std::vector<double>& 
         }
     }
     ASSERT_GT(expected, 0);
-    ::testing::Test::RecordProperty(std::format("Scale{}", static_cast<i32>(scale * 100)),
+    ::testing::Test::RecordProperty(sample.name,
         std::format("ink={:.2f} reference={:.2f} bias={:.4f} absoluteError={:.4f} worstPixel={:.4f} at=({}, {})",
                     ink, expected, ink / expected - 1, error / expected, peak, worst % Width, worst / Width));
     // Normalize by ink, not frame area: empty margins must not dilute errors.
@@ -96,7 +111,8 @@ void compareCoverage(const Rgba8FrameCapture& frame, const std::vector<double>& 
     // this fixture. Also catch a single lost stroke hidden by the other glyphs.
     EXPECT_NEAR(ink / expected, 1.0, 0.02);
     EXPECT_LT(error / expected, 0.05);
-    EXPECT_LT(peak, 0.45) << "pixel=(" << worst % Width << ',' << worst / Width << ')';
+    const bool minified = sample.logicalSize * sample.scale <= 24.0F;
+    EXPECT_LT(peak, minified ? 0.25 : 0.45) << "pixel=(" << worst % Width << ',' << worst / Width << ')';
 }
 
 // Optional native-resolution evidence. Each row pairs the actual grayscale
@@ -106,7 +122,7 @@ void saveComparison(const std::filesystem::path& path, const std::vector<u32>& p
     BITMAPINFOHEADER info{};
     info.biSize = sizeof(info);
     info.biWidth = Width * 2;
-    info.biHeight = -static_cast<LONG>(Height * Scales.size());
+    info.biHeight = -static_cast<LONG>(Height * std::size(Cases));
     info.biPlanes = 1;
     info.biBitCount = 32;
     BITMAPFILEHEADER header{};
@@ -163,7 +179,6 @@ TEST(BgfxUIGlyphCoverageProbe, SmallCjkTextTracksOutlinesAndReusesAtlasAcrossSca
     ASSERT_TRUE(updater);
     const auto label = updater->createElement(root->rootNodeId(), UI::makeLabelElement());
     ASSERT_TRUE(label);
-    ASSERT_TRUE(updater->setTextStyle(*label, {.logicalSize = Size, .color = UI::rgb(0xFFFFFF)}));
     std::array<char, 3 * Text.size()> utf8{};
     const auto length = Core::convertUtf16ToStrictUtf8(Text, utf8);
     ASSERT_TRUE(length);
@@ -181,10 +196,15 @@ TEST(BgfxUIGlyphCoverageProbe, SmallCjkTextTracksOutlinesAndReusesAtlasAcrossSca
     std::vector<std::byte> firstFrame;
     auto publication = context.publication();
     u64 revision = 0;
-    for (usize i = 0; i <= Scales.size(); ++i)
+    for (usize i = 0; i <= std::size(Cases); ++i)
     {
-        const float scale = Scales[i % Scales.size()];
-        SCOPED_TRACE(scale);
+        const auto sample = Cases[i % std::size(Cases)];
+        const float scale = sample.scale;
+        SCOPED_TRACE(sample.name);
+        if (i == 0 || sample.logicalSize != Cases[i - 1].logicalSize)
+        {
+            ASSERT_TRUE(updater->setTextStyle(*label, {.logicalSize = sample.logicalSize, .color = UI::rgb(0xFFFFFF)}));
+        }
         ASSERT_TRUE(context.text().setRasterScale({scale, scale}));
         ASSERT_TRUE(publication.commitLayout({Width / scale, Height / scale}, {.left = Inset, .top = 4.0F}));
         const auto paint = publication.committedPaint();
@@ -210,15 +230,15 @@ TEST(BgfxUIGlyphCoverageProbe, SmallCjkTextTracksOutlinesAndReusesAtlasAcrossSca
         ASSERT_TRUE(world);
         Rgba8FrameCapture frame;
         ASSERT_NO_FATAL_FAILURE(probe.capture(packet, list->displayList, *world, frame, atlas));
-        if (i == Scales.size())
+        if (i == std::size(Cases))
         {
             EXPECT_EQ(frame.rgba8Pixels, firstFrame);
             break;
         }
         if (i == 0) { firstFrame = frame.rgba8Pixels; }
         std::vector<double> reference(Width * Height);
-        ASSERT_NO_FATAL_FAILURE(referenceCoverage(face, scale, paint.entries().front().glyphRunOrigin.y, reference));
-        ASSERT_NO_FATAL_FAILURE(compareCoverage(frame, reference, scale));
+        ASSERT_NO_FATAL_FAILURE(referenceCoverage(face, sample, paint.entries().front().glyphRunOrigin.y, reference));
+        ASSERT_NO_FATAL_FAILURE(compareCoverage(frame, reference, sample));
         if (output && *output)
         {
             const usize start = comparison.size();

@@ -22,12 +22,17 @@ float msdfCoverage(vec2 uv, vec2 unitRange, vec4 limits)
     vec2 dy = dFdy(uv);
     vec2 screenTexSize = vec2(1.0, 1.0) / max(abs(dx) + abs(dy), vec2(0.00000001, 0.00000001));
     float rangePx = 0.5 * dot(unitRange, screenTexSize);
+    // At 2:1 minification each pixel still spans two atlas texels per axis.
+    // Decode their quadrants before averaging: a single bilinear sample can
+    // mix different MSDF edges before the median, thinning stroke junctions.
+    const float fourTapEnd = 2.0;
+    const float singleTapStart = 2.5;
     // Interpolated UV derivatives can straddle a cutoff within one glyph.
     // Skip the extra taps when their smoothstep weight is below 0.000003.
     const float rangeTolerance = 0.0005;
     // A single initialized result avoids FXC's X4000 on early returns.
     float coverage = 0.0;
-    if (rangePx >= 2.0 - rangeTolerance)
+    if (rangePx >= singleTapStart - rangeTolerance)
     {
         coverage = glyphCoverage(uv, rangePx, limits);
     }
@@ -41,9 +46,10 @@ float msdfCoverage(vec2 uv, vec2 unitRange, vec4 limits)
                            glyphCoverage(uv + a, subRange, limits) +
                            glyphCoverage(uv - b, subRange, limits) +
                            glyphCoverage(uv + b, subRange, limits));
-        if (rangePx > 1.5 + rangeTolerance)
+        if (rangePx > fourTapEnd + rangeTolerance)
         {
-            coverage = mix(coverage, glyphCoverage(uv, rangePx, limits), smoothstep(1.5, 2.0, rangePx));
+            coverage = mix(coverage, glyphCoverage(uv, rangePx, limits),
+                           smoothstep(fourTapEnd, singleTapStart, rangePx));
         }
     }
     return coverage;
