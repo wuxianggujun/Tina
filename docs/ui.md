@@ -250,6 +250,35 @@ scrim 这类必须铺到物理屏幕边缘的节点要设 `overlay.anchorToBorde
 几何都相对父节点 border box 解析，不必再把 inset 从坐标里减回去。Snackbar 等需要避开键盘/安全区
 的 overlay 保持默认。
 
+### 像素图集与纯色对齐
+
+桌面版直接呈现时，若希望 PNG 图标与同色的 `UI::rgb()` 面板一致，上传时用
+`GpuTextureColorSpace::Linear` 保留通道数值，图片用白色 tint 和 `UI::UIImageSampling::Nearest`。
+未启用场景后处理、光照和调色的内置 Sprite2D 可以共用这张纹理。下面的 `rgba` 是解码后的
+连续 RGBA8 字节，保留原始 RGB 和直通 alpha，宽高为 `u16`。创建纹理时只上传一次。
+
+```cpp
+using namespace Tina::Render;
+const Texture2DUploadLevel level{width, height, std::as_bytes(std::span{rgba})};
+auto texture = device.createTexture2D({
+    .format = GpuTextureFormat::Rgba8Unorm,
+    .colorSpace = GpuTextureColorSpace::Linear,
+    .sampler = {.wrapU = GpuTextureWrapMode::Clamp, .wrapV = GpuTextureWrapMode::Clamp,
+                .minFilter = GpuTextureFilterMode::Point, .magFilter = GpuTextureFilterMode::Point,
+                .mipFilter = GpuTextureMipFilterMode::None},
+    .levels = std::span{&level, 1},
+});
+```
+
+`Texture2DUploadDesc` 默认的 `Srgb` 会在采样时把 RGB 解码到线性空间。直接呈现的 ImageQuad 和内置
+Sprite2D 没有后续的 sRGB 编码步骤，因而 `(54, 199, 188)` 会变成约 `(9, 146, 128)`。
+最近邻只控制取样位置，无法撤销解码。两条路径都在着色器中预乘 alpha，传入已预乘的图像会使半透明边缘变暗。
+
+开启主场景后处理后，最终输出即使使用 `ToneMappingOperator::None` 也会执行线性到 sRGB 的转换。
+这时场景的 sRGB 彩图应使用 `Srgb`，主窗口 UI 在转换后合成，仍按上面的方式上传。
+同一份 PNG 如需两种采样语义，要分别创建纹理绑定。当前没有同时切换两条路径的全局选项。
+Windows 下可用[图集颜色读回测试](testing.md#图集颜色读回测试)核对直接呈现结果。
+
 ### 视觉组件 authoring profile
 
 `UISurface.hpp`、`UIDivider.hpp` 与 `UIBadge.hpp` 提供无行为的强类型视觉 profile：

@@ -165,3 +165,17 @@ target_link_libraries(tina_render_bgfx_tests PRIVATE
     tina_test_main
 )
 set_target_properties(tina_render_bgfx_tests PROPERTIES CXX_EXTENSIONS OFF)
+
+# Opt in explicitly. The normal backend contract tests also run without a GPU.
+if(WIN32)
+    add_executable(tina_ui_image_color_probe EXCLUDE_FROM_ALL BgfxUIImageColorProbe.cpp)
+    target_compile_features(tina_ui_image_color_probe PRIVATE cxx_std_23)
+    target_include_directories(tina_ui_image_color_probe PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/integration
+        ${PROJECT_SOURCE_DIR}/src/render/bgfx
+    )
+    target_link_libraries(tina_ui_image_color_probe PRIVATE
+        Tina::ProjectOptions Tina::GameSDK tina_test_main user32
+    )
+    set_target_properties(tina_ui_image_color_probe PROPERTIES CXX_EXTENSIONS OFF)
+endif()

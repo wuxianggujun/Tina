@@ -151,6 +151,21 @@ cleanupStatus=complete
 临时资源状态非零、`buildTreeState` 不是 `absent`，或存在未登记的保留目录，都必须将 gate 标记为收尾未完成，
 不能报告“资源已释放”。无法查询的字段必须写 `unknown` 和原因，不能用 `0` 代替未知状态。
 
+## 图集颜色读回测试
+
+Windows 上可单独运行 `tina_ui_image_color_probe`。它需要 D3D11 设备，用隐藏窗口读回一帧，
+不加入默认构建或无 GPU 测试集。使用已配置的 2D 构建目录执行以下命令。
+
+```powershell
+cmake --build --preset windows-vnext-bgfx-product-2d-debug --target tina_ui_image_color_probe --parallel 2 -- /nr:false
+out\build\windows-msvc-vnext-bgfx-product-2d\bin\Debug\tina_ui_image_color_probe.exe
+```
+
+同一帧比较 UI 纯色、ImageQuad 和无光照调色的 Sprite2D。每个 RGB 通道覆盖全部 256 个字节值，
+另含两组图集色、半透明和全透明色。最近邻放大 4 倍，每个色块横向检查 4 个像素。
+不透明 `Linear` 样本和纯色必须逐字节匹配，`Srgb` 对照按标准解码曲线计算。硬件解码和白底透明混合
+允许每通道 1 级舍入差异。此测试只覆盖[直接呈现](ui.md#像素图集与纯色对齐)。
+
 ## Windows UI 快速门禁
 
 MSDF/多语言/约束/UIPanel 的本轮统一门禁计划及结果入口：[诊断与交付报告](ui-text-msdf-report.md)。旧 R8 fixture 必须迁移为 RGBA8，并区分 glyph 数与 scalar 数；不能放宽断言来保留一字符一 glyph 的假设。集中验证 `tina_ui_tests`、`tina_ui_freetype_tests`、`tina_ui_render_integration_tests`、`tina_runtime_ui_tests`、`tina_render_tests`、`tina_render_bgfx_tests` 及真实 shader/font cook。
