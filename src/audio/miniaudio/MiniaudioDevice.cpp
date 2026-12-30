@@ -118,8 +118,6 @@ struct MiniaudioDevice::Impl final {
     bool contextInitialized = false;
     bool deviceInitialized = false;
     bool running = false;
-    bool nullBackend = true;
-    const char* backendName = "";
 };
 
 Core::Result<MiniaudioDevice> MiniaudioDevice::Create(MiniaudioDeviceConfig config)
@@ -164,7 +162,6 @@ Core::Result<MiniaudioDevice> MiniaudioDevice::Create(MiniaudioDeviceConfig conf
     {
         const ma_backend backends[] = {ma_backend_null};
         contextResult = initContext(backends, 1);
-        impl->nullBackend = true;
     }
 #if defined(__ANDROID__)
     else
@@ -172,13 +169,11 @@ Core::Result<MiniaudioDevice> MiniaudioDevice::Create(MiniaudioDeviceConfig conf
         // AAudio is API 26+ and loaded by dlopen. OpenSL ES is the API 24 baseline.
         const ma_backend backends[] = {ma_backend_aaudio, ma_backend_opensl};
         contextResult = initContext(backends, 2);
-        impl->nullBackend = false;
     }
 #else
     else
     {
         contextResult = initContext(nullptr, 0);
-        impl->nullBackend = false;
     }
 #endif
     if (contextResult != MA_SUCCESS)
@@ -186,7 +181,6 @@ Core::Result<MiniaudioDevice> MiniaudioDevice::Create(MiniaudioDeviceConfig conf
         return failMa(AudioErrorCode::BackendFailure, "ma_context_init failed", contextResult);
     }
     impl->contextInitialized = true;
-    impl->backendName = ma_get_backend_name(impl->context.backend);
 
     ma_result deviceResult = initDevice();
 #if defined(__ANDROID__)
@@ -200,8 +194,6 @@ Core::Result<MiniaudioDevice> MiniaudioDevice::Create(MiniaudioDeviceConfig conf
             return failMa(AudioErrorCode::BackendFailure, "ma_context_init failed", contextResult);
         }
         impl->contextInitialized = true;
-        impl->nullBackend = false;
-        impl->backendName = ma_get_backend_name(impl->context.backend);
         deviceResult = initDevice();
     }
 #endif
@@ -301,20 +293,36 @@ bool MiniaudioDevice::isRunning() const noexcept
 
 bool MiniaudioDevice::isNullBackend() const noexcept
 {
-    return m_impl != nullptr && m_impl->nullBackend;
+    return m_impl != nullptr && m_impl->contextInitialized && m_impl->context.backend == ma_backend_null;
 }
 
 const char* MiniaudioDevice::backendName() const noexcept
 {
-    if (m_impl == nullptr)
+    if (m_impl == nullptr || !m_impl->contextInitialized)
     {
         return "";
     }
-    if (m_impl->backendName != nullptr && m_impl->backendName[0] != '\0')
+    // ma_get_backend_name returns display labels such as "Null" and "OpenSL|ES".
+    // Report the stable ID of the selected backend, including after fallback.
+    switch (m_impl->context.backend)
     {
-        return m_impl->backendName;
+    case ma_backend_wasapi: return "wasapi";
+    case ma_backend_dsound: return "dsound";
+    case ma_backend_winmm: return "winmm";
+    case ma_backend_coreaudio: return "coreaudio";
+    case ma_backend_sndio: return "sndio";
+    case ma_backend_audio4: return "audio4";
+    case ma_backend_oss: return "oss";
+    case ma_backend_pulseaudio: return "pulseaudio";
+    case ma_backend_alsa: return "alsa";
+    case ma_backend_jack: return "jack";
+    case ma_backend_aaudio: return "aaudio";
+    case ma_backend_opensl: return "opensl";
+    case ma_backend_webaudio: return "webaudio";
+    case ma_backend_custom: return "custom";
+    case ma_backend_null: return "null";
     }
-    return m_impl->nullBackend ? "null" : "";
+    return "";
 }
 
 Core::u32 MiniaudioDevice::sampleRate() const noexcept

@@ -53,6 +53,8 @@ TEST(MiniaudioDeviceTest, NullBackendStartsStopsAndInvokesCallback)
     EXPECT_FALSE(device->isRunning());
     device->shutdown();
     EXPECT_FALSE(device->isRunning());
+    EXPECT_FALSE(device->isNullBackend());
+    EXPECT_STREQ(device->backendName(), "");
 }
 
 TEST(MiniaudioDeviceTest, RejectsInvalidConfig)
