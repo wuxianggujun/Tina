@@ -179,21 +179,64 @@ void selectionRanges(std::string_view lineText, const UITextEditVisualLine& line
 
 usize caretLine(const DisplayText& display, UITextEditCaretAffinity affinity) noexcept
 {
-    for (usize index = 0; index < display.lineCount; ++index)
+    const auto row = std::ranges::lower_bound(display.lines, display.caret, {}, &UITextEditVisualLine::endCodepoint);
+    if (row == display.lines.end()) { return display.lineCount - 1U; }
+    const usize index = static_cast<usize>(row - display.lines.begin());
+    if (affinity == UITextEditCaretAffinity::Downstream &&
+        isTextEditSoftWrapBoundary(display.lines, index, display.caret)) { return index + 1U; }
+    return index;
+}
+
+struct PaintRows final {
+    usize first = 0;
+    usize end = 0;
+    usize caret = 0;
+    float scroll = 0.0F;
+};
+
+// Both passes must follow the same caret before culling. An ancestor clip can
+// hide rows, but must never change the edit's own scroll position.
+PaintRows resolvePaintRows(const UITextEditPaintState& state, const DisplayText& display,
+                           const UICommittedLayoutEntry& layout, UILogicalRect clip) noexcept
+{
+    const usize selectedLine = state.focused
+        ? caretLine(display, state.preeditActive ? UITextEditCaretAffinity::Downstream : state.caretAffinity)
+        : display.lineCount;
+    if (!state.multilineEnabled) { return {0, display.lineCount, selectedLine}; }
+    const float startY = layout.contentPlacement.origin.y;
+    const float height = state.style.logicalSize * state.style.lineHeightScale;
+    float scroll = std::isfinite(state.scrollY) ? state.scrollY : 0.0F;
+    const auto& viewport = layout.contentPlacement.contentBox;
+    if (state.followCaretY && selectedLine < display.lineCount && viewport.height > 0.0F)
     {
-        const auto& line = display.lines[index];
-        if (display.caret < line.endCodepoint || display.caret == line.hardBreakCodepoint) { return index; }
-        if (display.caret == line.endCodepoint &&
-            (!isTextEditSoftWrapBoundary(std::span(display.lines).first(display.lineCount), index, display.caret) ||
-             affinity == UITextEditCaretAffinity::Upstream)) { return index; }
+        const float insetY = startY - viewport.y;
+        const float top = insetY + display.lines[selectedLine].top;
+        const float slack = (std::max)(0.0F, viewport.height - height);
+        const float maxScroll = state.preeditActive
+            ? (std::max)(0.0F, insetY + display.lines.back().top + height - viewport.height)
+            : state.visualLayout.maximumScrollY;
+        scroll = std::clamp(std::clamp(scroll, top - slack, top), 0.0F, maxScroll);
     }
-    return display.lineCount - 1U;
+    if (clip.width <= 0.0F || clip.height <= 0.0F) { return {0, 0, selectedLine, scroll}; }
+
+    // Placeholder quads fit their line boxes. For raster fonts allow an em
+    // of overhang plus a device pixel for baseline rounding at either edge.
+    const float margin = hasRaster(state) ? state.style.logicalSize + 1.0F / state.rasterSource.scale.y : 0.0F;
+    const auto first = std::ranges::partition_point(display.lines, [&](const auto& line) {
+        return startY + line.top - scroll + height <= clip.y - margin;
+    });
+    const auto end = std::partition_point(first, display.lines.end(), [&](const auto& line) {
+        return startY + line.top - scroll < clip.bottom() + margin;
+    });
+    return {static_cast<usize>(first - display.lines.begin()), static_cast<usize>(end - display.lines.begin()),
+            selectedLine, scroll};
 }
 
 }
 
 Core::Result<usize> UITextEditPaintEmitter::countEntries(
-    UITextEditPaintScratch& scratch, const UITextEditPaintState& state) noexcept
+    UITextEditPaintScratch& scratch, const UICommittedLayoutEntry& layoutEntry,
+    const UITextEditPaintState& state) noexcept
 {
     // Multiline hit testing always uses visual rows and scrollY, even before focus.
     if (!state.focused && !state.multilineEnabled)
@@ -218,9 +261,11 @@ Core::Result<usize> UITextEditPaintEmitter::countEntries(
     }
     DisplayText display;
     if (auto status = prepareDisplay(state, scratch, display); !status) { return Core::failure(status.error()); }
-    usize count = state.focused ? 1U : 0U; // caret
+    const auto clip = intersectRects(layoutEntry.effectiveClip, layoutEntry.contentPlacement.contentBox);
+    const auto rows = resolvePaintRows(state, display, layoutEntry, clip);
+    usize count = rows.first <= rows.caret && rows.caret < rows.end ? 1U : 0U;
     UITextEditLineCursor lineCursor;
-    for (usize index = 0; index < display.lineCount; ++index)
+    for (usize index = rows.first; index < rows.end; ++index)
     {
         const auto& line = display.lines[index];
         const auto text = lineCursor.next(display.text, line);
@@ -269,7 +314,7 @@ Core::Result<usize> UITextEditPaintEmitter::countEntries(
     return count;
 }
 
-Core::Result<std::optional<UITextEditCaretGeometry>> UITextEditPaintEmitter::append(
+Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
     UITextEditPaintScratch& scratch, std::pmr::vector<UICommittedPaintEntry>& output, const UICommittedLayoutEntry& layoutEntry,
     u32& ordinal, const UITextEditPaintState& state) noexcept
 {
@@ -300,41 +345,26 @@ Core::Result<std::optional<UITextEditCaretGeometry>> UITextEditPaintEmitter::app
                 state.textColor, cursor.x, cursor.y, state.rasterSource, &cursor); !status)
             { return Core::failure(status.error()); }
         }
-        return std::optional<UITextEditCaretGeometry>{};
+        return UITextEditPaintResult{};
     }
     DisplayText display;
     if (auto status = prepareDisplay(state, scratch, display); !status) { return Core::failure(status.error()); }
     const float height = state.style.logicalSize * state.style.lineHeightScale;
     const float fallback = state.style.logicalSize * state.style.advanceScale;
-    float scroll = state.multilineEnabled && std::isfinite(state.scrollY) ? state.scrollY : 0.0F;
-    const usize selectedLine = state.focused
-        ? caretLine(display, state.preeditActive ? UITextEditCaretAffinity::Downstream : state.caretAffinity)
-        : display.lineCount;
-    const auto& viewport = layout.contentPlacement.contentBox;
-    if (state.followCaretY && selectedLine < display.lineCount && viewport.height > 0.0F)
-    {
-        // Reuse the exact row chosen for painting, including wrap affinity and
-        // preedit. If a full line cannot fit, keep its top in view.
-        const float insetY = startY - viewport.y;
-        const float top = insetY + display.lines[selectedLine].top;
-        const float slack = (std::max)(0.0F, viewport.height - height);
-        const float maxScroll = state.preeditActive
-            ? (std::max)(0.0F, insetY + display.lines.back().top + height - viewport.height)
-            : state.visualLayout.maximumScrollY;
-        scroll = std::clamp(std::clamp(scroll, top - slack, top), 0.0F, maxScroll);
-    }
+    const auto rows = resolvePaintRows(state, display, layout, layout.effectiveClip);
+    const usize selectedLine = rows.caret;
     std::optional<UITextEditCaretGeometry> caret;
     UILogicalPoint caretRunOrigin{};
     const bool followsGlyphRun = hasRaster(state);
     const auto pixelSnap = followsGlyphRun ? state.style.pixelSnap : UITextPixelSnap::None;
     UITextEditLineCursor lineCursor;
-    for (usize index = 0; index < display.lineCount; ++index)
+    for (usize index = rows.first; index < rows.end; ++index)
     {
         const auto& line = display.lines[index];
         const auto text = lineCursor.next(display.text, line);
         auto lineState = state;
         lineState.style.direction = line.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
-        const float y = startY + line.top - scroll;
+        const float y = startY + line.top - rows.scroll;
         const bool hasSelection = hasSelectionOnLine(line, display.selection);
         std::span<const UITextScalarMetrics> scalars{};
         float lineWidth = static_cast<float>(line.endCodepoint - line.beginCodepoint) * fallback;
@@ -369,7 +399,7 @@ Core::Result<std::optional<UITextEditCaretGeometry>> UITextEditPaintEmitter::app
                     lineX -= scrollX;
                 }
             }
-            caret = UITextEditCaretGeometry{{lineX + caretX, y, caretWidth, height}, layout.effectiveClip, scrollX, scroll};
+            caret = UITextEditCaretGeometry{{lineX + caretX, y, caretWidth, height}, layout.effectiveClip, scrollX};
         }
         const UILogicalPoint runOrigin = followsGlyphRun ? UILogicalPoint{lineX, baselineY} : UILogicalPoint{};
         // Paint the caret last, but retain its own row's scrolled baseline.
@@ -402,6 +432,6 @@ Core::Result<std::optional<UITextEditCaretGeometry>> UITextEditPaintEmitter::app
             .kind = UICommittedPaintKind::SolidQuad, .glyphRunOrigin = caretRunOrigin,
             .glyphPixelSnap = pixelSnap, .followsGlyphRun = followsGlyphRun});
     }
-    return caret;
+    return UITextEditPaintResult{caret, rows.scroll};
 }
 } // namespace Tina::UI::Detail

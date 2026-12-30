@@ -430,6 +430,59 @@ TEST(FreeTypeTextMeasurementTests, ShapeAndLongMultilineMeasureIgnoreImageBudget
     EXPECT_EQ(raster.error().code, UI::UIErrorCode::CapacityExceeded);
 }
 
+TEST(FreeTypeTextMeasurementTests, MultilinePaintBudgetFollowsViewportAndCaret)
+{
+    const auto font = loadFontBytes(resolveOptionalFontPath());
+    if (font.empty()) { GTEST_SKIP() << "No outline font fixture"; }
+    auto windows = WindowPool::Create(1).value();
+    auto context = UI::UIContext::Create(windows.tryEmplace(1).value(),
+        {.paintSnapshotCapacity = 5, .applyDefaultProductChrome = false},
+        UI::createFreeTypeTextRasterizer({.maxGlyphsPerRaster = 2}).value()).value();
+    ASSERT_TRUE(context->text().openTextFont(font));
+    auto root = context->authoring().rootBuilder().createRoot().value();
+    auto updater = context->authoring().treeUpdater(root).value();
+    // The middle row exceeds the raster budget. It must never be rasterized
+    // while jumping between the two ends of the document.
+    auto descriptor = UI::makeTextEditElement("中\n中\n中\nABCD\n文\n文\n文");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 16.0F, .lineHeightScale = 1.5F};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    descriptor.textEditMultiline = {.enabled = true, .maximumVisualLines = 8};
+    const auto edit = updater.createElement(root.rootNodeId(), descriptor).value();
+    UI::UILayoutStyle layout{};
+    layout.size.width = UI::UILayoutLength::Px(100.0F);
+    layout.size.height = UI::UILayoutLength::Px(24.0F);
+    ASSERT_TRUE(updater.setLayoutStyle(edit, layout));
+    auto status = context->publication().commitLayout({100.0F, 24.0F});
+    ASSERT_TRUE(status) << status.error().message;
+    const auto revision = context->publication().glyphAtlasPageRevision();
+    ASSERT_TRUE(context->input().requestFocus(edit));
+    ASSERT_TRUE(updater.setTextSelection(edit, {0, 16}));
+    status = context->publication().commitLayout({100.0F, 24.0F});
+    ASSERT_TRUE(status) << status.error().message;
+    EXPECT_GT(context->publication().glyphAtlasPageRevision(), revision);
+    const auto caret = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(caret);
+    EXPECT_FLOAT_EQ(caret->y, 0.0F);
+    EXPECT_GT(caret->x, 0.0F);
+    const auto lastRevision = context->publication().glyphAtlasPageRevision();
+    const auto lastPaint = context->statistics().paintRevision;
+    ASSERT_TRUE(updater.setTextSelection(edit, {6, 6}));
+    status = context->publication().commitLayout({100.0F, 24.0F});
+    ASSERT_FALSE(status);
+    EXPECT_EQ(status.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(context->statistics().paintRevision, lastPaint);
+    EXPECT_EQ(context->publication().committedTextInputCaretRect(), caret);
+    EXPECT_EQ(context->publication().glyphAtlasPageRevision(), lastRevision);
+
+    ASSERT_TRUE(updater.setTextSelection(edit, {16, 0}));
+    ASSERT_TRUE(context->publication().commitLayout({100.0F, 24.0F}));
+    EXPECT_EQ(context->publication().glyphAtlasPageRevision(), lastRevision);
+    const auto first = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(first);
+    EXPECT_FLOAT_EQ(first->x, 0.0F);
+    EXPECT_FLOAT_EQ(first->y, 0.0F);
+}
+
 TEST(FreeTypeTextMeasurementTests, VerticalNavigationIgnoresDocumentWideGlyphImageBudget)
 {
     const auto font = loadFontBytes(resolveOptionalFontPath());

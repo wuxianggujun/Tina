@@ -6,6 +6,7 @@
 
 #include <array>
 #include <memory_resource>
+#include <string>
 #include <vector>
 
 namespace Tina::Tests {
@@ -156,6 +157,59 @@ class BorrowInvalidatingRasterizer final : public UI::IUITextRasterizer {
     u32 shapeCallCount = 0;
 };
 
+TEST_F(UITextEditPaintEmitterTests, LongSelectionOnlyProcessesRowsNearTheAncestorClip)
+{
+    BorrowInvalidatingRasterizer rasterizer;
+    std::array<UI::Detail::UITextEditVisualLine, 64> lines{};
+    std::string text(64, 'A');
+    text[32] = 'B';
+    UI::Detail::UITextEditVisualLayout visual{};
+    ASSERT_TRUE(UI::Detail::buildTextEditVisualLayout(text, 5, 30, 15, 5,
+        UI::UITextEditWrapMode::SoftWrap, {}, lines, visual));
+    ASSERT_EQ(visual.lineCount, 64U);
+    UI::Detail::UITextEditPaintState state{
+        .focused = true, .committedText = text, .selection = {0, 64},
+        .style = testStyle(), .textColor = textColor(),
+        .rasterSource = {.rasterizer = &rasterizer, .face = BorrowInvalidatingRasterizer::Face,
+                         .atlas = rasterizer.atlas.get()},
+        .multilineEnabled = true, .wrapMode = UI::UITextEditWrapMode::SoftWrap,
+        .visualLines = lines, .visualLayout = visual, .scrollY = 32 * 15.0F,
+    };
+    auto layout = testLayout();
+    layout.effectiveClip = {5, 12, 50, 15};
+    const auto count = UI::Detail::UITextEditPaintEmitter::countEntries(scratch, layout, state);
+    ASSERT_TRUE(count);
+    // One visible row plus the two adjacent rows for overhanging glyphs.
+    EXPECT_EQ(*count, 6U);
+    EXPECT_EQ(rasterizer.rasterCallCount, 3U);
+    EXPECT_EQ(rasterizer.shapeCallCount, 3U);
+    std::pmr::vector<UI::UICommittedPaintEntry> output;
+    output.reserve(*count);
+    u32 ordinal = 0;
+    const auto result = UI::Detail::UITextEditPaintEmitter::append(scratch, output, layout, ordinal, state);
+    ASSERT_TRUE(result);
+    EXPECT_FALSE(result->caret);
+    ASSERT_EQ(output.size(), *count);
+    EXPECT_EQ(ordinal, *count);
+    EXPECT_EQ(rasterizer.rasterCallCount, 6U);
+    EXPECT_EQ(rasterizer.shapeCallCount, 6U);
+    EXPECT_FLOAT_EQ(output[2].worldRect.width, 7.0F);
+    EXPECT_FLOAT_EQ(output[3].worldRect.y, 12.0F);
+
+    // Even when the ancestor hides the entire edit, keep its scroll for hit testing.
+    state.followCaretY = true;
+    layout.effectiveClip = {};
+    output.clear();
+    EXPECT_EQ(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, layout, state), 0U);
+    const auto hidden = UI::Detail::UITextEditPaintEmitter::append(scratch, output, layout, ordinal, state);
+    ASSERT_TRUE(hidden);
+    EXPECT_FLOAT_EQ(hidden->scrollY, visual.maximumScrollY);
+    EXPECT_FALSE(hidden->caret);
+    EXPECT_TRUE(output.empty());
+    EXPECT_EQ(rasterizer.rasterCallCount, 6U);
+    EXPECT_EQ(rasterizer.shapeCallCount, 6U);
+}
+
 TEST_F(UITextEditPaintEmitterTests, VisualRowsEmitPerRowSelectionAndCaret)
 {
     const std::array lines{
@@ -174,12 +228,12 @@ TEST_F(UITextEditPaintEmitterTests, VisualRowsEmitPerRowSelectionAndCaret)
         .visualLines = lines,
         .visualLayout = {.lineCount = 2, .lineHeight = 15.0F, .contentHeight = 30.0F},
     };
-    EXPECT_EQ(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, state), 5U);
+    EXPECT_EQ(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, testLayout(), state), 5U);
 
     std::pmr::vector<UI::UICommittedPaintEntry> output;
     output.reserve(5);
     u32 nextPaintOrdinal = 0;
-    const auto caret = UI::Detail::UITextEditPaintEmitter::append(scratch,
+    const auto paintResult = UI::Detail::UITextEditPaintEmitter::append(scratch,
         output, testLayout(), nextPaintOrdinal, state);
 
     ASSERT_EQ(output.size(), 5U);
@@ -191,9 +245,9 @@ TEST_F(UITextEditPaintEmitterTests, VisualRowsEmitPerRowSelectionAndCaret)
     EXPECT_FLOAT_EQ(output[3].worldRect.y, 27.0F);
     EXPECT_FLOAT_EQ(output[4].worldRect.x, 15.0F);
     EXPECT_FLOAT_EQ(output[4].worldRect.y, 27.0F);
-    ASSERT_TRUE(caret.has_value()) << (caret ? "" : caret.error().message);
-    ASSERT_TRUE(caret->has_value());
-    EXPECT_EQ((*caret)->worldRect, output[4].worldRect);
+    ASSERT_TRUE(paintResult.has_value()) << (paintResult ? "" : paintResult.error().message);
+    ASSERT_TRUE(paintResult->caret.has_value());
+    EXPECT_EQ(paintResult->caret->worldRect, output[4].worldRect);
     EXPECT_EQ(nextPaintOrdinal, 5U);
 }
 
@@ -221,22 +275,22 @@ TEST_F(UITextEditPaintEmitterTests, SoftWrapCaretAffinitySelectsTheSharedBoundar
     };
 
     std::pmr::vector<UI::UICommittedPaintEntry> output;
-    output.reserve(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, state).value());
+    output.reserve(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, testLayout(), state).value());
     u32 nextPaintOrdinal = 0;
-    auto caret = UI::Detail::UITextEditPaintEmitter::append(scratch,
+    auto paintResult = UI::Detail::UITextEditPaintEmitter::append(scratch,
         output, testLayout(), nextPaintOrdinal, state);
-    ASSERT_TRUE(caret.has_value()) << (caret ? "" : caret.error().message);
-    ASSERT_TRUE(caret->has_value());
-    EXPECT_FLOAT_EQ((*caret)->worldRect.y, 12.0F);
+    ASSERT_TRUE(paintResult.has_value()) << (paintResult ? "" : paintResult.error().message);
+    ASSERT_TRUE(paintResult->caret.has_value());
+    EXPECT_FLOAT_EQ(paintResult->caret->worldRect.y, 12.0F);
 
     state.caretAffinity = UI::Detail::UITextEditCaretAffinity::Downstream;
     output.clear();
     nextPaintOrdinal = 0;
-    caret = UI::Detail::UITextEditPaintEmitter::append(scratch,
+    paintResult = UI::Detail::UITextEditPaintEmitter::append(scratch,
         output, testLayout(), nextPaintOrdinal, state);
-    ASSERT_TRUE(caret.has_value()) << (caret ? "" : caret.error().message);
-    ASSERT_TRUE(caret->has_value());
-    EXPECT_FLOAT_EQ((*caret)->worldRect.y, 27.0F);
+    ASSERT_TRUE(paintResult.has_value()) << (paintResult ? "" : paintResult.error().message);
+    ASSERT_TRUE(paintResult->caret.has_value());
+    EXPECT_FLOAT_EQ(paintResult->caret->worldRect.y, 27.0F);
 }
 
 TEST_F(UITextEditPaintEmitterTests, MultilineLfPaintKeepsRowsClippedAndCountsDrawableGlyphs)
@@ -246,12 +300,12 @@ TEST_F(UITextEditPaintEmitterTests, MultilineLfPaintKeepsRowsClippedAndCountsDra
         .style = testStyle(),
         .textColor = textColor(),
     };
-    EXPECT_EQ(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, state), 2U);
+    EXPECT_EQ(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, testLayout(), state), 2U);
 
     std::pmr::vector<UI::UICommittedPaintEntry> output;
     output.reserve(2);
     u32 nextPaintOrdinal = 0;
-    const auto caret = UI::Detail::UITextEditPaintEmitter::append(scratch,
+    const auto paintResult = UI::Detail::UITextEditPaintEmitter::append(scratch,
         output, testLayout(), nextPaintOrdinal, state);
 
     ASSERT_EQ(output.size(), 2U);
@@ -260,8 +314,8 @@ TEST_F(UITextEditPaintEmitterTests, MultilineLfPaintKeepsRowsClippedAndCountsDra
     EXPECT_FLOAT_EQ(output[1].worldRect.x, 10.0F);
     EXPECT_FLOAT_EQ(output[1].worldRect.y, 27.0F);
     EXPECT_EQ(output[0].effectiveClip, testLayout().contentPlacement.contentBox);
-    ASSERT_TRUE(caret);
-    EXPECT_FALSE(caret->has_value());
+    ASSERT_TRUE(paintResult);
+    EXPECT_FALSE(paintResult->caret.has_value());
     EXPECT_EQ(nextPaintOrdinal, 2U);
 }
 TEST_F(UITextEditPaintEmitterTests, CountsAndEmitsUnfocusedCommittedText)
@@ -271,13 +325,13 @@ TEST_F(UITextEditPaintEmitterTests, CountsAndEmitsUnfocusedCommittedText)
         .style = testStyle(),
         .textColor = textColor(),
     };
-    EXPECT_EQ(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, state), 3U);
+    EXPECT_EQ(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, testLayout(), state), 3U);
 
     std::pmr::vector<UI::UICommittedPaintEntry> output;
     output.reserve(3);
     u32 nextPaintOrdinal = 4;
     const UI::UICommittedLayoutEntry layout = testLayout();
-    const auto caret = UI::Detail::UITextEditPaintEmitter::append(scratch,
+    const auto paintResult = UI::Detail::UITextEditPaintEmitter::append(scratch,
         output, layout, nextPaintOrdinal, state);
 
     ASSERT_EQ(output.size(), 3U);
@@ -287,8 +341,8 @@ TEST_F(UITextEditPaintEmitterTests, CountsAndEmitsUnfocusedCommittedText)
     EXPECT_EQ(output[0].effectiveClip, layout.contentPlacement.contentBox);
     EXPECT_EQ(output[0].paintOrdinal, 4U);
     EXPECT_EQ(output[2].paintOrdinal, 6U);
-    ASSERT_TRUE(caret);
-    EXPECT_FALSE(caret->has_value());
+    ASSERT_TRUE(paintResult);
+    EXPECT_FALSE(paintResult->caret.has_value());
     EXPECT_EQ(nextPaintOrdinal, 7U);
 }
 
@@ -305,12 +359,12 @@ TEST_F(UITextEditPaintEmitterTests, EmitsSelectionBeforeSelectedTextAndPlacesRev
         .selectionColor = selectionColor,
         .caretColor = caretColor,
     };
-    EXPECT_EQ(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, state), 5U);
+    EXPECT_EQ(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, testLayout(), state), 5U);
 
     std::pmr::vector<UI::UICommittedPaintEntry> output;
     output.reserve(5);
     u32 nextPaintOrdinal = 0;
-    const auto caret = UI::Detail::UITextEditPaintEmitter::append(scratch,
+    const auto paintResult = UI::Detail::UITextEditPaintEmitter::append(scratch,
         output, testLayout(), nextPaintOrdinal, state);
 
     ASSERT_EQ(output.size(), 5U);
@@ -330,9 +384,9 @@ TEST_F(UITextEditPaintEmitterTests, EmitsSelectionBeforeSelectedTextAndPlacesRev
     EXPECT_FLOAT_EQ(output[4].worldRect.width, 2.0F);
     EXPECT_EQ(output[4].solidFill, caretColor);
     EXPECT_EQ(output[4].paintOrdinal, 4U);
-    ASSERT_TRUE(caret.has_value()) << (caret ? "" : caret.error().message);
-    ASSERT_TRUE(caret->has_value());
-    EXPECT_EQ((*caret)->worldRect, output[4].worldRect);
+    ASSERT_TRUE(paintResult.has_value()) << (paintResult ? "" : paintResult.error().message);
+    ASSERT_TRUE(paintResult->caret.has_value());
+    EXPECT_EQ(paintResult->caret->worldRect, output[4].worldRect);
     EXPECT_EQ(nextPaintOrdinal, 5U);
 }
 
@@ -348,12 +402,12 @@ TEST_F(UITextEditPaintEmitterTests, ReplacesSelectionWithPreeditAndPlacesCaretAt
         .style = testStyle(),
         .textColor = textColor(),
     };
-    EXPECT_EQ(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, state), 5U);
+    EXPECT_EQ(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, testLayout(), state), 5U);
 
     std::pmr::vector<UI::UICommittedPaintEntry> output;
     output.reserve(5);
     u32 nextPaintOrdinal = 8;
-    const auto caret = UI::Detail::UITextEditPaintEmitter::append(scratch,
+    const auto paintResult = UI::Detail::UITextEditPaintEmitter::append(scratch,
         output, testLayout(), nextPaintOrdinal, state);
 
     const UI::UIPremultipliedRgba8Color expectedPreedit = UI::premultiply(UI::UIStraightSrgba8Color{
@@ -369,9 +423,9 @@ TEST_F(UITextEditPaintEmitterTests, ReplacesSelectionWithPreeditAndPlacesCaretAt
     EXPECT_EQ(output[3].solidFill, textColor());
     EXPECT_FLOAT_EQ(output[4].worldRect.x, 20.0F);
     EXPECT_EQ(output[4].paintOrdinal, 12U);
-    ASSERT_TRUE(caret.has_value()) << (caret ? "" : caret.error().message);
-    ASSERT_TRUE(caret->has_value());
-    EXPECT_EQ((*caret)->worldRect, output[4].worldRect);
+    ASSERT_TRUE(paintResult.has_value()) << (paintResult ? "" : paintResult.error().message);
+    ASSERT_TRUE(paintResult->caret.has_value());
+    EXPECT_EQ(paintResult->caret->worldRect, output[4].worldRect);
     EXPECT_EQ(nextPaintOrdinal, 13U);
 }
 
@@ -400,9 +454,9 @@ TEST_F(UITextEditPaintEmitterTests, ReshapedVisualRowsDoNotReadInvalidatedBorrow
     };
 
     std::pmr::vector<UI::UICommittedPaintEntry> output;
-    output.reserve(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, state).value());
+    output.reserve(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, testLayout(), state).value());
     u32 nextPaintOrdinal = 0;
-    const auto caret = UI::Detail::UITextEditPaintEmitter::append(scratch,
+    const auto paintResult = UI::Detail::UITextEditPaintEmitter::append(scratch,
         output, testLayout(), nextPaintOrdinal, state);
 
     EXPECT_GT(rasterizer.rasterCallCount, 1U);
@@ -410,10 +464,10 @@ TEST_F(UITextEditPaintEmitterTests, ReshapedVisualRowsDoNotReadInvalidatedBorrow
     EXPECT_FLOAT_EQ(output[0].worldRect.x, 10.0F);
     EXPECT_FLOAT_EQ(output[1].worldRect.x, 10.0F);
     EXPECT_FLOAT_EQ(output[1].worldRect.y, 27.0F);
-    ASSERT_TRUE(caret.has_value()) << (caret ? "" : caret.error().message);
-    ASSERT_TRUE(caret->has_value());
-    EXPECT_FLOAT_EQ((*caret)->worldRect.x, 17.0F);
-    EXPECT_FLOAT_EQ((*caret)->worldRect.y, 27.0F);
+    ASSERT_TRUE(paintResult.has_value()) << (paintResult ? "" : paintResult.error().message);
+    ASSERT_TRUE(paintResult->caret.has_value());
+    EXPECT_FLOAT_EQ(paintResult->caret->worldRect.x, 17.0F);
+    EXPECT_FLOAT_EQ(paintResult->caret->worldRect.y, 27.0F);
 }
 
 TEST_F(UITextEditPaintEmitterTests, ZeroAdvanceGlyphDoesNotMoveFollowingGlyphOrCaret)
@@ -438,17 +492,17 @@ TEST_F(UITextEditPaintEmitterTests, ZeroAdvanceGlyphDoesNotMoveFollowingGlyphOrC
     };
 
     std::pmr::vector<UI::UICommittedPaintEntry> output;
-    output.reserve(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, state).value());
+    output.reserve(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, testLayout(), state).value());
     u32 nextPaintOrdinal = 0;
-    const auto caret = UI::Detail::UITextEditPaintEmitter::append(scratch,
+    const auto paintResult = UI::Detail::UITextEditPaintEmitter::append(scratch,
         output, testLayout(), nextPaintOrdinal, state);
 
     ASSERT_EQ(output.size(), 4U);
     EXPECT_FLOAT_EQ(output[1].worldRect.x, 13.0F);
     EXPECT_FLOAT_EQ(output[2].worldRect.x, 13.0F);
-    ASSERT_TRUE(caret.has_value()) << (caret ? "" : caret.error().message);
-    ASSERT_TRUE(caret->has_value());
-    EXPECT_FLOAT_EQ((*caret)->worldRect.x, 20.0F);
+    ASSERT_TRUE(paintResult.has_value()) << (paintResult ? "" : paintResult.error().message);
+    ASSERT_TRUE(paintResult->caret.has_value());
+    EXPECT_FLOAT_EQ(paintResult->caret->worldRect.x, 20.0F);
 }
 
 TEST_F(UITextEditPaintEmitterTests, MultilinePreeditUsesSoftWrapAndVerticalScrollForCaret)
@@ -471,19 +525,50 @@ TEST_F(UITextEditPaintEmitterTests, MultilinePreeditUsesSoftWrapAndVerticalScrol
     layout.contentPlacement.contentBox.width = 12.0F;
 
     std::pmr::vector<UI::UICommittedPaintEntry> output;
-    output.reserve(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, state).value());
+    output.reserve(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, layout, state).value());
     u32 nextPaintOrdinal = 0;
-    const auto caret = UI::Detail::UITextEditPaintEmitter::append(scratch,
+    const auto paintResult = UI::Detail::UITextEditPaintEmitter::append(scratch,
         output, layout, nextPaintOrdinal, state);
 
     ASSERT_EQ(output.size(), 7U);
-    ASSERT_TRUE(caret.has_value()) << (caret ? "" : caret.error().message);
-    ASSERT_TRUE(caret->has_value());
-    EXPECT_FLOAT_EQ((*caret)->worldRect.x, 15.0F);
-    EXPECT_FLOAT_EQ((*caret)->worldRect.y, 12.0F);
-    EXPECT_EQ((*caret)->effectiveClip,
+    ASSERT_TRUE(paintResult.has_value()) << (paintResult ? "" : paintResult.error().message);
+    ASSERT_TRUE(paintResult->caret.has_value());
+    EXPECT_FLOAT_EQ(paintResult->caret->worldRect.x, 15.0F);
+    EXPECT_FLOAT_EQ(paintResult->caret->worldRect.y, 12.0F);
+    EXPECT_EQ(paintResult->caret->effectiveClip,
               (UI::UILogicalRect{.x = 5.0F, .y = 6.0F, .width = 12.0F, .height = 30.0F}));
-    EXPECT_EQ(output.back().worldRect, (*caret)->worldRect);
+    EXPECT_EQ(output.back().worldRect, paintResult->caret->worldRect);
+}
+
+TEST_F(UITextEditPaintEmitterTests, ClippedPreeditKeepsAbsoluteTintOffsetsAndBothPartialRows)
+{
+    const UI::Detail::UITextEditPaintState state{
+        .focused = true, .preeditActive = true, .committedText = "中A文BCD",
+        .selection = {3, 3}, .preeditText = "xy", .preeditCursorCodepoint = 1,
+        .style = testStyle(), .textColor = textColor(), .availableWidth = 10.0F,
+        .multilineEnabled = true, .wrapMode = UI::UITextEditWrapMode::SoftWrap,
+        .scrollY = 15.0F,
+    };
+    auto layout = testLayout();
+    layout.contentPlacement.contentBox.width = 10.0F;
+    layout.effectiveClip = {5, 26, 10, 2}; // One pixel each of 文x and yB.
+    const auto count = UI::Detail::UITextEditPaintEmitter::countEntries(scratch, layout, state);
+    ASSERT_EQ(count, 5U);
+    std::pmr::vector<UI::UICommittedPaintEntry> output;
+    output.reserve(*count);
+    u32 ordinal = 0;
+    const auto result = UI::Detail::UITextEditPaintEmitter::append(scratch, output, layout, ordinal, state);
+    ASSERT_TRUE(result);
+    ASSERT_TRUE(result->caret);
+    ASSERT_EQ(output.size(), *count);
+    EXPECT_EQ(output[0].solidFill, textColor());
+    EXPECT_NE(output[1].solidFill, textColor());
+    EXPECT_EQ(output[2].solidFill, output[1].solidFill);
+    EXPECT_EQ(output[3].solidFill, textColor());
+    EXPECT_FLOAT_EQ(output[0].worldRect.y, 12.0F);
+    EXPECT_FLOAT_EQ(output[2].worldRect.y, 27.0F);
+    EXPECT_FLOAT_EQ(result->caret->worldRect.y, 27.0F);
+    EXPECT_EQ(result->caret->effectiveClip, layout.effectiveClip);
 }
 
 TEST_F(UITextEditPaintEmitterTests, TransparentCommittedTextOnlyBudgetsVisiblePreeditAndCaret)
@@ -492,7 +577,7 @@ TEST_F(UITextEditPaintEmitterTests, TransparentCommittedTextOnlyBudgetsVisiblePr
         .focused = true, .preeditActive = true, .committedText = "ABCDE",
         .selection = {2, 2}, .preeditText = "x", .preeditCursorCodepoint = 1,
         .style = testStyle(), .textColor = {}};
-    auto count = UI::Detail::UITextEditPaintEmitter::countEntries(scratch, state);
+    auto count = UI::Detail::UITextEditPaintEmitter::countEntries(scratch, testLayout(), state);
     ASSERT_TRUE(count);
     EXPECT_EQ(*count, 2U);
     std::pmr::vector<UI::UICommittedPaintEntry> output;

@@ -57,6 +57,11 @@ struct UITextEditCaretGeometry final {
     UILogicalRect worldRect{};
     UILogicalRect effectiveClip{};
     float scrollX = 0.0F;
+};
+
+struct UITextEditPaintResult final {
+    std::optional<UITextEditCaretGeometry> caret{};
+    // An ancestor may clip the caret even after the edit scrolled to it.
     float scrollY = 0.0F;
 };
 
@@ -75,9 +80,10 @@ struct UITextEditPaintScratch final {
 class UITextEditPaintEmitter final {
   public:
     [[nodiscard]] static Core::Result<usize> countEntries(
-        UITextEditPaintScratch& scratch, const UITextEditPaintState& state) noexcept;
+        UITextEditPaintScratch& scratch, const UICommittedLayoutEntry& layoutEntry,
+        const UITextEditPaintState& state) noexcept;
 
-    [[nodiscard]] static Core::Result<std::optional<UITextEditCaretGeometry>>
+    [[nodiscard]] static Core::Result<UITextEditPaintResult>
     append(UITextEditPaintScratch& scratch, std::pmr::vector<UICommittedPaintEntry>& output,
            const UICommittedLayoutEntry& layoutEntry, u32& nextPaintOrdinal,
            const UITextEditPaintState& state) noexcept;

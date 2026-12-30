@@ -879,7 +879,7 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
     paintEntryCount += controlPaintBatch->size();
     UICommittedLayoutEntry textLayoutEntry = layoutEntry;
     textLayoutEntry.contentPlacement = virtualGridTextPlacement(layoutEntry);
-    auto textCount = Detail::UITextEditPaintEmitter::countEntries(textPaintScratch,
+    auto textCount = Detail::UITextEditPaintEmitter::countEntries(textPaintScratch, textLayoutEntry,
         resolveTextEditPaintStateFor(
             textLayoutEntry, false, useCandidateTextEditVisualState));
     if (!textCount) { return Core::failure(textCount.error()); }
@@ -994,12 +994,12 @@ Core::Status UIContext::Impl::appendTextGlyphPaints(std::pmr::vector<UICommitted
     const auto appended = Detail::UITextEditPaintEmitter::append(
         textPaintScratch, output, textLayoutEntry, nextPaintOrdinal, state);
     if (!appended) { return Core::failure(appended.error()); }
-    const auto& caretGeometry = *appended;
+    const auto& caretGeometry = appended->caret;
     // Preedit rows only exist in paint scratch. Keep their temporary offset
     // out of the committed document so cancellation restores the same view.
-    if (caretGeometry && useCandidateTextEditVisualState && state.followCaretY && !state.preeditActive)
+    if (useCandidateTextEditVisualState && state.followCaretY && !state.preeditActive)
     {
-        candidateTextEditScrollYByNodeIndex[layoutEntry.node.index()] = caretGeometry->scrollY;
+        candidateTextEditScrollYByNodeIndex[layoutEntry.node.index()] = appended->scrollY;
     }
     if (caretGeometry && caretGeometry->scrollX != 0.0F)
     {

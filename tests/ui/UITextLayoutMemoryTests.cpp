@@ -100,7 +100,10 @@ TEST(UITextLayoutMemoryTests, PreeditBeyond64KiBGrowsAndReusesScratchWithoutASta
         .focused = true, .preeditActive = true, .committedText = "AB",
         .selection = {1, 1}, .preeditText = preedit, .preeditCursorCodepoint = 70000,
         .style = {.logicalSize = 10.0F, .advanceScale = 0.5F, .lineHeightScale = 1.5F}};
-    const auto count = UI::Detail::UITextEditPaintEmitter::countEntries(scratch, state);
+    UI::UICommittedLayoutEntry layout;
+    layout.contentPlacement.contentBox = {0, 0, 400000, 30};
+    layout.effectiveClip = layout.contentPlacement.contentBox;
+    const auto count = UI::Detail::UITextEditPaintEmitter::countEntries(scratch, layout, state);
     ASSERT_TRUE(count);
     EXPECT_EQ(*count, 70001U);
     EXPECT_EQ(scratch.composition.size(), 70002U);
@@ -109,15 +112,12 @@ TEST(UITextLayoutMemoryTests, PreeditBeyond64KiBGrowsAndReusesScratchWithoutASta
     std::pmr::vector<UI::UICommittedPaintEntry> output;
     output.reserve(*count);
     u32 ordinal = 0;
-    UI::UICommittedLayoutEntry layout;
-    layout.contentPlacement.contentBox = {0, 0, 400000, 30};
-    layout.effectiveClip = layout.contentPlacement.contentBox;
-    ASSERT_TRUE(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, state));
-    const auto caret = UI::Detail::UITextEditPaintEmitter::append(scratch, output, layout, ordinal, state);
-    ASSERT_TRUE(caret);
-    ASSERT_TRUE(caret->has_value());
+    ASSERT_TRUE(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, layout, state));
+    const auto paintResult = UI::Detail::UITextEditPaintEmitter::append(scratch, output, layout, ordinal, state);
+    ASSERT_TRUE(paintResult);
+    ASSERT_TRUE(paintResult->caret.has_value());
     EXPECT_EQ(output.size(), *count);
-    EXPECT_FLOAT_EQ((*caret)->worldRect.x, 350005.0F);
+    EXPECT_FLOAT_EQ(paintResult->caret->worldRect.x, 350005.0F);
     EXPECT_EQ(resource.allocations, allocations);
 }
 

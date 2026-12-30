@@ -375,29 +375,36 @@ TEST_F(UITextEditTest, MultilinePaintAndPointerKeepTheSameRowsAcrossFocusAndScro
     assertOk(updater.setTextSelection(*edit, {.anchorCodepoint = 2, .caretCodepoint = 0}));
     publishLayout();
 
-    // The placeholder font emits one quad per scalar except LF. No selection
-    // or caret should remain when the edit loses focus.
-    const auto expectUnfocusedRows = [&](float scrollY) {
+    // The built-in face is a rasterizer, so retain one adjacent row at
+    // either edge. Only two glyphs should intersect the content box.
+    const auto expectUnfocusedRows = [&](float scrollY, usize expectedCount) {
         EXPECT_FALSE(context->publication().committedTextInputCaretRect().has_value());
         usize count = 0;
+        usize visible = 0;
         for (const auto& entry : context->publication().committedPaint().entries()) {
             if (entry.node != *edit) { continue; }
+            EXPECT_EQ(entry.kind, UI::UICommittedPaintKind::Glyph);
             EXPECT_FLOAT_EQ(entry.worldRect.x, static_cast<float>(count % 2) * 5.0F);
             EXPECT_FLOAT_EQ(entry.worldRect.y, static_cast<float>(count / 2) * 15.0F - scrollY);
+            if (entry.worldRect.bottom() > entry.effectiveClip.y && entry.worldRect.y < entry.effectiveClip.bottom()) {
+                EXPECT_FLOAT_EQ(entry.worldRect.y, 0.0F);
+                ++visible;
+            }
             ++count;
         }
-        EXPECT_EQ(count, 6U);
+        EXPECT_EQ(count, expectedCount);
+        EXPECT_EQ(visible, 2U);
     };
     assertOk(context->input().clearFocus());
     publishLayout();
-    expectUnfocusedRows(0.0F);
+    expectUnfocusedRows(0.0F, 4U);
 
     auto wheel = makePrimaryPointerInput(window, UI::UIRoutedPointerEventKind::Wheel, 1, 1.0F, 2.0F);
     wheel.delta.y = -1.0F;
     auto scrolled = context->input().routePointerInput(wheel);
     ASSERT_TRUE(scrolled && scrolled->consumed);
     publishLayout();
-    expectUnfocusedRows(15.0F);
+    expectUnfocusedRows(15.0F, 6U);
 
     // C is now the first visible character, after two Unicode scalars.
     auto clicked = context->input().routePointerInput(makePrimaryPointerDown(window, 2, 1.0F, 2.0F));
