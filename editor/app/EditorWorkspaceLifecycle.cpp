@@ -2972,6 +2972,21 @@ void EditorWorkspaceState::enqueueFileDrop(const Tina::Platform::FileDropEvent& 
     }
 }
 
+auto EditorWorkspaceState::hasOpenWorkspaceDialog(
+    const Tina::PrimaryWindowUITreeUpdater& tree) const -> Tina::Core::Result<bool>
+{
+    for (const auto dialog : {sceneAddDialog_.modal, spriteAssetPickerDialog_.modal, dirtyCloseDialog_.modal,
+             sceneDeleteDialog_.modal, projectAssetRemoveDialog_.modal, projectAssetRenameDialog_.modal,
+             projectAssetFolderDialog_.modal, aboutDialog_.modal, commandPaletteDialog_.modal,
+             autosaveRestoreDialog_.modal, preferencesDialog_.modal}) {
+        if (!dialog.hasValue()) continue;
+        auto open = tree.isDialogOpen(dialog);
+        if (!open) return Tina::Core::failure(std::move(open.error()));
+        if (*open) return true;
+    }
+    return false;
+}
+
 auto EditorWorkspaceState::processPendingFileDrops(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
@@ -2992,15 +3007,9 @@ auto EditorWorkspaceState::processPendingFileDrops(
         pendingSceneAddRequest_ || pendingDirtyCloseKey_ || pendingSceneDeleteConfirmation_) {
         return Tina::Core::success();
     }
-    for (const auto dialog : {sceneAddDialog_.modal, spriteAssetPickerDialog_.modal, dirtyCloseDialog_.modal,
-             sceneDeleteDialog_.modal, projectAssetRemoveDialog_.modal, projectAssetRenameDialog_.modal,
-             projectAssetFolderDialog_.modal, aboutDialog_.modal, commandPaletteDialog_.modal,
-             autosaveRestoreDialog_.modal, preferencesDialog_.modal}) {
-        if (!dialog.hasValue()) continue;
-        auto open = tree.isDialogOpen(dialog);
-        if (!open) return Tina::Core::failure(std::move(open.error()));
-        if (*open) return Tina::Core::success();
-    }
+    auto dialogOpen = hasOpenWorkspaceDialog(tree);
+    if (!dialogOpen) return Tina::Core::failure(std::move(dialogOpen.error()));
+    if (*dialogOpen) return Tina::Core::success();
     if (committedPlacement_) {
         if (pendingProjectAssetDrop_ || pendingEditorCommand_) return Core::success();
         const auto placement = *committedPlacement_;

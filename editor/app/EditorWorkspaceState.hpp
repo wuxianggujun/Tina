@@ -5046,6 +5046,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Status updateSourceWatch();
     [[nodiscard]] Core::Status publishProjectCatalog();
     [[nodiscard]] Core::Status pollCatalogExport();
+    [[nodiscard]] Tina::Core::Result<bool> hasOpenWorkspaceDialog(
+        const Tina::PrimaryWindowUITreeUpdater& tree) const;
     [[nodiscard]] Tina::Core::Status processPendingFileDrops(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status refreshProjectCatalog();

@@ -594,6 +594,9 @@ auto EditorWorkspaceState::processPendingAutosaveRestore(
         spriteAssetPickerVisible_ || preferencesOpen_) {
         return Tina::Core::success();
     }
+    auto dialogOpen = hasOpenWorkspaceDialog(tree);
+    if (!dialogOpen) return Tina::Core::failure(std::move(dialogOpen.error()));
+    if (*dialogOpen) return Tina::Core::success();
     return showAutosaveRestoreModal(tree);
 }
 

@@ -372,7 +372,7 @@ viewport 画布右键使用同一套对象操作：位移小于 5 logical px 打
 Fx2D 备份在缓存包内记录效果的 AssetId。恢复时会拒绝归属不符的备份以及缺少归属信息的旧版备份，保留当前文档和备份文件。手动保存的效果资源不受影响。
 
 恢复提示从排队起就会暂缓手动刷新 Catalog、切换项目和提交新的导入 Catalog，Source 目录监听也会暂停轮询。
-即使另一个对话框挡住了恢复提示，目标标签也会保留。用户选择 Restore、Discard 或 Keep Backup 后，
+如果窗口已有对话框，编辑器会保留目标标签并等待该对话框关闭，再显示恢复提示。用户选择 Restore、Discard 或 Keep Backup 后，
 待处理的 Catalog 操作仍会执行原有的未保存检查。
 
 World2D、World3D、TileMap、SpriteAnimation 和 Fx2D 已备份或恢复的修订会复用现有备份。等待期间没有新修改时，编辑器不会再次烘焙或写盘。
