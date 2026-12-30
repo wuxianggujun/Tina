@@ -114,6 +114,7 @@
 #include <tina/ui/UICollapsibleSection.hpp>
 #include <tina/ui/UIColorField.hpp>
 #include <tina/ui/UIColorPicker.hpp>
+#include <tina/ui/UIContextConfig.hpp>
 #include <tina/ui/UIDataGrid.hpp>
 #include <tina/ui/UIDialog.hpp>
 #include <tina/ui/UIListView.hpp>
@@ -195,7 +196,13 @@ inline constexpr float SourceImportKindColumnWidth = 88.0F;
 inline constexpr float SourceImportSourceColumnWidth = 190.0F;
 inline constexpr float SourceImportStatusColumnWidth = 84.0F;
 inline constexpr u32 OutputColumnCapacity = 3;
-inline constexpr u32 OutputMaterializedCapacity = 8;
+inline constexpr u32 EditorOutputHistoryCapacity = 64U;
+inline constexpr Core::usize OutputMessagePreviewBytes = 160U;
+// A tall bottom dock can show the entire log. Allow one paint entry per
+// preview byte plus the level, context and row chrome, on top of the workspace.
+inline constexpr Core::usize EditorPaintSnapshotCapacity =
+    UI::UIContextCapacityConfig::DefaultNodeCapacity +
+    EditorOutputHistoryCapacity * (OutputMessagePreviewBytes + 28U);
 inline constexpr u32 LayoutDebugProjectionCapacity = 4096;
 inline constexpr u32 LayoutDebugTreeMaterializedCapacity = 96;
 inline constexpr u32 LayoutDebugDetailRowCount = 25;
@@ -221,7 +228,7 @@ static_assert(
     LayoutDebugProjectionCapacity * LayoutDebugOverlayCommandsPerNode *
             LayoutDebugOverlayExclusionSplitFactor +
         LayoutDebugSelectedOverlayCommandCapacity *
-            LayoutDebugOverlayExclusionSplitFactor + 8192U);
+            LayoutDebugOverlayExclusionSplitFactor + EditorPaintSnapshotCapacity);
 static_assert(EditorRenderDrawCallCapacity % 1024U == 0U);
 static_assert(EditorRenderDrawCallCapacity < 65535U);
 inline constexpr float OutputSeverityColumnWidth = 76.0F;
@@ -938,13 +945,14 @@ struct EditorOutputHistoryEntry final {
     OutputFilter filter = OutputFilter::Info;
     std::string context{};
     std::string message{};
+    // Empty when the original message can be bound directly to the grid.
+    std::string rowPreview{};
     EditorOutputTargetKind targetKind = EditorOutputTargetKind::None;
     Tina::Core::AssetId targetAssetId{};
     Tina::Editor::EditorDocumentKey targetDocumentKey{};
     u32 targetStableId = 0U;
 };
 
-inline constexpr Tina::Core::usize EditorOutputHistoryCapacity = 64U;
 [[nodiscard]] constexpr Tina::AssetFormat::TargetPlatform editorTargetPlatform() noexcept;
 [[nodiscard]] inline Tina::Core::Status validatePhysicalProjectDirectory(
     const std::filesystem::path& path, std::string_view label)

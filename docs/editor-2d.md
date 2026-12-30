@@ -333,7 +333,12 @@ Scene Delete `UIDialog` 使用显式 `560` logical px surface、两行正文与 
 警告和错误用不同颜色的提示条区分。入退场只用 opacity 与 8 px visual offset，不请求 Focus。Snackbar 在普通 workspace
 之后、Modal/Dialog 之前创建，确保 modal z-order 与 barrier 仍优先；message 在固定 surface 内使用 ellipsis，完整
 UTF-8 文本仍保留在 polite live-region semantics。Inspector 不再保留 `Authoring` 提示段或
-`Move X +1` 调试按钮；Snackbar 负责短时反馈，Output 只保留最多 64 条 presentation history，不成为第二份业务状态。Output 支持 All/Info/Warning/Error 过滤、计数、Clear、选中详情，以及只对真实 AssetId/DocumentKey/scene stable ID 开放的 Locate/双击定位；过滤使用稳定 sequence row key，不从消息字符串解析目标。Panel/Toolbar/Header/Search/Floating/Dialog 使用
+`Move X +1` 调试按钮。Output 保留最近 64 条消息，支持 All/Info/Warning/Error 筛选、计数、Clear 和 Details。
+消息列把换行显示为空格，超过 160 个 UTF-8 字节时在完整字符后加省略号。Details 使用原文，筛选与定位沿用原消息的序号及目标。
+仅带有 AssetId、DocumentKey 或场景稳定 ID 的消息可用 Locate 或双击定位。
+Output 和 History 的行池分别覆盖全部消息和五类文档中最大的历史容量。拉高面板时可以显示所有保留记录，
+缩小时仅绑定可见行及上下各最多两行预加载内容。
+Panel/Toolbar/Header/Search/Floating/Dialog 使用
 6 px 以内圆角和 Raised/Floating/Modal 无模糊 shadow；rounded/stencil descendant clip 与 backdrop/blur 仍不在本轮范围。
 `--world2d-path=<UTF-8 path>` 与 `--world3d-path=<UTF-8 path>` 分别配置两个内部 workspace session；已有文件按各自
 schema 原子加载为 clean baseline，不存在的路径保留为该 workspace 的新文档 Save target。每个 pinned/Catalog tab
@@ -868,7 +873,8 @@ mutation；非法配置或容量失败保留上一份 publication。公共头不
 - transform gizmo 的轴线和平面边界使用同一 Line 原语；rotation ring 使用单个向内描边的
   `UIBoxPaint::Ellipse`，不再拆成弦段。Ellipse 的填充/向内描边由 coverage shader 完成。
 - 原有 axis-aligned 多段近似及其 12K node、32K paint、16K DisplayList 预算代码已经删除。固定160个 grid
-  segment 与256个 gizmo overlay 槽均使用单节点 Line/Ellipse，Editor 因而恢复默认 UI/DisplayList 容量；
+  segment 与256个 gizmo overlay 槽均使用单节点 Line/Ellipse，Editor 保持默认的 4096 个 UI 节点。
+  编辑器为绘制快照单独预留 16128 项，覆盖工作区和最多 64 行 Output 文字及行背景。
   overlay 继续使用 `PointerHitPolicy::Ignore`，effective clip 仍是 axis-aligned scissor，几何命中继续由
   gizmo backend 负责。Editor 不再为整个 backbuffer 打开 8× MSAA，跨 GPU UI-003 golden 仍由 backlog
   `RENDER-LINES-001` 跟踪。

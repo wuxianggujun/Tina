@@ -59,6 +59,28 @@ namespace {
     return selected == OutputFilter::All || selected == message;
 }
 
+// DataGrid cells must be single-line. Only allocate a preview for messages
+// that need one, once on insertion rather than on every scroll or resize.
+[[nodiscard]] std::string outputRowPreview(std::string_view message)
+{
+    const bool shorten = message.size() > OutputMessagePreviewBytes;
+    if (!shorten && message.find_first_of("\r\n") == std::string_view::npos) return {};
+
+    auto end = message.size();
+    if (shorten) {
+        end = OutputMessagePreviewBytes - UI::UITextEllipsisUtf8.size();
+        while (end != 0U && (static_cast<unsigned char>(message[end]) & 0xC0U) == 0x80U) --end;
+    }
+    std::string preview;
+    preview.reserve(shorten ? OutputMessagePreviewBytes : end);
+    preview.assign(message.substr(0, end));
+    for (char& ch : preview) {
+        if (ch == '\r' || ch == '\n') ch = ' ';
+    }
+    if (shorten) preview += UI::UITextEllipsisUtf8;
+    return preview;
+}
+
 [[nodiscard]] std::string_view outputSeverityLabel(OutputFilter filter) noexcept
 {
     switch (filter) {
@@ -293,10 +315,13 @@ auto EditorWorkspaceState::resolveOutputCell(
         return false;
     }
     const EditorOutputHistoryEntry& entry = self->outputHistory_[historyIndex];
-    output.text = logicalColumn == 0U
-                      ? outputSeverityLabel(entry.filter)
-                      : logicalColumn == 1U ? std::string_view{entry.context}
-                                            : std::string_view{entry.message};
+    if (logicalColumn == 0U) {
+        output.text = outputSeverityLabel(entry.filter);
+    } else if (logicalColumn == 1U) {
+        output.text = entry.context;
+    } else {
+        output.text = entry.rowPreview.empty() ? entry.message : entry.rowPreview;
+    }
     return true;
 }
 
@@ -437,6 +462,7 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
             entry.filter = outputFilterFor(authoringFeedback_);
             entry.context.assign(outputContextFor(authoringFeedback_));
             entry.message = authoringFeedback_;
+            entry.rowPreview = outputRowPreview(entry.message);
             if (entry.context == "Project Assets") {
                 if (const auto assetId = projectAssets_.selectedAssetId();
                     assetId.has_value()) {

@@ -288,6 +288,7 @@ class EditorApplication final : public Tina::IGameApplication {
     // toolbar chrome owns roughly 56 icon tooltips before form/dialog actions,
     // so the general-purpose default of 64 is too small for the Editor.
     config.primaryWindowUICapacities.componentStates.tooltipCapacity = 128U;
+    config.primaryWindowUICapacities.paintSnapshotCapacity = EditorPaintSnapshotCapacity;
     config.primaryWindowUICapacities.layoutDebuggerSnapshotCapacity =
         LayoutDebugProjectionCapacity;
     config.primaryWindowUIDisplayListCapacities.commandCapacity =
