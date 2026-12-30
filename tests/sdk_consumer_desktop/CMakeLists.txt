@@ -25,6 +25,17 @@ target_compile_features(tina_sdk_desktop_bootstrap_consumer PRIVATE cxx_std_23)
 target_link_libraries(tina_sdk_desktop_bootstrap_consumer PRIVATE Tina::GameSDK)
 set_target_properties(tina_sdk_desktop_bootstrap_consumer PROPERTIES CXX_EXTENSIONS OFF)
 
+# Controlled Platform frames and a recording render device need no native window.
+if(UIFreetype IN_LIST Tina_FEATURES)
+    add_executable(tina_sdk_text_drag_probe EXCLUDE_FROM_ALL TextDragProbe.cpp)
+    target_compile_features(tina_sdk_text_drag_probe PRIVATE cxx_std_23)
+    target_link_libraries(tina_sdk_text_drag_probe PRIVATE Tina::GameSDK)
+    set_target_properties(tina_sdk_text_drag_probe PROPERTIES CXX_EXTENSIONS OFF)
+    if(MSVC)
+        target_compile_options(tina_sdk_text_drag_probe PRIVATE /utf-8)
+    endif()
+endif()
+
 # Opt in explicitly on a Windows desktop with D3D11. Keep the one-frame
 # bootstrap consumer independent of pixel readback and monitor scaling.
 if(WIN32)
