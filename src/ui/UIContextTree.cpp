@@ -3141,7 +3141,8 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
     if (Core::Status status = preflightPaintDirtyBatch({node}); !status) { return status; }
     // Both capacity checks completed before either payload or dirty state changes.
     if (Core::Status status = canvasCommandStorage.replace(node.index(), commands); !status) { return status; }
-    return markPaintDirty(node);
+    // Canvas primitives have no independent semantics. Preserve any pending node state changes.
+    return markPaintDirtyBatch({node}, PaintInvalidation::VisualOnly);
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::setImageFromUpdater(UINodeId updaterRoot, UINodeId node,

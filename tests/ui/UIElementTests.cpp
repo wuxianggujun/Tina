@@ -1031,6 +1031,7 @@ TEST_F(UIElementTest, CanvasReplacementReusesFullCapacityAndOnlyRebuildsPaint)
     command.color = UI::rgb(0x0000FF);
     assertOk(updater.setCanvasCommands(*element, std::span(&command, 1)));
     EXPECT_TRUE(context->statistics().paintDirty);
+    EXPECT_FALSE(context->statistics().semanticsDirty);
     EXPECT_FALSE(context->statistics().layoutDirty);
     EXPECT_FALSE(context->statistics().hitDirty);
     // The updater must own a copy, not the caller's temporary payload.
@@ -1041,6 +1042,7 @@ TEST_F(UIElementTest, CanvasReplacementReusesFullCapacityAndOnlyRebuildsPaint)
     EXPECT_EQ(after.layoutRevision, before.layoutRevision);
     EXPECT_EQ(after.hitRevision, before.hitRevision);
     EXPECT_EQ(after.committedRevision, before.committedRevision);
+    EXPECT_EQ(after.semanticsRevision, before.semanticsRevision);
     EXPECT_GT(after.paintRevision, before.paintRevision);
     EXPECT_EQ(after.lastLayoutPassCount, 0U);
     EXPECT_EQ(after.lastHitRebuildCount, 0U);
@@ -1063,6 +1065,44 @@ TEST_F(UIElementTest, CanvasReplacementReusesFullCapacityAndOnlyRebuildsPaint)
     EXPECT_EQ(context->statistics().dirtyQueuePendingCount, 0U);
     assertOk(context->publication().commitLayout({.width = 80.0F, .height = 60.0F}));
     EXPECT_EQ(context->statistics().paintRevision, after.paintRevision);
+}
+
+TEST_F(UIElementTest, CanvasUpdatesPreservePendingToggleSemanticsInEitherOrder)
+{
+    auto context = createContext(window, {.nodeCapacity = 8, .rootCapacity = 1, .paintSnapshotCapacity = 8});
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto checkbox = updater.createElement(root.rootNodeId(),
+        UI::makeCheckboxElement(fixedOverlay(0, 0, 32, 32)));
+    ASSERT_TRUE(checkbox.has_value()) << checkbox.error().message;
+    constexpr UI::UILogicalSize viewport{80, 60};
+    assertOk(context->publication().commitLayout(viewport));
+    const auto initial = context->statistics();
+    const UI::UICanvasCommand command{.bounds = {2, 3, 5, 6}, .color = UI::rgb(0xFF0000)};
+    const auto commands = std::span(&command, 1);
+    const auto publish = [&](bool checked, u64 revision) {
+        assertOk(context->publication().commitLayout(viewport));
+        const auto semantics = context->publication().committedSemantics();
+        EXPECT_EQ(semantics.semanticsRevision(), revision);
+        const auto* entry = findSemanticsEntry(semantics, *checkbox);
+        ASSERT_NE(entry, nullptr);
+        EXPECT_EQ(entry->checked, checked);
+    };
+
+    assertOk(updater.setCanvasCommands(*checkbox, commands));
+    assertOk(updater.setChecked(*checkbox, true));
+    publish(true, initial.semanticsRevision + 1);
+
+    assertOk(updater.setCanvasCommands(*checkbox, {}));
+    publish(true, initial.semanticsRevision + 1);
+    EXPECT_EQ(context->statistics().activeCanvasCommandCount, 0U);
+    EXPECT_EQ(context->statistics().paintRevision, initial.paintRevision + 2);
+
+    assertOk(updater.setChecked(*checkbox, false));
+    assertOk(updater.setCanvasCommands(*checkbox, commands));
+    publish(false, initial.semanticsRevision + 2);
+    EXPECT_EQ(context->statistics().pmrAllocationCount, initial.pmrAllocationCount);
 }
 
 TEST_F(UIElementTest, CanvasReplacementRejectsWrongRootInvalidGeometryAndCapacityAtomically)

@@ -492,6 +492,9 @@ Line 使用 Element-local 起止点与 logical thickness。Canvas 命令复制�
 `UI-PAINT-002-A` 已把两条 authoring 路径收敛为 canonical 四角 logical radii。圆角子树 clip、
 backdrop/blur 与 BoxFill 之外的属性面仍属后续扩展。
 
+用 `setCanvasCommands(node, commands)` 整批替换元素的绘图命令，传空列表可清空。内容相同则跳过更新。
+单独替换命令只更新绘制，复用布局、命中和无障碍语义快照。同帧修改勾选状态等操作仍会更新语义。
+
 `context.style().styleColorToken()` / `setStyleColorToken()` 以及 phase-scoped
 `PrimaryWindowUITreeUpdater` 对应入口提供运行期 ColorToken 读取和更新。相同值 no-op 的四个
 `lastStyleTokenUpdate*` counter 均为0；非 no-op 只遍历 reverse-dependency 链上的节点并预检 dirty queue，
@@ -536,9 +539,8 @@ SPI 继续后置，不能绕过 committed snapshot 或 Render 边界。
 - **base 必须显式 `setPointerHitPolicy(Targetable)`**。裸 Panel 默认 `Ignore`，只有携带标准 Behavior
   时才被自动提升，而自定义 drag 控件不携带。
 - **knob 必须显式 `Ignore`**。它整段手势都在指针下方，若可命中就会从 base 抢走 press。
-- **knob 是 base 的兄弟节点而非子节点**，因为子节点会被约束在 base 的 layout box 内，而 knob 必须能停在
-  drag 决定的任意位置。每帧改写它的 `overlay.offset` 来移动它——**Canvas command 在 `createElement()`
-  之后不可变**，所以 knob 不能是一条重画的 canvas 命令。
+- **knob 和 base 是兄弟节点**。样例通过 `overlay.offset` 移动独立的 knob，避免受 base 的布局框约束。
+  如果只需在固定区域内重画摇杆，也可以用 `setCanvasCommands()` 更新局部绘图坐标，保留元素的命中区域。
 
 `capturePointer()` 是关键：它让指针移出 ring 之后 Move 仍然到达同一个 listener。摇杆逻辑本身在
 `UIVirtualStick.hpp` 里是纯函数（无 `UIContext` 依赖、可单测）。几何与失败语义：travel 半径是
