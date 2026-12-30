@@ -1130,13 +1130,6 @@ inline constexpr char PendingProjectSaveFile[] = "pending-save";
     return Tina::Core::Detail::pathFromUtf8Bytes(sourceCatalogRootUtf8).parent_path() /
            "authoring-catalog.path";
 }
-[[nodiscard]] inline std::filesystem::path editorAutosaveDirectory(
-    const Tina::Editor::EditorProjectWorkspace& workspace)
-{
-    const auto projectRoot = std::filesystem::u8path(
-        workspace.projectRootUtf8().begin(), workspace.projectRootUtf8().end());
-    return projectRoot / ".tina" / "cache" / "autosave";
-}
 [[nodiscard]] inline Tina::Core::Status ensurePhysicalDirectory(
     const std::filesystem::path& directory, const std::filesystem::path& physicalProjectRoot,
     std::string_view label)

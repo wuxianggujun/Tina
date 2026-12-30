@@ -43,14 +43,52 @@ namespace {
     }
 }
 
+[[nodiscard]] std::filesystem::path resolveAutosaveDirectory(
+    const Tina::Editor::EditorProjectWorkspace& workspace, std::error_code& error)
+{
+    const auto projectRoot = Tina::Core::Detail::pathFromUtf8Bytes(workspace.projectRootUtf8());
+    const auto physicalProject = std::filesystem::weakly_canonical(projectRoot, error);
+    if (error) return {};
+    const std::filesystem::path relativeDirectory = ".tina/cache/autosave";
+    auto componentPath = physicalProject;
+    for (const auto& component : relativeDirectory) {
+        componentPath /= component;
+        const auto entry = std::filesystem::symlink_status(componentPath, error);
+        if (error == std::errc::no_such_file_or_directory ||
+            (!error && entry.type() == std::filesystem::file_type::not_found)) {
+            error.clear();
+            break;
+        }
+        if (error) return {};
+        // Check each existing component, including Windows junctions. Cache
+        // creation must not follow a redirect into another directory.
+        if (!validatePhysicalProjectDirectory(componentPath, "autosaveCache")) {
+            error = std::make_error_code(std::errc::operation_not_permitted);
+            return {};
+        }
+    }
+    return physicalProject / relativeDirectory;
+}
+
+// Only ordinary files are backups. A missing entry is normal before a first
+// write or when cleaning a document that has never been backed up.
+[[nodiscard]] bool autosaveFileExists(const std::filesystem::path& path, std::error_code& error)
+{
+    const auto entry = std::filesystem::symlink_status(path, error);
+    if (error == std::errc::no_such_file_or_directory) {
+        error.clear();
+        return false;
+    }
+    if (error || entry.type() == std::filesystem::file_type::not_found) return false;
+    if (std::filesystem::is_regular_file(entry)) return true;
+    error = std::make_error_code(std::errc::operation_not_permitted);
+    return false;
+}
+
 [[nodiscard]] Tina::Core::Result<Tina::Core::PackageReader> openAutosavePackage(
     const std::filesystem::path& path)
 {
     std::error_code error;
-    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, error))) {
-        return Tina::Core::failure(Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
-                                  "Autosave package is no longer a regular file");
-    }
     const auto size = std::filesystem::file_size(path, error);
     if (error || size > autosaveMaximumBytes()) {
         return Tina::Core::failure(Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
@@ -215,44 +253,38 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
     }
     const double intervalSeconds =
         static_cast<double>(editorSettings_.autosaveMinutes) * 60.0;
-    std::filesystem::path directory;
     std::filesystem::path physicalDirectory;
     bool directoryChecked = false;
     // Resolve the cache once, and only when a modified document is due.
     const auto prepareDirectory = [&]() {
         if (std::exchange(directoryChecked, true)) return !physicalDirectory.empty();
         std::error_code error;
-        const auto projectRoot =
-            Tina::Core::Detail::pathFromUtf8Bytes(activeProjectWorkspace_->projectRootUtf8());
-        const auto physicalProject = std::filesystem::weakly_canonical(projectRoot, error);
+        auto directory = resolveAutosaveDirectory(*activeProjectWorkspace_, error);
         if (error) {
-            authoringFeedback_ = "Autosave failed: project root could not be resolved";
+            authoringFeedback_ = "Autosave failed: cache path is redirected or inaccessible";
             return false;
         }
-        directory = editorAutosaveDirectory(*activeProjectWorkspace_);
-        (void)std::filesystem::create_directories(directory, error);
+        const bool created = std::filesystem::create_directories(directory, error);
         if (error) {
             authoringFeedback_ = "Autosave failed: cache directory could not be created";
             return false;
         }
-        auto resolved = std::filesystem::weakly_canonical(directory, error);
-        if (error || !pathIsSameOrDescendant(resolved, physicalProject)) {
-            authoringFeedback_ = "Autosave failed: cache path escaped the project root";
+        if (created) directory = resolveAutosaveDirectory(*activeProjectWorkspace_, error);
+        if (error) {
+            authoringFeedback_ = "Autosave failed: cache path is redirected or inaccessible";
             return false;
         }
-        physicalDirectory = std::move(resolved);
+        physicalDirectory = std::move(directory);
         return true;
     };
     const auto publishBackup = [&](Tina::Editor::EditorDocumentKey key, auto publish) {
         const std::string stem = autosaveStem(key);
         if (stem.empty() || !prepareDirectory()) return false;
-        const auto path = directory / stem;
-        std::error_code canonicalError;
-        const auto physicalPath =
-            std::filesystem::weakly_canonical(path, canonicalError);
-        if (canonicalError ||
-            !pathIsSameOrDescendant(physicalPath.parent_path(), physicalDirectory)) {
-            authoringFeedback_ = "Autosave failed: document key escaped the cache";
+        const auto path = physicalDirectory / stem;
+        std::error_code error;
+        (void)autosaveFileExists(path, error);
+        if (error) {
+            authoringFeedback_ = "Autosave failed: backup is not an accessible regular file";
             return false;
         }
         auto status = publish(pathToUtf8(path), stem);
@@ -273,7 +305,7 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
         }
         return publishBackup(key, [&](std::string_view path, std::string_view) {
             return Tina::Core::writeFile(
-                path, bytes, Tina::Core::WriteFileConfig{.atomicReplace = true, .createParents = true});
+                path, bytes, Tina::Core::WriteFileConfig{.atomicReplace = true, .createParents = false});
         });
     };
     enum class BackupOutcome { Skipped, Failed, Written };
@@ -443,28 +475,14 @@ try {
     if (stem.empty()) {
         return {};
     }
-    const auto project = Tina::Core::Detail::pathFromUtf8Bytes(activeProjectWorkspace_->projectRootUtf8());
-    const auto directory = editorAutosaveDirectory(*activeProjectWorkspace_);
     std::error_code error;
-    const auto physicalProject = std::filesystem::weakly_canonical(project, error);
+    const auto directory = resolveAutosaveDirectory(*activeProjectWorkspace_, error);
     if (error) return error;
-    const auto physicalDirectory = std::filesystem::weakly_canonical(directory, error);
-    if (error) return error;
-    // A redirected cache could contain unrelated files with the same name.
-    if (!pathsReferToSameLocation(physicalDirectory, physicalProject / ".tina" / "cache" / "autosave")) {
-        return std::make_error_code(std::errc::operation_not_permitted);
+    const auto path = directory / stem;
+    if (autosaveFileExists(path, error)) {
+        (void)std::filesystem::remove(path, error);
     }
-    const auto path = physicalDirectory / stem;
-    const auto entry = std::filesystem::symlink_status(path, error);
-    if (error != std::errc::no_such_file_or_directory) {
-        if (error) return error;
-        if (std::filesystem::is_regular_file(entry)) {
-            (void)std::filesystem::remove(path, error);
-            if (error && error != std::errc::no_such_file_or_directory) return error;
-        } else if (entry.type() != std::filesystem::file_type::not_found) {
-            return std::make_error_code(std::errc::operation_not_permitted);
-        }
-    }
+    if (error && error != std::errc::no_such_file_or_directory) return error;
     if (auto* session = findDocumentSession(key)) {
         session->autosaveLastWrite = {};
         session->autosaveLastFailure = {};
@@ -494,7 +512,8 @@ auto EditorWorkspaceState::queueAutosaveRestoreScan() noexcept -> void
     if (pendingAutosaveRestoreKey_ || !activeProjectWorkspace_.has_value() || options_.autoDemo) {
         return;
     }
-    const auto directory = editorAutosaveDirectory(*activeProjectWorkspace_);
+    std::filesystem::path directory;
+    bool directoryChecked = false;
     const auto consider = [&](Tina::Editor::EditorDocumentKey key) {
         auto* session = findDocumentSession(key);
         if (session == nullptr || session->autosaveRestoreChecked) return false;
@@ -503,10 +522,15 @@ auto EditorWorkspaceState::queueAutosaveRestoreScan() noexcept -> void
         // A freshly opened session checks disk once. Switching to an existing
         // tab must not offer the backup written during this editing session.
         session->autosaveRestoreChecked = true;
+        if (!std::exchange(directoryChecked, true)) {
+            std::error_code error;
+            directory = resolveAutosaveDirectory(*activeProjectWorkspace_, error);
+            if (error) authoringFeedback_ = "Autosave scan skipped: cache path is redirected or inaccessible";
+        }
+        if (directory.empty()) return false;
         const auto autosavePath = directory / stem;
         std::error_code existsError;
-        if (!std::filesystem::is_regular_file(
-                std::filesystem::symlink_status(autosavePath, existsError))) {
+        if (!autosaveFileExists(autosavePath, existsError)) {
             return false;
         }
         if (session->hasDocumentPath()) {
@@ -614,7 +638,17 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         authoringFeedback_ = "Autosave restore skipped: document tab is no longer open";
         return finishRestore();
     }
-    const auto path = editorAutosaveDirectory(*activeProjectWorkspace_) / stem;
+    std::error_code pathError;
+    const auto directory = resolveAutosaveDirectory(*activeProjectWorkspace_, pathError);
+    if (pathError) {
+        authoringFeedback_ = "Autosave restore failed: cache path is redirected or inaccessible";
+        return finishRestore();
+    }
+    const auto path = directory / stem;
+    if (!autosaveFileExists(path, pathError)) {
+        authoringFeedback_ = "Autosave restore failed: backup is missing or is not an accessible regular file";
+        return finishRestore();
+    }
     using Tina::Editor::EditorDocumentKind;
     std::pmr::vector<std::byte> fileBytes{std::pmr::new_delete_resource()};
     Tina::Core::PackageFileView sceneBackup;
