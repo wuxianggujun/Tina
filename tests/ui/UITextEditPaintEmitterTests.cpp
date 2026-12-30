@@ -210,13 +210,61 @@ TEST_F(UITextEditPaintEmitterTests, LongSelectionOnlyProcessesRowsNearTheAncesto
     EXPECT_EQ(rasterizer.shapeCallCount, 6U);
 }
 
+TEST_F(UITextEditPaintEmitterTests, ScrolledUtf8SelectionPaintsOnlyTheLastNonemptyRow)
+{
+    // Each pair is two scalars but four bytes. Wrap 32 pairs per row.
+    std::string text;
+    for (int i = 0; i < 1024; ++i) { text += "中A"; }
+    text += "\n\n猫B\n";
+    std::array<UI::Detail::UITextEditVisualLine, 35> lines{};
+    UI::Detail::UITextEditVisualLayout visual{};
+    ASSERT_TRUE(UI::Detail::buildTextEditVisualLayout(text, 320, 15, 15, 5,
+        UI::UITextEditWrapMode::SoftWrap, {}, lines, visual));
+    ASSERT_EQ(visual.lineCount, lines.size());
+    EXPECT_EQ(lines[32].beginByte, 4097U);
+    EXPECT_EQ(lines[32].endByte, 4097U);
+    EXPECT_EQ(lines[33].beginByte, 4098U);
+    EXPECT_EQ(lines[33].endByte, 4102U);
+    EXPECT_EQ(lines.back().beginByte, text.size());
+    EXPECT_EQ(lines.back().endByte, text.size());
+    const UI::Detail::UITextEditPaintState state{
+        .focused = true, .committedText = text, .selection = {2050, 2052},
+        .style = testStyle(), .textColor = textColor(), .multilineEnabled = true,
+        .wrapMode = UI::UITextEditWrapMode::SoftWrap, .visualLines = lines,
+        .visualLayout = visual, .scrollY = lines[33].top,
+    };
+    auto layout = testLayout();
+    layout.effectiveClip = {5, 12, 50, 15};
+    std::pmr::vector<UI::UICommittedPaintEntry> output;
+    output.reserve(4);
+    u32 ordinal = 0;
+    ASSERT_EQ(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, layout, state), 4U);
+    const auto result = UI::Detail::UITextEditPaintEmitter::append(scratch, output, layout, ordinal, state);
+    ASSERT_TRUE(result);
+    ASSERT_TRUE(result->caret);
+    ASSERT_EQ(output.size(), 4U);
+    EXPECT_EQ(output[0].solidFill, state.selectionColor);
+    EXPECT_FLOAT_EQ(output[0].worldRect.width, 10.0F);
+    EXPECT_FLOAT_EQ(result->caret->worldRect.x, 20.0F);
+    EXPECT_FLOAT_EQ(result->caret->worldRect.y, 12.0F);
+
+    // A range past the snapshot must fail in both passes before emitting anything.
+    lines[33].endByte += 2;
+    output.clear();
+    ordinal = 0;
+    EXPECT_FALSE(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, layout, state));
+    EXPECT_FALSE(UI::Detail::UITextEditPaintEmitter::append(scratch, output, layout, ordinal, state));
+    EXPECT_TRUE(output.empty());
+    EXPECT_EQ(ordinal, 0U);
+}
+
 TEST_F(UITextEditPaintEmitterTests, VisualRowsEmitPerRowSelectionAndCaret)
 {
     const std::array lines{
         UI::Detail::UITextEditVisualLine{.beginCodepoint = 0, .endCodepoint = 1,
-                                         .beginScalarIndex = 0, .width = 5.0F, .top = 0.0F},
+                                         .beginScalarIndex = 0, .beginByte = 0, .endByte = 1, .top = 0.0F},
         UI::Detail::UITextEditVisualLine{.beginCodepoint = 2, .endCodepoint = 3,
-                                         .beginScalarIndex = 1, .width = 5.0F, .top = 15.0F},
+                                         .beginScalarIndex = 1, .beginByte = 2, .endByte = 3, .top = 15.0F},
     };
     const UI::Detail::UITextEditPaintState state{
         .focused = true,
@@ -256,10 +304,10 @@ TEST_F(UITextEditPaintEmitterTests, SoftWrapCaretAffinitySelectsTheSharedBoundar
     const std::array lines{
         UI::Detail::UITextEditVisualLine{
             .beginCodepoint = 0, .endCodepoint = 1,
-            .beginScalarIndex = 0, .width = 5.0F, .top = 0.0F},
+            .beginScalarIndex = 0, .beginByte = 0, .endByte = 1, .top = 0.0F},
         UI::Detail::UITextEditVisualLine{
             .beginCodepoint = 1, .endCodepoint = 2,
-            .beginScalarIndex = 1, .width = 5.0F, .top = 15.0F},
+            .beginScalarIndex = 1, .beginByte = 1, .endByte = 2, .top = 15.0F},
     };
     UI::Detail::UITextEditPaintState state{
         .focused = true,
@@ -435,10 +483,10 @@ TEST_F(UITextEditPaintEmitterTests, ReshapedVisualRowsDoNotReadInvalidatedBorrow
     const std::array lines{
         UI::Detail::UITextEditVisualLine{
             .beginCodepoint = 0, .endCodepoint = 1, .beginScalarIndex = 0,
-            .hardBreakCodepoint = 1, .width = 3.0F, .top = 0.0F},
+            .beginByte = 0, .endByte = 1, .top = 0.0F},
         UI::Detail::UITextEditVisualLine{
             .beginCodepoint = 2, .endCodepoint = 3, .beginScalarIndex = 1,
-            .width = 7.0F, .top = 15.0F},
+            .beginByte = 2, .endByte = 3, .top = 15.0F},
     };
     const UI::Detail::UITextEditPaintState state{
         .focused = true,
@@ -476,7 +524,7 @@ TEST_F(UITextEditPaintEmitterTests, ZeroAdvanceGlyphDoesNotMoveFollowingGlyphOrC
     const std::array lines{
         UI::Detail::UITextEditVisualLine{
             .beginCodepoint = 0, .endCodepoint = 3, .beginScalarIndex = 0,
-            .width = 10.0F, .top = 0.0F},
+            .beginByte = 0, .endByte = 3, .top = 0.0F},
     };
     const UI::Detail::UITextEditPaintState state{
         .focused = true,

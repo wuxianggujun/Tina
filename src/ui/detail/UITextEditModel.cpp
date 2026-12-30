@@ -10,8 +10,6 @@
 namespace Tina::UI::Detail {
 namespace {
 
-constexpr u32 InvalidCodepoint = (std::numeric_limits<u32>::max)();
-
 [[nodiscard]] bool utf8UnitLength(std::string_view text, usize offset, usize& length) noexcept
 {
     if (offset >= text.size())
@@ -92,16 +90,6 @@ usize utf8ByteOffsetForCodepoint(std::string_view text, u32 codepointOffset) noe
     return (std::min)(byteOffset, text.size());
 }
 
-std::string_view UITextEditLineCursor::next(std::string_view text, const UITextEditVisualLine& line) noexcept
-{
-    lineBeginByte = byteOffset + utf8ByteOffsetForCodepoint(
-        text.substr(byteOffset), line.beginCodepoint - codepointOffset);
-    byteOffset = lineBeginByte + utf8ByteOffsetForCodepoint(
-        text.substr(lineBeginByte), line.endCodepoint - line.beginCodepoint);
-    codepointOffset = line.endCodepoint;
-    return text.substr(lineBeginByte, byteOffset - lineBeginByte);
-}
-
 bool buildTextEditVisualLayout(
     std::string_view text, float viewportWidth, float viewportHeight, float lineHeight,
     float fallbackAdvance, UITextEditWrapMode wrapMode,
@@ -115,23 +103,25 @@ bool buildTextEditVisualLayout(
     {
         return false;
     }
-    if (!(std::isfinite(fallbackAdvance) && fallbackAdvance > 0.0F) || output.empty())
+    if (!(std::isfinite(fallbackAdvance) && fallbackAdvance > 0.0F) || output.empty() ||
+        text.size() > (std::numeric_limits<u32>::max)())
     {
         return false;
     }
 
     u32 lineBegin = 0;
+    usize lineBeginByte = 0;
     u32 lineBeginGlyphIndex = 0;
     u32 glyphIndex = 0;
     float lineWidth = 0.0F;
     u32 lineCount = 0;
-    const auto appendLine = [&](u32 end, u32 hardBreak, float width) noexcept -> bool {
-        if (lineCount >= output.size())
+    const auto appendLine = [&](u32 end, usize endByte) noexcept -> bool {
+        if (lineCount >= output.size() || lineCount == (std::numeric_limits<u32>::max)())
         {
             return false;
         }
         const float top = static_cast<float>(lineCount) * lineHeight;
-        if (!std::isfinite(top) || !std::isfinite(width))
+        if (!std::isfinite(top) || !std::isfinite(lineWidth))
         {
             return false;
         }
@@ -139,8 +129,8 @@ bool buildTextEditVisualLayout(
             .beginCodepoint = lineBegin,
             .endCodepoint = end,
             .beginScalarIndex = lineBeginGlyphIndex,
-            .hardBreakCodepoint = hardBreak,
-            .width = width,
+            .beginByte = static_cast<u32>(lineBeginByte),
+            .endByte = static_cast<u32>(endByte),
             .top = top,
             .rightToLeft = lineBeginGlyphIndex < glyphs.size() && glyphs[lineBeginGlyphIndex].paragraphRightToLeft,
         };
@@ -163,11 +153,12 @@ bool buildTextEditVisualLayout(
             text[cluster.beginByte] == '\n';
         if (hardBreak)
         {
-            if (!appendLine(cluster.beginCodepoint, cluster.beginCodepoint, lineWidth))
+            if (!appendLine(cluster.beginCodepoint, cluster.beginByte))
             {
                 return false;
             }
             lineBegin = cluster.endCodepoint;
+            lineBeginByte = cluster.endByte;
             lineBeginGlyphIndex = glyphIndex;
             lineWidth = 0.0F;
             continue;
@@ -208,11 +199,12 @@ bool buildTextEditVisualLayout(
         }
         if (wrapMode == UITextEditWrapMode::SoftWrap && lineWidth > 0.0F && nextWidth > viewportWidth)
         {
-            if (!appendLine(cluster.beginCodepoint, InvalidCodepoint, lineWidth))
+            if (!appendLine(cluster.beginCodepoint, cluster.beginByte))
             {
                 return false;
             }
             lineBegin = cluster.beginCodepoint;
+            lineBeginByte = cluster.beginByte;
             lineBeginGlyphIndex = clusterBeginGlyphIndex;
             lineWidth = clusterAdvance;
         }
@@ -223,7 +215,7 @@ bool buildTextEditVisualLayout(
         glyphIndex += cluster.endCodepoint - cluster.beginCodepoint;
     }
 
-    if (!appendLine(clusterCodepointOffset, InvalidCodepoint, lineWidth))
+    if (!appendLine(clusterCodepointOffset, clusterByteOffset))
     {
         return false;
     }
@@ -250,8 +242,8 @@ bool isTextEditSoftWrapBoundary(
         return false;
     }
     const UITextEditVisualLine& line = lines[lineIndex];
+    // Only a soft wrap shares a scalar boundary. LF consumes one scalar.
     return codepoint == line.endCodepoint &&
-           line.hardBreakCodepoint == InvalidCodepoint &&
            lineIndex + 1U < lines.size() &&
            lines[lineIndex + 1U].beginCodepoint == codepoint;
 }
@@ -556,11 +548,22 @@ Core::Result<UITextEditCommandPlan> planTextEditVisualCommand(
     // so the source map can be consumed before the next shape invalidates it.
     const auto& caretLine = lines[currentLine];
     const bool needSource = !preferredX && currentLine != targetLine;
-    UITextEditLineCursor cursor;
+    // Routing can see edits newer than the published layout. Resolve scalar
+    // offsets against live text instead of using paint's snapshot byte ranges.
+    usize byteOffset = 0;
+    u32 codepointOffset = 0;
+    const auto nextRow = [&](const UITextEditVisualLine& row) noexcept {
+        const usize beginByte = byteOffset + utf8ByteOffsetForCodepoint(
+            text.substr(byteOffset), row.beginCodepoint - codepointOffset);
+        byteOffset = beginByte + utf8ByteOffsetForCodepoint(
+            text.substr(beginByte), row.endCodepoint - row.beginCodepoint);
+        codepointOffset = row.endCodepoint;
+        return text.substr(beginByte, byteOffset - beginByte);
+    };
     std::string_view sourceText;
-    if (needSource && currentLine < targetLine) { sourceText = cursor.next(text, caretLine); }
-    const auto lineText = cursor.next(text, line);
-    if (needSource && currentLine > targetLine) { sourceText = cursor.next(text, caretLine); }
+    if (needSource && currentLine < targetLine) { sourceText = nextRow(caretLine); }
+    const auto lineText = nextRow(line);
+    if (needSource && currentLine > targetLine) { sourceText = nextRow(caretLine); }
 
     const auto rowMetrics = [&](const UITextEditVisualLine& row, std::string_view rowText)
         -> Core::Result<std::span<const UITextScalarMetrics>> {

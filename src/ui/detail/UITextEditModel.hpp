@@ -3,7 +3,6 @@
 #include <tina/ui/UITextEdit.hpp>
 #include <tina/ui/text/UITextRasterizer.hpp>
 
-#include <limits>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -29,9 +28,9 @@ struct UITextEditVisualLine final {
     // Glyph records omit LF, so visual consumers must not derive this from a
     // scalar offset when rows follow a hard line break.
     u32 beginScalarIndex = 0;
-    // The scalar index of the LF that ended this row, or InvalidCodepoint.
-    u32 hardBreakCodepoint = (std::numeric_limits<u32>::max)();
-    float width = 0.0F;
+    // Half-open range excluding LF. Only paint has the matching text snapshot.
+    u32 beginByte = 0;
+    u32 endByte = 0;
     float top = 0.0F;
     bool rightToLeft = false;
 };
@@ -41,15 +40,6 @@ struct UITextEditVisualLayout final {
     float lineHeight = 0.0F;
     float contentHeight = 0.0F;
     float maximumScrollY = 0.0F;
-};
-
-// Visit rows in logical order, skipping any intervening rows or hard breaks.
-struct UITextEditLineCursor final {
-    usize byteOffset = 0;
-    u32 codepointOffset = 0;
-    usize lineBeginByte = 0;
-
-    [[nodiscard]] std::string_view next(std::string_view text, const UITextEditVisualLine& line) noexcept;
 };
 
 struct UITextEditNavigationFont final {

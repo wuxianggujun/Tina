@@ -23,6 +23,12 @@ struct DisplayText final {
     UITextPaintRangeTint tint{};
     u32 caret = 0;
     usize lineCount = 0;
+
+    [[nodiscard]] std::optional<std::string_view> rowText(const UITextEditVisualLine& line) const noexcept
+    {
+        if (line.beginByte > line.endByte || line.endByte > text.size()) { return std::nullopt; }
+        return text.substr(line.beginByte, line.endByte - line.beginByte);
+    }
 };
 
 Core::Result<UITextRasterBatch> raster(const UITextEditPaintState& state, std::string_view text)
@@ -71,9 +77,9 @@ try
         const u32 end = (std::max)(state.selection.anchorCodepoint, state.selection.caretCodepoint);
         const usize beginByte = utf8ByteOffsetForCodepoint(state.committedText, begin);
         const usize endByte = beginByte + utf8ByteOffsetForCodepoint(state.committedText.substr(beginByte), end - begin);
-        const usize retainedBytes = beginByte + state.committedText.size() - endByte;
-        if (retainedBytes > scratch.composition.max_size() ||
-            state.preeditText.size() > scratch.composition.max_size() - retainedBytes)
+        const usize retainedBytes = state.committedText.size() - (endByte - beginByte);
+        const auto maxBytes = (std::min<usize>)(scratch.composition.max_size(), (std::numeric_limits<u32>::max)());
+        if (retainedBytes > maxBytes || state.preeditText.size() > maxBytes - retainedBytes)
         {
             return Core::failure(UIErrorCode::CapacityExceeded, "IME display text exceeds addressable storage");
         }
@@ -89,6 +95,10 @@ try
         display.caret = begin + state.preeditCursorCodepoint;
         display.selection = {display.caret, display.caret};
         display.tint = {beginByte, beginByte + state.preeditText.size(), premultiply(rgba8(0, 180, 255))};
+    }
+    if (display.text.size() > (std::numeric_limits<u32>::max)())
+    {
+        return Core::failure(UIErrorCode::CapacityExceeded, "TextEdit display exceeds row byte range");
     }
     const auto count = Core::countStrictUtf8CodepointsWithoutNul(display.text);
     if (!count) { return Core::failure(UIErrorCode::InvalidText, "TextEdit display text is not strict UTF-8"); }
@@ -114,6 +124,7 @@ try
     else
     {
         scratch.visualLines[0] = {.beginCodepoint = 0, .endCodepoint = *count,
+            .endByte = static_cast<u32>(display.text.size()),
             .rightToLeft = scalars.empty() ? state.style.direction == UITextDirection::RightToLeft : scalars.front().paragraphRightToLeft};
         display.lineCount = 1;
     }
@@ -266,11 +277,12 @@ Core::Result<usize> UITextEditPaintEmitter::countEntries(
     const auto clip = intersectRects(layoutEntry.effectiveClip, layoutEntry.contentPlacement.contentBox);
     const auto rows = resolvePaintRows(state, display, layoutEntry, clip);
     usize count = rows.first <= rows.caret && rows.caret < rows.end ? 1U : 0U;
-    UITextEditLineCursor lineCursor;
     for (usize index = rows.first; index < rows.end; ++index)
     {
         const auto& line = display.lines[index];
-        const auto text = lineCursor.next(display.text, line);
+        const auto row = display.rowText(line);
+        if (!row) { return Core::failure(UIErrorCode::InvalidText, "Invalid TextEdit paint row range"); }
+        const auto text = *row;
         auto lineState = state;
         lineState.style.direction = line.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
         if (!state.textColor.isTransparent())
@@ -282,7 +294,7 @@ Core::Result<usize> UITextEditPaintEmitter::countEntries(
         }
         if (state.textColor.isTransparent() && state.preeditActive)
         {
-            const usize beginByte = lineCursor.lineBeginByte;
+            const usize beginByte = line.beginByte;
             if (hasRaster(state))
             {
                 auto batch = raster(lineState, text);
@@ -376,11 +388,12 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
     UILogicalPoint caretRunOrigin{};
     const bool followsGlyphRun = hasRaster(state);
     const auto pixelSnap = followsGlyphRun ? state.style.pixelSnap : UITextPixelSnap::None;
-    UITextEditLineCursor lineCursor;
     for (usize index = rows.first; index < rows.end; ++index)
     {
         const auto& line = display.lines[index];
-        const auto text = lineCursor.next(display.text, line);
+        const auto row = display.rowText(line);
+        if (!row) { return Core::failure(UIErrorCode::InvalidText, "Invalid TextEdit paint row range"); }
+        const auto text = *row;
         auto lineState = state;
         lineState.style.direction = line.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
         const float y = startY + line.top - rows.scroll;
@@ -435,7 +448,7 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
             });
             if (exhausted) { return Core::failure(UIErrorCode::CapacityExceeded, "Text selection paint budget exhausted"); }
         }
-        const usize beginByte = lineCursor.lineBeginByte;
+        const usize beginByte = line.beginByte;
         const UITextPaintRangeTint localTint{
             display.tint.byteBegin > beginByte ? display.tint.byteBegin - beginByte : 0,
             display.tint.byteEnd > beginByte ? display.tint.byteEnd - beginByte : 0, display.tint.color};

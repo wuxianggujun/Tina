@@ -131,7 +131,8 @@ TEST(UITextEditModelTests, VisualHitAndNavigationUseDrawableGlyphOffsetsAfterLf)
         glyphs, lines, layout));
     ASSERT_EQ(layout.lineCount, 2U);
     EXPECT_EQ(lines[1].beginScalarIndex, 1U);
-    EXPECT_FLOAT_EQ(lines[1].width, 24.0F);
+    EXPECT_EQ(lines[1].beginByte, 2U);
+    EXPECT_EQ(lines[1].endByte, 4U);
 
     EXPECT_EQ(UI::Detail::textEditHitFromVisualPosition(
                   Text, 9.9F, 15.0F, 0.0F, layout, lines, 8.0F, glyphs).codepoint,
@@ -147,6 +148,30 @@ TEST(UITextEditModelTests, VisualHitAndNavigationUseDrawableGlyphOffsetsAfterLf)
     ASSERT_TRUE(down.has_value());
     EXPECT_EQ(down->nextSelection,
               (UI::UITextSelection{.anchorCodepoint = 3, .caretCodepoint = 3}));
+
+    // B and C fit together at 24 but must split at 23, even after LF.
+    ASSERT_TRUE(UI::Detail::buildTextEditVisualLayout(
+        Text, 23.0F, 20.0F, 10.0F, 8.0F, UI::UITextEditWrapMode::SoftWrap,
+        glyphs, lines, layout));
+    ASSERT_EQ(layout.lineCount, 3U);
+    EXPECT_EQ(lines[1].endByte, 3U);
+}
+
+TEST(UITextEditModelTests, NavigationUsesLiveUtf8WhenPublishedRowBytesAreStale)
+{
+    std::array<UI::Detail::UITextEditVisualLine, 2> lines{};
+    UI::Detail::UITextEditVisualLayout layout{};
+    ASSERT_TRUE(UI::Detail::buildTextEditVisualLayout(
+        "中\nAB", 100, 20, 10, 8, UI::UITextEditWrapMode::NoWrap, {}, lines, layout));
+    // Same byte and scalar counts, but the second row now starts two bytes earlier.
+    constexpr std::string_view live = "A\n中B";
+    EXPECT_EQ(UI::Detail::textEditHitFromVisualPosition(
+        live, 16, 15, 0, layout, lines, 8).codepoint, 4U);
+    const auto down = UI::Detail::planTextEditVisualCommand(
+        live, {1, 1}, UI::UITextEditCommand::MoveDown, false, lines,
+        UI::Detail::UITextEditCaretAffinity::Downstream, 16.0F, 8);
+    ASSERT_TRUE(down);
+    EXPECT_EQ(down->nextSelection.caretCodepoint, 4U);
 }
 
 TEST(UITextEditModelTests, VisualHitTestingUsesRowAndGlyphMidpoints)
@@ -403,6 +428,10 @@ TEST(UITextEditModelTests, SoftWrapAndHorizontalHitNeverSplitACluster)
     EXPECT_EQ(lines[0].endCodepoint, 1U);
     EXPECT_EQ(lines[1].beginCodepoint, 1U);
     EXPECT_EQ(lines[1].endCodepoint, 3U);
+    EXPECT_EQ(lines[1].beginByte, 1U);
+    EXPECT_EQ(lines[1].endByte, 4U);
+    EXPECT_EQ(lines[2].beginByte, 4U);
+    EXPECT_EQ(lines[2].endByte, Text.size());
     EXPECT_EQ(lines[2].beginCodepoint, 3U);
     EXPECT_EQ(lines[2].endCodepoint, 4U);
 
