@@ -124,7 +124,7 @@ TEST(BgfxUIImageColorProbe, DirectPresentationMatchesSolidPaintWithUndecodedAtla
 
     const Texture2DUploadLevel level{Swatches, 1, std::as_bytes(std::span{Pixels})};
     RenderFramePacket packet({.resourceCapacity = 2});
-    ASSERT_TRUE(packet.beginFrame(1));
+    ASSERT_TRUE(packet.beginFrame(0));
     auto scene = RenderSceneBuilder::Create({.spriteCapacity = 2});
     ASSERT_TRUE(scene);
     ASSERT_TRUE(scene->beginFrame());
@@ -176,7 +176,7 @@ TEST(BgfxUIImageColorProbe, DirectPresentationMatchesSolidPaintWithUndecodedAtla
     auto list = ui->commit();
     ASSERT_TRUE(list) << list.error().message;
     ASSERT_TRUE(device.requestPrimaryFrameCaptureOnNextPresent());
-    auto submitted = device.submitFrame({.frameIndex = 1, .primaryWindowSurface = surface,
+    auto submitted = device.submitFrame({.frameIndex = packet.frameIndex(), .primaryWindowSurface = surface,
                                          .resources = packet.resourceTableView(),
                                          .primaryWindowUIDisplayList = *list, .primaryWorldScene = *world});
     ASSERT_TRUE(submitted) << submitted.error().message;
