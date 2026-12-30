@@ -443,6 +443,8 @@ struct UISplitViewMetrics final;
 `setSplitViewFraction()` 修改 pending fraction，失败 commit 不覆盖旧 metrics；成功 commit 后三个子节点的 layout、hit、
 paint 和 semantics 一起可见。Splitter 复用现有 `Focusable | RangeInput`、Pointer Capture、键盘 RangeInput 和
 accessibility SetRangeValue 路由，不拥有独立 update loop、capture store、Widget 状态机或 GPU pipeline。
+拖动期间若新 Modal 因 paint 或 semantics 容量不足而提交失败，各指针保留原捕获，Splitter 仍按按下时的抓取偏移计算位置。
+Modal 成功发布后，失去捕获的各指针才沿原命中路径分别收到一次 `PointerCancel`。
 SplitView 默认 Ignore hit；Splitter 为 Targetable、Slider semantics、Focus/SetRangeValue actions。destroy、root release、
 generation reuse 与 capacity failure 都由 Context owner-thread fixed-capacity storage 原子清理关系。
 

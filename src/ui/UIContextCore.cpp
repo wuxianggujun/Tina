@@ -733,7 +733,7 @@ void UIContext::Impl::clearImeFocus() noexcept
     {
         return false;
     }
-    const u32 entryIndex = findHitEntryIndex(node, entries);
+    const u32 entryIndex = findHitEntryIndex(node, entries, hitEntryIndexByNodeIndex);
     return Detail::hitEntryAllowsPointerInteraction(
         entryIndex, entries, activeModalEntryIndex);
 }

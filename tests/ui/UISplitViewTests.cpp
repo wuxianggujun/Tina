@@ -436,6 +436,75 @@ TEST_F(UISplitViewTest, PointerDragCapturesSplitterAndKeyboardRangeInputUpdatesF
     EXPECT_NEAR(updater.splitViewFraction(nodes.splitView).value(), 0.6F, 0.0001F);
 }
 
+TEST_F(UISplitViewTest, FailedModalPaintPreservesGrabOffsetAndBothCapturesUntilRetry)
+{
+    auto context = createContext({.paintSnapshotCapacity = 1});
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    constexpr UI::UILogicalSize viewport{.width = 300.0F, .height = 100.0F};
+    const auto layout = fixedSize(viewport.width, viewport.height);
+    assertOk(updater.setLayoutStyle(root.rootNodeId(), layout));
+    const auto nodes = createSplitView(updater, root.rootNodeId(),
+                                       {.initialFraction = 0.5F, .splitterExtent = 10.0F}, {}, layout);
+    ASSERT_TRUE(nodes.splitter.hasValue());
+    auto button = updater.createElement(nodes.primaryPane, UI::makeButtonElement());
+    ASSERT_TRUE(button.has_value());
+    assertOk(updater.setLayoutStyle(*button, fixedSize(40.0F, 40.0F)));
+    assertOk(context->publication().commitLayout(viewport));
+
+    // Observe cancellation on the common ancestor of both captured controls.
+    usize primaryCancels = 0;
+    usize secondaryCancels = 0;
+    constexpr Platform::PointerId other = 1;
+    auto listener = context->input().addRoutedPointerListener(
+        {.node = nodes.splitView, .kind = UI::UIRoutedPointerEventKind::PointerCancel,
+         .phases = UI::UIEventPhaseMask::Bubble},
+        UI::UIRoutedPointerCallback{[&](UI::UIRoutedPointerEvent& event) noexcept {
+            if (event.input().pointer == Platform::PrimaryPointerId) ++primaryCancels;
+            if (event.input().pointer == other) ++secondaryCancels;
+        }});
+    ASSERT_TRUE(listener.has_value());
+    auto press = pointerInput(window, UI::UIRoutedPointerEventKind::ButtonDown, 1, {10.0F, 10.0F});
+    press.pointer = other;
+    ASSERT_TRUE(context->input().routePointerInput(press).has_value());
+    const float grabX = updater.splitViewMetrics(nodes.splitView)->splitterRect.x + 7.0F;
+    ASSERT_TRUE(context->input().routePointerInput(pointerInput(
+        window, UI::UIRoutedPointerEventKind::ButtonDown, 2, {grabX, 50.0F})).has_value());
+    ASSERT_EQ(context->input().pointerCapture(Platform::PrimaryPointerId), nodes.splitter);
+    ASSERT_EQ(context->input().pointerCapture(other), *button);
+
+    auto modal = updater.createElement(root.rootNodeId(), UI::makeModalElement());
+    ASSERT_TRUE(modal.has_value());
+    auto modalLayout = fixedSize(60.0F, 60.0F);
+    modalLayout.placement = UI::UILayoutPlacement::Overlay;
+    assertOk(updater.setLayoutStyle(*modal, modalLayout));
+    const auto fill = UI::makeSolidBox(UI::rgba8(20, 40, 60));
+    assertOk(updater.setBoxPaint(nodes.primaryPane, fill));
+    assertOk(updater.setBoxPaint(*modal, fill));
+    const auto failed = context->publication().commitLayout(viewport);
+    ASSERT_FALSE(failed.has_value());
+    EXPECT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_FALSE(context->input().activeModal().hasValue());
+    EXPECT_EQ(primaryCancels, 0U);
+    EXPECT_EQ(secondaryCancels, 0U);
+    EXPECT_EQ(context->input().pointerCapture(Platform::PrimaryPointerId), nodes.splitter);
+    EXPECT_EQ(context->input().pointerCapture(other), *button);
+
+    // The failed candidate must not shift the grab to the splitter's leading edge.
+    ASSERT_TRUE(context->input().routePointerInput(pointerInput(
+        window, UI::UIRoutedPointerEventKind::Move, 3, {220.0F, 50.0F})).has_value());
+    EXPECT_NEAR(updater.splitViewFraction(nodes.splitView).value(), 213.0F / 290.0F, 0.0001F);
+    assertOk(updater.setBoxPaint(nodes.primaryPane, {}));
+    assertOk(context->publication().commitLayout(viewport));
+    EXPECT_EQ(context->input().activeModal(), *modal);
+    EXPECT_FALSE(updater.isSplitterDragging(nodes.splitter).value());
+    EXPECT_FALSE(context->input().pointerCapture(Platform::PrimaryPointerId).hasValue());
+    EXPECT_FALSE(context->input().pointerCapture(other).hasValue());
+    EXPECT_EQ(primaryCancels, 1U);
+    EXPECT_EQ(secondaryCancels, 1U);
+}
+
 TEST_F(UISplitViewTest, FailedCommitKeepsPublishedMetricsUntilACommitSucceeds)
 {
     auto context = createContext({

@@ -502,18 +502,10 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
 
     const UINodeId previousDefaultActionFocus = defaultActionFocusButton;
     const UINodeId previousTextInputFocus = textInputFocus;
-    const UINodeId previousArmedPrimaryButton = armedPrimaryButton;
-    const bool previousArmedPrimaryButtonPressed = armedPrimaryButtonPressed;
-    const UINodeId previousHoveredPrimaryControl = hoveredPrimaryControl;
     const Detail::UIDefaultActionPressState previousDefaultActionPressState =
         defaultActionPressState;
-    const UINodeId previousArmedSlider = armedSlider;
-    const UINodeId previousArmedScrollView = armedScrollView;
-    const UIScrollAxes previousArmedScrollAxis = armedScrollAxis;
-    const float previousScrollDragGrabOffset = scrollDragGrabOffset;
-    const bool previousScrollThumbDragActive = scrollThumbDragActive;
-    const UINodeId previousArmedTextEdit = armedTextEdit;
-    const UINodeId previousCapturedPointer = capturedPointerNode;
+    // Snapshot the complete active slot too, including drag offsets and disclosure state.
+    savePointerInteractionState(activePointerState);
     const auto previousPointerInteractionStates = pointerInteractionStates;
     const Platform::PointerId previousActivePointerState = activePointerState;
     const usize previousPublishedHitBufferIndex = publishedHitBufferIndex;
@@ -548,19 +540,10 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
     auto focusRollback = Core::makeScopeExit([&]() noexcept {
         defaultActionFocusButton = previousDefaultActionFocus;
         textInputFocus = previousTextInputFocus;
-        armedPrimaryButton = previousArmedPrimaryButton;
-        armedPrimaryButtonPressed = previousArmedPrimaryButtonPressed;
-        hoveredPrimaryControl = previousHoveredPrimaryControl;
         defaultActionPressState = previousDefaultActionPressState;
-        armedSlider = previousArmedSlider;
-        armedScrollView = previousArmedScrollView;
-        armedScrollAxis = previousArmedScrollAxis;
-        scrollDragGrabOffset = previousScrollDragGrabOffset;
-        scrollThumbDragActive = previousScrollThumbDragActive;
-        armedTextEdit = previousArmedTextEdit;
-        capturedPointerNode = previousCapturedPointer;
         pointerInteractionStates = previousPointerInteractionStates;
         activePointerState = previousActivePointerState;
+        restorePointerInteractionState(pointerInteractionStates[activePointerState]);
         imeComposition = previousImeComposition;
         for (usize saved = 0; saved < focusRestoreRollbackCount; ++saved)
         {
@@ -694,9 +677,7 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
         semanticsNeedsCommit = true;
     }
 
-    savePointerInteractionState(activePointerState);
     std::array<bool, Platform::PointerCapacity> clearPointerCaptureByPointer{};
-    bool anyPointerInteractionCleared = false;
     for (usize pointerIndex = 0; pointerIndex < Platform::PointerCapacity; ++pointerIndex)
     {
         PointerInteractionState& pointerState = pointerInteractionStates[pointerIndex];
@@ -749,63 +730,10 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
         {
             pointerState.hoveredPrimaryControl = {};
         }
-        if (clearCapture)
-        {
-            clearPointerCaptureByPointer[pointerIndex] = true;
-        }
-        anyPointerInteractionCleared = anyPointerInteractionCleared || clearTextEdit || clearButton ||
-                                       clearSlider || clearScroll || clearHover;
+        clearPointerCaptureByPointer[pointerIndex] = clearCapture;
+        paintNeedsCommit = paintNeedsCommit || clearTextEdit || clearButton || clearSlider || clearScroll || clearHover;
     }
     restorePointerInteractionState(pointerInteractionStates[activePointerState]);
-
-    const bool clearTextEditArm =
-        armedTextEdit.hasValue() &&
-        (armedTextEdit != desiredFocus || !isLiveTextEdit(armedTextEdit));
-    const bool clearPrimaryButtonArm =
-        armedPrimaryButton.hasValue() &&
-        !isPointerInteractionCandidate(armedPrimaryButton, candidateHitEntries, candidateActiveModalEntryIndex);
-    const bool clearSliderArm =
-        armedSlider.hasValue() &&
-        !isPointerInteractionCandidate(armedSlider, candidateHitEntries, candidateActiveModalEntryIndex);
-    const bool clearScrollViewArm =
-        armedScrollView.hasValue() &&
-        !isPointerInteractionCandidate(armedScrollView, candidateHitEntries, candidateActiveModalEntryIndex);
-    const bool clearControlHover =
-        hoveredPrimaryControl.hasValue() &&
-        !isPointerInteractionCandidate(hoveredPrimaryControl, candidateHitEntries, candidateActiveModalEntryIndex);
-    const bool clearPointerCapture =
-        capturedPointerNode.hasValue() &&
-        pointerCaptureEntryIndex(capturedPointerNode, candidateHitEntries, candidateActiveModalEntryIndex) ==
-            InvalidUIHitEntryIndex;
-    if (anyPointerInteractionCleared)
-    {
-        paintNeedsCommit = true;
-    }
-    if (clearTextEditArm)
-    {
-        armedTextEdit = {};
-        paintNeedsCommit = true;
-    }
-    if (clearPrimaryButtonArm || clearSliderArm || clearScrollViewArm || clearControlHover)
-    {
-        if (clearPrimaryButtonArm)
-        {
-            clearArmedPrimaryButton();
-        }
-        if (clearSliderArm)
-        {
-            clearArmedSlider();
-        }
-        if (clearScrollViewArm)
-        {
-            clearArmedScrollView();
-        }
-        if (clearControlHover)
-        {
-            clearHoveredPrimaryControl();
-        }
-        paintNeedsCommit = true;
-    }
 
     PaintCacheRebuildStatistics candidatePaintCacheStatistics{};
     if (paintNeedsCommit)
@@ -946,28 +874,27 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
     pendingDestroyedModalRestoreFocus = {};
     hasPendingDestroyedModalRestoreFocus = false;
     focusRollback.release();
-    if (clearPointerCapture)
-    {
-        const auto& previousHitEntries = committedHitBuffers[previousPublishedHitBufferIndex];
-        dispatchPointerCancelToCapture(previousHitEntries);
-        // The restore below must not revive a just-cancelled primary capture
-        // when no other pointer needs dispatch in this publication.
-        savePointerInteractionState(activePointerState);
-    }
+    // Dispatch only after publication succeeds, along each capture's previous route.
     const Platform::PointerId restorePointer = activePointerState;
+    const auto& previousHitEntries = committedHitBuffers[previousPublishedHitBufferIndex];
     for (Platform::PointerId pointer = 0; pointer < Platform::PointerCapacity; ++pointer)
     {
-        if (!clearPointerCaptureByPointer[pointer] || pointer == Platform::PrimaryPointerId)
+        if (!clearPointerCaptureByPointer[pointer])
         {
             continue;
         }
-        loadPointerInteractionState(pointer);
-        const auto& previousHitEntries = committedHitBuffers[previousPublishedHitBufferIndex];
+        if (pointer != activePointerState)
+        {
+            loadPointerInteractionState(pointer);
+        }
         dispatchPointerCancelToCapture(previousHitEntries);
         savePointerInteractionState(pointer);
     }
-    restorePointerInteractionState(pointerInteractionStates[restorePointer]);
-    activePointerState = restorePointer;
+    if (activePointerState != restorePointer)
+    {
+        restorePointerInteractionState(pointerInteractionStates[restorePointer]);
+        activePointerState = restorePointer;
+    }
     return Core::success();
 }
 
