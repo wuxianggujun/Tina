@@ -186,6 +186,25 @@ struct LayoutDebugOutlines final {
            validIntrinsicSize && validSampling && validProjection;
 }
 
+[[nodiscard]] bool validRoundedInset(const UI::UICommittedPaintEntry& fill,
+                                     const UI::UICommittedPaintEntry* border) noexcept
+{
+    const float inset = fill.roundedBorderInset;
+    if (!border || !(inset > 0.0F) || !std::isfinite(inset) ||
+        border->kind != UI::UICommittedPaintKind::SolidQuad || border->cornerRadii.isZero() ||
+        border->roundedBorderInset != 0.0F || fill.kind != UI::UICommittedPaintKind::SolidQuad ||
+        border->rotationRadians != 0.0F || fill.rotationRadians != 0.0F ||
+        border->node != fill.node || border->root != fill.root ||
+        border->layoutOrdinal != fill.layoutOrdinal || border->effectiveClip != fill.effectiveClip)
+    {
+        return false;
+    }
+    const auto& outer = border->worldRect;
+    return outer.width > 2.0F * inset && outer.height > 2.0F * inset &&
+           fill.worldRect == UI::UILogicalRect{outer.x + inset, outer.y + inset,
+                                               outer.width - 2.0F * inset, outer.height - 2.0F * inset};
+}
+
 [[nodiscard]] Core::Status validatePaintView(UI::UICommittedPaintView paintView, usize& imageCount)
 {
     imageCount = 0;
@@ -197,15 +216,19 @@ struct LayoutDebugOutlines final {
             "The committed UI logical viewport must be finite and non-negative");
     }
 
-    std::optional<u32> previousOrdinal;
+    const UI::UICommittedPaintEntry* previous = nullptr;
     for (const UI::UICommittedPaintEntry& entry : paintView.entries())
     {
-        if (previousOrdinal.has_value() && entry.paintOrdinal <= *previousOrdinal)
+        if (previous && entry.paintOrdinal <= previous->paintOrdinal)
         {
             return invalidInput(
                 "Committed UI paint ordinals must be strictly increasing");
         }
-        previousOrdinal = entry.paintOrdinal;
+        if (entry.roundedBorderInset != 0.0F && !validRoundedInset(entry, previous))
+        {
+            return invalidInput("A rounded UI fill must match the immediately preceding border");
+        }
+        previous = &entry;
 
         if (!validLogicalRect(entry.worldRect) ||
             !validLogicalRect(entry.effectiveClip))
@@ -816,6 +839,29 @@ struct ProjectedQuad final {
     };
 }
 
+// The outer box has already been projected, including any transient offset.
+// Snap the thickness once per axis, keeping at least one interior pixel.
+void insetRoundedBox(Render::UIPixelRect& bounds, Render::UIPixelCornerRadii& radii,
+                     float inset, const PixelProjection& projection) noexcept
+{
+    const auto pixels = [inset](u32 extent, double scale) -> u32 {
+        if (extent < 3) { return 0; }
+        return static_cast<u32>(std::clamp(std::round(inset * scale), 1.0,
+                                           static_cast<double>((extent - 1) / 2)));
+    };
+    const u32 dx = pixels(bounds.width, projection.scaleX);
+    const u32 dy = pixels(bounds.height, projection.scaleY);
+    bounds.x += static_cast<i32>(dx);
+    bounds.y += static_cast<i32>(dy);
+    bounds.width -= 2 * dx;
+    bounds.height -= 2 * dy;
+
+    const float radiusInset = static_cast<float>((std::min)(dx, dy));
+    const float maximum = static_cast<float>((std::min)(bounds.width, bounds.height)) * 0.5F;
+    const auto inner = [=](float radius) { return std::clamp(radius - radiusInset, 0.0F, maximum); };
+    radii = {inner(radii.topLeft), inner(radii.topRight), inner(radii.bottomRight), inner(radii.bottomLeft)};
+}
+
 [[nodiscard]] float projectEllipseStrokeWidth(
     float logicalStrokeWidth,
     const PixelProjection& projection,
@@ -1269,6 +1315,9 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
     // Fixed cache slots stay put until this build ends. NineSlice patches can
     // reuse the last lookup (including misses) without hashing the key again.
     const UIRenderImageResolutionCacheEntry* lastImage = nullptr;
+    // Only a validated border/fill pair may reuse the preceding projection.
+    Render::UIPixelRect boundsValue{};
+    Render::UIPixelCornerRadii cornerRadii{};
     for (const UI::UICommittedPaintEntry& entry : paintView.entries())
     {
         const bool transientTransform =
@@ -1281,7 +1330,6 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         };
         const auto worldRect = transientTransform ? translatedRect(entry.worldRect, offset) : entry.worldRect;
         const bool solidLine = entry.kind == UI::UICommittedPaintKind::SolidLine;
-        Render::UIPixelRect boundsValue{};
         std::optional<Render::UISolidQuadVertices> explicitVertices;
         if (entry.kind == UI::UICommittedPaintKind::Glyph &&
             entry.worldRect.width > 0.0F && entry.worldRect.height > 0.0F)
@@ -1322,6 +1370,10 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
             }
             boundsValue = projected->bounds;
             explicitVertices = projected->vertices;
+        }
+        else if (entry.roundedBorderInset > 0.0F)
+        {
+            insetRoundedBox(boundsValue, cornerRadii, entry.roundedBorderInset, *projection);
         }
         else
         {
@@ -1466,12 +1518,15 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         }
         else
         {
+            if (entry.roundedBorderInset == 0.0F)
+            {
+                cornerRadii = projectCornerRadii(entry.cornerRadii, *projection, boundsValue);
+            }
             Core::Status addStatus = builder.addSolidQuad({
                 .paintOrdinal = entry.paintOrdinal,
                 .bounds = boundsValue,
                 .color = color,
-                .cornerRadii = projectCornerRadii(
-                    entry.cornerRadii, *projection, boundsValue),
+                .cornerRadii = cornerRadii,
                 .vertices = explicitVertices,
                 .effectiveClip = submittedClip,
                 .blendMode = entry.blendMode,

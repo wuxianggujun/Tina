@@ -73,6 +73,10 @@ struct UICommittedPaintEntry final {
     float rotationRadians = 0.0F;
     UILogicalPoint rotationPivot{};
     Core::BlendMode blendMode = Core::BlendMode::PremultipliedAlpha;
+    // Positive only for the inner fill immediately following its rounded
+    // border SolidQuad. Keep the authored inset even when worldRect lost
+    // precision so the pair can share the same projected outer edges.
+    float roundedBorderInset = 0.0F;
 };
 
 // Owner-thread borrowed paint/composite snapshot. It is invalidated by the

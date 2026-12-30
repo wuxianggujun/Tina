@@ -406,6 +406,107 @@ TEST_F(UIRenderDisplayListTest, UsesOutwardFractionalRoundingAndRetainsBoundsOut
     EXPECT_EQ(*clip, (Render::UIPixelRect{10, 20, 7, 5}));
 }
 
+TEST_F(UIRenderDisplayListTest, RoundedPanelSnapsOppositeBorderWidthsTogetherAcrossDpiAndOffsets)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto updater = context->authoring().treeUpdater(root);
+    ASSERT_TRUE(updater);
+    auto panel = updater->createElement(root.rootNodeId(), UI::makePanelElement());
+    ASSERT_TRUE(panel);
+    UI::UIBoxPaint paint;
+    paint.solidFill = UI::UISolidFill{.color = UI::rgb(0x204060)};
+    paint.borderDark = UI::rgb(0x101010);
+    paint.borderWidth = 1.0F;
+    paint.cornerRadii = {4.0F, 0.5F, 0.0F, 3.0F};
+    ASSERT_TRUE(updater->setBoxPaint(*panel, paint));
+    auto builder = createBuilder({.commandCount = 2, .clipCount = 0, .batchCount = 1});
+    for (int i = 0; i < 8; ++i)
+    {
+        const float offset = static_cast<float>(i) * 0.5F;
+        UI::UILayoutStyle style;
+        style.size = {UI::UILayoutLength::Px(20.0F), UI::UILayoutLength::Px(16.0F)};
+        style.margin = UI::UIEdgeSpacing::All(offset);
+        ASSERT_TRUE(updater->setLayoutStyle(*panel, style));
+        ASSERT_TRUE(context->publication().commitLayout({100.0F, 100.0F}));
+        const auto view = context->publication().committedPaint();
+        ASSERT_EQ(view.size(), 2U);
+        ASSERT_EQ(view.entries()[0].worldRect, (UI::UILogicalRect{offset, offset, 20, 16}));
+        EXPECT_EQ(view.entries()[1].roundedBorderInset, 1.0F);
+        for (const u32 dpi : {100U, 125U, 150U, 200U})
+        {
+            SCOPED_TRACE(testing::Message() << dpi << "% offset " << offset);
+            auto result = Integration::buildUIDisplayList(builder, view, {.framebufferViewport = {7, 9, dpi, dpi}});
+            ASSERT_TRUE(result.has_value()) << result.error().message;
+            const auto commands = result->displayList.commands();
+            ASSERT_EQ(commands.size(), 2U);
+            EXPECT_EQ(result->displayList.batches().size(), 1U);
+            const auto outer = commands[0].bounds;
+            const i32 thickness = dpi < 150 ? 1 : 2;
+            const u32 total = static_cast<u32>(2 * thickness);
+            EXPECT_EQ(commands[1].bounds, (Render::UIPixelRect{outer.x + thickness, outer.y + thickness,
+                                                              outer.width - total, outer.height - total}));
+            const auto radii = commands[0].cornerRadii;
+            const float inset = static_cast<float>(thickness);
+            EXPECT_EQ(commands[1].cornerRadii, (Render::UIPixelCornerRadii{
+                radii.topLeft - inset, 0.0F, 0.0F, radii.bottomLeft - inset}));
+        }
+    }
+}
+
+TEST_F(UIRenderDisplayListTest, RoundedInsetPreservesTinyInteriorsAndOnlyAffectsThePairedFill)
+{
+    constexpr UI::UILogicalRect clip{0, 0, 100, 100};
+    auto border = solidEntry(1, {0, 0, 2.5F, 10}, clip);
+    border.cornerRadii = UI::UILogicalCornerRadii::uniform(4.0F);
+    auto fill = solidEntry(2, {1, 1, 0.5F, 8}, clip);
+    fill.cornerRadii = UI::UILogicalCornerRadii::uniform(3.0F);
+    fill.roundedBorderInset = 1.0F;
+    auto ordinary = fill;
+    ordinary.paintOrdinal = 3;
+    ordinary.roundedBorderInset = 0.0F;
+    auto builder = createBuilder({.commandCount = 3, .clipCount = 0, .batchCount = 1});
+    const std::array entries{border, fill, ordinary};
+    auto result = Integration::buildUIDisplayList(builder, paintView(entries, {100, 100}),
+                                                  {.framebufferViewport = {0, 0, 150, 175}});
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    const auto commands = result->displayList.commands();
+    ASSERT_EQ(commands.size(), 3U);
+    EXPECT_EQ(commands[0].bounds, (Render::UIPixelRect{0, 0, 4, 18}));
+    EXPECT_EQ(commands[1].bounds, (Render::UIPixelRect{1, 2, 2, 14}));
+    EXPECT_EQ(commands[1].cornerRadii, Render::UIPixelCornerRadii::uniform(1.0F));
+    EXPECT_EQ(commands[2].bounds, (Render::UIPixelRect{1, 1, 2, 15}));
+    EXPECT_EQ(commands[2].cornerRadii, Render::UIPixelCornerRadii::uniform(1.0F));
+}
+
+TEST_F(UIRenderDisplayListTest, RejectsOrphanedOrMismatchedRoundedInsetsBeforePublication)
+{
+    constexpr UI::UILogicalRect clip{0, 0, 100, 100};
+    auto border = solidEntry(1, {0, 0, 20, 16}, clip);
+    border.cornerRadii = UI::UILogicalCornerRadii::uniform(4.0F);
+    auto fill = solidEntry(2, {1, 1, 18, 14}, clip);
+    fill.cornerRadii = UI::UILogicalCornerRadii::uniform(3.0F);
+    fill.roundedBorderInset = 1.0F;
+    auto builder = createBuilder({.commandCount = 2, .clipCount = 0, .batchCount = 1});
+    const auto reject = [&](const auto& entries) {
+        auto result = Integration::buildUIDisplayList(builder, paintView(entries, {100, 100}),
+                                                      {.framebufferViewport = {0, 0, 125, 125}});
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error().code, Core::CoreErrorCode::InvalidArgument);
+        EXPECT_TRUE(builder.publishedView().empty());
+    };
+    reject(std::array{fill});
+    fill.layoutOrdinal = 1;
+    reject(std::array{border, fill});
+    fill.layoutOrdinal = 0;
+    fill.roundedBorderInset = 2.0F;
+    reject(std::array{border, fill});
+    fill.roundedBorderInset = (std::numeric_limits<float>::quiet_NaN)();
+    reject(std::array{border, fill});
+}
+
 TEST_F(UIRenderDisplayListTest, ProjectsAndClampsLogicalCornerRadiusWithAnisotropicScale)
 {
     auto rounded = solidEntry(

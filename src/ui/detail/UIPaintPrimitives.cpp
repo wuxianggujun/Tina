@@ -337,6 +337,7 @@ void appendBoxChromePaints(std::pmr::vector<UICommittedPaintEntry>& output,
             .paintOrdinal = nextPaintOrdinal,
             .solidFill = resolvedFill,
             .cornerRadii = insetCornerRadii(paint.cornerRadii, inset),
+            .roundedBorderInset = inset,
         });
         ++nextPaintOrdinal;
         return;

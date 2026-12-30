@@ -1083,9 +1083,8 @@ box/Canvas `SolidRect` 逐角 authoring 贯通到同一链路。rounded/stencil 
 
 - `UIBoxPaint` Rectangle 与 Canvas `SolidRect` 使用同一组固定四角 logical radii；uniform helper 只是生成
   四个相同值，committed paint 不并存第二份 scalar radius；
-- shadow 继承外层四角，rounded border 使用同一外层四角，inset fill 对每个角独立减去 border inset 并夹到0；
-  UI→Render bridge 逐角应用既有 logical→pixel 比例与 half-extent clamp，继续发布已有
-  `UIPixelCornerRadii`，不增加 command kind、shader 或 material；
+- shadow 继承外层四角。圆角边框的内层填充在逻辑坐标中逐角减去边宽并夹到 0，
+  在像素坐标中从投影后的外框和半径计算，继续使用 `UIPixelCornerRadii`。
 - 四个值必须 finite 且非负。descriptor、setter、Canvas assign 或 paint candidate 的非法输入不替换旧
   retained/committed 状态；dirty queue、paint snapshot 或 DisplayList 容量失败均在 backend
   副作用前原子失败并保留最后一次成功 snapshot；
@@ -1140,7 +1139,10 @@ Solid、SolidEllipse 和 Glyph 共用一套带 UV 的 UI coverage shader。Solid
 圆角 SolidQuad 直接用顶点颜色乘像素覆盖率，跳过白纹理采样。计算基于投影后的整数像素边界和逐角浮点半径，
 不改变布局或裁剪。圆角区域之外的面板内部直接返回全覆盖。半径不超过一个物理像素时按四分之一圆面积计算，
 其余圆弧用两点 Gauss 积分估算每个像素被切去的面积。奇数宽高的胶囊在中央列或中央行可能同时有两段圆弧，
-需要合计两侧面积。圆角边框的外层和内层填充分别使用各自的投影尺寸和半径。
+需要合计两侧面积。带填充的圆角边框先投影外框，再按每个轴的缩放将逻辑边宽四舍五入到整数像素，
+同轴两侧等量内收。1 个逻辑像素的边框在 125% 下为 1 像素，在 150% 下为 2 像素。
+每轴尽量保留至少 1 个内部像素，外框该轴不足 3 像素时不内收。内圆角从外圆角减去两轴较小的
+实际内收量，限制在 0 到内框短边的一半之间。独立矩形和裁剪区仍向外取整。
 SolidEllipse 使用像素 extent 与 local UV 计算填充 coverage，正 stroke width 再减去内层 coverage，
 形成向内描边。Line 则在 logical 空间构造线宽法向的四个角点，
 逐点应用 framebuffer `scaleX/scaleY` 后作为 exact `UISolidQuadVertices` 提交；integer bounds 只作

@@ -2,6 +2,9 @@
 
 ## 本次接口迁移
 
+- `UICommittedPaintEntry::roundedBorderInset` 仅用于圆角边框紧随其后的内层填充，单位是逻辑像素。
+  手工构造快照时，其余条目保持默认值 0。内层必须与前一条外框的节点、布局序号、裁剪和内收矩形匹配，
+  配对无效会返回 `InvalidArgument`。正常使用 `UIBoxPaint` 的调用方无需改动。
 - `ShaderBinaryProfile::Glsl330` 和 `GpuShaderBinaryProfile::Glsl330` 对应 `glsl330`。Shader schema v5 要求重新烹制所有 Shader 资产。
 - `AudioEngineConfig::streamSlotCapacity` 独立控制流式并发。设置为 0 只允许 clip。默认容量、槽回收与计数见 [音频](audio.md#流式内存预算)。
 - `Scene::resolveWorldCamera2DInput` 读取已更新的 WorldTransform，`RenderCamera2D::fromInput` 应用像素吸附。地图需求和渲染使用相同坐标。
