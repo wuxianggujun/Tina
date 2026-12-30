@@ -194,7 +194,7 @@ struct LayoutDebugOutlines final {
         border->kind != UI::UICommittedPaintKind::SolidQuad || border->cornerRadii.isZero() ||
         border->roundedBorderInset != 0.0F || fill.kind != UI::UICommittedPaintKind::SolidQuad ||
         border->rotationRadians != 0.0F || fill.rotationRadians != 0.0F ||
-        border->node != fill.node || border->root != fill.root ||
+        border->gridPart != fill.gridPart || border->node != fill.node || border->root != fill.root ||
         border->layoutOrdinal != fill.layoutOrdinal || border->effectiveClip != fill.effectiveClip)
     {
         return false;
@@ -227,11 +227,12 @@ struct LayoutDebugOutlines final {
         if (entry.gridPart != UI::UICommittedGridPart::None &&
             (entry.gridPart > UI::UICommittedGridPart::Bottom ||
              entry.kind != UI::UICommittedPaintKind::SolidQuad ||
-             (entry.gridPart != UI::UICommittedGridPart::Background && !entry.cornerRadii.isZero()) ||
-             entry.rotationRadians != 0.0F || entry.roundedBorderInset != 0.0F ||
-             entry.borderEdge != UI::UICommittedBorderEdge::None || entry.borderWidth != 0.0F))
+             entry.rotationRadians != 0.0F ||
+             (entry.gridPart != UI::UICommittedGridPart::Background &&
+              (!entry.cornerRadii.isZero() || entry.roundedBorderInset != 0.0F ||
+               entry.borderEdge != UI::UICommittedBorderEdge::None || entry.borderWidth != 0.0F))))
         {
-            return invalidInput("UI grid parts require unrotated quads without border metadata and square rules");
+            return invalidInput("UI grid parts require unrotated quads and only backgrounds may have borders or radii");
         }
         if (entry.borderEdge != UI::UICommittedBorderEdge::None || entry.borderWidth != 0.0F)
         {
@@ -876,6 +877,13 @@ struct ProjectedBorder final {
     u32 dx = 0;
     u32 dy = 0;
 
+    void setThickness(float inset, const PixelProjection& projection) noexcept
+    {
+        width = inset;
+        dx = borderPixels(inset, outer.width, projection.scaleX);
+        dy = borderPixels(inset, outer.height, projection.scaleY);
+    }
+
     [[nodiscard]] Render::UIPixelRect edge(UI::UICommittedBorderEdge side) const noexcept
     {
         // Preserve the authored bevel: top/left first, then bottom/right.
@@ -1389,6 +1397,7 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
     const UIRenderImageResolutionCacheEntry* lastImage = nullptr;
     ProjectedBorder lastBorder;
     ProjectedBorder lastCell;
+    ProjectedBorder cellBorder;
     bool lastCellMoved = false;
     // Only a validated border/fill pair may reuse the preceding projection.
     Render::UIPixelRect boundsValue{};
@@ -1447,6 +1456,11 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
             boundsValue = projected->bounds;
             explicitVertices = projected->vertices;
         }
+        else if (entry.roundedBorderInset > 0.0F)
+        {
+            // A validated pair shares the outer projection, including on a grid.
+            insetRoundedBox(boundsValue, cornerRadii, entry.roundedBorderInset, *projection);
+        }
         else if (grid)
         {
             // Equal translated origins and extents need not have equal far edges.
@@ -1459,7 +1473,17 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
                             .dx = gridRulePixels(cell->width, projection->scaleX),
                             .dy = gridRulePixels(cell->height, projection->scaleY)};
             }
-            if (entry.gridPart == UI::UICommittedGridPart::Background)
+            if (entry.borderEdge != UI::UICommittedBorderEdge::None)
+            {
+                // The bevel and the trailing rules can have different thicknesses.
+                if (cellBorder.outer != lastCell.outer || cellBorder.width != entry.borderWidth)
+                {
+                    cellBorder.outer = lastCell.outer;
+                    cellBorder.setThickness(entry.borderWidth, *projection);
+                }
+                boundsValue = cellBorder.edge(entry.borderEdge);
+            }
+            else if (entry.gridPart == UI::UICommittedGridPart::Background)
             {
                 boundsValue = lastCell.outer;
             }
@@ -1477,15 +1501,10 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
             {
                 auto outer = projectRect(worldRect, *projection, std::nullopt, false);
                 if (!outer) { return Core::failure(std::move(outer.error())); }
-                lastBorder = {worldRect, entry.borderWidth, *outer,
-                              borderPixels(entry.borderWidth, outer->width, projection->scaleX),
-                              borderPixels(entry.borderWidth, outer->height, projection->scaleY)};
+                lastBorder = {.box = worldRect, .outer = *outer};
+                lastBorder.setThickness(entry.borderWidth, *projection);
             }
             boundsValue = lastBorder.edge(entry.borderEdge);
-        }
-        else if (entry.roundedBorderInset > 0.0F)
-        {
-            insetRoundedBox(boundsValue, cornerRadii, entry.roundedBorderInset, *projection);
         }
         else
         {

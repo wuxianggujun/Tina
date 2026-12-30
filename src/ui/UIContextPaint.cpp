@@ -1008,17 +1008,15 @@ void UIContext::Impl::appendImagePaint(std::pmr::vector<UICommittedPaintEntry>& 
     const usize firstPaintEntry = output.size();
     const u32 nodeIndex = layoutEntry.node.index();
     const auto presentation = resolvePaintPresentation(layoutEntry);
-    appendBoxChromePaints(output, layoutEntry.node, presentation.worldRect, layoutEntry.effectiveClip,
-                          nextPaintOrdinal, presentation.chrome, presentation.fill);
     const NodeRecord* record = recordByIndex(nodeIndex);
-    // The theme's hover fill precedes the control batch. Outward rounding
-    // here would cover a neighbour's rule after a fractional scroll.
-    if (record && output.size() == firstPaintEntry + 1 &&
+    // A themed cell can emit a fill and several edges before its grid rules.
+    // Keep intentional visual offsets independent of the cell projection.
+    const bool cellBox = record &&
         (record->kind == BuiltinElementKind::DataGridCell || record->kind == BuiltinElementKind::DataGridColumnHeader) &&
-        output.back().kind == UICommittedPaintKind::SolidQuad && output.back().worldRect == layoutEntry.worldRect)
-    {
-        output.back().gridPart = UICommittedGridPart::Background;
-    }
+        presentation.worldRect == layoutEntry.worldRect;
+    appendBoxChromePaints(output, layoutEntry.node, presentation.worldRect, layoutEntry.effectiveClip,
+                          nextPaintOrdinal, presentation.chrome, presentation.fill,
+                          cellBox ? UICommittedGridPart::Background : UICommittedGridPart::None);
     if (canvasCommandStorage.hasCommands(nodeIndex))
     {
         const UINodeId root = record != nullptr ? idForIndex(record->rootIndex) : UINodeId{};

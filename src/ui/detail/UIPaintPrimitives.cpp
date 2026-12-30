@@ -246,7 +246,8 @@ void appendBoxChromePaints(std::pmr::vector<UICommittedPaintEntry>& output,
                            UINodeId node, const UILogicalRect& worldRect,
                            const UILogicalRect& effectiveClip,
                            u32& nextPaintOrdinal, const UIBoxPaint& paint,
-                           UIPremultipliedRgba8Color resolvedFill) noexcept
+                           UIPremultipliedRgba8Color resolvedFill,
+                           UICommittedGridPart gridPart) noexcept
 {
     if (paint.primitive == UIBoxPrimitiveKind::Ellipse)
     {
@@ -320,6 +321,7 @@ void appendBoxChromePaints(std::pmr::vector<UICommittedPaintEntry>& output,
             .paintOrdinal = nextPaintOrdinal,
             .solidFill = premultiply(roundedBorderColor(paint)),
             .cornerRadii = paint.cornerRadii,
+            .gridPart = gridPart,
         });
         ++nextPaintOrdinal;
 
@@ -337,6 +339,7 @@ void appendBoxChromePaints(std::pmr::vector<UICommittedPaintEntry>& output,
             .paintOrdinal = nextPaintOrdinal,
             .solidFill = resolvedFill,
             .cornerRadii = insetCornerRadii(paint.cornerRadii, inset),
+            .gridPart = gridPart,
             .roundedBorderInset = inset,
         });
         ++nextPaintOrdinal;
@@ -352,6 +355,7 @@ void appendBoxChromePaints(std::pmr::vector<UICommittedPaintEntry>& output,
             .paintOrdinal = nextPaintOrdinal,
             .solidFill = resolvedFill,
             .cornerRadii = paint.cornerRadii,
+            .gridPart = gridPart,
         });
         ++nextPaintOrdinal;
     }
@@ -367,6 +371,7 @@ void appendBoxChromePaints(std::pmr::vector<UICommittedPaintEntry>& output,
             .paintOrdinal = nextPaintOrdinal,
             .solidFill = color,
             .borderEdge = edge,
+            .gridPart = gridPart,
             .borderWidth = paint.borderWidth,
         });
         ++nextPaintOrdinal;

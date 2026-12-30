@@ -592,7 +592,8 @@ TEST_F(UIRenderDisplayListTest, GridRulesFitNarrowCellsAndDoNotChangeOrdinaryCli
     EXPECT_EQ(result->displayList.clips()[1], (Render::UIPixelRect{0, 0, 16, 19}));
 }
 
-void checkDataGridCoverage(Platform::WindowId window, std::array<float, 3> widths, float rowHeight)
+void checkDataGridCoverage(Platform::WindowId window, std::array<float, 3> widths, float rowHeight,
+                           bool styledCells = false)
 {
     SCOPED_TRACE(testing::Message() << "row height " << rowHeight);
     auto created = UI::UIContext::Create(window, {.nodeCapacity = 64, .rootCapacity = 1, .paintSnapshotCapacity = 64});
@@ -632,10 +633,45 @@ void checkDataGridCoverage(Platform::WindowId window, std::array<float, 3> width
     auto builder = createBuilder({.commandCount = 64, .clipCount = 64, .batchCount = 64}, storage);
     const auto allocations = storage.allocationCount();
     u64 sequence = 0;
-    for (int step = 0; step < 8; ++step)
+    UI::UINodeId styledCell{};
+    if (styledCells)
     {
-        if (step != 0)
+        ASSERT_TRUE(context.publication().commitLayout({40, 40}));
+        UI::UINodeId header{};
+        for (const auto& entry : context.publication().committedPaint().entries())
         {
+            if (entry.gridPart != UI::UICommittedGridPart::Right || entry.worldRect.x != widths[0]) { continue; }
+            if (entry.worldRect.y == 0) { header = entry.node; }
+            if (entry.worldRect.y == 9.5F) { styledCell = entry.node; }
+        }
+        ASSERT_TRUE(header.hasValue() && styledCell.hasValue());
+        UI::UIBoxPaint paint{
+            .solidFill = UI::UISolidFill{.color = UI::rgb(0x224466, 160)},
+            .borderLight = UI::rgb(0xFFFFFF, 180), .borderDark = UI::rgb(0x112233, 180), .borderWidth = 2,
+        };
+        ASSERT_TRUE(updater->setBoxPaint(styledCell, paint));
+        paint.cornerRadii = UI::UILogicalCornerRadii::uniform(3);
+        ASSERT_TRUE(updater->setBoxPaint(header, paint));
+    }
+    // Keep the same fractional scroll throughout hover, press and release.
+    float offset = 0;
+    for (int step = 0; step < (styledCells ? 4 : 8); ++step)
+    {
+        if (styledCells && step >= 2)
+        {
+            using Kind = UI::UIRoutedPointerEventKind;
+            ++sequence;
+            auto routed = context.input().routePointerInput({.platformFrame = Platform::PlatformFrameId{sequence},
+                .sourceSequence = sequence, .window = window, .pointer = Platform::PrimaryPointerId,
+                .kind = step == 2 ? Kind::ButtonDown : Kind::ButtonUp, .position = {16, 20},
+                .button = Platform::PointerButton::Primary});
+            ASSERT_TRUE(routed && routed->consumed);
+            if (step == 2) { ASSERT_EQ(context.input().pointerCapture(Platform::PrimaryPointerId), styledCell); }
+            else { ASSERT_EQ(context.input().defaultActionFocus(), *grid); }
+        }
+        else if (step != 0)
+        {
+            offset += 0.5F;
             for (const auto delta : {UI::UILogicalPoint{-1, 0}, UI::UILogicalPoint{0, -1}})
             {
                 ++sequence;
@@ -647,9 +683,20 @@ void checkDataGridCoverage(Platform::WindowId window, std::array<float, 3> width
         }
         const auto committed = context.publication().commitLayout({40, 40});
         ASSERT_TRUE(committed) << committed.error().message;
-        const float offset = static_cast<float>(step) * 0.5F;
         ASSERT_EQ(updater->dataGridMetrics(*grid).value().scrollOffset, (UI::UIScrollOffset{offset, offset}));
         const auto view = context.publication().committedPaint();
+        if (styledCells)
+        {
+            usize edges = 0;
+            usize insets = 0;
+            for (const auto& entry : view.entries())
+            {
+                if (entry.borderEdge != UI::UICommittedBorderEdge::None) { ++edges; }
+                if (entry.roundedBorderInset != 0) { ++insets; }
+            }
+            ASSERT_EQ(edges, 4U);
+            ASSERT_EQ(insets, 1U);
+        }
         for (const u32 size : {40U, 50U, 60U, 80U})
         {
             SCOPED_TRACE(testing::Message() << size << "px offset " << offset);
@@ -716,6 +763,11 @@ void checkDataGridCoverage(Platform::WindowId window, std::array<float, 3> width
 TEST_F(UIRenderDisplayListTest, DataGridRulesCoverEachPixelOnceAcrossDpiAndFractionalScrolling)
 {
     checkDataGridCoverage(window, {16, 16, 16}, 12.5F);
+}
+
+TEST_F(UIRenderDisplayListTest, DataGridCellAndHeaderBordersPreserveRulesDuringPointerInteraction)
+{
+    checkDataGridCoverage(window, {16, 16, 16}, 12.5F, true);
 }
 
 TEST_F(UIRenderDisplayListTest, DataGridDecimalExtentsShareEdgesAtHalfPixelTies)
@@ -822,6 +874,9 @@ TEST_F(UIRenderDisplayListTest, RejectsOrphanedOrMismatchedRoundedInsetsBeforePu
     fill.layoutOrdinal = 1;
     reject(std::array{border, fill});
     fill.layoutOrdinal = 0;
+    fill.gridPart = UI::UICommittedGridPart::Background;
+    reject(std::array{border, fill});
+    fill.gridPart = UI::UICommittedGridPart::None;
     fill.roundedBorderInset = 2.0F;
     reject(std::array{border, fill});
     fill.roundedBorderInset = (std::numeric_limits<float>::quiet_NaN)();

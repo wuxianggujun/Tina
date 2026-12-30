@@ -53,6 +53,16 @@ TEST(UIPaintPrimitivesTests, CountMatchesEmittedShadowFillAndBorders)
     EXPECT_EQ(entries[0].worldRect,
               (UI::UILogicalRect{.x = 13.0F, .y = 24.0F, .width = 100.0F, .height = 40.0F}));
     EXPECT_EQ(entries[1].solidFill, fill);
+
+    entries.clear();
+    UI::Detail::appendBoxChromePaints(entries, UI::UINodeId{}, worldRect, clip, ordinal, paint, fill,
+                                      UI::UICommittedGridPart::Background);
+    ASSERT_EQ(entries.size(), 6U);
+    EXPECT_EQ(entries.front().gridPart, UI::UICommittedGridPart::None); // Offset shadow.
+    for (usize i = 1; i < entries.size(); ++i)
+    {
+        EXPECT_EQ(entries[i].gridPart, UI::UICommittedGridPart::Background);
+    }
 }
 
 TEST(UIPaintPrimitivesTests, InvisibleChromeEmitsNothing)

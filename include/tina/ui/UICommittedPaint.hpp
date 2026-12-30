@@ -38,8 +38,9 @@ enum class UICommittedBorderEdge : u8 {
     Right,
 };
 
-// Grid quads share the full cell worldRect. The bottom rule owns the
-// intersection so translucent rules blend only once at each crossing.
+// Grid backgrounds (including their borders) and rules share the cell box.
+// A rounded inner fill retains its inset rect and follows its outer border.
+// The bottom rule owns the intersection so translucent rules blend once.
 enum class UICommittedGridPart : u8 {
     None = 0,
     Background,

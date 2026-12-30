@@ -3,7 +3,8 @@
 ## 本次接口迁移
 
 - DataGrid 的表头和单元格使用 `UICommittedPaintEntry::gridPart` 区分背景、右线和底线。`worldRect` 保存
-  完整单元格，分隔线的像素范围见 DisplayList 的 `bounds`。只允许无旋转、无边框标记的 SolidQuad，只有背景允许圆角，
+  完整单元格，圆角内层填充保留内收矩形。分隔线的像素范围见 DisplayList 的 `bounds`。网格条目只允许无旋转的
+  SolidQuad，只有 `Background` 允许圆角和边框标记，圆角外框和内层填充的 `gridPart` 必须一致。
   其他条目保持默认值 `None`。读取快照的程序需与 SDK 一起重编。
 - 直角边框的 `UICommittedPaintEntry` 用 `borderEdge` 标识上、左、下、右边，`borderWidth` 保存逻辑边宽。
   此时 `worldRect` 记录完整外框，单条边的实际像素范围见 DisplayList 的 `bounds`。仅无旋转、无圆角的

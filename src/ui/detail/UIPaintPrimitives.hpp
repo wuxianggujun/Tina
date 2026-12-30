@@ -28,7 +28,8 @@ void appendBoxChromePaints(std::pmr::vector<UICommittedPaintEntry>& output,
                            UINodeId node, const UILogicalRect& worldRect,
                            const UILogicalRect& effectiveClip,
                            u32& nextPaintOrdinal, const UIBoxPaint& paint,
-                           UIPremultipliedRgba8Color resolvedFill) noexcept;
+                           UIPremultipliedRgba8Color resolvedFill,
+                           UICommittedGridPart gridPart = UICommittedGridPart::None) noexcept;
 
 [[nodiscard]] usize countDrawableTextCodepoints(std::string_view utf8) noexcept;
 [[nodiscard]] UIPremultipliedRgba8Color applyOpacity(
