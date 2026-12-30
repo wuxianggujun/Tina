@@ -343,28 +343,28 @@ auto EditorWorkspaceState::processInspectorFieldCommit(
         if (!text) return Tina::Core::failure(std::move(text.error()));
         if (!edit.baselineTextUtf8 || *text != *edit.baselineTextUtf8) {
             const auto command = edit.command;
-            // A click on Reparent can also blur the parent field. Run that
-            // group once, without taking the slot of a different queued command.
+            // Run the group once, without taking the slot of a different command.
             if (pendingEditorCommand_ == command) pendingEditorCommand_.reset();
-            // A pointer press may focus Save one frame before its release
-            // queues the command. Keep a rejected draft available for correction.
-            const bool saveFocused = focused.hasValue() &&
+            // Pointer-down focuses the button before release runs its action.
+            const bool confirmFocused = focused.hasValue() &&
                 (focused == saveButton_ || focused == saveAsButton_ ||
-                 focused == fileSaveMenuItem_ || focused == fileSaveAsMenuItem_);
+                 focused == fileSaveMenuItem_ || focused == fileSaveAsMenuItem_ ||
+                 (command == EditorCommand::SceneReparent && focused == reparentEntityButton_));
+            const bool keepDraft = !blurred || saving || confirmFocused || submitted == edit.field;
             // A rejection remains valid until the next user change, including
             // when a pointer press and its release arrive in separate frames.
             if (edit.phase != Phase::Rejected) {
-                if (blurred && !saving && !saveFocused) {
-                    edit = {};
-                } else {
+                if (keepDraft) {
                     edit.phase = Phase::Submitting;
+                } else {
+                    edit = {};
                 }
                 if (auto status = executeEditorCommand(tree, command); !status) return status;
             }
             if (edit.phase == Phase::Rejected) {
                 if (saving) pendingEditorCommand_.reset();
                 if (!blurred) return Tina::Core::success();
-                if (saving || saveFocused) {
+                if (keepDraft) {
                     // A collapsed section or a modal may have made the field
                     // unfocusable since the input event. Never steal modal focus.
                     auto status = tree.requestFocus(edit.field);

@@ -70,7 +70,8 @@ Fx2D 字段属于效果文档，与场景中的选中对象无关。
 已有保存位置的文档在首次修改字段时即可点保存，改回原值会重新计算保存入口的可用状态。
 文档的 Modified 标记只反映已发布的内容。同一帧收到 Save 或 Save As 时先提交属性，再保存。
 回车或直接保存时若校验失败，编辑器保留输入供修正，并取消本次保存。普通失焦时无效输入恢复为文档值。
-不存在的父节点、循环父子关系和不允许的父节点类型都会显示拒绝原因，保留原层级与撤销历史。
+父节点输入框与“应用父节点”按钮共用提交逻辑。不存在的父节点、循环父子关系和不允许的父节点类型
+都会显示拒绝原因，保留原层级与撤销历史。
 Transform Header 只保留 Reset：它是独立的 authoring 意图（写入 identity TRS），不是提交入口。Inspector Header 的
 Modified Badge 读取真实 document dirty，校验错误在下一行绑定当前 stable ID，切换对象后清除。字段提交、`Move X +1`、
 viewport transform gizmo、Undo、Redo 都接到 active document，每次成功 canonical command 后从同一份 bytes 实例化新的

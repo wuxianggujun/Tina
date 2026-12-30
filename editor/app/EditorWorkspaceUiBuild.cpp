@@ -5648,6 +5648,14 @@ auto EditorWorkspaceState::registerUiCallbacks(
     for (const auto field : {inspectorParentStableId_, pointLightColorField_.textEdit}) {
         if (auto status = bindInspectorField(field); !status) return status;
     }
+    // Pointer-down can already have committed the field on blur. A release
+    // must not apply the restored parent ID over a rejection or a new selection.
+    if (auto status = ui.tree.setButtonAction(
+            reparentEntityButton_, UI::UIButtonActionCallback{[this](const UI::UIButtonActionEvent&) noexcept {
+                pendingInspectorFieldSubmit_ = inspectorParentStableId_;
+            }}); !status) {
+        return status;
+    }
     for (const auto& section : nodePropertySections_) {
         for (Tina::Core::usize index = 0; index < section.fieldCount; ++index) {
             if (auto status = bindInspectorField(section.fields[index]); !status) return status;
@@ -6083,7 +6091,6 @@ auto EditorWorkspaceState::registerUiCallbacks(
         std::pair{addEntityButton_, EditorCommand::SceneAdd},
         std::pair{duplicateEntityButton_, EditorCommand::SceneDuplicate},
         std::pair{deleteEntityButton_, EditorCommand::SceneDelete},
-        std::pair{reparentEntityButton_, EditorCommand::SceneReparent},
         std::pair{focusEntityButton_, EditorCommand::SceneFocus},
     };
     for (const auto& [button, command] : sceneCommandBindings) {
