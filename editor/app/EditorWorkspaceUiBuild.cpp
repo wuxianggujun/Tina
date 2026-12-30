@@ -3805,7 +3805,7 @@ auto EditorWorkspaceState::buildOutputPanelUi(
         UI::makeDataGridElement(
             {
                 .columnCapacity = OutputColumnCapacity,
-                .materializedRowCapacity = OutputMaterializedCapacity,
+                .materializedRowCapacity = EditorOutputHistoryCapacity,
             },
             outputGridStyle));
     if (!outputGrid) {
@@ -3894,9 +3894,19 @@ auto EditorWorkspaceState::buildHistoryPanelUi(
 
     UI::UILayoutStyle historyListStyle = growingRegion();
     historyListStyle.minMax.minHeight = UI::UILayoutLength::Px(72.0F);
+    // The splitter has no maximum height. All five document types share this
+    // list, and overscan is clipped to the number of retained revisions.
+    const auto historyCapacity = (std::max)({
+        document_.config().historyEntryCapacity,
+        document3D_.config().historyEntryCapacity,
+        tileMapDocument_.config().historyEntryCapacity,
+        spriteAnimationDocument_.config().historyEntryCapacity,
+        fx2DDocument_.config().historyEntryCapacity,
+    });
     auto historyList = ui.tree.createElement(
         historyPanel,
-        UI::makeListViewElement({.materializedItemCapacity = 20}, historyListStyle));
+        UI::makeListViewElement({.materializedItemCapacity = static_cast<u32>(historyCapacity)},
+                                historyListStyle));
     if (!historyList) {
         return Tina::Core::failure(std::move(historyList.error()));
     }
