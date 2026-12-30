@@ -1068,10 +1068,11 @@ auto EditorWorkspaceState::buildLeftDockUi(
 
     UI::UILayoutStyle projectListStyle = growingRegion();
     projectListStyle.minMax.minHeight = UI::UILayoutLength::Px(96.0F);
+    projectListStyle.minMax.maxHeight = UI::UILayoutLength::Px(ProjectAssetMaxViewportHeight);
     projectAssetListLayout_ = projectListStyle;
     auto projectList = ui.tree.createElement(
         left, UI::makeVirtualGridViewElement(
-                  {.materializedItemCapacity = AssetBrowserMaterializedCapacity},
+                  {.materializedItemCapacity = projectAssetMaterializedCapacity()},
                   projectListStyle));
     if (!projectList) {
         return Tina::Core::failure(std::move(projectList.error()));
@@ -1081,20 +1082,8 @@ auto EditorWorkspaceState::buildLeftDockUi(
         !status) {
         return status;
     }
-    projectAssetListStyle_ = UI::UIVirtualGridViewStyle{
-                .minimumItemWidth = projectAssetViewMode_ == ProjectAssetViewMode::Grid
-                                        ? ProjectAssetMinimumItemWidth
-                                        : 320.0F,
-                .itemHeight = projectAssetViewMode_ == ProjectAssetViewMode::Grid
-                                  ? 84.0F
-                                  : 60.0F,
-                .maximumColumnCount = projectAssetViewMode_ == ProjectAssetViewMode::Grid ? 0U : 1U,
-                .stretchLastRow = projectAssetViewMode_ != ProjectAssetViewMode::Grid,
-                .overscanRows = 1,
-                .scrollBarVisibility = UI::UIScrollBarVisibility::Auto,
-                .wheelStep = ui.productTheme.controls.listRowHeight,
-                .itemTextOverflow = UI::UITextOverflow::Ellipsis,
-            };
+    projectAssetListStyle_ = projectAssetViewStyle(
+        projectAssetViewMode_, ui.productTheme.controls.listRowHeight);
     if (auto status = ui.tree.setVirtualGridViewStyle(
             projectAssetList_, projectAssetListStyle_);
         !status) {

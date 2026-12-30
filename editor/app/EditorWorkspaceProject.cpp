@@ -2180,21 +2180,15 @@ auto EditorWorkspaceState::applyProjectAssetViewMode(
     Tina::PrimaryWindowUITreeUpdater& tree,
     ProjectAssetViewMode mode) -> Tina::Core::Status
 {
+    const auto style = projectAssetViewStyle(mode, projectAssetListStyle_.wheelStep);
+    if (auto status = tree.setVirtualGridViewStyle(projectAssetList_, style); !status) {
+        return status;
+    }
+    projectAssetListStyle_ = style;
     projectAssetViewMode_ = mode;
     // A committed presentation change invalidates any in-flight pointer
     // gesture; the next click must establish a fresh stable AssetId candidate.
     resetProjectAssetInteraction();
-    projectAssetListStyle_.minimumItemWidth =
-        mode == ProjectAssetViewMode::Grid ? ProjectAssetMinimumItemWidth : 320.0F;
-    projectAssetListStyle_.itemHeight =
-        mode == ProjectAssetViewMode::Grid ? 84.0F : 60.0F;
-    projectAssetListStyle_.maximumColumnCount = mode == ProjectAssetViewMode::Grid ? 0U : 1U;
-    projectAssetListStyle_.stretchLastRow =
-        mode != ProjectAssetViewMode::Grid;
-    if (auto status = tree.setVirtualGridViewStyle(
-            projectAssetList_, projectAssetListStyle_); !status) {
-        return status;
-    }
     for (u32 index = 0; index < projectAssetViewButtons_.size(); ++index) {
         if (auto status = tree.setRadioButtonSelected(
                 projectAssetViewButtons_[index],

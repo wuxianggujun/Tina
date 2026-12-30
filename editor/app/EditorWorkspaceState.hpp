@@ -186,10 +186,8 @@ inline constexpr float LeftDockInitialFraction = 0.22F;
 inline constexpr float MainCenterInitialFraction = 0.68F;
 inline constexpr float ViewportInitialFraction = 0.68F;
 inline constexpr u32 HierarchyMaterializedCapacity = 64;
-inline constexpr u32 AssetBrowserMaterializedCapacity = 24;
 inline constexpr u32 ProjectAssetTypeFilterCount = 7;
 inline constexpr u32 ProjectAssetCompactIdCharacterCount = 4;
-inline constexpr float ProjectAssetMinimumItemWidth = 116.0F;
 inline constexpr u32 SourceImportColumnCapacity = 3;
 inline constexpr float SourceImportGridHeight = 128.0F;
 inline constexpr float SourceImportKindColumnWidth = 88.0F;
@@ -3273,6 +3271,39 @@ enum class ProjectAssetViewMode : u8 {
     Grid = 0,
     List = 1,
 };
+
+// The asset browser shares the left dock with Hierarchy. Bound its viewport
+// even when the splitter is dragged across a very large desktop.
+inline constexpr float ProjectAssetMaxViewportHeight = 1080.0F;
+
+[[nodiscard]] constexpr UI::UIVirtualGridViewStyle projectAssetViewStyle(
+    ProjectAssetViewMode mode, float wheelStep = UI::UIVirtualGridViewStyle{}.wheelStep) noexcept
+{
+    const bool grid = mode == ProjectAssetViewMode::Grid;
+    return {
+        .minimumItemWidth = grid ? 116.0F : 320.0F,
+        .itemHeight = grid ? 84.0F : 60.0F,
+        .maximumColumnCount = grid ? 12U : 1U,
+        .stretchLastRow = !grid,
+        .overscanRows = 1U,
+        .wheelStep = wheelStep,
+        .itemTextOverflow = UI::UITextOverflow::Ellipsis,
+    };
+}
+
+[[nodiscard]] inline u32 projectAssetMaterializedCapacity() noexcept
+{
+    // One fixed pool serves both presentations. A fractional scroll can show
+    // part of one extra row, in addition to the rows prefetched on both ends.
+    const auto capacity = [](ProjectAssetViewMode mode) {
+        const auto style = projectAssetViewStyle(mode);
+        const float stride = style.itemHeight + style.rowGap;
+        const auto rows = static_cast<u32>(std::ceil(ProjectAssetMaxViewportHeight / stride));
+        return style.maximumColumnCount * (rows + 1U + 2U * style.overscanRows);
+    };
+    return (std::max)(capacity(ProjectAssetViewMode::Grid), capacity(ProjectAssetViewMode::List));
+}
+
 enum class HierarchyDropIntent : u8 {
     Reparent,
     ReorderBefore,

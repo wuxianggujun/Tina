@@ -289,6 +289,12 @@ class EditorApplication final : public Tina::IGameApplication {
     // so the general-purpose default of 64 is too small for the Editor.
     config.primaryWindowUICapacities.componentStates.tooltipCapacity = 128U;
     config.primaryWindowUICapacities.paintSnapshotCapacity = EditorPaintSnapshotCapacity;
+    // Grid items retain the full UTF-8 file name even when paint elides it.
+    // Allow three bytes per UTF-16 code unit for a 255-unit Windows name.
+    constexpr usize AssetFileNameBytes = 255U * 3U;
+    config.primaryWindowUICapacities.textByteCapacity =
+        UI::UIContextCapacityConfig::DefaultTextByteCapacity +
+        AssetFileNameBytes * projectAssetMaterializedCapacity();
     config.primaryWindowUICapacities.layoutDebuggerSnapshotCapacity =
         LayoutDebugProjectionCapacity;
     config.primaryWindowUIDisplayListCapacities.commandCapacity =

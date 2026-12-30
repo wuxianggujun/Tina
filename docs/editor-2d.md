@@ -518,8 +518,10 @@ TileMap、动画会接管对应文档。它们、其他资源标签、场景引�
 Project Browser 直接拥有 Catalog descriptor 的确定性 AssetId 排序索引，并提供 ASCII case-insensitive name/kind 搜索、
 All/Images/Models/Scenes/Audio/Animation/Other 类型过滤、stable item key、按 AssetId 恢复的稳定选择，以及 Grid/List 两种固定 metrics 的
 `UIVirtualGridView` presentation。Grid 使用 116 logical px 最小 item 宽度与 84 logical px 高度，并保持按 viewport
-计算出的响应式列数；即使末行只有一个资源也不再把 item 拉伸到整行。List 使用 320 logical px 最小 item 宽度与
-60 logical px 高度；两档只改变 presentation/metrics，不改变 logical order、key 或 selection。
+宽度自适应分列，最多 12 列。末行不足一行时，卡片与上方各列对齐。List 保持单列，最小 item 宽度为 320 logical px，
+高度为 60 logical px。两档共用相同的资源顺序、稳定键和选择，视口最高 1080 logical px，更多内容可垂直滚动查看。
+创建网格时按两档中较大的需求预留节点。每档用最大列数乘以最大可见行数，另为局部可见行和上下预加载各留一行。
+当前 Grid 最多占用 180 个节点，List 最多占用 19 个。编辑器按节点数为完整 UTF-8 文件名预留文本空间，资源总数增加时不会扩建节点池。
 每个 materialized item 现在同时发布 primary label、kind secondary label、status label/status，以及 preview/icon metadata；Texture/Sprite 使用
 真实 cooked 缩略图，Grid 把 48 logical px 预览放在名称上方，List 把 40 logical px 预览放在名称左侧；选中背景先于
 图片绘制，不会再遮住预览。Mesh/Audio/World/Prefab/TileMap/Animation 使用稳定类型 icon fallback。缩略图 resolve 失败只把本项标为
