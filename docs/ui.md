@@ -1176,6 +1176,9 @@ straight-alpha RGBA 在 shader 中 premultiply 后再应用 committed tint，继
 混合。NineSlice 在 DisplayList 前展开为同一种 ImageQuad，不建立专用 backend primitive；committed patch
 显式保存共享 logical right/bottom cut，fractional-DPI 投影不从 float width 反推端点，避免相邻 quad 出现
 缝隙或重叠。
+图集中的 Image、Icon 和 NineSlice 每片保留源矩形的原始 UV 插值。采样时将坐标限制在该片首尾纹素中心之间，
+避免 Linear 放大时混入邻格颜色。子区域的 Linear 和 Nearest 都只采样第 0 级，防止缩小时读到跨格混色的 mip。
+整张纹理仍按缩放比例选择 mip。需要大幅缩小的独立图片可使用带 mip 的整图纹理。
 
 ## 属性编辑、停靠与画布交互
 

@@ -384,6 +384,53 @@ TEST(BgfxUIDisplayGeometryTest, ExpandsImageCommandsWithTheirNormalizedUvWithout
     EXPECT_EQ(indices[5], 3U);
 }
 
+TEST(BgfxUIDisplayGeometryTest, KeepsPerImageSamplingBoundsWithinOneBatchWithoutShrinkingUv)
+{
+    RenderFramePacket packet;
+    ASSERT_TRUE(packet.beginFrame(1));
+    const auto image = internTexture(packet, 93);
+    constexpr std::array sources{
+        UINormalizedUvRect{0.0F, 0.0F, 1.0F / 41.0F, 1.0F},
+        UINormalizedUvRect{},
+        UINormalizedUvRect{1.0F / 41.0F, 5.0F / 47.0F, 1.0F, 6.0F / 47.0F},
+    };
+    for (const auto sampling : {UITextureSampling::Linear, UITextureSampling::Nearest})
+    {
+        auto builder = createBuilder(3);
+        ASSERT_TRUE(builder.beginFrame());
+        u32 ordinal = 0;
+        for (const auto uv : sources)
+        {
+            ASSERT_TRUE(builder.addImageQuad({.paintOrdinal = ++ordinal, .bounds = {0, 0, 51, 59},
+                                              .color = {255, 255, 255, 255}, .texture = image,
+                                              .uv = uv, .sampling = sampling}));
+        }
+        auto list = builder.commit();
+        ASSERT_TRUE(list);
+        std::vector<BgfxUIBatch> draws;
+        ASSERT_TRUE(prepareUIBatches(*list, {51, 59}, {}, draws));
+        ASSERT_EQ(draws.size(), 1U);
+        std::array<BgfxUIDisplayVertex, 12> vertices{};
+        std::array<u32, 18> indices{};
+        writePreparedUIGeometry(*list, draws, vertices, indices, {});
+        for (usize i = 0; i < sources.size(); ++i)
+        {
+            const auto uv = sources[i];
+            EXPECT_EQ(vertices[i * 4].u, uv.u0);
+            EXPECT_EQ(vertices[i * 4].v, uv.v0);
+            EXPECT_EQ(vertices[i * 4 + 2].u, uv.u1);
+            EXPECT_EQ(vertices[i * 4 + 2].v, uv.v1);
+            for (const auto& v : std::span{vertices}.subspan(i * 4, 4))
+            {
+                EXPECT_EQ(v.cornerRadiusTopLeft, uv.u0);
+                EXPECT_EQ(v.cornerRadiusTopRight, uv.v0);
+                EXPECT_EQ(v.cornerRadiusBottomRight, i == 1 ? 0.0F : uv.u1);
+                EXPECT_EQ(v.cornerRadiusBottomLeft, i == 1 ? 0.0F : uv.v1);
+            }
+        }
+    }
+}
+
 TEST(BgfxUIDisplayGeometryTest, CopiesExplicitSolidQuadVerticesExactly)
 {
     auto builder = createBuilder(1);

@@ -34,6 +34,7 @@ struct BgfxUIDisplayVertex final {
     // Constant across each quad. Rounded shapes use quadrant radii. MSDF
     // reuses these four lanes for the glyph's texel-center UV limits (min U,
     // min V, max U, max V), keeping subpixel taps inside the same atlas slot.
+    // ImageQuad stores normalized source edges here, or zeros for a full texture.
     float cornerRadiusTopLeft = 0.0F;
     float cornerRadiusTopRight = 0.0F;
     float cornerRadiusBottomRight = 0.0F;

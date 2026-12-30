@@ -1609,6 +1609,10 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
             const float inverseWidth = 1.0F / static_cast<float>(resolution.pixelWidth);
             const float inverseHeight = 1.0F / static_cast<float>(resolution.pixelHeight);
             const UI::UIImagePixelRect source = entry.imageSource.sourcePixels;
+            // Exact page endpoints select the full-texture mip path even when
+            // extent * (1 / extent) rounds down (for example, 41 texels).
+            const u32 right = source.x + source.width;
+            const u32 bottom = source.y + source.height;
             Core::Status addStatus = builder.addImageQuad({
                 .paintOrdinal = entry.paintOrdinal,
                 .bounds = boundsValue,
@@ -1618,8 +1622,8 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
                 .uv = {
                     .u0 = static_cast<float>(source.x) * inverseWidth,
                     .v0 = static_cast<float>(source.y) * inverseHeight,
-                    .u1 = static_cast<float>(source.x + source.width) * inverseWidth,
-                    .v1 = static_cast<float>(source.y + source.height) * inverseHeight,
+                    .u1 = right == resolution.pixelWidth ? 1.0F : static_cast<float>(right) * inverseWidth,
+                    .v1 = bottom == resolution.pixelHeight ? 1.0F : static_cast<float>(bottom) * inverseHeight,
                 },
                 .sampling = entry.imageSampling == UI::UIImageSampling::Nearest
                                 ? Render::UITextureSampling::Nearest

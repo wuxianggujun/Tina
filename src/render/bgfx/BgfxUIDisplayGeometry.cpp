@@ -395,7 +395,13 @@ void writeQuads(std::span<const UIDrawCommand> commands, usize firstQuad,
         }
 
         auto cornerData = command.cornerRadii;
-        if (command.kind == UIDrawCommandKind::Glyph && command.glyphImageKind == UIGlyphImageKind::Msdf)
+        if (command.kind == UIDrawCommandKind::ImageQuad && command.uv != UINormalizedUvRect{})
+        {
+            // Keep the original interpolation. Only the final sample is clamped,
+            // so a 1:1 image still lands exactly on the source texel centers.
+            cornerData = {u0, v0, u1, v1};
+        }
+        else if (command.kind == UIDrawCommandKind::Glyph && command.glyphImageKind == UIGlyphImageKind::Msdf)
         {
             const auto& page = atlasPages.pages[command.atlasPage];
             const float texelU = 1.0F / static_cast<float>(page.width);

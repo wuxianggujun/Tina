@@ -1545,6 +1545,31 @@ TEST_F(UIRenderDisplayListTest, ResolvesAndDeduplicatesImageResourcesWithExactUv
     EXPECT_EQ(result->displayList.batches().front().commandCount, 2U);
 }
 
+TEST_F(UIRenderDisplayListTest, FullNonPowerOfTwoImageRetainsExactUvForMipSelection)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    Render::RenderFramePacket packet;
+    ASSERT_TRUE(packet.beginFrame(1));
+    ImageResolverState state{.root = root.rootNodeId(), .texture = internTexture(packet, 81),
+                             .pixelWidth = 41, .pixelHeight = 47};
+    state.initializeResolver();
+    std::array entries{imageEntry(1, state.root, imageAsset(), {.width = 41, .height = 47},
+                                  UI::UIImageSampling::Linear)};
+    entries[0].imageSource.texturePixelExtent = {.width = 41, .height = 47};
+    std::array<Integration::UIRenderImageResolutionCacheEntry, 1> cache{};
+    auto builder = createBuilder({.commandCount = 1, .clipCount = 0, .batchCount = 1});
+    auto result = Integration::buildUIDisplayList(
+        builder, paintView(entries, {100.0F, 100.0F}), {.framebufferViewport = {0, 0, 125, 125}},
+        {.resourceSink = &packet.resourceSink(),
+         .resolverLookup = {.userData = &state, .find = &findImageResolver}, .cache = cache});
+    ASSERT_TRUE(result);
+    ASSERT_EQ(result->displayList.commands().size(), 1U);
+    EXPECT_EQ(result->displayList.commands().front().uv, Render::UINormalizedUvRect{});
+}
+
 TEST_F(UIRenderDisplayListTest, ImageScratchSkipsInactiveFramesAndResetsOnlyTheActivePrefixAfterRollback)
 {
     auto context = createContext(window);
