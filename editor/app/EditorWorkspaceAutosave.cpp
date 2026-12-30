@@ -85,6 +85,14 @@ namespace {
     return false;
 }
 
+[[nodiscard]] bool usesSingleEntryAutosavePackage(Tina::Editor::EditorDocumentKey key) noexcept
+{
+    using Tina::Editor::EditorDocumentKind;
+    return key.assetId && (key.kind == EditorDocumentKind::World2D ||
+                           key.kind == EditorDocumentKind::World3D ||
+                           key.kind == EditorDocumentKind::Fx2D);
+}
+
 [[nodiscard]] Tina::Core::Result<Tina::Core::PackageReader> openAutosavePackage(
     const std::filesystem::path& path)
 {
@@ -98,17 +106,17 @@ namespace {
         pathToUtf8(path), {.maxMetadataBytes = autosaveMaximumBytes()});
 }
 
-[[nodiscard]] Tina::Core::Status writeCatalogSceneAutosave(
+[[nodiscard]] Tina::Core::Status writeDocumentAutosavePackage(
     std::string_view path, std::string_view stem, std::span<const std::byte> bytes)
 {
     using namespace Tina::Core::PackageWire;
     const auto overhead = HeaderBytes + EntryBytes + stem.size() + DataAlignment - 1U;
     if (bytes.size() > autosaveMaximumBytes() - overhead) {
         return Tina::Core::failure(Tina::Core::CoreErrorCode::CapacityExceeded,
-                                  "Scene backup exceeds the autosave size limit");
+                                  "Document backup exceeds the autosave size limit");
     }
     // Store the original authoring snapshot under its document key. Recovery can
-    // reject a renamed package without cooking the scene or copying its payload.
+    // reject a renamed package without cooking the document or copying its payload.
     const std::array entries{Tina::Core::PackageWriteEntry{.path = stem, .bytes = bytes}};
     return Tina::Core::writePackageFile(path, entries, {.createParents = false});
 }
@@ -297,6 +305,11 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
     };
     const auto writeBackup = [&](Tina::Editor::EditorDocumentKey key,
                                  std::span<const std::byte> bytes) {
+        if (usesSingleEntryAutosavePackage(key)) {
+            return publishBackup(key, [&](std::string_view path, std::string_view stem) {
+                return writeDocumentAutosavePackage(path, stem, bytes);
+            });
+        }
         // Recovery uses the same limit. Leave any previous backup intact if
         // this revision cannot be read back.
         if (bytes.size() > autosaveMaximumBytes()) {
@@ -364,12 +377,7 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
                 session.autosaveProcessedRevision = document->revision();
                 return BackupOutcome::Skipped;
             }
-            const bool written = key.assetId
-                ? publishBackup(key, [&](std::string_view path, std::string_view stem) {
-                      return writeCatalogSceneAutosave(path, stem, bytes);
-                  })
-                : writeBackup(key, bytes);
-            if (!written) return BackupOutcome::Failed;
+            if (!writeBackup(key, bytes)) return BackupOutcome::Failed;
             session.autosaveProcessedRevision = document->revision();
             return BackupOutcome::Written;
         });
@@ -651,10 +659,9 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
     }
     using Tina::Editor::EditorDocumentKind;
     std::pmr::vector<std::byte> fileBytes{std::pmr::new_delete_resource()};
-    Tina::Core::PackageFileView sceneBackup;
+    Tina::Core::PackageFileView documentBackup;
     std::span<const std::byte> bytes{};
-    if (key.assetId && (key.kind == EditorDocumentKind::World2D ||
-                        key.kind == EditorDocumentKind::World3D)) {
+    if (usesSingleEntryAutosavePackage(key)) {
         auto package = openAutosavePackage(path);
         if (!package) {
             authoringFeedback_ = "Autosave restore failed: ";
@@ -662,7 +669,7 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
             return finishRestore();
         }
         if (package->fileCount() != 1U || !package->hasFile(stem)) {
-            authoringFeedback_ = "Autosave restore rejected: scene backup belongs to another document";
+            authoringFeedback_ = "Autosave restore rejected: backup belongs to another document";
             return finishRestore();
         }
         auto entry = package->viewFile(stem, autosaveMaximumBytes());
@@ -671,8 +678,8 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
             authoringFeedback_ += entry.error().message;
             return finishRestore();
         }
-        sceneBackup = std::move(*entry);
-        bytes = sceneBackup.bytes();
+        documentBackup = std::move(*entry);
+        bytes = documentBackup.bytes();
     } else if (key.kind != EditorDocumentKind::TileMap2D) {
         auto file = Tina::Core::readFile(
             pathToUtf8(path), Tina::Core::ReadFileConfig{.maxBytes = autosaveMaximumBytes(),
@@ -803,9 +810,9 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
             "Autosave restore is not available for this document kind");
         break;
     }
-    // Scene loaders own their result. Release the package mapping before cleanup.
+    // The restored documents own their data. Release the package mapping before cleanup.
     bytes = {};
-    sceneBackup = {};
+    documentBackup = {};
     if (!loaded) {
         authoringFeedback_ = "Autosave restore rejected: ";
         authoringFeedback_ += loaded.error().message;
