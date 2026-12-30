@@ -156,6 +156,8 @@ struct UISolidQuadInput final {
     std::optional<UISolidQuadVertices> vertices{};
     std::optional<UIPixelRect> effectiveClip{};
     Core::BlendMode blendMode = Core::BlendMode::PremultipliedAlpha;
+    // Explicit projected line parallelogram. Apply coverage at both edges and caps.
+    bool lineCoverage = false;
 };
 
 struct UISolidEllipseInput final {
@@ -218,6 +220,7 @@ struct UIDrawCommand final {
     UINormalizedUvRect uv{};
     UITextureSampling sampling = UITextureSampling::Linear;
     Core::BlendMode blendMode = Core::BlendMode::PremultipliedAlpha;
+    bool lineCoverage = false;
 };
 
 struct UIDrawBatch final {

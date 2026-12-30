@@ -1475,6 +1475,7 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
                 .vertices = explicitVertices,
                 .effectiveClip = submittedClip,
                 .blendMode = entry.blendMode,
+                .lineCoverage = solidLine,
             });
             if (!addStatus)
             {

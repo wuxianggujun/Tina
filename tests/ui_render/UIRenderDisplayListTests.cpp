@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <cmath>
 
 #include <tina/core/id/GenerationPool.hpp>
 #include <tina/integration/UIRenderDisplayList.hpp>
@@ -539,6 +540,7 @@ TEST_F(UIRenderDisplayListTest, Projects45DegreeSolidLineAsExactParallelogramWit
     const Render::UIDrawCommand& command = result->displayList.commands().front();
     EXPECT_EQ(command.kind, Render::UIDrawCommandKind::SolidQuad);
     EXPECT_EQ(command.bounds, (Render::UIPixelRect{7, 3, 46, 24}));
+    EXPECT_TRUE(command.lineCoverage);
     ASSERT_TRUE(command.vertices.has_value());
     EXPECT_FLOAT_EQ(command.vertices->topLeft.x, 10.0F + 2.0F * RootTwo);
     EXPECT_FLOAT_EQ(command.vertices->topLeft.y, 5.0F - RootTwo);
@@ -1762,6 +1764,23 @@ TEST_F(UIRenderDisplayListTest, GlyphsKeepFractionalEdgesAndOnlySnapTheSharedRun
     EXPECT_NEAR(commands[1].vertices->topLeft.x - commands[0].vertices->topLeft.x, 3.3F, 0.00001F);
     EXPECT_EQ(commands[0].glyphImageKind, Render::UIGlyphImageKind::Msdf);
     EXPECT_FLOAT_EQ(commands[0].glyphDistanceRange, 4.0F);
+    for (const u32 size : {100U, 125U, 150U, 200U})
+    {
+        const float scale = static_cast<float>(size) / 100.0F;
+        auto scaled = Integration::buildUIDisplayList(builder, paintView(entries, {100, 100}),
+            {.framebufferViewport = {0, 0, size, size}});
+        ASSERT_TRUE(scaled);
+        const auto run = scaled->displayList.commands();
+        ASSERT_EQ(run.size(), 2U);
+        ASSERT_TRUE(run[0].vertices && run[1].vertices);
+        const auto& first = *run[0].vertices;
+        const auto& second = *run[1].vertices;
+        EXPECT_NEAR(first.topLeft.y + 8.0F * scale, std::round(10.2F * scale), 0.00001F);
+        EXPECT_FLOAT_EQ(first.topLeft.y, second.topLeft.y);
+        EXPECT_NEAR(first.topRight.x - first.topLeft.x, 1.25F * scale, 0.00001F);
+        EXPECT_NEAR(second.topLeft.x - first.topLeft.x, 2.2F * scale, 0.00001F);
+        EXPECT_FALSE(run[0].lineCoverage);
+    }
     entries[0].glyphPixelSnap = UI::UITextPixelSnap::None;
     auto unsnapped = Integration::buildUIDisplayList(builder, paintView(entries, {100, 100}),
                                                     {.framebufferViewport = {0, 0, 150, 150}});

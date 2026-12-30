@@ -1055,6 +1055,9 @@ UI 不调用 bgfx。`tina_ui_render_integration` 把 committed paint 转为固�
 
 当前支持 SolidQuad/SolidEllipse/Glyph/ImageQuad；Element `UIBoxPaint` 可选择 Rectangle/Ellipse/Line，
 Canvas 可提交 `SolidRect`/`SolidEllipse`/`SolidLine`/Image/NineSlice，clip 仍为 axis-aligned scissor。
+bgfx 对 `SolidLine` 的两侧和端点按物理像素计算覆盖率。正好一个物理像素宽的水平、垂直线沿法向吸附到像素中心，
+整数边界直接绘制。其他线段保留亚像素位置，使用原来的四个顶点和六个索引，无需打开场景 MSAA。
+线段端点为平头，极端非等比缩放使两轴近乎平行时退回普通四边形。此处理不改变字体、图片和普通矩形的采样。
 DisplayList 构建时只读已发布的绘制记录，按图元类型变换所需的几何字段。临时位移同步移动旋转中心、
 字形串的像素对齐原点和 NineSlice 共享边界，窗口裁剪保持固定。相邻绘制项在位移后的裁剪矩形完全相同时只投影一次。
 每项仍按自身像素边界判断是否需要裁剪，下一次构建按新的视口重新投影。
@@ -1141,6 +1144,11 @@ conservative AABB，因此 anisotropic 投影也不会退化为 angle + 单一�
 无 per-command uniform。片元颜色是顶点 premultiplied 颜色乘 coverage，
 backend 对每个 clip batch 设置 bgfx scissor，并使用 `ONE, INV_SRC_ALPHA` 混合。UI 模块本身不依赖
 bgfx；这条依赖只存在于 `tina_ui_render_integration` 和私有 bgfx backend。
+MSDF 用 UV 导数估计距离场在屏幕上的范围。范围小于两个物理像素时，片元着色器在像素内取四个样本，
+分别还原覆盖率后再平均，减少细笔画落在像素中心之间时的缺失。范围在 1.5 到 2 像素之间时增加一个中心样本并平滑混合，
+达到 2 像素后只取中心样本。默认 48 texels/em、距离范围 4 texels 时，等比投影的切换点是 24 物理像素/em。
+采样位置限制在字形首尾 texel 中心之间，复用圆角顶点通道传递边界。此路径不增加批次或开启全屏 MSAA，
+小字号会增加纹理读取。位图字体仍使用 Nearest，彩色 Emoji 仍按原路径绘制。
 同一帧内每个 ImageQuad 批次仍验证资源包身份及代次，再按索引复用纹理。主窗口、延后合成和离屏目标按各自实际范围裁剪。
 整批不可见时跳过几何预算、写入和绘制。部分可见时保留原批次内顺序和精确顶点，由 scissor 完成像素裁剪。
 字形页范围、图片 UV 和批次一致性在提交前检查，即使该批次最终不可见。

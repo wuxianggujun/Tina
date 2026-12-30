@@ -162,6 +162,10 @@ geometryCapacityFailure(const char* message)
     }
     if (!Core::isSupportedBlendMode(command.blendMode))
         return Core::failure(RenderErrorCode::InvalidDrawCommand, "Unsupported UI blend mode");
+    if (command.lineCoverage && (command.kind != UIDrawCommandKind::SolidQuad || !command.vertices))
+    {
+        return Core::failure(Core::CoreErrorCode::InvalidArgument, "UI line coverage requires an explicit solid quad");
+    }
     if (command.vertices.has_value() &&
         (command.kind == UIDrawCommandKind::SolidEllipse ||
          !command.cornerRadii.empty() ||
@@ -283,7 +287,7 @@ void writeQuads(std::span<const UIDrawCommand> commands, usize firstQuad,
         const u32 color = packAbgr(command.color);
         float shapeWidth = static_cast<float>(command.bounds.width);
         float shapeHeight = static_cast<float>(command.bounds.height);
-        const float shapeParameter =
+        float shapeParameter =
             command.kind == UIDrawCommandKind::SolidEllipse
                 ? -(command.strokeWidth + 1.0F)
                 : largestCornerRadius(command.cornerRadii);
@@ -326,6 +330,59 @@ void writeQuads(std::span<const UIDrawCommand> commands, usize firstQuad,
             shapeHeight = std::hypot(
                 points[3U].x - points[0U].x,
                 points[3U].y - points[0U].y);
+            if (command.lineCoverage)
+            {
+                // Projection can shear the line. Opposite-edge distances are
+                // area / edge length, not the lengths of the adjacent sides.
+                const float ax = points[1].x - points[0].x;
+                const float ay = points[1].y - points[0].y;
+                const float bx = points[3].x - points[0].x;
+                const float by = points[3].y - points[0].y;
+                const bool horizontal = ay == 0.0F && bx == 0.0F;
+                const bool vertical = ax == 0.0F && by == 0.0F;
+                const float area = std::abs(ax * by - ay * bx);
+                // Keep a one-pixel rule on a single pixel row/column. Only
+                // snap across the stroke. Fractional end caps still need AA.
+                if ((horizontal || vertical) && shapeHeight == 1.0F)
+                {
+                    const usize axis = horizontal ? 1U : 0U;
+                    const float center = (positions[0][axis] + positions[3][axis]) * 0.5F;
+                    const float shift = std::floor(center) + 0.5F - center;
+                    for (auto& position : positions) { position[axis] += shift; }
+                }
+                const bool aligned = (horizontal || vertical) &&
+                    std::floor(positions[0][0]) == positions[0][0] &&
+                    std::floor(positions[0][1]) == positions[0][1] &&
+                    std::floor(positions[2][0]) == positions[2][0] &&
+                    std::floor(positions[2][1]) == positions[2][1];
+                // Bound the padded quad for near-parallel axes at extreme scales.
+                if (!aligned && area > 0.001F * shapeWidth * shapeHeight)
+                {
+                    const float width = area / shapeHeight;
+                    const float height = area / shapeWidth;
+                    // Support of a square pixel projected onto each edge normal.
+                    const float radiusX = 0.5F * (std::abs(bx) + std::abs(by)) / shapeHeight;
+                    const float radiusY = 0.5F * (std::abs(ax) + std::abs(ay)) / shapeWidth;
+                    const float padX = radiusX / width;
+                    const float padY = radiusY / height;
+                    for (usize i = 0; i < positions.size(); ++i)
+                    {
+                        const float du = i == 0 || i == 3 ? -padX : padX;
+                        const float dv = i < 2 ? -padY : padY;
+                        positions[i][0] += du * ax + dv * bx;
+                        positions[i][1] += du * ay + dv * by;
+                    }
+                    // Encode signed edge distances in physical pixels. Ellipses
+                    // use <= -1, so this needs no new vertex field or batch.
+                    shapeParameter = -0.5F;
+                    shapeWidth = width;
+                    shapeHeight = height;
+                    u0 = -radiusX;
+                    v0 = -radiusY;
+                    u1 = width + radiusX;
+                    v1 = height + radiusY;
+                }
+            }
         }
         else
         {
@@ -337,11 +394,21 @@ void writeQuads(std::span<const UIDrawCommand> commands, usize firstQuad,
             };
         }
 
+        auto cornerData = command.cornerRadii;
         if (command.kind == UIDrawCommandKind::Glyph && command.glyphImageKind == UIGlyphImageKind::Msdf)
         {
             const auto& page = atlasPages.pages[command.atlasPage];
-            shapeWidth = command.glyphDistanceRange / static_cast<float>(page.width);
-            shapeHeight = command.glyphDistanceRange / static_cast<float>(page.height);
+            const float texelU = 1.0F / static_cast<float>(page.width);
+            const float texelV = 1.0F / static_cast<float>(page.height);
+            shapeWidth = command.glyphDistanceRange * texelU;
+            shapeHeight = command.glyphDistanceRange * texelV;
+            const auto& slot = command.atlasUv;
+            cornerData = {
+                (static_cast<float>(slot.x) + 0.5F) * texelU,
+                (static_cast<float>(slot.y) + 0.5F) * texelV,
+                (static_cast<float>(slot.x) + static_cast<float>(slot.width) - 0.5F) * texelU,
+                (static_cast<float>(slot.y) + static_cast<float>(slot.height) - 0.5F) * texelV,
+            };
         }
         const usize vertexOffset = commandIndex * VerticesPerQuad;
         vertices[vertexOffset + 0U] = {
@@ -354,10 +421,10 @@ void writeQuads(std::span<const UIDrawCommand> commands, usize firstQuad,
             .shapeHeight = shapeHeight,
             .shapeParameter = shapeParameter,
             .glyphImageKind = static_cast<float>(command.glyphImageKind),
-            .cornerRadiusTopLeft = command.cornerRadii.topLeft,
-            .cornerRadiusTopRight = command.cornerRadii.topRight,
-            .cornerRadiusBottomRight = command.cornerRadii.bottomRight,
-            .cornerRadiusBottomLeft = command.cornerRadii.bottomLeft,
+            .cornerRadiusTopLeft = cornerData.topLeft,
+            .cornerRadiusTopRight = cornerData.topRight,
+            .cornerRadiusBottomRight = cornerData.bottomRight,
+            .cornerRadiusBottomLeft = cornerData.bottomLeft,
         };
         vertices[vertexOffset + 1U] = {
             .x = positions[1U][0],
@@ -369,10 +436,10 @@ void writeQuads(std::span<const UIDrawCommand> commands, usize firstQuad,
             .shapeHeight = shapeHeight,
             .shapeParameter = shapeParameter,
             .glyphImageKind = static_cast<float>(command.glyphImageKind),
-            .cornerRadiusTopLeft = command.cornerRadii.topLeft,
-            .cornerRadiusTopRight = command.cornerRadii.topRight,
-            .cornerRadiusBottomRight = command.cornerRadii.bottomRight,
-            .cornerRadiusBottomLeft = command.cornerRadii.bottomLeft,
+            .cornerRadiusTopLeft = cornerData.topLeft,
+            .cornerRadiusTopRight = cornerData.topRight,
+            .cornerRadiusBottomRight = cornerData.bottomRight,
+            .cornerRadiusBottomLeft = cornerData.bottomLeft,
         };
         vertices[vertexOffset + 2U] = {
             .x = positions[2U][0],
@@ -384,10 +451,10 @@ void writeQuads(std::span<const UIDrawCommand> commands, usize firstQuad,
             .shapeHeight = shapeHeight,
             .shapeParameter = shapeParameter,
             .glyphImageKind = static_cast<float>(command.glyphImageKind),
-            .cornerRadiusTopLeft = command.cornerRadii.topLeft,
-            .cornerRadiusTopRight = command.cornerRadii.topRight,
-            .cornerRadiusBottomRight = command.cornerRadii.bottomRight,
-            .cornerRadiusBottomLeft = command.cornerRadii.bottomLeft,
+            .cornerRadiusTopLeft = cornerData.topLeft,
+            .cornerRadiusTopRight = cornerData.topRight,
+            .cornerRadiusBottomRight = cornerData.bottomRight,
+            .cornerRadiusBottomLeft = cornerData.bottomLeft,
         };
         vertices[vertexOffset + 3U] = {
             .x = positions[3U][0],
@@ -399,10 +466,10 @@ void writeQuads(std::span<const UIDrawCommand> commands, usize firstQuad,
             .shapeHeight = shapeHeight,
             .shapeParameter = shapeParameter,
             .glyphImageKind = static_cast<float>(command.glyphImageKind),
-            .cornerRadiusTopLeft = command.cornerRadii.topLeft,
-            .cornerRadiusTopRight = command.cornerRadii.topRight,
-            .cornerRadiusBottomRight = command.cornerRadii.bottomRight,
-            .cornerRadiusBottomLeft = command.cornerRadii.bottomLeft,
+            .cornerRadiusTopLeft = cornerData.topLeft,
+            .cornerRadiusTopRight = cornerData.topRight,
+            .cornerRadiusBottomRight = cornerData.bottomRight,
+            .cornerRadiusBottomLeft = cornerData.bottomLeft,
         };
 
         const u32 absoluteVertex = static_cast<u32>(vertexOffset);

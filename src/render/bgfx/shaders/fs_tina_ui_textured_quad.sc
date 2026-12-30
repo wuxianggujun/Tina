@@ -9,6 +9,41 @@ float medianDistance(vec3 distance)
     return max(min(distance.r, distance.g), min(max(distance.r, distance.g), distance.b));
 }
 
+float glyphCoverage(vec2 uv, float rangePx, vec4 limits)
+{
+    vec2 safeUv = clamp(uv, limits.xy, limits.zw);
+    vec3 distances = texture2DLod(s_texColor, safeUv, 0.0).rgb;
+    return clamp(rangePx * (medianDistance(distances) - 0.5) + 0.5, 0.0, 1.0);
+}
+
+float msdfCoverage(vec2 uv, vec2 unitRange, vec4 limits)
+{
+    vec2 dx = dFdx(uv);
+    vec2 dy = dFdy(uv);
+    vec2 screenTexSize = vec2(1.0, 1.0) / max(abs(dx) + abs(dy), vec2(0.00000001, 0.00000001));
+    float rangePx = 0.5 * dot(unitRange, screenTexSize);
+    if (rangePx >= 2.0)
+    {
+        return glyphCoverage(uv, rangePx, limits);
+    }
+
+    // A center sample can miss a thin stem. Integrate four subpixels when
+    // the MSDF range spans less than two pixels. Keep the quadrants disjoint:
+    // moving them toward the center would double-count the middle of a stem.
+    float subRange = max(2.0 * rangePx, 1.0);
+    vec2 a = (dx + dy) * 0.25;
+    vec2 b = (dx - dy) * 0.25;
+    float coverage = 0.25 * (glyphCoverage(uv - a, subRange, limits) +
+                             glyphCoverage(uv + a, subRange, limits) +
+                             glyphCoverage(uv - b, subRange, limits) +
+                             glyphCoverage(uv + b, subRange, limits));
+    if (rangePx <= 1.5)
+    {
+        return coverage;
+    }
+    return mix(coverage, glyphCoverage(uv, rangePx, limits), smoothstep(1.5, 2.0, rangePx));
+}
+
 float ellipseSignedDistance(vec2 localPoint, vec2 halfExtent)
 {
     vec2 safeHalfExtent = max(halfExtent, vec2(0.0001, 0.0001));
@@ -27,10 +62,37 @@ float ellipseSignedDistance(vec2 localPoint, vec2 halfExtent)
     return max(approximateDistance, -minimumExtent);
 }
 
+// Integral of a square pixel cut by a straight edge. The projected pixel
+// density is trapezoidal (triangular at 45 degrees, flat on axis).
+vec2 lineEdgeCoverage(vec2 distance, vec2 major, vec2 minor)
+{
+    vec2 depth = max(0.5 * (major + minor) - abs(distance), vec2(0.0, 0.0));
+    vec2 ramp = min(depth, minor);
+    vec2 tail = (depth - ramp + 0.5 * ramp * ramp / minor) / major;
+    return 0.5 + sign(distance) * (0.5 - tail);
+}
+
 void main()
 {
-    // MSDF RGB is linear distance data, not sRGB color. Reconstruct coverage
-    // from the median to avoid color fringes and use screen-space derivatives.
+    if (v_shapeParams.z < 0.0 && v_shapeParams.z > -1.0)
+    {
+        // UVs measure perpendicular distances, including under nonuniform DPI.
+        vec2 dx = abs(dFdx(v_texcoord0));
+        vec2 dy = abs(dFdy(v_texcoord0));
+        vec2 epsilon = vec2(0.00001, 0.00001);
+        vec2 major = max(max(dx, dy), epsilon);
+        vec2 minor = max(min(dx, dy), epsilon);
+        vec2 nearEdge = lineEdgeCoverage(v_texcoord0, major, minor);
+        vec2 farEdge = lineEdgeCoverage(v_texcoord0 - v_shapeParams.xy, major, minor);
+        vec2 overlap = nearEdge - farEdge;
+        gl_FragColor = v_color0 * (overlap.x * overlap.y);
+        return;
+    }
+    if (v_shapeParams.w > 0.5 && v_shapeParams.w < 1.5)
+    {
+        gl_FragColor = v_color0 * msdfCoverage(v_texcoord0, v_shapeParams.xy, v_cornerRadii);
+        return;
+    }
     vec4 sampled = texture2D(s_texColor, v_texcoord0);
     if (v_shapeParams.w > 3.5)
     {
@@ -48,14 +110,6 @@ void main()
         // Color glyphs are already premultiplied. Text tint changes opacity
         // only; black text must not turn an Emoji black.
         gl_FragColor = sampled * v_color0.a;
-        return;
-    }
-    if (v_shapeParams.w > 0.5)
-    {
-        vec2 screenTexSize = vec2(1.0, 1.0) / max(fwidth(v_texcoord0), vec2(0.00000001, 0.00000001));
-        float screenRange = max(0.5 * dot(v_shapeParams.xy, screenTexSize), 1.0);
-        float alpha = clamp(screenRange * (medianDistance(sampled.rgb) - 0.5) + 0.5, 0.0, 1.0);
-        gl_FragColor = v_color0 * alpha;
         return;
     }
     float coverage = sampled.r;

@@ -300,6 +300,11 @@ Core::Status UIDisplayListBuilder::addSolidQuad(const UISolidQuadInput& input)
         return failBuild(RenderErrorCode::InvalidDrawCommand,
                          "UI solid quad corner radii must be finite and fit within its bounds");
     }
+    if (input.lineCoverage && !input.vertices)
+    {
+        ++m_statistics.invalidInputFailureCount;
+        return failBuild(RenderErrorCode::InvalidDrawCommand, "UI line coverage requires explicit vertices");
+    }
     if (input.vertices.has_value() &&
         (!input.cornerRadii.empty() ||
          !validSolidQuadVertices(*input.vertices, input.bounds)))
@@ -372,6 +377,7 @@ Core::Status UIDisplayListBuilder::addSolidQuad(const UISolidQuadInput& input)
                                                        .vertices = input.vertices,
                                                        .clip = clip,
                                                        .blendMode = input.blendMode,
+                                                       .lineCoverage = input.lineCoverage,
                                                    });
     ++m_commandCount;
 
@@ -854,6 +860,7 @@ u64 UIDisplayListBuilder::calculatePaintOrderChecksum(std::span<const UIDrawComm
         hashU32(checksum, std::bit_cast<u32>(command.cornerRadii.bottomRight));
         hashU32(checksum, std::bit_cast<u32>(command.cornerRadii.bottomLeft));
         hashByte(checksum, static_cast<u8>(command.vertices.has_value()));
+        if (command.lineCoverage) { hashByte(checksum, 1U); }
         if (command.vertices.has_value())
         {
             for (const UISubpixelPoint point : quadPoints(*command.vertices))
