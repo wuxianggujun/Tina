@@ -694,6 +694,9 @@ Pointer route 顺序为 Capture → Target → Bubble。listener 可以分别：
 Collapsed，或因新 Modal 离开 committed scope 时，UI 沿原 committed ancestry 合成一次
 `PointerCancel` 再释放；该 kind 只允许 listener 注册，外部 `routePointerInput()` 不能伪造。输入流
 cancel/reset 按指针槽向显式调用 `capturePointer()` 的监听器派发一次取消，再清理按压、焦点与编辑状态。
+
+指针移入、切换或移出控件时，若只有悬停外观变化，下一次提交只更新绘制，复用已发布的布局、命中和
+无障碍语义快照，`semanticsRevision()` 保持不变。同一帧的焦点、勾选或布局变化仍会触发语义更新。
 窗口级取消时内置控件的自动捕获随按压状态静默释放。单指取消只影响指定指针。取消沿原命中路径取
 局部坐标，不伪造普通 Up，也不允许同帧失败后重放已经发生的 callback 副作用。同一指针的主键按下会先
 取消尚未完成的显式拖动，再对新位置做命中检测。例如中键平移时按下左键，画布先恢复原位置。

@@ -1059,7 +1059,10 @@ struct UIContext::Impl final {
     [[nodiscard]] Core::Status preflightPaintDirtyBatch(std::initializer_list<UINodeId> requestedNodes) const;
 
 
-    [[nodiscard]] Core::Status markPaintDirtyBatch(std::initializer_list<UINodeId> requestedNodes);
+    enum class PaintInvalidation { VisualOnly, IncludeSemantics };
+    [[nodiscard]] Core::Status markPaintDirtyBatch(
+        std::initializer_list<UINodeId> requestedNodes,
+        PaintInvalidation invalidation = PaintInvalidation::IncludeSemantics);
 
 
     [[nodiscard]] Core::Status markPaintDirty(UINodeId node);

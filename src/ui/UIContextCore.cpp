@@ -633,7 +633,9 @@ void UIContext::Impl::clearHoveredPrimaryControl() noexcept
     }
     const UINodeId previousHover =
         hoveredPrimaryControl.hasValue() && contains(hoveredPrimaryControl) ? hoveredPrimaryControl : UINodeId{};
-    if (Core::Status dirty = markPaintDirtyBatch({previousHover, nextHover}); !dirty)
+    // Hover changes chrome only. Focus, activation and tooltip changes mark their own work.
+    if (Core::Status dirty = markPaintDirtyBatch({previousHover, nextHover}, PaintInvalidation::VisualOnly);
+        !dirty)
     {
         return dirty;
     }
@@ -1632,7 +1634,8 @@ template <typename VisitLayoutNodes>
     return Core::success();
 }
 
-[[nodiscard]] Core::Status UIContext::Impl::markPaintDirtyBatch(std::initializer_list<UINodeId> requestedNodes)
+[[nodiscard]] Core::Status UIContext::Impl::markPaintDirtyBatch(
+    std::initializer_list<UINodeId> requestedNodes, PaintInvalidation invalidation)
 {
     usize uniqueNodeCount = 0;
     usize requiredQueueEntries = 0;
@@ -1704,6 +1707,7 @@ template <typename VisitLayoutNodes>
         return fail(UIErrorCode::CapacityExceeded, "UI dirty queue capacity has been exhausted");
     }
 
+    const UIDirty flags = invalidation == PaintInvalidation::VisualOnly ? PhasePaint : PhasePaint | PhaseSemantics;
     for (auto current = requestedNodes.begin(); current != requestedNodes.end(); ++current)
     {
         if (!current->hasValue())
@@ -1723,9 +1727,9 @@ template <typename VisitLayoutNodes>
         {
             continue;
         }
-        dirtyQueueStorage.enqueue(*current, UIDirty::Paint | UIDirty::Semantics);
+        dirtyQueueStorage.enqueue(*current, flags);
     }
-    phaseDirty |= PhasePaint | PhaseSemantics;
+    phaseDirty |= flags;
     return Core::success();
 }
 

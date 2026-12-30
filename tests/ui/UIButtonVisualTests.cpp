@@ -247,6 +247,60 @@ void expectButtonFill(
     return result ? *result : false;
 }
 
+TEST(UIButtonVisualTest, HoverReusesSemanticsUntilFocusChangesInTheSameBatch)
+{
+    auto windows = WindowPool::Create(1);
+    ASSERT_TRUE(windows.has_value());
+    const auto window = *windows->tryEmplace(1);
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto updater = createUpdater(*context, root);
+    auto row = fixedSize(100.0F, 100.0F);
+    row.flexContainer.direction = UI::UIFlexDirection::Row;
+    assertOk(updater.setLayoutStyle(root.rootNodeId(), row));
+    const auto first = createButton(*context, root.rootNodeId());
+    const auto second = createButton(*context, root.rootNodeId());
+    for (const auto button : {first, second}) {
+        assertOk(updater.setLayoutStyle(button, fixedSize(40.0F, 40.0F)));
+        assertOk(updater.setBoxPaint(button, solidFill(NormalColor)));
+        assertOk(updater.setButtonPaint(button, StatePaint));
+    }
+    publishLayout(*context);
+    const auto initial = context->statistics();
+    u64 sequence = 0;
+    const auto move = [&](float x, UI::UINodeId hovered) {
+        (void)route(*context, makePointerInput(window, UI::UIRoutedPointerEventKind::Move,
+                                               ++sequence, {.x = x, .y = 10.0F}));
+        EXPECT_TRUE(context->statistics().paintDirty);
+        EXPECT_FALSE(context->statistics().semanticsDirty);
+        publishLayout(*context);
+        expectButtonFill(*context, first, hovered == first ? HoveredColor : NormalColor);
+        expectButtonFill(*context, second, hovered == second ? HoveredColor : NormalColor);
+        const auto current = context->statistics();
+        EXPECT_EQ(current.paintRevision, initial.paintRevision + sequence);
+        EXPECT_EQ(current.layoutRevision, initial.layoutRevision);
+        EXPECT_EQ(current.hitRevision, initial.hitRevision);
+        EXPECT_EQ(current.semanticsRevision, initial.semanticsRevision);
+        EXPECT_EQ(current.pmrAllocationCount, initial.pmrAllocationCount);
+    };
+    move(10.0F, first);
+    move(50.0F, second);
+    move(90.0F, {});
+
+    // Down enters the button and then focuses the very same queued node.
+    (void)route(*context, makePointerInput(window, UI::UIRoutedPointerEventKind::ButtonDown,
+                                           ++sequence, {.x = 10.0F, .y = 10.0F}));
+    EXPECT_TRUE(context->statistics().semanticsDirty);
+    publishLayout(*context);
+    const auto semantics = context->publication().committedSemantics();
+    EXPECT_EQ(semantics.semanticsRevision(), initial.semanticsRevision + 1U);
+    const auto* focused = findSemanticsEntry(semantics, first);
+    ASSERT_NE(focused, nullptr);
+    EXPECT_TRUE(focused->focused);
+}
+
 TEST(UIButtonVisualTest, PaintTracksHoverPressMoveReleaseAndFocus)
 {
     auto windows = WindowPool::Create(1);
