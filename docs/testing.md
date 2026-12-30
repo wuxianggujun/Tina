@@ -193,6 +193,8 @@ try {
     $env:TINA_UI_FONT_PATH = (Resolve-Path 'resources/fonts/SourceHanSansSC-Regular.otf').Path
     & "$build/Release/tina_sdk_text_snap_probe.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Text snap check failed' }
+    & "$build/Release/tina_sdk_text_snap_probe.exe" --edit
+    if ($LASTEXITCODE -ne 0) { throw 'TextEdit pixel check failed' }
 } finally {
     $env:PATH, $env:TINA_UI_FONT_PATH = $savedPath, $savedFont
 }
@@ -204,6 +206,12 @@ try {
 灰度绝对差之和须为整像素平移差值的 ⅛ 到 ½。对齐轴移动 ¾ 像素后应与参照平移一个像素的结果一致，
 每个灰度值最多相差 1 级。复位后 RGB 要与首帧完全相同。此项检查当前显示比例下的切换和位移，
 字形与原始轮廓的误差另见[中文小字号读回测试](#中文小字号读回测试)。
+
+加 `--edit` 时单独检查单行 TextEdit 的 `RunOrigin` 对齐。第一帧保留完整文字作参照，随后把内容区缩窄到约
+56 逻辑像素。依次选中末尾三个字、反向选择、收起选区、选到行首、全选至行尾，最后清除焦点，共读取 7 帧。
+字形用红色，选区用绿色，光标用蓝色。测试按字体的实际插入点和帧缓冲比例预测三层的位置，逐像素检查
+字形平移、选区覆盖和光标宽度。滚动后红色通道最多差 1 级，内容框外保持黑色。失焦后应恢复行首文字，
+选区和光标都消失。测试通过公开接口设置焦点和选区，未模拟鼠标或输入法。
 
 ## UI 细线读回测试
 
