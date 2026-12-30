@@ -1,0 +1,236 @@
+#include <tina/core/io/ReadFile.hpp>
+#include <tina/core/text/Utf8.hpp>
+#include <tina/integration/UIRenderDisplayList.hpp>
+#include <tina/ui/UI.hpp>
+#include <tina/ui/text/FreeTypeTextRasterizerFactory.hpp>
+
+#include "BgfxUIReadback.hpp"
+
+#include <ft2build.h>
+#include FT_FREETYPE_H
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <memory>
+#include <memory_resource>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+namespace Tina::Render::Bgfx {
+namespace {
+
+// Full-width BMP ideographs with no kerning. The half-unit inset exercises
+// fractional X phases while the default snap aligns the shared baseline.
+constexpr std::u16string_view Text = u"生命魔法背包装备";
+constexpr u32 Width = 240, Height = 48;
+constexpr float Size = 12.0F;
+constexpr float Inset = 8.5F;
+constexpr std::array Scales{1.0F, 1.25F, 1.5F, 1.75F, 2.0F};
+
+// Direct unhinted outlines, with no distance field, GPU sampling or atlas UVs.
+// All X phases in this fixture land on the 1/8 pixel grid. Integrate the
+// high-resolution gray samples into the target pixels before comparing ink.
+void referenceCoverage(FT_Face face, float scale, float baseline, std::vector<double>& coverage)
+{
+    constexpr i32 factor = 8;
+    const i32 em = static_cast<i32>(Size * scale * factor);
+    ASSERT_EQ(FT_Set_Pixel_Sizes(face, 0, em), 0);
+    i32 pen = static_cast<i32>(Inset * scale * factor);
+    const i32 base = static_cast<i32>(std::lround(baseline * scale)) * factor;
+    for (const auto ch : Text)
+    {
+        ASSERT_EQ(FT_Load_Char(face, ch, FT_LOAD_RENDER | FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP), 0);
+        const auto& glyph = *face->glyph;
+        const auto& bitmap = glyph.bitmap;
+        ASSERT_EQ(bitmap.pixel_mode, FT_PIXEL_MODE_GRAY);
+        ASSERT_GT(bitmap.pitch, 0);
+        ASSERT_EQ(glyph.advance.x, em * 64);
+        const i32 left = pen + glyph.bitmap_left;
+        const i32 top = base - glyph.bitmap_top;
+        ASSERT_GE(left, 0);
+        ASSERT_GE(top, 0);
+        ASSERT_LE(left + bitmap.width, Width * factor);
+        ASSERT_LE(top + bitmap.rows, Height * factor);
+        for (u32 y = 0; y < bitmap.rows; ++y)
+        {
+            for (u32 x = 0; x < bitmap.width; ++x)
+            {
+                const usize pixel = ((top + y) / factor) * Width + (left + x) / factor;
+                coverage[pixel] += bitmap.buffer[y * bitmap.pitch + x] / (255.0 * factor * factor);
+            }
+        }
+        pen += em;
+    }
+}
+
+void compareCoverage(const Rgba8FrameCapture& frame, const std::vector<double>& reference, float scale)
+{
+    double ink = 0, expected = 0, error = 0, peak = 0;
+    for (usize i = 0; i < reference.size(); ++i)
+    {
+        const auto* rgb = frame.rgba8Pixels.data() + i * 4;
+        ASSERT_TRUE(rgb[0] == rgb[1] && rgb[1] == rgb[2]) << "Non-gray pixel at " << i % Width << ',' << i / Width;
+        const double actual = std::to_integer<u8>(rgb[0]) / 255.0;
+        ink += actual;
+        expected += reference[i];
+        const double delta = std::abs(actual - reference[i]);
+        error += delta;
+        peak = std::max(peak, delta);
+    }
+    ASSERT_GT(expected, 0);
+    ::testing::Test::RecordProperty(std::format("Scale{}", static_cast<i32>(scale * 100)),
+        std::format("ink={:.2f} reference={:.2f} bias={:.4f} absoluteError={:.4f} worstPixel={:.4f}",
+                    ink, expected, ink / expected - 1, error / expected, peak));
+    // Normalize by ink, not frame area: empty margins must not dilute errors.
+    EXPECT_NEAR(ink / expected, 1.0, 0.08);
+    EXPECT_LT(error / expected, 0.16);
+    EXPECT_LT(peak, 0.65);
+}
+
+// Optional native-resolution evidence. Each row pairs the actual grayscale
+// readback with the outline reference, using a top-down Win32 bitmap.
+void saveComparison(const std::filesystem::path& path, const std::vector<u32>& pixels)
+{
+    BITMAPINFOHEADER info{};
+    info.biSize = sizeof(info);
+    info.biWidth = Width * 2;
+    info.biHeight = -static_cast<LONG>(Height * Scales.size());
+    info.biPlanes = 1;
+    info.biBitCount = 32;
+    BITMAPFILEHEADER header{};
+    header.bfType = 0x4D42;
+    header.bfOffBits = sizeof(header) + sizeof(info);
+    header.bfSize = header.bfOffBits + static_cast<DWORD>(pixels.size() * sizeof(u32));
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(&header), sizeof(header));
+    out.write(reinterpret_cast<const char*>(&info), sizeof(info));
+    out.write(reinterpret_cast<const char*>(pixels.data()), header.bfSize - header.bfOffBits);
+    out.close();
+    ASSERT_TRUE(out);
+}
+
+TEST(BgfxUIGlyphCoverageProbe, SmallCjkTextTracksOutlinesAndReusesAtlasAcrossScales)
+{
+#ifdef TINA_UI_FONT_PATH
+    const char* path = TINA_UI_FONT_PATH;
+#else
+    const char* path = std::getenv("TINA_UI_FONT_PATH");
+#endif
+    if (!path || !*path) { GTEST_SKIP() << "Set TINA_UI_FONT_PATH to a full-width CJK outline font"; }
+    auto bytes = Core::readFile(path, {.maxBytes = 64U * 1024U * 1024U,
+                                      .memoryResource = std::pmr::get_default_resource()});
+    ASSERT_TRUE(bytes) << bytes.error().message;
+    FT_Library library{};
+    ASSERT_EQ(FT_Init_FreeType(&library), 0);
+    const std::unique_ptr<std::remove_pointer_t<FT_Library>, decltype(&FT_Done_FreeType)> ft(library, FT_Done_FreeType);
+    FT_Face face{};
+    ASSERT_EQ(FT_New_Memory_Face(library, reinterpret_cast<const FT_Byte*>(bytes->data()),
+                                 static_cast<FT_Long>(bytes->size()), 0, &face), 0);
+    const std::unique_ptr<FT_FaceRec, decltype(&FT_Done_Face)> font(face, FT_Done_Face);
+    for (const auto ch : Text)
+    {
+        if (!FT_Get_Char_Index(face, ch)) { GTEST_SKIP() << "Font lacks the CJK fixture glyphs"; }
+    }
+    RecordProperty("Font", path);
+    auto windows = Core::GenerationPool<int, Platform::WindowRegistryTag>::Create(1);
+    ASSERT_TRUE(windows);
+    const auto window = windows->tryEmplace(0);
+    ASSERT_TRUE(window);
+    auto rasterizer = UI::createFreeTypeTextRasterizer();
+    ASSERT_TRUE(rasterizer);
+    auto created = UI::UIContext::Create(*window, {
+        .nodeCapacity = 2, .rootCapacity = 1, .paintSnapshotCapacity = Text.size(),
+        .glyphAtlas = {256, 256, Text.size()}, .applyDefaultProductChrome = false,
+    }, std::move(*rasterizer));
+    ASSERT_TRUE(created) << created.error().message;
+    auto& context = **created;
+    ASSERT_TRUE(context.text().openTextFont(*bytes));
+    auto root = context.authoring().rootBuilder().createRoot();
+    ASSERT_TRUE(root);
+    auto updater = context.authoring().treeUpdater(*root);
+    ASSERT_TRUE(updater);
+    const auto label = updater->createElement(root->rootNodeId(), UI::makeLabelElement());
+    ASSERT_TRUE(label);
+    ASSERT_TRUE(updater->setTextStyle(*label, {.logicalSize = Size, .color = UI::rgb(0xFFFFFF)}));
+    std::array<char, 3 * Text.size()> utf8{};
+    const auto length = Core::convertUtf16ToStrictUtf8(Text, utf8);
+    ASSERT_TRUE(length);
+    ASSERT_TRUE(updater->setText(*label, std::string_view{utf8.data(), *length}));
+
+    BgfxUIReadback probe;
+    ASSERT_NO_FATAL_FAILURE(probe.initialize(Width, Height));
+    RenderFramePacket packet;
+    auto scene = RenderSceneBuilder::Create();
+    ASSERT_TRUE(scene);
+    auto builder = UIDisplayListBuilder::Create({.commandCount = Text.size(), .clipCount = 1, .batchCount = 1});
+    ASSERT_TRUE(builder);
+    const auto* output = _wgetenv(L"TINA_UI_GLYPH_CAPTURE");
+    std::vector<u32> comparison;
+    std::vector<std::byte> firstFrame;
+    auto publication = context.publication();
+    u64 revision = 0;
+    for (usize i = 0; i <= Scales.size(); ++i)
+    {
+        const float scale = Scales[i % Scales.size()];
+        SCOPED_TRACE(scale);
+        ASSERT_TRUE(context.text().setRasterScale({scale, scale}));
+        ASSERT_TRUE(publication.commitLayout({Width / scale, Height / scale}, {.left = Inset, .top = 4.0F}));
+        const auto paint = publication.committedPaint();
+        ASSERT_EQ(paint.size(), Text.size());
+        for (const auto& entry : paint.entries())
+        {
+            ASSERT_EQ(entry.kind, UI::UICommittedPaintKind::Glyph);
+            ASSERT_EQ(entry.glyphImageKind, UI::UIGlyphImageKind::Msdf);
+            ASSERT_EQ(entry.glyphRunOrigin.x, Inset);
+        }
+        const UIGlyphAtlasPageView atlas{publication.glyphAtlasWidth(), publication.glyphAtlasHeight(),
+                                         publication.glyphAtlasPixels(), publication.glyphAtlasPageRevision()};
+        if (i == 0) { revision = atlas.pageRevision; }
+        ASSERT_GT(revision, 0U);
+        EXPECT_EQ(atlas.pageRevision, revision);
+        auto list = Integration::buildUIDisplayList(*builder, paint, {.framebufferViewport = {0, 0, Width, Height}});
+        ASSERT_TRUE(list) << list.error().message;
+        ASSERT_EQ(list->statistics.submittedGlyphCount, Text.size());
+        ASSERT_TRUE(packet.beginFrame(i));
+        ASSERT_TRUE(scene->beginFrame());
+        ASSERT_TRUE(scene->writer().setClearColor({0, 0, 0, 1}));
+        auto world = scene->commit();
+        ASSERT_TRUE(world);
+        Rgba8FrameCapture frame;
+        ASSERT_NO_FATAL_FAILURE(probe.capture(packet, list->displayList, *world, frame, atlas));
+        if (i == Scales.size())
+        {
+            EXPECT_EQ(frame.rgba8Pixels, firstFrame);
+            break;
+        }
+        if (i == 0) { firstFrame = frame.rgba8Pixels; }
+        std::vector<double> reference(Width * Height);
+        ASSERT_NO_FATAL_FAILURE(referenceCoverage(face, scale, paint.entries().front().glyphRunOrigin.y, reference));
+        compareCoverage(frame, reference, scale);
+        if (output && *output)
+        {
+            for (usize y = 0; y < Height; ++y)
+            {
+                for (usize p = y * Width; p < (y + 1) * Width; ++p)
+                {
+                    comparison.push_back(0x010101U * std::to_integer<u8>(frame.rgba8Pixels[p * 4]));
+                }
+                for (usize p = y * Width; p < (y + 1) * Width; ++p)
+                {
+                    comparison.push_back(0x010101U * static_cast<u32>(std::lround(reference[p] * 255)));
+                }
+            }
+        }
+    }
+    RecordProperty("AtlasRevision", std::to_string(revision));
+    if (output && *output) { saveComparison(output, comparison); }
+}
+
+} // namespace
+} // namespace Tina::Render::Bgfx
