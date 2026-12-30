@@ -75,8 +75,79 @@ vec2 lineEdgeCoverage(vec2 distance, vec2 major, vec2 minor)
     return 0.5 + sign(distance) * (0.5 - tail);
 }
 
+// Rect bounds are integer pixels. Integrate the portion outside the arc
+// over one pixel, using the shallower axis to avoid a vertical tangent.
+float cornerCut(vec2 inset, float radius)
+{
+    float x = radius - max(inset.x, inset.y);
+    float y = radius - min(inset.x, inset.y);
+    if (x <= 0.0 || x * x + y * y <= radius * radius)
+    {
+        return 0.0;
+    }
+    if (radius <= 1.0)
+    {
+        // The entire missing quarter-square fits inside this pixel.
+        return (1.0 - 0.7853981634) * radius * radius;
+    }
+
+    // Clip the integration interval at the top and bottom of the pixel.
+    // On the diagonal integrate only up to 45 degrees and mirror the area.
+    // This bounds the slope by one even for radii just above one pixel.
+    vec2 heights = vec2(y, y - 1.0);
+    vec2 limits = sqrt(max((radius - heights) * (radius + heights), vec2(0.0, 0.0)));
+    if (x == y)
+    {
+        limits.y = radius * 0.7071067812;
+    }
+    float start = max(x - 1.0, 0.0);
+    limits = clamp(limits, vec2(start, start), vec2(x, x));
+    // Two-point Gauss quadrature for the arc, plus the fully cut tail
+    // (a square on the diagonal, a strip elsewhere).
+    float span = limits.y - limits.x;
+    vec2 taps = limits.x + span * vec2(0.2113248654, 0.7886751346);
+    vec2 arc = sqrt(max((radius - taps) * (radius + taps), vec2(0.0, 0.0)));
+    float area = span * (y - 0.5 * (arc.x + arc.y));
+    float tail = x - limits.y;
+    return x == y ? tail * tail + 2.0 * area : tail + area;
+}
+
+float roundedCoverage(vec2 uv, vec2 extent, float maxRadius, vec4 radii)
+{
+    vec2 first = floor(uv * extent);
+    vec2 last = extent - first - vec2(1.0, 1.0);
+    vec2 inset = min(first, last);
+    if (max(inset.x, inset.y) >= maxRadius)
+    {
+        return 1.0;
+    }
+
+    // An odd-sized pill can have two arcs in its middle row or column.
+    // For a one-pixel strip even the opposite edge can contribute.
+    vec2 side = first.y <= last.y ? radii.xy : radii.wz;
+    float radius = first.x <= last.x ? side.x : side.y;
+    float cut = cornerCut(inset, radius);
+    if (first.x == last.x || first.y == last.y)
+    {
+        if (min(extent.x, extent.y) == 1.0)
+        {
+            vec4 mask = vec4(first.x, last.x, last.x, first.x) + vec4(first.y, first.y, last.y, last.y);
+            vec4 activeRadii = max(radii - mask, vec4(0.0, 0.0, 0.0, 0.0));
+            return 1.0 - (1.0 - 0.7853981634) * dot(activeRadii, activeRadii);
+        }
+        float other = first.x == last.x ? side.y : (first.x < last.x ? radii.w : radii.z);
+        cut += cornerCut(inset, other);
+    }
+    return clamp(1.0 - cut, 0.0, 1.0);
+}
+
 void main()
 {
+    if (v_shapeParams.z > 0.0)
+    {
+        gl_FragColor = v_color0 * roundedCoverage(v_texcoord0, v_shapeParams.xy, v_shapeParams.z, v_cornerRadii);
+        return;
+    }
     if (v_shapeParams.z < 0.0 && v_shapeParams.z > -1.0)
     {
         // UVs measure perpendicular distances, including under nonuniform DPI.
@@ -135,18 +206,6 @@ void main()
             outerCoverage = clamp(outerCoverage - innerCoverage, 0.0, 1.0);
         }
         coverage *= outerCoverage;
-    }
-    else if (shapeParameter > 0.0)
-    {
-        vec2 halfExtent = v_shapeParams.xy * 0.5;
-        vec2 localPoint = (v_texcoord0 - vec2(0.5, 0.5)) * v_shapeParams.xy;
-        float radius = localPoint.x > 0.0
-            ? (localPoint.y > 0.0 ? v_cornerRadii.z : v_cornerRadii.y)
-            : (localPoint.y > 0.0 ? v_cornerRadii.w : v_cornerRadii.x);
-        vec2 outside = abs(localPoint) - (halfExtent - vec2(radius, radius));
-        float distance = length(max(outside, vec2(0.0, 0.0)))
-                       + min(max(outside.x, outside.y), 0.0) - radius;
-        coverage *= clamp(0.5 - distance, 0.0, 1.0);
     }
     gl_FragColor = v_color0 * coverage;
 }

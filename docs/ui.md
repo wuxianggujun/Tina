@@ -1135,10 +1135,14 @@ Canvas 的容量预检和绘制发布共用同一套逻辑坐标裁剪。裁剪�
 提交失败并保留上一份快照。启用布局诊断快照时，和根视口共享固定裁剪区的 Canvas 会保留区外图元，
 供调试器在两次提交间平移子树。随子树移动的局部裁剪区仍可提前剔除图元。
 
-Solid、SolidEllipse 和 Glyph 共用一套带 UV 的 UI coverage shader：SolidQuad/SolidEllipse 绑定 1×1
-白色 R8 纹理，Glyph 绑定 UIContext 持有的 RGBA8 atlas，并显式选择 MSDF/coverage/color 解释。圆角 SolidQuad 由每顶点携带的像素
-width/height/radius 计算 SDF coverage；SolidEllipse 使用像素 extent 与 local UV 计算填充 coverage，正
-stroke width 再减去内椭圆 coverage，形成向内描边。Line 则在 logical 空间构造线宽法向的四个角点，
+Solid、SolidEllipse 和 Glyph 共用一套带 UV 的 UI coverage shader。SolidQuad/SolidEllipse 绑定 1×1
+白色 R8 纹理，Glyph 绑定 UIContext 持有的 RGBA8 atlas，并显式选择 MSDF/coverage/color 解释。
+圆角 SolidQuad 直接用顶点颜色乘像素覆盖率，跳过白纹理采样。计算基于投影后的整数像素边界和逐角浮点半径，
+不改变布局或裁剪。圆角区域之外的面板内部直接返回全覆盖。半径不超过一个物理像素时按四分之一圆面积计算，
+其余圆弧用两点 Gauss 积分估算每个像素被切去的面积。奇数宽高的胶囊在中央列或中央行可能同时有两段圆弧，
+需要合计两侧面积。圆角边框的外层和内层填充分别使用各自的投影尺寸和半径。
+SolidEllipse 使用像素 extent 与 local UV 计算填充 coverage，正 stroke width 再减去内层 coverage，
+形成向内描边。Line 则在 logical 空间构造线宽法向的四个角点，
 逐点应用 framebuffer `scaleX/scaleY` 后作为 exact `UISolidQuadVertices` 提交；integer bounds 只作
 conservative AABB，因此 anisotropic 投影也不会退化为 angle + 单一缩放的近似。上述路径保持相邻 batch
 无 per-command uniform。片元颜色是顶点 premultiplied 颜色乘 coverage，
@@ -1154,7 +1158,7 @@ MSDF 用 UV 导数估计距离场在屏幕上的范围。范围小于两个物�
 整批不可见时跳过几何预算、写入和绘制。部分可见时保留原批次内顺序和精确顶点，由 scissor 完成像素裁剪。
 字形页范围、图片 UV 和批次一致性在提交前检查，即使该批次最终不可见。
 
-Solid/Glyph shader 继续只读取纹理 `.r` coverage；RGBA Image/Icon 使用独立 `ImageQuad` shader
+RGBA Image/Icon 使用独立 `ImageQuad` shader
 mode/program。相邻 image batch key 包含 packet-local Texture2D ref、clip、sampling 和 shader mode；sampled
 straight-alpha RGBA 在 shader 中 premultiply 后再应用 committed tint，继续遵守 `ONE, INV_SRC_ALPHA`
 混合。NineSlice 在 DisplayList 前展开为同一种 ImageQuad，不建立专用 backend primitive；committed patch
