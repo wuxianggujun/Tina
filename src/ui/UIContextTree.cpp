@@ -3506,21 +3506,12 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
         return fail(Core::CoreErrorCode::Internal, "UI Button paint index is out of range");
     }
     UIButtonPaint& currentPaint = buttonPaintsByNodeIndex[button.index()];
-    if (currentPaint == paint)
+    if (currentPaint == paint &&
+        (styleOverridesByNodeIndex[button.index()] & static_cast<u16>(UIStyleOverride::ButtonPaint)) != 0)
     {
-        if ((styleOverridesByNodeIndex[button.index()] &
-             static_cast<u16>(UIStyleOverride::ButtonPaint)) != 0)
-        {
-            return Core::success();
-        }
-        if (Core::Status dirty = markPaintDirty(button); !dirty)
-        {
-            return dirty;
-        }
-        detachThemeBinding(button.index(), ThemeBindingButtonPaint);
         return Core::success();
     }
-    if (Core::Status dirty = markPaintDirty(button); !dirty)
+    if (Core::Status dirty = markPaintDirtyBatch({button}, PaintInvalidation::VisualOnly); !dirty)
     {
         return dirty;
     }

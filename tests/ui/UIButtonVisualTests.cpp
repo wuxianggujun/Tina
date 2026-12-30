@@ -247,6 +247,57 @@ void expectButtonFill(
     return result ? *result : false;
 }
 
+TEST(UIButtonVisualTest, ChangingStateColorsReusesSemanticsAndPreservesPendingEnabledChanges)
+{
+    auto windows = WindowPool::Create(1);
+    ASSERT_TRUE(windows.has_value());
+    auto context = createContext(*windows->tryEmplace(1));
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto updater = createUpdater(*context, root);
+    const auto button = createButton(*context, root.rootNodeId());
+    assertOk(updater.setLayoutStyle(button, fixedSize(40.0F, 40.0F)));
+    assertOk(updater.setBoxPaint(button, solidFill(NormalColor)));
+    publishLayout(*context);
+    const auto initial = context->statistics();
+
+    assertOk(updater.setEnabled(button, false));
+    assertOk(updater.setButtonPaint(button, StatePaint));
+    EXPECT_TRUE(context->statistics().semanticsDirty);
+    publishLayout(*context);
+    // Disabled controls apply 140/255 opacity to the chosen state color.
+    expectButtonFill(*context, button, UI::rgba8(255, 255, 255, 140));
+    const auto disabled = context->statistics();
+    EXPECT_EQ(disabled.semanticsRevision, initial.semanticsRevision + 1U);
+    const auto* entry = findSemanticsEntry(context->publication().committedSemantics(), button);
+    ASSERT_NE(entry, nullptr);
+    EXPECT_FALSE(entry->enabled);
+
+    auto replacement = StatePaint;
+    replacement.disabledBackgroundColor = PressedColor;
+    assertOk(updater.setButtonPaint(button, replacement));
+    EXPECT_TRUE(context->statistics().paintDirty);
+    EXPECT_FALSE(context->statistics().semanticsDirty);
+    publishLayout(*context);
+    expectButtonFill(*context, button, UI::rgba8(PressedColor.red, PressedColor.green, PressedColor.blue, 140));
+    const auto recolored = context->statistics();
+    EXPECT_EQ(recolored.paintRevision, disabled.paintRevision + 1U);
+    EXPECT_EQ(recolored.layoutRevision, disabled.layoutRevision);
+    EXPECT_EQ(recolored.hitRevision, disabled.hitRevision);
+    EXPECT_EQ(recolored.semanticsRevision, disabled.semanticsRevision);
+    EXPECT_EQ(recolored.pmrAllocationCount, disabled.pmrAllocationCount);
+
+    assertOk(updater.setButtonPaint(button, StatePaint));
+    assertOk(updater.setEnabled(button, true));
+    publishLayout(*context);
+    expectButtonFill(*context, button, NormalColor);
+    EXPECT_EQ(context->statistics().semanticsRevision, disabled.semanticsRevision + 1U);
+    const auto* restored = findSemanticsEntry(context->publication().committedSemantics(), button);
+    ASSERT_NE(restored, nullptr);
+    EXPECT_TRUE(restored->enabled);
+}
+
 TEST(UIButtonVisualTest, HoverReusesSemanticsUntilFocusChangesInTheSameBatch)
 {
     auto windows = WindowPool::Create(1);

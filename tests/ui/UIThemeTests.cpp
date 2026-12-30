@@ -444,7 +444,18 @@ TEST(UIThemeTest, ExplicitSameValueSetterStillDetachesThatProperty)
     ASSERT_TRUE(updater.has_value());
 
     const UI::UIButtonPaint darkStates = updater->buttonPaint(*button).value();
+    ASSERT_TRUE(context->publication().commitLayout({100.0F, 80.0F}).has_value());
+    const auto initial = context->statistics();
     ASSERT_TRUE(updater->setButtonPaint(*button, darkStates).has_value());
+    EXPECT_TRUE(context->statistics().paintDirty);
+    EXPECT_FALSE(context->statistics().semanticsDirty);
+    ASSERT_TRUE(context->publication().commitLayout({100.0F, 80.0F}).has_value());
+    EXPECT_EQ(context->statistics().semanticsRevision, initial.semanticsRevision);
+    EXPECT_EQ(context->statistics().paintRevision, initial.paintRevision + 1U);
+
+    ASSERT_TRUE(updater->setButtonPaint(*button, darkStates).has_value());
+    EXPECT_FALSE(context->statistics().paintDirty);
+    EXPECT_FALSE(context->statistics().semanticsDirty);
     ASSERT_TRUE(context->style().setProductTheme(UI::makeModernDesktopTheme(UI::UIColorScheme::Light)).has_value());
     EXPECT_EQ(updater->buttonPaint(*button).value(), darkStates);
 }
