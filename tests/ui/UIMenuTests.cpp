@@ -355,6 +355,84 @@ TEST_F(UIMenuTest, SwappingAnchorsKeepsQueriesAndSecondaryInvocationInSync)
     EXPECT_EQ(context->statistics().pmrAllocationCount, allocations);
 }
 
+TEST_F(UIMenuTest, ContextMenuUsesPublishedButtonAncestryAfterRejectedHitIndexShift)
+{
+    auto context = createContext({.nodeCapacity = 8, .rootCapacity = 1, .paintSnapshotCapacity = 2,
+                                  .componentStates = {.menuCapacity = 2}});
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto commit = [&] { return context->publication().commitLayout({400, 240}); };
+    auto precedingStyle = overlay(2, 2, 10, 10);
+    precedingStyle.visibility = UI::UIVisibility::Hidden;
+    const auto preceding = updater.createElement(root.rootNodeId(), UI::makePanelElement(precedingStyle));
+    const auto anchor = updater.createElement(root.rootNodeId(), UI::makePanelElement(overlay(20, 20, 80, 40)));
+    const auto other = updater.createElement(root.rootNodeId(), UI::makePanelElement(overlay(200, 20, 80, 40)));
+    const auto menu = updater.createElement(root.rootNodeId(), UI::makeMenuElement({}, fixedSize(100, 60)));
+    const auto otherMenu = updater.createElement(root.rootNodeId(), UI::makeMenuElement({}, fixedSize(100, 60)));
+    ASSERT_TRUE(preceding && anchor && other && menu && otherMenu);
+    const auto button = updater.createElement(*anchor, UI::makeButtonElement("", fixedSize(60, 24)));
+    ASSERT_TRUE(button);
+    ASSERT_TRUE(updater.setMenuAnchor(*menu, *anchor));
+    ASSERT_TRUE(updater.setMenuAnchor(*otherMenu, *other));
+    ASSERT_TRUE(commit());
+    ASSERT_TRUE(context->input().requestFocus(*button));
+    const auto hits = context->publication().committedHit().entries();
+    ASSERT_EQ(hits.size(), 4U);
+    ASSERT_EQ(hits[2].node, *button);
+    ASSERT_EQ(hits[3].node, *other);
+
+    // The candidate puts the focused button at slot 3, still occupied by a
+    // different menu anchor in the published snapshot when paint overflows.
+    precedingStyle.visibility = UI::UIVisibility::Visible;
+    ASSERT_TRUE(updater.setLayoutStyle(*preceding, precedingStyle));
+    const UI::UIBoxPaint fill{.solidFill = UI::UISolidFill{.color = UI::rgb(0x123456)}};
+    for (auto panel : {*preceding, *anchor, *other})
+    {
+        ASSERT_TRUE(updater.setBoxPaint(panel, fill));
+    }
+    const auto rejected = commit();
+    ASSERT_FALSE(rejected);
+    ASSERT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
+    const auto allocations = context->statistics().pmrAllocationCount;
+    const auto invoke = [&](UI::UIMenuInvocationCommand command) {
+        const auto down = context->input().routeMenuInvocation(command, true);
+        ASSERT_TRUE(down);
+        EXPECT_TRUE(down->consumed && down->opened);
+        EXPECT_EQ(down->anchor, *anchor);
+        EXPECT_EQ(down->menu, *menu);
+        const auto up = context->input().routeMenuInvocation(command, false);
+        ASSERT_TRUE(up);
+        EXPECT_TRUE(up->consumed);
+        ASSERT_TRUE(updater.setMenuOpen(*menu, false));
+    };
+    invoke(UI::UIMenuInvocationCommand::ShiftF10);
+    using Kind = UI::UIRoutedPointerEventKind;
+    u64 sequence = 0;
+    for (Kind kind : {Kind::ButtonDown, Kind::ButtonUp})
+    {
+        auto event = pointerInput(window, kind, ++sequence, {30, 30});
+        event.button = Platform::PointerButton::Secondary;
+        const auto routed = context->input().routePointerInput(event);
+        ASSERT_TRUE(routed);
+        EXPECT_TRUE(routed->consumed);
+        EXPECT_EQ(routed->pointQuery.target.node, *button);
+        EXPECT_EQ(context->input().activeMenu(), *menu);
+    }
+    ASSERT_TRUE(updater.setMenuOpen(*menu, false));
+    for (auto panel : {*preceding, *anchor, *other})
+    {
+        ASSERT_TRUE(updater.setBoxPaint(panel, {}));
+    }
+    ASSERT_TRUE(commit());
+    const auto moved = context->publication().committedHit().entries();
+    ASSERT_EQ(moved.size(), 5U);
+    ASSERT_EQ(moved[3].node, *button);
+    ASSERT_TRUE(context->input().requestFocus(*button));
+    invoke(UI::UIMenuInvocationCommand::ContextMenuKey);
+    EXPECT_EQ(context->statistics().pmrAllocationCount, allocations);
+}
+
 TEST_F(UIMenuTest, AnchorIndexSurvivesFullCapacityRelinkAndStaleRelease)
 {
     auto context = createContext();

@@ -927,14 +927,13 @@ void UIContext::Impl::addMenuBranchDirtyReservationCandidates(std::span<const UI
 }
 
 [[nodiscard]] std::pair<UINodeId, UINodeId>
-UIContext::Impl::contextMenuForTarget(UINodeId target) const noexcept
+UIContext::Impl::contextMenuFromCommittedHit(
+    u32 entryIndex, std::span<const UICommittedHitEntry> entries) const noexcept
 {
-    if (!contains(target))
+    if (entryIndex >= entries.size() || !contains(entries[entryIndex].node))
     {
         return {};
     }
-    const auto& entries = committedHitBuffers[publishedHitBufferIndex];
-    u32 entryIndex = findHitEntryIndex(target, entries);
     usize visited = 0;
     while (entryIndex < entries.size() && visited++ < entries.size())
     {

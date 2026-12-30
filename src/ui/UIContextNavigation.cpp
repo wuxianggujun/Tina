@@ -1102,7 +1102,9 @@ namespace Tina::UI {
         return Core::failure(modality.error());
     }
 
-    const auto [menu, anchor] = contextMenuForTarget(defaultActionFocus());
+    const auto& entries = committedHitBuffers[publishedHitBufferIndex];
+    const u32 focusIndex = findHitEntryIndex(defaultActionFocus(), entries, hitEntryIndexByNodeIndex);
+    const auto [menu, anchor] = contextMenuFromCommittedHit(focusIndex, entries);
     if (!menu.hasValue())
     {
         return UIMenuInvocationResult{};

@@ -476,7 +476,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
         containsPointHalfOpen(entries[popupEntryIndexAtRouteStart].worldRect, input.position) &&
         containsPointHalfOpen(entries[popupEntryIndexAtRouteStart].effectiveClip, input.position);
     const auto [contextMenuAtRouteStart, contextMenuAnchorAtRouteStart] =
-        secondaryButtonDown ? contextMenuForTarget(unobstructedHit.node)
+        secondaryButtonDown ? contextMenuFromCommittedHit(unobstructedHit.hitEntryIndex, entries)
                             : std::pair<UINodeId, UINodeId>{};
     const bool pointTargetsActivePopup = isNodeWithinSubtree(popupAtRouteStart, physicalTarget);
     const bool pointTargetsPopupDropdown =

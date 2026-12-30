@@ -2244,7 +2244,7 @@ struct UIContext::Impl final {
 
 
     [[nodiscard]] std::pair<UINodeId, UINodeId>
-    contextMenuForTarget(UINodeId target) const noexcept;
+    contextMenuFromCommittedHit(u32 entryIndex, std::span<const UICommittedHitEntry> entries) const noexcept;
 
 
     [[nodiscard]] bool isContextMenuInvocationCandidate(
