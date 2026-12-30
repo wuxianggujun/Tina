@@ -15,7 +15,6 @@
 
 namespace Tina::UI::Detail {
 namespace {
-constexpr float CaretWidth = 2.0F;
 struct DisplayText final {
     std::span<const UITextEditVisualLine> lines{};
     std::string_view text{};
@@ -425,7 +424,7 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
         if (index == selectedLine)
         {
             const float caretX = textEditCaretHorizontalPosition(display.caret - line.beginCodepoint, fallback, scalars);
-            const float caretWidth = (std::min)(CaretWidth, box.width);
+            const float caretWidth = (std::min)(TextEditCaretWidth, box.width);
             if (scrollRows)
             {
                 const float insertion = startX - box.x + caretX;

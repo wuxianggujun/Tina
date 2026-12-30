@@ -644,11 +644,17 @@ namespace Tina::UI {
     UINodeId textEdit, UILogicalPoint position) const noexcept
 {
     const UICommittedLayoutEntry* entry = committedLayoutEntryFor(textEdit);
-    if (entry == nullptr || entry->contentPlacement.contentBox.height <= 0.0F)
+    if (entry == nullptr)
     {
         return 0;
     }
     const UILogicalRect box = entry->contentPlacement.contentBox;
+    if (!textEditMultilineByNodeIndex[textEdit.index()].enabled)
+    {
+        if (box.width <= 0.0F) { return 0; }
+        return position.x < box.x ? -1 : (position.x >= box.right() ? 1 : 0);
+    }
+    if (box.height <= 0.0F) { return 0; }
     return position.y < box.y ? -1 : (position.y >= box.bottom() ? 1 : 0);
 }
 
@@ -656,29 +662,60 @@ namespace Tina::UI {
 UIContext::Impl::findTextEditDragScroll(Core::MonotonicTimePoint now) const noexcept
 {
     const UINodeId node = textInputFocus;
-    if (!isLiveMultilineTextEdit(node) || !isNodeEnabled(node))
+    if (!isLiveTextEdit(node) || !isNodeEnabled(node) || !isAnyPointerTextEditArmed(node))
     {
         return std::nullopt;
     }
-    const auto& layout = textEditVisualLayoutsByNodeIndex[node.index()];
-    const float current = textEditScrollYByNodeIndex[node.index()];
+    const bool multiline = textEditMultilineByNodeIndex[node.index()].enabled;
+    if (multiline && !isLiveMultilineTextEdit(node)) { return std::nullopt; }
     constexpr auto Interval = std::chrono::milliseconds{50};
     const PointerInteractionState active = capturePointerInteractionState();
     for (Platform::PointerId pointer = 0; pointer < pointerInteractionStates.size(); ++pointer)
     {
         const PointerInteractionState& state = pointer == activePointerState
             ? active : pointerInteractionStates[pointer];
-        if (state.armedTextEdit != node || state.capturedPointerNode != node ||
+        if (state.armedTextEdit != node || state.capturedPointerNode != node || !state.textEditDrag.moved ||
             now < state.textEditDrag.lastScroll || now - state.textEditDrag.lastScroll < Interval)
         {
             continue;
         }
         const i32 direction = textEditDragDirection(node, state.textEditDrag.position);
+        if (direction == 0) { continue; }
+        if (!multiline)
+        {
+            const auto& placement = committedLayoutEntryFor(node)->contentPlacement;
+            const auto& box = placement.contentBox;
+            const float scroll = committedTextInputScrollX.node == node ? committedTextInputScrollX.documentOffset : 0.0F;
+            const float extent = placement.origin.x - box.x + placement.intrinsicSize.width +
+                                 (std::min)(Detail::TextEditCaretWidth, box.width) - box.width;
+            const bool right = direction > 0;
+            if (right ? scroll >= extent : scroll <= 0.0F) { continue; }
+
+            const auto* input = behaviorStateStorage.tryTextInputState(node.index());
+            if (!input) { continue; }
+            const auto text = textViewFor(node.index());
+            const u32 caret = input->selection.caretCodepoint;
+            u32 next = caret;
+            if (textRasterizer && textFace.hasValue())
+            {
+                auto shaped = textRasterizer->shape(textFace, text, textStatesByIndex[node.index()].style);
+                if (!shaped) { continue; }
+                next = Detail::textEditHorizontalDragStep(text, caret, right, shaped->scalars);
+            }
+            else
+            {
+                next = Detail::textEditHorizontalDragStep(text, caret, right, {});
+            }
+            if (next != caret) { return TextEditDragScroll{pointer, {.codepoint = next}, std::nullopt}; }
+            continue;
+        }
+        const auto& layout = textEditVisualLayoutsByNodeIndex[node.index()];
+        const float current = textEditScrollYByNodeIndex[node.index()];
         const float next = std::clamp(current + static_cast<float>(direction) * layout.lineHeight,
                                       0.0F, layout.maximumScrollY);
-        if (direction != 0 && next != current)
+        if (next != current)
         {
-            return TextEditDragScroll{pointer, state.textEditDrag.position, next};
+            return TextEditDragScroll{pointer, textEditHitFromPointer(node, state.textEditDrag.position, next), next};
         }
     }
     return std::nullopt;
@@ -697,6 +734,25 @@ UIContext::Impl::findTextEditDragScroll(Core::MonotonicTimePoint now) const noex
         return fail(Core::CoreErrorCode::Internal, "UI TextEdit is missing TextInput behavior state");
     }
     UITextSelection next = state->selection;
+    if (extendSelection && !textEditMultilineByNodeIndex[textEdit.index()].enabled)
+    {
+        // Outside the box, Move and Up must hit the same visible insertion
+        // point. Only timed drag steps can extend into the hidden text.
+        if (const auto* entry = committedLayoutEntryFor(textEdit))
+        {
+            const auto& placement = entry->contentPlacement;
+            const auto& box = placement.contentBox;
+            if (position.x < box.x) { position.x = box.x; }
+            if (position.x >= box.right())
+            {
+                position.x = box.right();
+                if (placement.intrinsicSize.width > box.width)
+                {
+                    position.x -= (std::min)(Detail::TextEditCaretWidth, box.width);
+                }
+            }
+        }
+    }
     const auto dragScrollY = extendSelection && isLiveMultilineTextEdit(textEdit) &&
                              textEditDragDirection(textEdit, position) != 0
         ? std::optional<float>{textEditScrollYByNodeIndex[textEdit.index()]} : std::nullopt;

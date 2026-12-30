@@ -323,6 +323,7 @@ struct UIContext::Impl final {
     struct TextEditDrag final {
         UILogicalPoint position{};
         Core::MonotonicTimePoint lastScroll{};
+        bool moved = false;
     };
     struct PointerInteractionState final {
         UINodeId armedPrimaryButton{};
@@ -1760,8 +1761,8 @@ struct UIContext::Impl final {
     [[nodiscard]] i32 textEditDragDirection(UINodeId textEdit, UILogicalPoint position) const noexcept;
     struct TextEditDragScroll final {
         Platform::PointerId pointer;
-        UILogicalPoint position;
-        float offset;
+        Detail::UITextEditVisualHit hit;
+        std::optional<float> scrollY;
     };
     [[nodiscard]] std::optional<TextEditDragScroll> findTextEditDragScroll(
         Core::MonotonicTimePoint now) const noexcept;

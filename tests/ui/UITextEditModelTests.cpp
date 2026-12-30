@@ -602,6 +602,21 @@ TEST(UITextEditModelTests, PointerCaretFallbackUsesGraphemeMidpointsAndClamps)
               3U);
 }
 
+TEST(UITextEditModelTests, HorizontalDragStepsFollowVisualCaretPositionsInRtlText)
+{
+    const std::array scalars{
+        UI::UITextScalarMetrics{.visualStartX = 30.0F, .visualEndX = 25.0F, .hasVisualPosition = true},
+        UI::UITextScalarMetrics{.visualStartX = 25.0F, .visualEndX = 4.0F, .hasVisualPosition = true},
+        UI::UITextScalarMetrics{.visualStartX = 4.0F, .visualEndX = 0.0F, .hasVisualPosition = true},
+    };
+    using UI::Detail::textEditHorizontalDragStep;
+    EXPECT_EQ(textEditHorizontalDragStep("אבג", 1, true, scalars), 0U);
+    EXPECT_EQ(textEditHorizontalDragStep("אבג", 1, false, scalars), 2U);
+    EXPECT_EQ(textEditHorizontalDragStep("אבג", 2, false, scalars), 3U);
+    EXPECT_EQ(textEditHorizontalDragStep("אבג", 3, false, scalars), 3U);
+    EXPECT_EQ(textEditHorizontalDragStep("אבג", 0, true, scalars), 0U);
+}
+
 TEST(UITextEditModelTests, PointerCaretUsesGlyphAdvancesWithFallbackAndOverflowGuards)
 {
     const std::array glyphs{

@@ -679,6 +679,109 @@ TEST_F(UITextEditTest, MultilinePaintAndPointerKeepTheSameRowsAcrossFocusAndScro
     EXPECT_FLOAT_EQ(caret->y, 0.0F);
 }
 
+TEST_F(UITextEditTest, SingleLineDragScrollsAcrossWholeGraphemesAndStopsAtTheViewportEdges)
+{
+    using namespace std::chrono_literals;
+    TextEditDragClock clock;
+    assertOk(context->motion().setMotionClock(&clock));
+    auto descriptor = UI::makeTextEditElement("A中Ce\u0301FGH");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .advanceScale = 0.5F, .lineHeightScale = 1.5F};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    const auto edit = updater.createElement(root.rootNodeId(), descriptor).value();
+    auto style = fixedSize(24.0F, 20.0F);
+    style.padding.left = 4.0F;
+    style.padding.right = 3.0F; // 15 px of text plus the 2 px caret.
+    assertOk(updater.setLayoutStyle(edit, style));
+    publishLayout();
+
+    u64 sequence = 0;
+    const auto pointer = [&](UI::UIRoutedPointerEventKind kind, float x) {
+        const auto result = context->input().routePointerInput(makePrimaryPointerInput(window, kind, ++sequence, x, 5.0F));
+        ASSERT_TRUE(result) << (result ? "" : result.error().message);
+    };
+    const auto tick = [&](std::chrono::milliseconds elapsed, u32 caret, float x) {
+        clock.time += elapsed;
+        publishLayout();
+        EXPECT_EQ(updater.textSelection(edit).value(), (UI::UITextSelection{1, caret}));
+        const auto rect = context->publication().committedTextInputCaretRect();
+        ASSERT_TRUE(rect);
+        EXPECT_FLOAT_EQ(rect->x, x);
+    };
+
+    pointer(UI::UIRoutedPointerEventKind::ButtonDown, 9.0F);
+    pointer(UI::UIRoutedPointerEventKind::Move, 500.0F);
+    tick(49ms, 3, 19.0F);
+    tick(1ms, 5, 19.0F); // Skip the interior of e + combining acute.
+    tick(50ms, 6, 19.0F);
+    tick(50ms, 7, 19.0F);
+    tick(50ms, 8, 19.0F);
+    const auto endRevision = context->statistics().paintRevision;
+    tick(50ms, 8, 19.0F);
+    EXPECT_EQ(context->statistics().paintRevision, endRevision);
+
+    pointer(UI::UIRoutedPointerEventKind::Move, -500.0F);
+    tick(49ms, 5, 4.0F);
+    tick(1ms, 3, 4.0F);
+    tick(50ms, 2, 4.0F);
+    tick(50ms, 1, 4.0F);
+    tick(50ms, 0, 4.0F);
+    const auto startRevision = context->statistics().paintRevision;
+    tick(50ms, 0, 4.0F);
+    EXPECT_EQ(context->statistics().paintRevision, startRevision);
+
+    pointer(UI::UIRoutedPointerEventKind::Move, 21.0F);
+    tick(50ms, 5, 19.0F);
+    pointer(UI::UIRoutedPointerEventKind::Move, 9.0F);
+    tick(100ms, 3, 9.0F);
+    pointer(UI::UIRoutedPointerEventKind::Move, 500.0F);
+    tick(50ms, 6, 19.0F);
+    pointer(UI::UIRoutedPointerEventKind::ButtonUp, 500.0F);
+    tick(100ms, 6, 19.0F);
+    assertOk(context->motion().setMotionClock(nullptr));
+}
+
+TEST_F(UITextEditTest, SingleLineDragRetriesAWideGlyphAfterFailedPaint)
+{
+    using namespace std::chrono_literals;
+    TextEditDragClock clock;
+    auto rasterizer = std::make_unique<VariableAdvanceTextRasterizer>();
+    auto* probe = rasterizer.get();
+    auto local = UI::UIContext::Create(window,
+        {.nodeCapacity = 4, .rootCapacity = 1, .applyDefaultProductChrome = false},
+        std::move(rasterizer)).value();
+    assertOk(local->motion().setMotionClock(&clock));
+    auto localRoot = createRoot(*local);
+    auto tree = createUpdater(*local, localRoot);
+    const auto edit = tree.createElement(localRoot.rootNodeId(), UI::makeTextEditElement("iiWiii")).value();
+    assertOk(tree.setLayoutStyle(edit, fixedSize(14.0F, 24.0F)));
+    constexpr UI::UILogicalSize Viewport{120.0F, 60.0F};
+    assertOk(local->publication().commitLayout(Viewport));
+    ASSERT_TRUE(local->input().routePointerInput(makePrimaryPointerDown(window, 1, 4.0F, 5.0F)));
+    ASSERT_TRUE(local->input().routePointerInput(makePrimaryPointerInput(
+        window, UI::UIRoutedPointerEventKind::Move, 2, 15.0F, 5.0F)));
+    assertOk(local->publication().commitLayout(Viewport));
+    EXPECT_EQ(tree.textSelection(edit).value(), (UI::UITextSelection{1, 2}));
+    const auto revision = local->statistics().paintRevision;
+    const auto caret = local->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(caret);
+    EXPECT_FLOAT_EQ(caret->x, 8.0F);
+
+    clock.time += 50ms;
+    probe->failRasterAfterShape = "iiWiii";
+    const auto failed = local->publication().commitLayout(Viewport);
+    ASSERT_FALSE(failed);
+    EXPECT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(local->statistics().paintRevision, revision);
+    EXPECT_EQ(local->publication().committedTextInputCaretRect(), caret);
+    EXPECT_EQ(tree.textSelection(edit).value(), (UI::UITextSelection{1, 2}));
+
+    probe->failRasterAfterShape.reset();
+    assertOk(local->publication().commitLayout(Viewport));
+    EXPECT_EQ(tree.textSelection(edit).value(), (UI::UITextSelection{1, 3}));
+    EXPECT_FLOAT_EQ(local->publication().committedTextInputCaretRect().value().x, 12.0F);
+    EXPECT_FLOAT_EQ(local->publication().committedPaint().entries().back().glyphRunOrigin.x, -20.0F);
+}
+
 TEST_F(UITextEditTest, MultilineDragScrollsWithAStationaryPointerAndKeepsTheAnchor)
 {
     using namespace std::chrono_literals;

@@ -9,6 +9,8 @@
 
 namespace Tina::UI::Detail {
 
+inline constexpr float TextEditCaretWidth = 2.0F;
+
 enum class UITextEditCaretAffinity : u8 {
     Downstream,
     Upstream,
@@ -91,6 +93,11 @@ enum class UITextEditLayoutText : u8 {
 
 [[nodiscard]] float textEditCaretHorizontalPosition(
     u32 codepoint, float fallbackAdvance,
+    std::span<const UITextScalarMetrics> scalars) noexcept;
+
+// Advance by one visible caret stop, including across a glyph wider than the viewport.
+[[nodiscard]] u32 textEditHorizontalDragStep(
+    std::string_view text, u32 caret, bool right,
     std::span<const UITextScalarMetrics> scalars) noexcept;
 
 [[nodiscard]] Core::Result<UITextEditCommandPlan> planTextEditVisualCommand(

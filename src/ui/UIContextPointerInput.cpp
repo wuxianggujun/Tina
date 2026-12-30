@@ -1245,12 +1245,13 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
             {
                 return Core::failure(selection.error());
             }
-            if (textEditDragDirection(armedTextEdit, textEditDrag.position) !=
+            if (!textEditDrag.moved || textEditDragDirection(armedTextEdit, textEditDrag.position) !=
                 textEditDragDirection(armedTextEdit, input.position))
             {
                 textEditDrag.lastScroll = motionNow();
             }
             textEditDrag.position = input.position;
+            textEditDrag.moved = true;
             static_cast<void>(routedEvent.claimPointerButton(Platform::PointerButton::Primary));
         }
     } else if (input.kind == UIRoutedPointerEventKind::Move && hadArmedInteraction &&

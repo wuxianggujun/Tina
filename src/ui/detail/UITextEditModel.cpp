@@ -420,6 +420,35 @@ float textEditCaretHorizontalPosition(u32 codepoint, float fallbackAdvance,
     return x;
 }
 
+u32 textEditHorizontalDragStep(std::string_view text, u32 caret, bool right,
+                               std::span<const UITextScalarMetrics> scalars) noexcept
+{
+    if (scalars.empty() || !scalars.front().hasVisualPosition)
+    {
+        return right ? nextGraphemeBoundary(text, caret) : previousGraphemeBoundary(text, caret);
+    }
+
+    // Logical neighbours may be on the opposite side of the caret in a shaped
+    // run. Compare the exact insertion positions used by paint, skipping ties.
+    const float origin = textEditCaretHorizontalPosition(caret, 0.0F, scalars);
+    float nearest = (std::numeric_limits<float>::max)();
+    u32 next = caret;
+    usize byte = 0;
+    u32 boundary = 0;
+    UIGraphemeCluster cluster{};
+    do
+    {
+        const float x = textEditCaretHorizontalPosition(boundary, 0.0F, scalars);
+        const float distance = right ? x - origin : origin - x;
+        if (distance > 0.0F && distance < nearest)
+        {
+            next = boundary;
+            nearest = distance;
+        }
+    } while (nextGraphemeCluster(text, byte, boundary, cluster));
+    return next;
+}
+
 namespace {
 
 [[nodiscard]] usize firstRowEndingAtOrAfter(

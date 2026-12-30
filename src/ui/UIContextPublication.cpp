@@ -830,18 +830,20 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
             const u32 index = node.index();
             if (auto* state = behaviorStateStorage.tryTextInputState(index))
             {
-                const auto hit = textEditHitFromPointer(node, step.position, step.offset);
                 previousDragState = TextEditDragRollback{
                     node, state, state->selection, textEditCaretAffinityByNodeIndex[index],
                     textEditPreferredXByNodeIndex[index], textEditScrollYByNodeIndex[index],
                     manuallyScrolledTextEdit,
                 };
                 UITextSelection selection = state->selection;
-                selection.caretCodepoint = hit.codepoint;
-                applyTextEditPointerSelection(node, *state, selection, hit.affinity);
+                selection.caretCodepoint = step.hit.codepoint;
+                applyTextEditPointerSelection(node, *state, selection, step.hit.affinity);
                 resetImeCompositionState();
-                textEditScrollYByNodeIndex[index] = step.offset;
-                manuallyScrolledTextEdit = node;
+                if (step.scrollY)
+                {
+                    textEditScrollYByNodeIndex[index] = *step.scrollY;
+                    manuallyScrolledTextEdit = node;
+                }
                 paintNeedsCommit = true;
             }
         }
