@@ -135,24 +135,17 @@ float filledEllipseCoverage(vec2 p, vec2 radius)
 
 // Fraction of the folded pixel inside the hole. The parallel curve of
 // an ellipse is generally not an ellipse with two smaller radii.
-float ellipseHoleCoverage(vec2 p, vec2 radius, float stroke)
+float ellipseHoleCoverage(vec2 p, vec2 radius, float stroke, vec4 inset)
 {
     // Switch integration axes where the inward offset has a 45 degree normal.
-    vec2 turn = radius * radius / length(radius) - 0.7071067812 * stroke;
-    bool swapAxes = p.x - turn.x > p.y - turn.y;
+    bool swapAxes = p.x - p.y > inset.z;
     vec2 r = swapAxes ? radius.yx : radius;
     vec2 center = swapAxes ? p.yx : p;
     vec2 lo = max(center - 0.5, vec2(0.0, 0.0));
     vec2 hi = center + 0.5;
     float ratio = r.y / r.x;
     float fraction = stroke / r.y;
-    // A stroke thicker than the tip's curvature radius forms a cusp.
-    // Clip at the first meeting of the upper and lower offset curves.
-    float endX = r.x - stroke;
-    if (fraction > ratio)
-    {
-        endX = r.x * sqrt((1.0 - ratio * ratio) * (1.0 - fraction * fraction));
-    }
+    float endX = swapAxes ? inset.y : inset.x;
     float span = min(hi.x, endX) - lo.x;
     if (span <= 0.0 || lo.y >= r.y - stroke)
     {
@@ -298,14 +291,15 @@ void main()
         {
             vec2 p = abs(floor(v_texcoord0 * v_shapeParams.xy) + 0.5 - halfExtent);
             coverage = filledEllipseCoverage(p, halfExtent);
-            float minorRadius = min(halfExtent.x, halfExtent.y);
-            if (strokeWidth > 0.0 && strokeWidth < minorRadius && coverage > 0.0)
+            // The vertex shader supplies hole limits in pixels. Test a
+            // limit, since the squared inner scale can underflow first.
+            vec4 inset = v_cornerRadii;
+            if (inset.x > 0.0 && coverage > 0.0)
             {
-                // Uniformly shrinking by this factor leaves at least the
-                // requested inset everywhere. Skip pixels wholly inside.
+                // Uniform shrinking leaves at least the requested inset
+                // everywhere. Skip pixels wholly inside this smaller disk.
                 vec2 farCorner = (p + 0.5) / halfExtent;
-                float innerScale = 1.0 - strokeWidth / minorRadius;
-                if (dot(farCorner, farCorner) <= innerScale * innerScale)
+                if (dot(farCorner, farCorner) <= inset.w)
                 {
                     coverage = 0.0;
                 }
@@ -314,7 +308,7 @@ void main()
                     // A convex contour inside a unit pixel is bounded by
                     // its perimeter. Keep vanishing strokes transparent
                     // even when the two area estimates round differently.
-                    float hole = ellipseHoleCoverage(p, halfExtent, strokeWidth);
+                    float hole = ellipseHoleCoverage(p, halfExtent, strokeWidth, inset);
                     coverage = clamp(coverage - hole, 0.0, 4.0 * strokeWidth);
                 }
             }
