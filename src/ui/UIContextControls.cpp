@@ -1588,7 +1588,7 @@ namespace Tina::UI {
         detachThemeBinding(progressBar.index(), ThemeBindingProgressBarPaint);
         return Core::success();
     }
-    if (Core::Status dirty = markPaintDirty(progressBar); !dirty)
+    if (Core::Status dirty = markPaintDirtyBatch({progressBar}, PaintInvalidation::VisualOnly); !dirty)
     {
         return dirty;
     }
