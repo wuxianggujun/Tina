@@ -1195,8 +1195,6 @@ auto EditorWorkspaceState::refreshMainMenuUi(
         return tree.setEnabled(target, *enabled);
     };
     const std::array mirroredItems{
-        std::pair{saveButton_, fileSaveMenuItem_},
-        std::pair{saveAsButton_, fileSaveAsMenuItem_},
         std::pair{closeDocumentButton_, fileCloseDocumentMenuItem_},
         std::pair{undoButton_, editUndoMenuItem_},
         std::pair{redoButton_, editRedoMenuItem_},
@@ -1700,27 +1698,38 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     if (auto status = tree.setEnabled(redoButton_, activeCanRedo()); !status) {
         return status;
     }
-    const bool documentCanSave = activeDocumentSession() != nullptr;
+    if (auto status = refreshSaveActions(tree); !status) return status;
+    if (auto status = refreshPlaySessionUi(tree); !status) {
+        return status;
+    }
+    return refreshMainMenuUi(tree);
+}
+
+auto EditorWorkspaceState::refreshSaveActions(Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+{
+    const auto* session = activeDocumentSession();
+    const bool savesToCatalog = prefab2DEditingContext();
     const bool temporaryProjectCanSave =
         temporaryProjectActive() && !pendingProjectSwitch_.has_value() &&
         pendingSourceImportFiles_.pathsUtf8.empty() &&
         sourceImportState() ==
             Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle;
-    if (auto status = tree.setEnabled(
-            saveAsButton_, (documentCanSave && !savesToCatalog) || temporaryProjectCanSave);
-        !status) {
-        return status;
+    // A draft can be the first edit after a save. Keep the document's actual
+    // dirty flag tied to its published contents until validation succeeds.
+    const bool draft = inspectorFieldEdit_.changed &&
+                       inspectorFieldEdit_.phase != InspectorFieldCommitState::Phase::Submitting &&
+                       inspectorFieldIsBeingEdited(inspectorFieldEdit_.field);
+    const bool canSave = authoringEnabled() && (temporaryProjectCanSave ||
+        (session && (session->hasDocumentPath() || savesToCatalog) && (counters_.documentDirty || draft)));
+    const bool canSaveAs = authoringEnabled() && (temporaryProjectCanSave || (session && !savesToCatalog));
+    for (const auto node : {saveButton_, fileSaveMenuItem_}) {
+        if (auto status = tree.setEnabled(node, canSave); !status) return status;
     }
-    if (auto status = tree.setEnabled(
-            saveButton_, temporaryProjectCanSave ||
-                             (documentCanSave && (pathConfigured || savesToCatalog) && dirty));
-        !status) {
-        return status;
+    for (const auto node : {saveAsButton_, fileSaveAsMenuItem_}) {
+        if (auto status = tree.setEnabled(node, canSaveAs); !status) return status;
     }
-    if (auto status = refreshPlaySessionUi(tree); !status) {
-        return status;
-    }
-    return refreshMainMenuUi(tree);
+    saveActionsRefreshPending_ = false;
+    return Tina::Core::success();
 }
 
 auto EditorWorkspaceState::refreshPlaySessionUi(
@@ -1756,8 +1765,7 @@ auto EditorWorkspaceState::refreshPlaySessionUi(
     }
 
     const std::array lockedButtons{
-        undoButton_, redoButton_, saveButton_,
-        saveAsButton_, addEntityButton_, duplicateEntityButton_, deleteEntityButton_,
+        undoButton_, redoButton_, addEntityButton_, duplicateEntityButton_, deleteEntityButton_,
         reparentEntityButton_, inspectorParentStableId_,
         translateToolButtons_[0], rotateToolButtons_[0], scaleToolButtons_[0],
         orientationButton_, snapButton_, tilePaintToolButton_, tileEraseToolButton_,

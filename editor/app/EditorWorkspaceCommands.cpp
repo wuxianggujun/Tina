@@ -316,12 +316,12 @@ auto EditorWorkspaceState::showHierarchyRename(
     Tina::PrimaryWindowUITreeUpdater& tree, u32 stableId) -> Tina::Core::Status
 {
     const EditorHierarchyRow* row = hierarchyRow(stableId);
-    if (row == nullptr || stableId == 0U || !sceneDocumentActive() ||
+    if (row == nullptr || stableId == 0U || !sceneDocumentActive() || !authoringEnabled() ||
         !hierarchyRenameRoot_.hasValue() || !hierarchyRenameInput_.hasValue()) {
         return Tina::Core::success();
     }
     hierarchyRenameStableId_ = stableId;
-    hierarchyRenameDocumentRevision_ = activeDocumentRevision();
+    hierarchyRenameOwner_ = inspectorTarget().documentOnly();
     hierarchyRenameVisible_ = true;
     if (auto status = tree.setText(hierarchyRenameInput_, row->label); !status) {
         return status;
@@ -353,6 +353,9 @@ auto EditorWorkspaceState::refreshHierarchyRenameLayout(
     if (!hierarchyRenameVisible_ || hierarchyRenameStableId_ == 0U ||
         !hierarchyRenameRoot_.hasValue() || !hierarchyRenameInput_.hasValue()) {
         return Tina::Core::success();
+    }
+    if (!authoringEnabled() || hierarchyRenameOwner_ != inspectorTarget().documentOnly()) {
+        return hideHierarchyRename(tree);
     }
     const EditorHierarchyRow* row = hierarchyRow(hierarchyRenameStableId_);
     const auto logicalIndex = visibleHierarchyIndex(hierarchyRenameStableId_);
@@ -398,23 +401,14 @@ auto EditorWorkspaceState::refreshHierarchyRenameLayout(
 auto EditorWorkspaceState::hideHierarchyRename(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
-    if (!hierarchyRenameRoot_.hasValue()) {
-        hierarchyRenameVisible_ = false;
-        hierarchyRenameStableId_ = 0U;
-        hierarchyRenameDocumentRevision_ = 0U;
-        pendingHierarchyRenameCancel_ = false;
-        pendingHierarchyRenameCommit_ = false;
-        pendingHierarchyRenameFocus_ = false;
-        hierarchyRenameFocusDeferralFrames_ = 0U;
-        return Tina::Core::success();
-    }
     hierarchyRenameVisible_ = false;
     hierarchyRenameStableId_ = 0;
-    hierarchyRenameDocumentRevision_ = 0;
+    hierarchyRenameOwner_ = {};
     pendingHierarchyRenameCancel_ = false;
     pendingHierarchyRenameCommit_ = false;
     pendingHierarchyRenameFocus_ = false;
     hierarchyRenameFocusDeferralFrames_ = 0U;
+    if (!hierarchyRenameRoot_.hasValue()) return Tina::Core::success();
     hierarchyRenameRootLayout_ = hierarchyRenameLayout(UI::UIVisibility::Collapsed);
     return tree.setLayoutStyle(hierarchyRenameRoot_, hierarchyRenameRootLayout_);
 }
@@ -429,7 +423,7 @@ auto EditorWorkspaceState::applyHierarchyRename(
         }
         return Tina::Core::success();
     }
-    if (activeDocumentRevision() != hierarchyRenameDocumentRevision_ ||
+    if (!authoringEnabled() || hierarchyRenameOwner_ != inspectorTarget().documentOnly() ||
         hierarchyRow(hierarchyRenameStableId_) == nullptr) {
         authoringFeedback_ = "Rename cancelled: the scene document changed";
         return hideHierarchyRename(tree);
@@ -472,7 +466,10 @@ auto EditorWorkspaceState::applyHierarchyRename(
     if (auto status = hideHierarchyRename(tree); !status) {
         return status;
     }
-    return refreshHierarchyTree(tree, renamedStableId);
+    if (auto status = refreshHierarchyTree(tree, renamedStableId); !status) return status;
+    // A rename keeps the same selected key, so selection polling won't refresh
+    // the Inspector, history or Save state for this revision.
+    return refreshAuthoringUi(tree);
 }
 
 auto EditorWorkspaceState::processPendingHierarchyRename(
@@ -1178,10 +1175,9 @@ namespace {
 
 } // namespace
 
-auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status{
-    const EditorCommand command = *pendingEditorCommand_;
-    pendingEditorCommand_.reset();
-
+auto EditorWorkspaceState::executeEditorCommand(
+    Tina::PrimaryWindowUITreeUpdater& tree, EditorCommand command) -> Tina::Core::Status
+{
     Tina::Core::Status status = Tina::Core::success();
     bool requiresPreviewValidation = false;
     bool animationDocumentChanged = false;
@@ -1293,7 +1289,7 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
                     Tina::Core::CoreErrorCode::OutOfMemory,
                     "Inspector rejection feedback allocation failed");
             }
-            ++counters_.inspectorRejectedTransactions;
+            recordInspectorRejection();
             return refreshAuthoringUi(tree);
         };
 
@@ -2151,7 +2147,7 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
         }
         u32 parentStableId = 0U;
         if (!Core::parseUnsigned(*parentText, parentStableId)) {
-            ++counters_.inspectorRejectedTransactions;
+            recordInspectorRejection();
             authoringFeedback_ = "Parent rejected: enter an unsigned stable ID (0 means scene root)";
             return refreshAuthoringUi(tree);
         }
@@ -2165,6 +2161,14 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
                            document_, stableId, parentStableId)
                      : Tina::Editor::reparentWorld3DNode(
                            document3D_, stableId, parentStableId);
+        if (!status && (status.error().code == Tina::Editor::EditorErrorCode::EntityNotFound ||
+                        status.error().code == Tina::Editor::EditorErrorCode::InvalidAuthoringOperation)) {
+            recordInspectorRejection();
+            if (auto feedback = reportAuthoringFailure("Parent rejected: ", status.error()); !feedback) {
+                return feedback;
+            }
+            return refreshAuthoringUi(tree);
+        }
         if (status) {
             hierarchyRefreshStableId = stableId;
             requiresPreviewValidation = true;

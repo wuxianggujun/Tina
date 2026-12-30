@@ -1,8 +1,10 @@
 ﻿#include "EditorWorkspaceState.hpp"
 #include <tina/core/color/BlendMode.hpp>
 #include <tina/core/text/ParseInteger.hpp>
+#include <tina/ui/UIErrors.hpp>
 #include <charconv>
 #include <limits>
+#include <utility>
 
 namespace Tina::EditorApp::WorkspaceInternal {
 namespace {
@@ -197,17 +199,9 @@ auto EditorWorkspaceState::inspectorFieldCommitCommand(
     if (!field.hasValue()) {
         return std::nullopt;
     }
-    const std::array<UI::UINodeId, 10> transformFields{
-        inspectorPositionX_, inspectorPositionY_, inspectorPositionZ_,
-        inspectorRotationX_, inspectorRotationY_, inspectorRotationZ_,
-        inspectorScaleX_,    inspectorScaleY_,    inspectorScaleZ_,
-        inspectorParentStableId_};
-    for (Tina::Core::usize index = 0; index < transformFields.size(); ++index) {
-        if (transformFields[index] == field) {
-            return index + 1U == transformFields.size()
-                       ? EditorCommand::SceneReparent
-                       : EditorCommand::ApplyTransform;
-        }
+    if (field == inspectorParentStableId_) return EditorCommand::SceneReparent;
+    for (const auto axis : inspectorTools_.fields) {
+        if (axis == field) return EditorCommand::ApplyTransform;
     }
     if (field == pointLightColorField_.textEdit) {
         return EditorCommand::NodeApplyPointLight;
@@ -258,88 +252,157 @@ auto EditorWorkspaceState::requiredResourceAssetKind(
 }
 
 auto EditorWorkspaceState::inspectorFieldIsBeingEdited(
-    UI::UINodeId field) const noexcept -> bool{
-    return field.hasValue() && inspectorFieldEdit_.field == field;
+    UI::UINodeId field) const noexcept -> bool
+{
+    const auto& edit = inspectorFieldEdit_;
+    if (!field.hasValue() || edit.field != field || !authoringEnabled()) return false;
+    // A successful submit refreshes the Inspector with a new revision before
+    // returning. Preserve the focused text and caret through that refresh only.
+    const bool fx = edit.command == EditorCommand::FxApplyProperties;
+    if (fx ? !fxEditingContext() : (!sceneDocumentActive() || assetInspectorActive_)) return false;
+    auto current = inspectorFieldTarget(edit.command);
+    if (edit.phase == InspectorFieldCommitState::Phase::Submitting) current.revision = edit.target.revision;
+    return current == edit.target;
+}
+
+InspectorTarget EditorWorkspaceState::inspectorFieldTarget(EditorCommand command) const noexcept
+{
+    const auto target = inspectorTarget();
+    return command == EditorCommand::FxApplyProperties ? target.documentOnly() : target;
+}
+
+void EditorWorkspaceState::noteInspectorFieldChange(
+    const UI::UITextChangedEvent& event, EditorCommand command) noexcept
+{
+    auto& edit = inspectorFieldEdit_;
+    if (event.textEdit != edit.field) {
+        // Tab and paste may both be routed before the next updateUI. Keep a
+        // different group's blur ahead of the new input. Fields of one group
+        // already share one validation and one document transaction.
+        if (edit.changed && edit.phase != InspectorFieldCommitState::Phase::Rejected &&
+            edit.command != command && inspectorFieldIsBeingEdited(edit.field)) {
+            pendingInspectorBlur_ = edit.command;
+        }
+        edit = {};
+        edit.field = event.textEdit;
+        edit.command = command;
+        edit.target = inspectorFieldTarget(command);
+    }
+    const bool changed = !edit.baselineTextUtf8 || event.text != *edit.baselineTextUtf8;
+    if (edit.changed != changed) saveActionsRefreshPending_ = true;
+    edit.changed = changed;
+    edit.phase = InspectorFieldCommitState::Phase::Editing;
+}
+
+void EditorWorkspaceState::recordInspectorRejection() noexcept
+{
+    ++counters_.inspectorRejectedTransactions;
+    if (inspectorFieldEdit_.phase == InspectorFieldCommitState::Phase::Submitting) {
+        inspectorFieldEdit_.phase = InspectorFieldCommitState::Phase::Rejected;
+    }
 }
 
 auto EditorWorkspaceState::processInspectorFieldCommit(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status{
+    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+{
+    using Phase = InspectorFieldCommitState::Phase;
+    const auto submitted = std::exchange(pendingInspectorFieldSubmit_, UI::UINodeId{});
+    const auto previous = std::exchange(pendingInspectorBlur_, std::nullopt);
+    auto& edit = inspectorFieldEdit_;
+    if (!authoringEnabled() || (!fxEditingContext() && (assetInspectorActive_ || !sceneDocumentActive()))) {
+        if (edit.changed) saveActionsRefreshPending_ = true;
+        edit = {};
+        return Tina::Core::success();
+    }
     auto focus = tree.focusedNode();
     if (!focus) {
         return Tina::Core::failure(std::move(focus.error()));
     }
     const UI::UINodeId focused = *focus;
-    const UI::UINodeId tracked = inspectorFieldEdit_.field;
-    const bool enterPressed = pendingInspectorFieldCommit_;
-    pendingInspectorFieldCommit_ = false;
-    const u32 currentStableId = stableEntityIdForHierarchyItem(selectionKey_);
+    const bool saving = pendingEditorCommand_ == EditorCommand::Save ||
+                        pendingEditorCommand_ == EditorCommand::SaveAs;
+    if (edit.field.hasValue() && !inspectorFieldIsBeingEdited(edit.field)) {
+        // Another document, revision or selection now owns the same UI nodes.
+        if (edit.changed) saveActionsRefreshPending_ = true;
+        edit = {};
+    } else if (previous) {
+        // The previous group's canonical refresh must not replace the paste.
+        if (pendingEditorCommand_ == *previous) pendingEditorCommand_.reset();
+        edit.phase = Phase::Submitting;
+        if (auto status = executeEditorCommand(tree, *previous); !status) return status;
+        if (edit.phase == Phase::Rejected && saving) pendingEditorCommand_.reset();
+        edit.phase = Phase::Editing;
+        edit.target = inspectorFieldTarget(edit.command);
+        saveActionsRefreshPending_ = true;
+    }
+    if (edit.field.hasValue()) {
+        const bool blurred = focused != edit.field;
+        if (!blurred && submitted != edit.field && !saving) return Tina::Core::success();
 
-    // Focus moving to another Inspector field ends the previous field's intent.
-    // Enter ends it without moving focus, which is how a single-field edit is
-    // confirmed without reaching for the pointer.
-    const bool commitTracked = tracked.hasValue() &&
-                               (enterPressed || focused != tracked);
-    if (commitTracked) {
-        auto currentText = tree.text(tracked);
-        // Selection moved out from under the typed text, so the value no longer
-        // belongs to any node the command would target. A destroyed or rebuilt
-        // field is the same case: drop the intent, since nothing was published.
-        const bool selectionIntact =
-            inspectorFieldEdit_.command == EditorCommand::FxApplyProperties ||
-            (inspectorFieldEdit_.stableId == currentStableId &&
-             inspectorFieldEdit_.viewportSelectionRevision ==
-                 viewportSelectionRevision_);
-        const bool changed = selectionIntact && currentText.has_value() &&
-                             *currentText != inspectorFieldEdit_.baselineTextUtf8;
-        const EditorCommand command = inspectorFieldEdit_.command;
-        if (enterPressed && focused == tracked && changed) {
-            // Enter keeps focus, so the field must re-baseline against the value
-            // just published or the next blur would publish it a second time.
-            try {
-                inspectorFieldEdit_.baselineTextUtf8.assign(*currentText);
-            } catch (const std::bad_alloc&) {
-                return Tina::Core::failure(
-                    Tina::Core::CoreErrorCode::OutOfMemory,
-                    "Inspector field commit baseline allocation failed");
+        auto text = tree.text(edit.field);
+        if (!text) return Tina::Core::failure(std::move(text.error()));
+        if (!edit.baselineTextUtf8 || *text != *edit.baselineTextUtf8) {
+            const auto command = edit.command;
+            // A click on Reparent can also blur the parent field. Run that
+            // group once, without taking the slot of a different queued command.
+            if (pendingEditorCommand_ == command) pendingEditorCommand_.reset();
+            // A pointer press may focus Save one frame before its release
+            // queues the command. Keep a rejected draft available for correction.
+            const bool saveFocused = focused.hasValue() &&
+                (focused == saveButton_ || focused == saveAsButton_ ||
+                 focused == fileSaveMenuItem_ || focused == fileSaveAsMenuItem_);
+            // A rejection remains valid until the next user change, including
+            // when a pointer press and its release arrive in separate frames.
+            if (edit.phase != Phase::Rejected) {
+                if (blurred && !saving && !saveFocused) {
+                    edit = {};
+                } else {
+                    edit.phase = Phase::Submitting;
+                }
+                if (auto status = executeEditorCommand(tree, command); !status) return status;
             }
-        } else {
-            inspectorFieldEdit_ = {};
+            if (edit.phase == Phase::Rejected) {
+                if (saving) pendingEditorCommand_.reset();
+                if (!blurred) return Tina::Core::success();
+                if (saving || saveFocused) {
+                    // A collapsed section or a modal may have made the field
+                    // unfocusable since the input event. Never steal modal focus.
+                    auto status = tree.requestFocus(edit.field);
+                    if (status || status.error().code != UI::UIErrorCode::InvalidFocusTarget) return status;
+                }
+                edit = {};
+                if (auto status = refreshAuthoringUi(tree); !status) return status;
+            }
+        } else if (edit.command == EditorCommand::ApplyTransform && !inspectorTransformErrorUtf8_.empty()) {
+            inspectorTransformErrorUtf8_.clear();
+            inspectorTransformErrorStableId_ = 0U;
+            if (auto status = refreshAuthoringUi(tree); !status) return status;
         }
-        if (changed && !queueEditorCommand(command)) {
-            // Another command owns this frame. Re-arm the same intent so the edit
-            // is published next frame instead of being lost.
-            pendingInspectorFieldCommit_ = true;
-            inspectorFieldEdit_.field = tracked;
-            inspectorFieldEdit_.command = command;
-            inspectorFieldEdit_.stableId = currentStableId;
-            inspectorFieldEdit_.viewportSelectionRevision =
-                viewportSelectionRevision_;
-            return Tina::Core::success();
-        }
+        edit = {};
     }
 
-    if (!inspectorFieldEdit_.field.hasValue() && focused.hasValue()) {
-        const auto command = inspectorFieldCommitCommand(focused);
-        if (command.has_value()) {
-            auto text = tree.text(focused);
-            if (!text) {
-                return Tina::Core::failure(std::move(text.error()));
-            }
-            try {
-                inspectorFieldEdit_.field = focused;
-                inspectorFieldEdit_.baselineTextUtf8.assign(*text);
-                inspectorFieldEdit_.command = *command;
-                inspectorFieldEdit_.stableId = currentStableId;
-                inspectorFieldEdit_.viewportSelectionRevision =
-                    viewportSelectionRevision_;
-            } catch (const std::bad_alloc&) {
-                inspectorFieldEdit_ = {};
-                return Tina::Core::failure(
-                    Tina::Core::CoreErrorCode::OutOfMemory,
-                    "Inspector field commit baseline allocation failed");
-            }
-        }
+    // Read a fresh view after the command. The old text view could have been
+    // invalidated by a canonical refresh. Enter keeps focus and starts a new edit.
+    // Widget IDs are stable for the lifetime of the retained tree. Avoid
+    // searching all property sections each frame while a toolbar or list owns focus.
+    if (focused == lastNonInspectorFocus_) return Tina::Core::success();
+    const auto command = inspectorFieldCommitCommand(focused);
+    if (!command) {
+        lastNonInspectorFocus_ = focused;
+        return Tina::Core::success();
     }
+    if ((*command == EditorCommand::FxApplyProperties) != fxEditingContext()) return Tina::Core::success();
+    auto text = tree.text(focused);
+    if (!text) return Tina::Core::failure(std::move(text.error()));
+    try {
+        edit.baselineTextUtf8.emplace(*text);
+    } catch (const std::bad_alloc&) {
+        return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
+                                   "Inspector field commit baseline allocation failed");
+    }
+    edit.field = focused;
+    edit.command = *command;
+    edit.target = inspectorFieldTarget(*command);
     return Tina::Core::success();
 }
 
@@ -356,7 +419,7 @@ auto EditorWorkspaceState::runNodePropertyCommand(
                 Tina::Core::CoreErrorCode::OutOfMemory,
                 "Node property rejection feedback allocation failed");
         }
-        ++counters_.inspectorRejectedTransactions;
+        recordInspectorRejection();
         return Tina::Core::success();
     };
     const auto isRejectable = [](const Tina::Core::Error& error) noexcept {

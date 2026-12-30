@@ -5618,6 +5618,41 @@ auto EditorWorkspaceState::buildSnackbarUi(
 auto EditorWorkspaceState::registerUiCallbacks(
     UiBuildContext& ui, UI::UINodeId rootNode) -> Tina::Core::Status
 {
+    // TextEdit consumes both Enter keys during input routing. Retain only the
+    // source node here. Document edits belong to updateUI, after input routing.
+    if (auto status = ui.tree.setTextSubmitCallback(
+            hierarchyRenameInput_, UI::UITextSubmitCallback{[this](const UI::UITextSubmitEvent& event) noexcept {
+                if (hierarchyRenameVisible_ && event.textEdit == hierarchyRenameInput_) {
+                    pendingHierarchyRenameCommit_ = true;
+                }
+            }}); !status) {
+        return status;
+    }
+    const auto bindInspectorField = [&](UI::UINodeId field) -> Tina::Core::Status {
+        const auto command = inspectorFieldCommitCommand(field);
+        if (!command) return Tina::Core::success(); // Read-only property.
+        if (auto status = ui.tree.setTextChangedCallback(
+                field, UI::UITextChangedCallback{[this, command = *command](const UI::UITextChangedEvent& event) noexcept {
+                    if (event.userInitiated) noteInspectorFieldChange(event, command);
+                }}); !status) {
+            return status;
+        }
+        return ui.tree.setTextSubmitCallback(
+            field, UI::UITextSubmitCallback{[this](const UI::UITextSubmitEvent& event) noexcept {
+                pendingInspectorFieldSubmit_ = event.textEdit;
+            }});
+    };
+    for (const auto field : inspectorTools_.fields) {
+        if (auto status = bindInspectorField(field); !status) return status;
+    }
+    for (const auto field : {inspectorParentStableId_, pointLightColorField_.textEdit}) {
+        if (auto status = bindInspectorField(field); !status) return status;
+    }
+    for (const auto& section : nodePropertySections_) {
+        for (Tina::Core::usize index = 0; index < section.fieldCount; ++index) {
+            if (auto status = bindInspectorField(section.fields[index]); !status) return status;
+        }
+    }
     for (const auto button : {inspectorPath_.rootButton(), inspectorPath_.parentButton()}) {
         const bool root = button == inspectorPath_.rootButton();
         if (auto status = ui.tree.setButtonAction(

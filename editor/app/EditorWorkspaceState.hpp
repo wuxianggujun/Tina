@@ -337,7 +337,6 @@ inline constexpr Tina::InputActionId Play{12};
 inline constexpr Tina::InputActionId Step{13};
 inline constexpr Tina::InputActionId Stop{14};
 inline constexpr Tina::InputActionId Escape{15};
-inline constexpr Tina::InputActionId ConfirmRename{16};
 // Held-modifier only, like Control and Shift: nothing is bound to Alt alone. It
 // selects the tile brush's sample-under-cursor behaviour.
 inline constexpr Tina::InputActionId Alt{17};
@@ -5226,7 +5225,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status activateDocumentTab(
         Tina::PrimaryWindowUITreeUpdater& tree, u32 index);
-    [[nodiscard]] Tina::Core::Status executeEditorCommand(Tina::PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Tina::Core::Status executeEditorCommand(
+        Tina::PrimaryWindowUITreeUpdater& tree, EditorCommand command);
     [[nodiscard]] Tina::Core::Status
     activateWorkspace(Tina::PrimaryWindowUITreeUpdater& tree, WorkspaceMode mode);
     [[nodiscard]] Tina::Core::Status
@@ -5316,22 +5316,22 @@ class EditorWorkspaceState final : public Tina::IGameState {
                                 u8 fallbackMarker) const noexcept;
     [[nodiscard]] Tina::Core::Result<NodeTemplateAssetResolution>
     resolveNodeTemplateAssets(Tina::Core::usize slot, bool world2D) const noexcept;
-    // Inspector text fields commit the way the viewport gizmo does: one finished
-    // user intent publishes at most one revision. The gizmo's intent boundary is
-    // pointer-up; a text field's is losing focus or pressing Enter, so no
-    // separate Apply button is needed. Each field maps to the group command that
-    // owns it, and a group command still batches all of its fields into a single
-    // document `replace()`, preserving undo granularity.
+    // The field's group command owns validation and publishes at most one revision.
+    // A recoverable rejection keeps the old baseline so the user can correct it.
     struct InspectorFieldCommitState final {
+        enum class Phase { Editing, Submitting, Rejected };
         UI::UINodeId field{};
-        std::string baselineTextUtf8{};
+        // Focus and the first user change can arrive in the same input batch.
+        // In that case the pre-edit text is unknown, including for an empty edit.
+        std::optional<std::string> baselineTextUtf8{};
         EditorCommand command = EditorCommand::ApplyTransform;
-        // The selection the text was typed against. Clicking another node moves
-        // focus and changes the selection in the same frame, so a commit without
-        // this guard would write one node's text onto a different node.
-        u32 stableId = 0;
-        u64 viewportSelectionRevision = 0;
+        InspectorTarget target{};
+        Phase phase = Phase::Editing;
+        bool changed = false;
     };
+    [[nodiscard]] InspectorTarget inspectorFieldTarget(EditorCommand command) const noexcept;
+    void noteInspectorFieldChange(const UI::UITextChangedEvent& event, EditorCommand command) noexcept;
+    void recordInspectorRejection() noexcept;
     [[nodiscard]] std::optional<EditorCommand>
     inspectorFieldCommitCommand(UI::UINodeId field) const noexcept;
     // AssetKind a resource node template requires, or Invalid for node kinds that
@@ -5384,6 +5384,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Status publishRuntimePreviewStatus(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Tina::Core::Status refreshSaveActions(Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status refreshPlaySessionUi(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] const Tina::Editor::ProjectAssetDescriptor*
@@ -6083,11 +6084,11 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Status tickFx2DPreview(Tina::Core::Duration delta);
     [[nodiscard]] Tina::Core::Status extractFx2DPreview(
         Tina::RenderSceneExtractionContext& context) const;
-    // Tracks the focused Inspector field and the text it held when focus arrived.
-    // A commit is published when focus leaves it or Enter is pressed, so the
-    // Inspector needs no per-section Apply button.
     InspectorFieldCommitState inspectorFieldEdit_{};
-    bool pendingInspectorFieldCommit_ = false;
+    UI::UINodeId lastNonInspectorFocus_{};
+    UI::UINodeId pendingInspectorFieldSubmit_{};
+    std::optional<EditorCommand> pendingInspectorBlur_{};
+    bool saveActionsRefreshPending_ = false;
     struct InspectorPointLightColorChannelRequest final {
         UI::UIColorPickerChannel channel = UI::UIColorPickerChannel::Red;
         float value = 0.0F;
@@ -6313,7 +6314,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     u8 hierarchyRenameFocusDeferralFrames_ = 0;
     std::optional<HierarchyDropRequest> pendingHierarchyDrop_{};
     u32 hierarchyRenameStableId_ = 0;
-    u64 hierarchyRenameDocumentRevision_ = 0;
+    InspectorTarget hierarchyRenameOwner_{};
     bool hierarchyRenameVisible_ = false;
     std::array<UI::UIRoutedPointerListenerToken, 4>
         hierarchyPointerListeners_{};
