@@ -997,9 +997,9 @@ Core::Status UIContext::Impl::appendTextGlyphPaints(std::pmr::vector<UICommitted
     const auto& caretGeometry = appended->caret;
     // Preedit rows only exist in paint scratch. Keep their temporary offset
     // out of the committed document so cancellation restores the same view.
-    if (useCandidateTextEditVisualState && state.followCaretY && !state.preeditActive)
+    if (state.followCaretY && !state.preeditActive)
     {
-        candidateTextEditScrollYByNodeIndex[layoutEntry.node.index()] = appended->scrollY;
+        candidateTextInputScrollY = {layoutEntry.node, appended->scrollY};
     }
     if (caretGeometry && caretGeometry->scrollX != 0.0F)
     {
@@ -1186,6 +1186,7 @@ UIContext::Impl::validatePaintCandidateCapacity(std::span<const UICommittedLayou
 {
     candidateTextInputCaretRect.reset();
     candidateTextInputScrollX = {};
+    candidateTextInputScrollY = {};
     PaintSnapshotSourceContext source{
         .impl = this,
         .useCandidateTextEditVisualState = useCandidateTextEditVisualState,

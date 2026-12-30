@@ -256,12 +256,15 @@ struct UIContext::Impl final {
     UILogicalSize committedPaintViewportSize{};
     std::optional<UILogicalRect> committedTextInputCaretRect{};
     std::optional<UILogicalRect> candidateTextInputCaretRect{};
-    struct TextInputHorizontalScroll final {
+    struct TextInputScroll final {
         UINodeId node{};
         float offset = 0.0F;
     };
-    TextInputHorizontalScroll committedTextInputScrollX{};
-    TextInputHorizontalScroll candidateTextInputScrollX{};
+    TextInputScroll committedTextInputScrollX{};
+    TextInputScroll candidateTextInputScrollX{};
+    // Only the focused edit can move its viewport while painting. Stage its
+    // offset separately so reusing published rows never mutates live scroll.
+    TextInputScroll candidateTextInputScrollY{};
     // A wheel gesture may deliberately leave the focused caret off-screen.
     UINodeId manuallyScrolledTextEdit{};
     u64 committedSemanticsRevision = 0;

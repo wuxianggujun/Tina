@@ -307,6 +307,105 @@ TEST_F(UITextEditTest, VerticalNavigationShapesOnlyRequiredVisualRows)
     move(Command::MoveUp, false, {0, 0}, 1, 1);
 }
 
+TEST_F(UITextEditTest, PaintOnlyCommitsReuseMultilineRowsUntilLayoutChanges)
+{
+    auto rasterizer = std::make_unique<VariableAdvanceTextRasterizer>();
+    auto* counts = rasterizer.get();
+    auto local = UI::UIContext::Create(window,
+        {.textEditVisualLineCapacity = 64, .applyDefaultProductChrome = false},
+        std::move(rasterizer)).value();
+    auto localRoot = createRoot(*local);
+    auto tree = createUpdater(*local, localRoot);
+    const std::string value(64, 'W'); // 24 px per glyph, one row per glyph initially.
+    auto descriptor = UI::makeTextEditElement(value);
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .lineHeightScale = 1.5F};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    descriptor.textEditMultiline = {
+        .enabled = true, .wrapMode = UI::UITextEditWrapMode::SoftWrap, .maximumVisualLines = 64,
+        .wheelStep = 15.0F};
+    const auto edit = tree.createElement(localRoot.rootNodeId(), descriptor).value();
+    const auto commit = [&](usize calls, usize bytes) {
+        counts->shapeCalls = counts->shapedBytes = 0;
+        assertOk(local->publication().commitLayout({120.0F, 60.0F}));
+        EXPECT_EQ(counts->shapeCalls, calls);
+        EXPECT_EQ(counts->shapedBytes, bytes);
+    };
+    assertOk(tree.setLayoutStyle(edit, fixedSize(24.0F, 15.0F)));
+    commit(1, 64);
+    assertOk(local->input().requestFocus(edit));
+    assertOk(tree.setTextSelection(edit, {63, 63}));
+    commit(1, 1); // Only the caret row needs its scalar positions.
+    ASSERT_TRUE(local->publication().committedTextInputCaretRect());
+    EXPECT_FLOAT_EQ(local->publication().committedTextInputCaretRect()->y, 0.0F);
+
+    auto wheel = makePrimaryPointerInput(window, UI::UIRoutedPointerEventKind::Wheel, 1, 1.0F, 2.0F);
+    wheel.delta.y = 3.0F;
+    const auto scrolled = local->input().routePointerInput(wheel);
+    ASSERT_TRUE(scrolled && scrolled->consumed);
+    commit(0, 0); // The caret is outside the painted rows.
+    EXPECT_FALSE(local->publication().committedTextInputCaretRect());
+    assertOk(local->input().clearFocus());
+    commit(0, 0);
+    const auto clicked = local->input().routePointerInput(makePrimaryPointerDown(window, 2, 1.0F, 2.0F));
+    ASSERT_TRUE(clicked && clicked->consumed);
+    EXPECT_EQ(tree.textSelection(edit).value(), (UI::UITextSelection{60, 60}));
+    commit(1, 1);
+
+    assertOk(tree.setLayoutStyle(edit, fixedSize(48.0F, 15.0F)));
+    commit(2, 66); // Rewrap the document, then shape the new two-glyph caret row.
+    assertOk(tree.setTextSelection(edit, {61, 61}));
+    commit(1, 2);
+    ASSERT_TRUE(local->publication().committedTextInputCaretRect());
+    EXPECT_FLOAT_EQ(local->publication().committedTextInputCaretRect()->x, 24.0F);
+    assertOk(tree.setText(edit, "iii"));
+    commit(2, 6);
+    ASSERT_TRUE(local->publication().committedTextInputCaretRect());
+    EXPECT_FLOAT_EQ(local->publication().committedTextInputCaretRect()->x, 12.0F);
+}
+
+TEST_F(UITextEditTest, FailedPaintOnlyCommitKeepsPublishedMultilinePointerRow)
+{
+    auto rasterizer = std::make_unique<VariableAdvanceTextRasterizer>();
+    auto* probe = rasterizer.get();
+    auto local = UI::UIContext::Create(window,
+        {.nodeCapacity = 4, .rootCapacity = 1, .applyDefaultProductChrome = false},
+        std::move(rasterizer)).value();
+    auto localRoot = createRoot(*local);
+    auto tree = createUpdater(*local, localRoot);
+    auto descriptor = UI::makeTextEditElement("WWWW");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .lineHeightScale = 1.5F};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    descriptor.textEditMultiline = {
+        .enabled = true, .wrapMode = UI::UITextEditWrapMode::SoftWrap, .maximumVisualLines = 4};
+    const auto edit = tree.createElement(localRoot.rootNodeId(), descriptor).value();
+    assertOk(tree.setLayoutStyle(edit, fixedSize(24.0F, 15.0F)));
+    const auto label = tree.createElement(localRoot.rootNodeId(), UI::makeLabelElement("i")).value();
+    assertOk(tree.setLayoutStyle(label, fixedSize(24.0F, 15.0F)));
+    constexpr UI::UILogicalSize viewport{120.0F, 60.0F};
+    assertOk(local->publication().commitLayout(viewport));
+    assertOk(local->input().requestFocus(edit));
+    assertOk(tree.setTextSelection(edit, {0, 0}));
+    assertOk(local->publication().commitLayout(viewport));
+    const auto revision = local->statistics().paintRevision;
+
+    // The collapsed caret only needs shaping during append. Fail on the
+    // following label after the edit has staged a scroll to the last row.
+    assertOk(tree.setTextSelection(edit, {3, 3}));
+    probe->shapeCalls = 0;
+    probe->failRasterAfterShape = "i";
+    const auto failed = local->publication().commitLayout(viewport);
+    ASSERT_FALSE(failed);
+    EXPECT_EQ(probe->shapeCalls, 1U);
+    EXPECT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(local->statistics().paintRevision, revision);
+    probe->failRasterAfterShape.reset();
+    const auto clicked = local->input().routePointerInput(makePrimaryPointerDown(window, 1, 1.0F, 2.0F));
+    ASSERT_TRUE(clicked && clicked->consumed);
+    EXPECT_EQ(tree.textSelection(edit).value(), (UI::UITextSelection{0, 0}));
+    assertOk(local->publication().commitLayout(viewport));
+    EXPECT_GT(local->statistics().paintRevision, revision);
+}
+
 TEST_F(UITextEditTest, SoftWrapPointerHitKeepsSharedBoundaryOnClickedRow)
 {
     UI::UIElementDescriptor descriptor = UI::makeTextEditElement("ABCD");

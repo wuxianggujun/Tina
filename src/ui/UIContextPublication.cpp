@@ -460,6 +460,12 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
         }
         buildCommittedLayout(writeLayout, layoutOrderScratch);
         candidateLayoutEntries = std::span<const UICommittedLayoutEntry>(writeLayout.data(), writeLayout.size());
+        // Text, font metrics and content geometry all invalidate layout. A
+        // paint-only commit can read the published rows without reshaping.
+        if (Core::Status textVisualStatus = buildTextEditVisualState(candidateLayoutEntries); !textVisualStatus)
+        {
+            return textVisualStatus;
+        }
         if (capacityConfig.layoutDebuggerSnapshotCapacity != 0)
         {
             writeLayoutDebugBufferIndex = 1 - publishedLayoutDebugBufferIndex;
@@ -472,11 +478,6 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
             committedLayoutBuffers[publishedLayoutBufferIndex];
         candidateLayoutEntries =
             std::span<const UICommittedLayoutEntry>(currentLayout.data(), currentLayout.size());
-    }
-
-    if (Core::Status textVisualStatus = buildTextEditVisualState(candidateLayoutEntries); !textVisualStatus)
-    {
-        return textVisualStatus;
     }
 
     const u64 candidateStructureRevision = committedRevision + (structureNeedsCommit ? 1u : 0u);
@@ -801,7 +802,7 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
         styleInteractionCachesMayNeedRollback = true;
         candidatePaintCacheStatistics =
             rebuildDirtyPaintCaches(candidateLayoutEntries, styleInteractionCandidates);
-        auto paintCapacity = validatePaintCandidateCapacity(candidateLayoutEntries, true);
+        auto paintCapacity = validatePaintCandidateCapacity(candidateLayoutEntries, layoutNeedsCommit);
         if (!paintCapacity)
         {
             return Core::failure(paintCapacity.error());
@@ -809,7 +810,7 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
         writePaintBufferIndex = 1 - publishedPaintBufferIndex;
         if (Core::Status status =
                 buildCommittedPaint(
-                    committedPaintBuffers[writePaintBufferIndex], candidateLayoutEntries, true);
+                    committedPaintBuffers[writePaintBufferIndex], candidateLayoutEntries, layoutNeedsCommit);
             !status)
         {
             return status;
@@ -865,12 +866,6 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
         resetTextEditPreferredX(textInputFocus);
     }
 
-    // Publish visual rows atomically with the snapshots that were built
-    // from them. Any earlier return leaves route-visible state untouched.
-    textEditVisualLinesByNodeIndex.swap(candidateTextEditVisualLinesByNodeIndex);
-    textEditVisualLayoutsByNodeIndex.swap(candidateTextEditVisualLayoutsByNodeIndex);
-    textEditScrollYByNodeIndex.swap(candidateTextEditScrollYByNodeIndex);
-
     if (structureNeedsCommit)
     {
         publishedBufferIndex = writeStructureBufferIndex;
@@ -878,6 +873,10 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
     }
     if (layoutNeedsCommit)
     {
+        textEditVisualLinesByNodeIndex.swap(candidateTextEditVisualLinesByNodeIndex);
+        textEditVisualLayoutsByNodeIndex.swap(candidateTextEditVisualLayoutsByNodeIndex);
+        textEditScrollYByNodeIndex.swap(candidateTextEditScrollYByNodeIndex);
+
         // Unused slots can retain old offsets because lookup verifies the full
         // node ID against the entry in the newly published buffer.
         for (u32 index = 0; index < candidateLayoutEntries.size(); ++index)
@@ -918,6 +917,10 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
         committedPaintViewportSize = viewportSize;
         committedTextInputCaretRect = candidateTextInputCaretRect;
         committedTextInputScrollX = candidateTextInputScrollX;
+        if (candidateTextInputScrollY.node.hasValue())
+        {
+            textEditScrollYByNodeIndex[candidateTextInputScrollY.node.index()] = candidateTextInputScrollY.offset;
+        }
         if (manuallyScrolledTextEdit != textInputFocus)
         {
             manuallyScrolledTextEdit = {};
