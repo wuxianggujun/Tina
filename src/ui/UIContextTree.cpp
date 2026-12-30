@@ -2313,6 +2313,8 @@ void UIContext::Impl::unlinkFromTree(u32 index, NodeRecord& record) noexcept
 
 void UIContext::Impl::eraseDetachedSubtree(u32 index) noexcept
 {
+    const auto& committedEntries = committedHitBuffers[publishedHitBufferIndex];
+    u32 modalIndex = committedActiveModalEntryIndex;
     u32 currentIndex = index;
     while (currentIndex != InvalidNodeIndex)
     {
@@ -2351,20 +2353,22 @@ void UIContext::Impl::eraseDetachedSubtree(u32 index) noexcept
         if (record->kind == BuiltinElementKind::Modal)
         {
             hardDismissAllTooltipsNoFail(true);
-        }
-        if (record->kind == BuiltinElementKind::Modal && currentIndex < focusRestoreByNodeIndex.size())
-        {
-            const auto& committedEntries = committedHitBuffers[publishedHitBufferIndex];
-            const u32 destroyedModalEntryIndex = findHitEntryIndex(node, committedEntries);
-            if (committedActiveModalEntryIndex < committedEntries.size() &&
-                destroyedModalEntryIndex < committedEntries.size() &&
-                hitEntryIsWithinScope(committedActiveModalEntryIndex, destroyedModalEntryIndex, committedEntries))
+            // Post-order removal reaches the active Modal first. Earlier destroy calls
+            // in this same publication may already have removed inner layers.
+            while (modalIndex < committedEntries.size() && !contains(committedEntries[modalIndex].node))
             {
-                // Post-order destruction visits the active Modal before its
-                // committed Modal ancestors. The last stored value therefore
-                // restores through every removed layer to the surviving scope.
-                pendingDestroyedModalRestoreFocus = focusRestoreByNodeIndex[currentIndex];
-                hasPendingDestroyedModalRestoreFocus = true;
+                modalIndex = Detail::enclosingModalEntryIndex(modalIndex, committedEntries);
+            }
+            if (modalIndex < committedEntries.size() && committedEntries[modalIndex].node == node)
+            {
+                modalIndex = Detail::enclosingModalEntryIndex(modalIndex, committedEntries);
+                // Layers opened together only saved focus on the innermost Modal.
+                const UINodeId restore = focusRestoreByNodeIndex[currentIndex];
+                if (restore.hasValue() || !hasPendingDestroyedModalRestoreFocus)
+                {
+                    pendingDestroyedModalRestoreFocus = restore;
+                    hasPendingDestroyedModalRestoreFocus = true;
+                }
             }
         }
         if (record->kind == BuiltinElementKind::DropdownItem)

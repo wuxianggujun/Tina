@@ -168,6 +168,22 @@ template <typename MenuStorage>
     return false;
 }
 
+// A parent always precedes its children. Jump over ordinary containers and
+// stop at the root (or a malformed link) without visiting unrelated entries.
+[[nodiscard]] constexpr u32 enclosingModalEntryIndex(
+    u32 modal, std::span<const UICommittedHitEntry> entries) noexcept
+{
+    if (modal < entries.size())
+    {
+        const u32 parent = entries[modal].parentEntryIndex;
+        if (parent < modal && entries[parent].modalScopeEntryIndex <= parent)
+        {
+            return entries[parent].modalScopeEntryIndex;
+        }
+    }
+    return InvalidUIHitEntryIndex;
+}
+
 [[nodiscard]] constexpr bool hitEntryAllowedByModal(
     const UICommittedHitEntry& entry, u32 activeModalEntryIndex) noexcept
 {

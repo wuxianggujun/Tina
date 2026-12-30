@@ -289,6 +289,73 @@ TEST_F(UIFocusModalTest, NestedModalTraversalRestoresEachFocusLayer)
     EXPECT_EQ(context->input().defaultActionFocus(), background);
 }
 
+TEST_F(UIFocusModalTest, ModalsOpenedTogetherRestoreBackgroundAcrossDestructionAndRejectedCommit)
+{
+    enum class Close { Subtree, SeparateCalls, SeparateCommits };
+    for (const auto close : {Close::Subtree, Close::SeparateCalls, Close::SeparateCommits})
+    {
+        SCOPED_TRACE(static_cast<int>(close));
+        auto context = createContext(window, {.nodeCapacity = 16,
+                                              .rootCapacity = 1,
+                                              .dirtyQueueCapacity = 16,
+                                              .paintSnapshotCapacity = 1,
+                                              .routePathCapacity = 8,
+                                              .buttonActionCapacity = 4});
+        ASSERT_NE(context, nullptr);
+        auto root = createRoot(*context);
+        auto updater = createUpdater(*context, root);
+        const auto commit = [&] { return context->publication().commitLayout({200.0F, 200.0F}); };
+        const auto first = createButton(updater, root.rootNodeId());
+        const auto background = createButton(updater, root.rootNodeId());
+        expectOk(updater.setLayoutStyle(first, fixedSize(80.0F, 20.0F)));
+        expectOk(updater.setLayoutStyle(background, fixedSize(80.0F, 20.0F)));
+        expectOk(updater.setBoxPaint(first, solidFill()));
+        expectOk(commit());
+        expectOk(context->input().requestFocus(background));
+
+        const auto outer = createModal(updater, root.rootNodeId());
+        const auto outerButton = createButton(updater, outer);
+        const auto host = createPanel(updater, outer);
+        const auto inner = createModal(updater, host);
+        const auto innerButton = createButton(updater, inner);
+        for (const auto layer : {outer, host, inner})
+        {
+            expectOk(updater.setLayoutStyle(layer, overlay(0.0F, 0.0F, 120.0F, 100.0F)));
+        }
+        for (const auto button : {outerButton, innerButton})
+        {
+            expectOk(updater.setLayoutStyle(button, fixedSize(80.0F, 20.0F)));
+        }
+        expectOk(commit());
+        ASSERT_EQ(context->input().defaultActionFocus(), innerButton);
+
+        expectOk(updater.destroy(close == Close::Subtree ? outer : inner));
+        expectOk(updater.setBoxPaint(background, solidFill()));
+        const auto rejected = commit();
+        ASSERT_FALSE(rejected.has_value());
+        ASSERT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
+        EXPECT_EQ(context->publication().committedHit().activeModalNode(), inner);
+        expectOk(updater.setBoxPaint(background, {}));
+        if (close == Close::SeparateCommits)
+        {
+            auto hidden = fixedSize(80.0F, 20.0F);
+            hidden.visibility = UI::UIVisibility::Hidden;
+            expectOk(updater.setLayoutStyle(background, hidden));
+            expectOk(commit());
+            EXPECT_EQ(context->input().activeModal(), outer);
+            EXPECT_EQ(context->input().defaultActionFocus(), outerButton);
+            expectOk(updater.setLayoutStyle(background, fixedSize(80.0F, 20.0F)));
+        }
+        if (close != Close::Subtree)
+        {
+            expectOk(updater.destroy(outer));
+        }
+        expectOk(commit());
+        EXPECT_FALSE(context->input().activeModal().hasValue());
+        EXPECT_EQ(context->input().defaultActionFocus(), background);
+    }
+}
+
 TEST_F(UIFocusModalTest, ModalTextFocusSurvivesRepaintAndReturnsAfterNestedButton)
 {
     auto context = createContext(window);

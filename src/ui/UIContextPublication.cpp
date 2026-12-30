@@ -601,13 +601,8 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
                                          UINodeId ancestor) noexcept {
             while (ancestor.hasValue() && modalIndex < entries.size())
             {
-                const u32 parent = entries[modalIndex].parentEntryIndex;
-                if (parent >= modalIndex)
-                {
-                    break;
-                }
-                modalIndex = entries[parent].modalScopeEntryIndex;
-                if (modalIndex > parent)
+                modalIndex = Detail::enclosingModalEntryIndex(modalIndex, entries);
+                if (modalIndex >= entries.size())
                 {
                     break;
                 }
@@ -639,11 +634,18 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
                   focusRestoreByNodeIndex[candidateActiveModalNode.index()].hasValue()) ||
                  hasModalAncestor(committedHitBuffers[previousPublishedHitBufferIndex],
                                   committedActiveModalEntryIndex, candidateActiveModalNode));
+            desiredFocus = returningToExistingModal ? restoreFocus : defaultActionFocusButton;
             if (!returningToExistingModal)
             {
                 setFocusRestore(candidateActiveModalNode.index(), restoreFocus);
+            } else if (!focusRestoreByNodeIndex[candidateActiveModalNode.index()].hasValue() &&
+                       contains(restoreFocus) && !isNodeWithinSubtree(candidateActiveModalNode, restoreFocus))
+            {
+                // A layer opened underneath another in the same publication never
+                // owned focus. Keep the external target even if temporarily hidden.
+                setFocusRestore(candidateActiveModalNode.index(), restoreFocus);
+                desiredFocus = {};
             }
-            desiredFocus = returningToExistingModal ? restoreFocus : defaultActionFocusButton;
         } else
         {
             desiredFocus = restoreFocus;
