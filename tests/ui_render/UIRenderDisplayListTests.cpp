@@ -2247,6 +2247,65 @@ TEST_F(UIRenderDisplayListTest, GlyphSnapTracksEachAxisAcrossModesOriginsAndView
                                {22, 63}, {22, 62.5F}, {22, 63}}});
 }
 
+TEST_F(UIRenderDisplayListTest, TransientTransformPreservesSharedGridEdgesAndLocalClips)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto moving = context->authoring().rootBuilder().createElement(root.rootNodeId(), UI::makePanelElement());
+    ASSERT_TRUE(moving);
+    constexpr UI::UILogicalSize viewport{100, 100};
+    constexpr UI::UILogicalRect windowClip{0, 0, 100, 100};
+    const std::array layout{
+        UI::UILayoutDebugEntry{.node = root.rootNodeId(), .effectiveClip = windowClip},
+        UI::UILayoutDebugEntry{.node = *moving, .depth = 1, .preorder = 1}};
+    constexpr UI::UILogicalPoint offset{0.2F, 0.6F};
+    constexpr UI::UILogicalRect cell{13, 3.1F, 17.6F, 9.5F};
+    // The stationary box has the same translated origin and extent, but its
+    // far edges round down at 125%. It must not share either cached projection.
+    constexpr UI::UILogicalRect fixed{cell.x + offset.x, cell.y + offset.y, cell.width, cell.height};
+    const auto grid = [](u32 ordinal, u32 layoutOrdinal, UI::UILogicalRect bounds, UI::UILogicalRect clip,
+                         UI::UICommittedGridPart part = UI::UICommittedGridPart::Background) {
+        auto entry = solidEntry(ordinal, bounds, clip);
+        entry.layoutOrdinal = layoutOrdinal;
+        entry.gridPart = part;
+        return entry;
+    };
+    const std::array entries{
+        grid(0, 0, fixed, windowClip),
+        grid(1, 1, cell, windowClip),
+        grid(2, 1, cell, windowClip, UI::UICommittedGridPart::Right),
+        grid(3, 1, cell, windowClip, UI::UICommittedGridPart::Bottom),
+        grid(4, 1, {cell.right(), cell.bottom(), 8, 8}, windowClip),
+        grid(5, 1, windowClip, cell),
+        grid(6, 0, windowClip, fixed)};
+    TrackingMemoryResource storage;
+    auto builder = createBuilder({.commandCount = 7, .clipCount = 2, .batchCount = 7}, storage);
+    const auto allocations = storage.allocationCount();
+    const auto result = Integration::buildUIDisplayList(
+        builder, paintView(entries, viewport), {.framebufferViewport = {0, 0, 125, 125}}, {},
+        {.options = {.enabled = true, .excludedSubtreeRoot = root.rootNodeId(),
+                     .transientTransformRoot = *moving, .transientTransformOffset = offset},
+         .snapshot = {layout, 1, 1, viewport}});
+    ASSERT_TRUE(result) << result.error().message;
+    const auto commands = result->displayList.commands();
+    ASSERT_EQ(commands.size(), entries.size());
+    EXPECT_EQ(commands[0].bounds, (Render::UIPixelRect{16, 5, 22, 11}));
+    EXPECT_EQ(commands[1].bounds, (Render::UIPixelRect{16, 5, 23, 12}));
+    EXPECT_EQ(commands[2].bounds, (Render::UIPixelRect{38, 5, 1, 11}));
+    EXPECT_EQ(commands[3].bounds, (Render::UIPixelRect{16, 16, 23, 1}));
+    EXPECT_EQ(commands[4].bounds.x, 39);
+    EXPECT_EQ(commands[4].bounds.y, 17);
+    const auto* movedClip = result->displayList.resolveClip(commands[5].clip);
+    const auto* fixedClip = result->displayList.resolveClip(commands[6].clip);
+    ASSERT_NE(movedClip, nullptr);
+    ASSERT_NE(fixedClip, nullptr);
+    EXPECT_EQ(*movedClip, commands[1].bounds);
+    EXPECT_EQ(*fixedClip, commands[0].bounds);
+    EXPECT_EQ(storage.allocationCount(), allocations);
+}
+
 TEST_F(UIRenderDisplayListTest, TransientTransformMovesLinePivotAndGlyphOriginWithoutChangingSnapshot)
 {
     auto context = createContext(window);

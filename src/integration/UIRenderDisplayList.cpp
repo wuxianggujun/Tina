@@ -900,10 +900,13 @@ struct ProjectedBorder final {
     }
 };
 
-[[nodiscard]] Core::Result<Render::UIPixelRect> projectGridRect(
-    const UI::UILogicalRect& rect, const PixelProjection& projection, bool clampToViewport)
+// Translate the committed far edge just like the next cell's origin. Adding
+// the extent after translation can put the two sides of a cut a pixel apart.
+[[nodiscard]] UI::UILogicalPoint gridEnd(
+    const UI::UILogicalRect& rect, bool moved, UI::UILogicalPoint offset) noexcept
 {
-    return projectRect(rect, projection, UI::UILogicalPoint{rect.right(), rect.bottom()}, clampToViewport);
+    const UI::UILogicalPoint end{rect.right(), rect.bottom()};
+    return moved ? UI::UILogicalPoint{end.x + offset.x, end.y + offset.y} : end;
 }
 
 // A grid has one trailing rule per axis, so it can use the whole extent
@@ -1379,12 +1382,14 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
     u32 nextImageResourceOrdinal = 0;
     std::optional<UI::UILogicalRect> previousClip;
     bool previousGridClip = false;
+    bool previousClipMoved = false;
     Render::UIPixelRect projectedClip{};
     // Fixed cache slots stay put until this build ends. NineSlice patches can
     // reuse the last lookup (including misses) without hashing the key again.
     const UIRenderImageResolutionCacheEntry* lastImage = nullptr;
     ProjectedBorder lastBorder;
     ProjectedBorder lastCell;
+    bool lastCellMoved = false;
     // Only a validated border/fill pair may reuse the preceding projection.
     Render::UIPixelRect boundsValue{};
     Render::UIPixelCornerRadii cornerRadii{};
@@ -1444,11 +1449,13 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         }
         else if (grid)
         {
-            if (lastCell.box != worldRect)
+            // Equal translated origins and extents need not have equal far edges.
+            if (lastCell.box != entry.worldRect || lastCellMoved != transientTransform)
             {
-                auto cell = projectGridRect(worldRect, *projection, false);
+                auto cell = projectRect(worldRect, *projection, gridEnd(entry.worldRect, transientTransform, offset), false);
                 if (!cell) { return Core::failure(std::move(cell.error())); }
-                lastCell = {.box = worldRect, .outer = *cell,
+                lastCellMoved = transientTransform;
+                lastCell = {.box = entry.worldRect, .outer = *cell,
                             .dx = gridRulePixels(cell->width, projection->scaleX),
                             .dy = gridRulePixels(cell->height, projection->scaleY)};
             }
@@ -1498,20 +1505,21 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         // Local clips move with the subtree, but the window viewport stays fixed.
         const bool moveClip = transientTransform &&
             (!transformRange.hasViewportClip || entry.effectiveClip != transformRange.viewportClip);
-        const auto effectiveClip = moveClip ? translatedRect(entry.effectiveClip, offset) : entry.effectiveClip;
         // Glyph runs and NineSlice patches often share a clip. Only the
         // projection is shared; coverage still depends on this command's bounds.
         // The fixed header and scrolling body must meet at the same pixel.
-        if (previousClip != effectiveClip || previousGridClip != grid)
+        if (previousClip != entry.effectiveClip || previousGridClip != grid || previousClipMoved != moveClip)
         {
-            auto clip = grid ? projectGridRect(effectiveClip, *projection, true)
+            const auto effectiveClip = moveClip ? translatedRect(entry.effectiveClip, offset) : entry.effectiveClip;
+            auto clip = grid ? projectRect(effectiveClip, *projection, gridEnd(entry.effectiveClip, moveClip, offset))
                              : projectRect(effectiveClip, *projection);
             if (!clip)
             {
                 return Core::failure(std::move(clip.error()));
             }
-            previousClip = effectiveClip;
+            previousClip = entry.effectiveClip;
             previousGridClip = grid;
+            previousClipMoved = moveClip;
             projectedClip = *clip;
         }
 
