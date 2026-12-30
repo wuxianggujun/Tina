@@ -1757,8 +1757,10 @@ UIContext::Impl::routeTextEditCommand(Platform::WindowId window, Platform::Platf
             isVerticalCommand && idx < textEditPreferredXByNodeIndex.size()
                 ? textEditPreferredXByNodeIndex[idx]
                 : std::nullopt;
+        const auto layoutText = hasDirty(dirtyQueueStorage.flags(idx), UIDirty::Measure)
+            ? Detail::UITextEditLayoutText::PendingLayout : Detail::UITextEditLayoutText::MatchesLayout;
         auto visualPlan = Detail::planTextEditVisualCommand(
-            current, editState->selection, command, extendSelection,
+            current, currentSelection, command, extendSelection, layoutText,
             textEditVisualLinesByNodeIndex[idx], currentCaretAffinity,
             preferredX, fallback, {}, {textRasterizer.get(), textFace, textStatesByIndex[idx].style});
         if (!visualPlan) { return Core::failure(visualPlan.error()); }

@@ -11,7 +11,7 @@
 namespace Tina::Tests {
 namespace {
 
-using UI::Detail::UITextEditHitText;
+using UI::Detail::UITextEditLayoutText;
 
 TEST(UITextEditModelTests, VisualCommandsUseRowsPreferredXAndLineBoundaries)
 {
@@ -33,7 +33,7 @@ TEST(UITextEditModelTests, VisualCommandsUseRowsPreferredXAndLineBoundaries)
 
     const auto firstDown = UI::Detail::planTextEditVisualCommand(
         Text, {.anchorCodepoint = 1, .caretCodepoint = 1},
-        UI::UITextEditCommand::MoveDown, false, visualLines,
+        UI::UITextEditCommand::MoveDown, false, UITextEditLayoutText::MatchesLayout, visualLines,
         UI::Detail::UITextEditCaretAffinity::Downstream, std::nullopt, 10.0F, glyphs);
     ASSERT_TRUE(firstDown.has_value());
     EXPECT_EQ(firstDown->nextSelection,
@@ -43,7 +43,7 @@ TEST(UITextEditModelTests, VisualCommandsUseRowsPreferredXAndLineBoundaries)
 
     const auto secondDown = UI::Detail::planTextEditVisualCommand(
         Text, firstDown->nextSelection, UI::UITextEditCommand::MoveDown, false,
-        visualLines, firstDown->nextCaretAffinity, firstDown->updatedPreferredX,
+        UITextEditLayoutText::MatchesLayout, visualLines, firstDown->nextCaretAffinity, firstDown->updatedPreferredX,
         10.0F, glyphs);
     ASSERT_TRUE(secondDown.has_value());
     EXPECT_EQ(secondDown->nextSelection,
@@ -52,14 +52,14 @@ TEST(UITextEditModelTests, VisualCommandsUseRowsPreferredXAndLineBoundaries)
 
     const auto firstUp = UI::Detail::planTextEditVisualCommand(
         Text, secondDown->nextSelection, UI::UITextEditCommand::MoveUp, false,
-        visualLines, secondDown->nextCaretAffinity, secondDown->updatedPreferredX,
+        UITextEditLayoutText::MatchesLayout, visualLines, secondDown->nextCaretAffinity, secondDown->updatedPreferredX,
         10.0F, glyphs);
     ASSERT_TRUE(firstUp.has_value());
     EXPECT_EQ(firstUp->nextSelection,
               (UI::UITextSelection{.anchorCodepoint = 4, .caretCodepoint = 4}));
     const auto secondUp = UI::Detail::planTextEditVisualCommand(
         Text, firstUp->nextSelection, UI::UITextEditCommand::MoveUp, false,
-        visualLines, firstUp->nextCaretAffinity, firstUp->updatedPreferredX,
+        UITextEditLayoutText::MatchesLayout, visualLines, firstUp->nextCaretAffinity, firstUp->updatedPreferredX,
         10.0F, glyphs);
     ASSERT_TRUE(secondUp.has_value());
     EXPECT_EQ(secondUp->nextSelection,
@@ -67,7 +67,7 @@ TEST(UITextEditModelTests, VisualCommandsUseRowsPreferredXAndLineBoundaries)
 
     const auto home = UI::Detail::planTextEditVisualCommand(
         Text, firstDown->nextSelection, UI::UITextEditCommand::MoveHome, false,
-        visualLines, firstDown->nextCaretAffinity, firstDown->updatedPreferredX,
+        UITextEditLayoutText::MatchesLayout, visualLines, firstDown->nextCaretAffinity, firstDown->updatedPreferredX,
         10.0F, glyphs);
     ASSERT_TRUE(home.has_value());
     EXPECT_EQ(home->nextSelection, (UI::UITextSelection{.anchorCodepoint = 3, .caretCodepoint = 3}));
@@ -75,7 +75,7 @@ TEST(UITextEditModelTests, VisualCommandsUseRowsPreferredXAndLineBoundaries)
 
     EXPECT_FALSE(UI::Detail::planTextEditVisualCommand(
                      Text, {.anchorCodepoint = 1, .caretCodepoint = 1},
-                     UI::UITextEditCommand::MoveDown, false, visualLines,
+                     UI::UITextEditCommand::MoveDown, false, UITextEditLayoutText::MatchesLayout, visualLines,
                      UI::Detail::UITextEditCaretAffinity::Downstream,
                      (std::numeric_limits<float>::quiet_NaN)(), 10.0F, glyphs)
                      .has_value());
@@ -89,7 +89,7 @@ TEST(UITextEditModelTests, VisualCommandsUseRowsPreferredXAndLineBoundaries)
     };
     EXPECT_FALSE(UI::Detail::planTextEditVisualCommand(
                      Text, {.anchorCodepoint = 2, .caretCodepoint = 2},
-                     UI::UITextEditCommand::MoveDown, false, visualLines,
+                     UI::UITextEditCommand::MoveDown, false, UITextEditLayoutText::MatchesLayout, visualLines,
                      UI::Detail::UITextEditCaretAffinity::Downstream,
                      std::nullopt, 10.0F, overflowingGlyphs)
                      .has_value());
@@ -137,14 +137,14 @@ TEST(UITextEditModelTests, VisualHitAndNavigationUseDrawableGlyphOffsetsAfterLf)
     EXPECT_EQ(lines[1].endByte, 4U);
 
     EXPECT_EQ(UI::Detail::textEditHitFromVisualPosition(
-                  Text, 9.9F, 15.0F, 0.0F, layout, lines, 8.0F, UITextEditHitText::MatchesLayout, glyphs).codepoint,
+                  Text, 9.9F, 15.0F, 0.0F, layout, lines, 8.0F, UITextEditLayoutText::MatchesLayout, glyphs).codepoint,
               2U);
     EXPECT_EQ(UI::Detail::textEditHitFromVisualPosition(
-                  Text, 10.0F, 15.0F, 0.0F, layout, lines, 8.0F, UITextEditHitText::MatchesLayout, glyphs).codepoint,
+                  Text, 10.0F, 15.0F, 0.0F, layout, lines, 8.0F, UITextEditLayoutText::MatchesLayout, glyphs).codepoint,
               3U);
     const auto down = UI::Detail::planTextEditVisualCommand(
         Text, {.anchorCodepoint = 1, .caretCodepoint = 1},
-        UI::UITextEditCommand::MoveDown, false, std::span(lines).first(layout.lineCount),
+        UI::UITextEditCommand::MoveDown, false, UITextEditLayoutText::MatchesLayout, std::span(lines).first(layout.lineCount),
         UI::Detail::UITextEditCaretAffinity::Downstream,
         std::optional<float>{10.0F}, 8.0F, glyphs);
     ASSERT_TRUE(down.has_value());
@@ -169,7 +169,7 @@ TEST(UITextEditModelTests, ScrolledPointerHitRespectsUtf8RowsAndEmptyLines)
     ASSERT_EQ(layout.lineCount, 5U);
     const auto hit = [&](float scroll) {
         return UI::Detail::textEditHitFromVisualPosition(
-            text, 5, 1, scroll, layout, lines, 5, UITextEditHitText::MatchesLayout).codepoint;
+            text, 5, 1, scroll, layout, lines, 5, UITextEditLayoutText::MatchesLayout).codepoint;
     };
     EXPECT_EQ(hit(15), 3U);
     EXPECT_EQ(hit(30), 5U);
@@ -186,9 +186,9 @@ TEST(UITextEditModelTests, PendingPointerHitClampsRowEndAndEmptyRowToLiveGraphem
     ASSERT_TRUE(UI::Detail::buildTextEditVisualLayout(
         "AB\n", 100, 20, 10, 5, UI::UITextEditWrapMode::NoWrap, {}, lines, layout));
     EXPECT_EQ(UI::Detail::textEditHitFromVisualPosition(
-        "Ae\u0301B", 20, 1, 0, layout, lines, 5, UITextEditHitText::PendingLayout).codepoint, 3U);
+        "Ae\u0301B", 20, 1, 0, layout, lines, 5, UITextEditLayoutText::PendingLayout).codepoint, 3U);
     EXPECT_EQ(UI::Detail::textEditHitFromVisualPosition(
-        "", 20, 11, 0, layout, lines, 5, UITextEditHitText::PendingLayout).codepoint, 0U);
+        "", 20, 11, 0, layout, lines, 5, UITextEditLayoutText::PendingLayout).codepoint, 0U);
 }
 
 TEST(UITextEditModelTests, NavigationUsesLiveUtf8WhenPublishedRowBytesAreStale)
@@ -200,12 +200,73 @@ TEST(UITextEditModelTests, NavigationUsesLiveUtf8WhenPublishedRowBytesAreStale)
     // Same byte and scalar counts, but the second row now starts two bytes earlier.
     constexpr std::string_view live = "A\n中B";
     EXPECT_EQ(UI::Detail::textEditHitFromVisualPosition(
-        live, 16, 15, 0, layout, lines, 8, UITextEditHitText::PendingLayout).codepoint, 4U);
+        live, 16, 15, 0, layout, lines, 8, UITextEditLayoutText::PendingLayout).codepoint, 4U);
     const auto down = UI::Detail::planTextEditVisualCommand(
-        live, {1, 1}, UI::UITextEditCommand::MoveDown, false, lines,
+        live, {1, 1}, UI::UITextEditCommand::MoveDown, false, UITextEditLayoutText::PendingLayout, lines,
         UI::Detail::UITextEditCaretAffinity::Downstream, 16.0F, 8);
     ASSERT_TRUE(down);
     EXPECT_EQ(down->nextSelection.caretCodepoint, 4U);
+}
+
+TEST(UITextEditModelTests, PublishedKeyboardCrossesEmptyLinesAndRejectsSplitGraphemes)
+{
+    constexpr std::string_view text = "中\n\ne\u0301猫\n";
+    std::array<UI::Detail::UITextEditVisualLine, 4> lines{};
+    UI::Detail::UITextEditVisualLayout layout{};
+    ASSERT_TRUE(UI::Detail::buildTextEditVisualLayout(
+        text, 100, 40, 10, 5, UI::UITextEditWrapMode::NoWrap, {}, lines, layout));
+    ASSERT_EQ(layout.lineCount, lines.size());
+    using Command = UI::UITextEditCommand;
+    const auto move = [&](UI::UITextSelection selection, Command command) {
+        return UI::Detail::planTextEditVisualCommand(
+            text, selection, command, true, UITextEditLayoutText::MatchesLayout, lines,
+            UI::Detail::UITextEditCaretAffinity::Downstream, std::nullopt, 5);
+    };
+    constexpr u32 stops[]{0, 1, 2, 3, 5, 6, 7};
+    for (usize i = 1; i < std::size(stops); ++i)
+    {
+        const auto right = move({0, stops[i - 1]}, Command::MoveRight);
+        const auto left = move({7, stops[i]}, Command::MoveLeft);
+        ASSERT_TRUE(right && left);
+        EXPECT_EQ(right->nextSelection, (UI::UITextSelection{0, stops[i]}));
+        EXPECT_EQ(left->nextSelection, (UI::UITextSelection{7, stops[i - 1]}));
+    }
+    EXPECT_FALSE(move({4, 7}, Command::MoveHome));
+    EXPECT_FALSE(move({0, 4}, Command::MoveRight));
+    EXPECT_FALSE(move({0, 8}, Command::MoveUp));
+}
+
+TEST(UITextEditModelTests, PendingKeyboardKeepsOnlySoftBreaksBetweenLiveGraphemes)
+{
+    using Command = UI::UITextEditCommand;
+    using Affinity = UI::Detail::UITextEditCaretAffinity;
+    std::array<UI::Detail::UITextEditVisualLine, 3> lines{};
+    UI::Detail::UITextEditVisualLayout layout{};
+    ASSERT_TRUE(UI::Detail::buildTextEditVisualLayout(
+        "ABCDEF", 10, 30, 10, 5, UI::UITextEditWrapMode::SoftWrap, {}, lines, layout));
+    ASSERT_EQ(layout.lineCount, 3U);
+    const auto check = [&](std::string_view text, u32 start, Command command, u32 expected,
+                           Affinity before = Affinity::Downstream, Affinity after = Affinity::Downstream) {
+        const auto plan = UI::Detail::planTextEditVisualCommand(
+            text, {start, start}, command, false, UITextEditLayoutText::PendingLayout,
+            lines, before, std::nullopt, 5);
+        ASSERT_TRUE(plan) << plan.error().message;
+        EXPECT_EQ(plan->nextSelection, (UI::UITextSelection{expected, expected}));
+        EXPECT_EQ(plan->nextCaretAffinity, after);
+    };
+    // The break at 2 splits a grapheme. The one at 4 is still shared.
+    constexpr std::string_view live = "Ae\u0301B猫C";
+    check(live, 0, Command::MoveEnd, 4, Affinity::Downstream, Affinity::Upstream);
+    check(live, 4, Command::MoveHome, 0, Affinity::Upstream);
+    check(live, 4, Command::MoveHome, 4);
+    check(live, 4, Command::MoveUp, 0);
+    check(live, 3, Command::MoveDown, 6);
+    check("AB", 2, Command::MoveLeft, 1);
+    check("A\n\nB\n", 1, Command::MoveDown, 2);
+    check("A\n\nB\n", 2, Command::MoveDown, 3);
+    check("A\n\nB\n", 4, Command::MoveDown, 5);
+    check("A\n\nB\n", 5, Command::MoveUp, 3);
+    check("", 0, Command::MoveDown, 0);
 }
 
 TEST(UITextEditModelTests, VisualHitTestingUsesRowAndGlyphMidpoints)
@@ -222,17 +283,17 @@ TEST(UITextEditModelTests, VisualHitTestingUsesRowAndGlyphMidpoints)
         glyphs, lines, layout));
     ASSERT_EQ(layout.lineCount, 3U);
     const auto firstRowHit = UI::Detail::textEditHitFromVisualPosition(
-        "ABC", 4.0F, 5.0F, 0.0F, layout, lines, 10.0F, UITextEditHitText::MatchesLayout, glyphs);
+        "ABC", 4.0F, 5.0F, 0.0F, layout, lines, 10.0F, UITextEditLayoutText::MatchesLayout, glyphs);
     EXPECT_EQ(firstRowHit.codepoint, 0U);
     EXPECT_EQ(firstRowHit.affinity, UI::Detail::UITextEditCaretAffinity::Downstream);
 
     const auto secondRowEndHit = UI::Detail::textEditHitFromVisualPosition(
-        "ABC", 11.0F, 15.0F, 0.0F, layout, lines, 10.0F, UITextEditHitText::MatchesLayout, glyphs);
+        "ABC", 11.0F, 15.0F, 0.0F, layout, lines, 10.0F, UITextEditLayoutText::MatchesLayout, glyphs);
     EXPECT_EQ(secondRowEndHit.codepoint, 2U);
     EXPECT_EQ(secondRowEndHit.affinity, UI::Detail::UITextEditCaretAffinity::Upstream);
 
     const auto finalRowHit = UI::Detail::textEditHitFromVisualPosition(
-        "ABC", 100.0F, 100.0F, 0.0F, layout, lines, 10.0F, UITextEditHitText::MatchesLayout, glyphs);
+        "ABC", 100.0F, 100.0F, 0.0F, layout, lines, 10.0F, UITextEditLayoutText::MatchesLayout, glyphs);
     EXPECT_EQ(finalRowHit.codepoint, 3U);
     EXPECT_EQ(finalRowHit.affinity, UI::Detail::UITextEditCaretAffinity::Downstream);
 }
@@ -255,7 +316,7 @@ TEST(UITextEditModelTests, SoftWrapNavigationKeepsSharedBoundaryOnTheTargetRow)
 
     const auto down = UI::Detail::planTextEditVisualCommand(
         Text, {.anchorCodepoint = 1U, .caretCodepoint = 1U},
-        UI::UITextEditCommand::MoveDown, false, visualLines,
+        UI::UITextEditCommand::MoveDown, false, UITextEditLayoutText::MatchesLayout, visualLines,
         UI::Detail::UITextEditCaretAffinity::Upstream,
         std::nullopt, 10.0F, glyphs);
     ASSERT_TRUE(down.has_value());
@@ -266,7 +327,7 @@ TEST(UITextEditModelTests, SoftWrapNavigationKeepsSharedBoundaryOnTheTargetRow)
 
     const auto nextDown = UI::Detail::planTextEditVisualCommand(
         Text, down->nextSelection, UI::UITextEditCommand::MoveDown, false,
-        visualLines, down->nextCaretAffinity, down->updatedPreferredX,
+        UITextEditLayoutText::MatchesLayout, visualLines, down->nextCaretAffinity, down->updatedPreferredX,
         10.0F, glyphs);
     ASSERT_TRUE(nextDown.has_value());
     EXPECT_EQ(
@@ -276,7 +337,7 @@ TEST(UITextEditModelTests, SoftWrapNavigationKeepsSharedBoundaryOnTheTargetRow)
 
     const auto collapseDown = UI::Detail::planTextEditVisualCommand(
         Text, {.anchorCodepoint = 0U, .caretCodepoint = 2U},
-        UI::UITextEditCommand::MoveDown, false, visualLines,
+        UI::UITextEditCommand::MoveDown, false, UITextEditLayoutText::MatchesLayout, visualLines,
         UI::Detail::UITextEditCaretAffinity::Upstream, std::nullopt, 10.0F, glyphs);
     ASSERT_TRUE(collapseDown.has_value());
     EXPECT_EQ(collapseDown->nextSelection,
@@ -286,7 +347,7 @@ TEST(UITextEditModelTests, SoftWrapNavigationKeepsSharedBoundaryOnTheTargetRow)
 
     const auto collapseUp = UI::Detail::planTextEditVisualCommand(
         Text, {.anchorCodepoint = 2U, .caretCodepoint = 3U},
-        UI::UITextEditCommand::MoveUp, false, visualLines,
+        UI::UITextEditCommand::MoveUp, false, UITextEditLayoutText::MatchesLayout, visualLines,
         UI::Detail::UITextEditCaretAffinity::Downstream, std::nullopt, 10.0F, glyphs);
     ASSERT_TRUE(collapseUp.has_value());
     EXPECT_EQ(collapseUp->nextSelection,
@@ -296,7 +357,7 @@ TEST(UITextEditModelTests, SoftWrapNavigationKeepsSharedBoundaryOnTheTargetRow)
 
     const auto collapseEnd = UI::Detail::planTextEditVisualCommand(
         Text, {.anchorCodepoint = 0U, .caretCodepoint = 2U},
-        UI::UITextEditCommand::MoveEnd, false, visualLines,
+        UI::UITextEditCommand::MoveEnd, false, UITextEditLayoutText::MatchesLayout, visualLines,
         UI::Detail::UITextEditCaretAffinity::Downstream, std::nullopt, 10.0F, glyphs);
     ASSERT_TRUE(collapseEnd.has_value());
     EXPECT_EQ(collapseEnd->nextSelection,
@@ -318,7 +379,7 @@ TEST(UITextEditModelTests, SoftWrapHorizontalNavigationVisitsBothBoundarySides)
 
     const auto firstRight = UI::Detail::planTextEditVisualCommand(
         Text, {.anchorCodepoint = 1U, .caretCodepoint = 1U},
-        UI::UITextEditCommand::MoveRight, false, visualLines,
+        UI::UITextEditCommand::MoveRight, false, UITextEditLayoutText::MatchesLayout, visualLines,
         UI::Detail::UITextEditCaretAffinity::Downstream,
         std::nullopt, 10.0F);
     ASSERT_TRUE(firstRight.has_value());
@@ -329,7 +390,7 @@ TEST(UITextEditModelTests, SoftWrapHorizontalNavigationVisitsBothBoundarySides)
 
     const auto secondRight = UI::Detail::planTextEditVisualCommand(
         Text, firstRight->nextSelection, UI::UITextEditCommand::MoveRight, false,
-        visualLines, firstRight->nextCaretAffinity, std::nullopt, 10.0F);
+        UITextEditLayoutText::MatchesLayout, visualLines, firstRight->nextCaretAffinity, std::nullopt, 10.0F);
     ASSERT_TRUE(secondRight.has_value());
     EXPECT_EQ(secondRight->nextSelection, firstRight->nextSelection);
     EXPECT_EQ(secondRight->nextCaretAffinity,
@@ -337,7 +398,7 @@ TEST(UITextEditModelTests, SoftWrapHorizontalNavigationVisitsBothBoundarySides)
 
     const auto firstLeft = UI::Detail::planTextEditVisualCommand(
         Text, {.anchorCodepoint = 3U, .caretCodepoint = 3U},
-        UI::UITextEditCommand::MoveLeft, false, visualLines,
+        UI::UITextEditCommand::MoveLeft, false, UITextEditLayoutText::MatchesLayout, visualLines,
         UI::Detail::UITextEditCaretAffinity::Downstream,
         std::nullopt, 10.0F);
     ASSERT_TRUE(firstLeft.has_value());
@@ -348,7 +409,7 @@ TEST(UITextEditModelTests, SoftWrapHorizontalNavigationVisitsBothBoundarySides)
 
     const auto secondLeft = UI::Detail::planTextEditVisualCommand(
         Text, firstLeft->nextSelection, UI::UITextEditCommand::MoveLeft, false,
-        visualLines, firstLeft->nextCaretAffinity, std::nullopt, 10.0F);
+        UITextEditLayoutText::MatchesLayout, visualLines, firstLeft->nextCaretAffinity, std::nullopt, 10.0F);
     ASSERT_TRUE(secondLeft.has_value());
     EXPECT_EQ(secondLeft->nextSelection, firstLeft->nextSelection);
     EXPECT_EQ(secondLeft->nextCaretAffinity,
@@ -356,7 +417,7 @@ TEST(UITextEditModelTests, SoftWrapHorizontalNavigationVisitsBothBoundarySides)
 
     const auto collapseRight = UI::Detail::planTextEditVisualCommand(
         Text, {.anchorCodepoint = 0U, .caretCodepoint = 2U},
-        UI::UITextEditCommand::MoveRight, false, visualLines,
+        UI::UITextEditCommand::MoveRight, false, UITextEditLayoutText::MatchesLayout, visualLines,
         UI::Detail::UITextEditCaretAffinity::Downstream,
         std::nullopt, 10.0F);
     ASSERT_TRUE(collapseRight.has_value());
@@ -367,7 +428,7 @@ TEST(UITextEditModelTests, SoftWrapHorizontalNavigationVisitsBothBoundarySides)
 
     const auto collapseLeft = UI::Detail::planTextEditVisualCommand(
         Text, {.anchorCodepoint = 2U, .caretCodepoint = 4U},
-        UI::UITextEditCommand::MoveLeft, false, visualLines,
+        UI::UITextEditCommand::MoveLeft, false, UITextEditLayoutText::MatchesLayout, visualLines,
         UI::Detail::UITextEditCaretAffinity::Downstream,
         std::nullopt, 10.0F);
     ASSERT_TRUE(collapseLeft.has_value());

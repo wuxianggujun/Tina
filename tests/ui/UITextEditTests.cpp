@@ -263,6 +263,47 @@ TEST_F(UITextEditTest, SoftWrapVerticalNavigationPreservesCaretRowAndPreferredCo
     EXPECT_GT(thirdCaret->y, secondCaret->y);
 }
 
+TEST_F(UITextEditTest, MultilineKeyboardUsesLiveLinesBeforeRepublishingLayout)
+{
+    auto descriptor = UI::makeTextEditElement("AB\nCD");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .advanceScale = 0.5F, .lineHeightScale = 1.5F};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    descriptor.textEditMultiline = {.enabled = true, .maximumVisualLines = 4};
+    const auto edit = updater.createElement(root.rootNodeId(), descriptor).value();
+    assertOk(updater.setLayoutStyle(edit, fixedSize(80.0F, 60.0F)));
+    focusWithTab(edit);
+
+    using Command = UI::UITextEditCommand;
+    u64 sequence = 0;
+    const auto move = [&](Command command, bool extend, UI::UITextSelection expected) {
+        const auto result = context->text().routeTextEditCommand(
+            window, Platform::PlatformFrameId{1}, ++sequence, command, extend);
+        ASSERT_TRUE(result) << result.error().message;
+        EXPECT_TRUE(result->consumed);
+        EXPECT_EQ(updater.textSelection(edit).value(), expected);
+    };
+
+    assertOk(updater.setText(edit, "猫"));
+    move(Command::MoveEnd, false, {1, 1});
+    move(Command::MoveDown, true, {1, 1});
+    move(Command::MoveLeft, false, {0, 0});
+
+    // The old first row ends inside e + combining acute. The last new row
+    // begins beyond the end of the published document.
+    assertOk(updater.setText(edit, "Ae\u0301\n中\n猫B"));
+    assertOk(updater.setTextSelection(edit, {0, 0}));
+    move(Command::MoveEnd, true, {0, 3});
+    move(Command::MoveDown, true, {0, 5});
+    move(Command::MoveDown, true, {0, 8});
+    move(Command::MoveHome, true, {0, 6});
+    move(Command::MoveUp, true, {0, 4});
+    publishLayout();
+    const auto caret = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(caret.has_value());
+    EXPECT_FLOAT_EQ(caret->x, 0.0F);
+    EXPECT_FLOAT_EQ(caret->y, 15.0F);
+}
+
 TEST_F(UITextEditTest, VerticalNavigationShapesOnlyRequiredVisualRows)
 {
     auto rasterizer = std::make_unique<VariableAdvanceTextRasterizer>();

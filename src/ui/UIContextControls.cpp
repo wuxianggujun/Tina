@@ -594,7 +594,7 @@ namespace Tina::UI {
         // Text writes mark this node for measurement before changing storage.
         // Paint-only changes and layout changes elsewhere keep its bytes valid.
         const auto hitText = hasDirty(dirtyQueueStorage.flags(textEdit.index()), UIDirty::Measure)
-            ? Detail::UITextEditHitText::PendingLayout : Detail::UITextEditHitText::MatchesLayout;
+            ? Detail::UITextEditLayoutText::PendingLayout : Detail::UITextEditLayoutText::MatchesLayout;
         return Detail::textEditHitFromVisualPosition(
             textViewFor(textEdit.index()), relativeX, relativeY,
             textEditScrollYByNodeIndex[textEdit.index()],

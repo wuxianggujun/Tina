@@ -53,7 +53,7 @@ struct UITextEditVisualHit final {
     UITextEditCaretAffinity affinity = UITextEditCaretAffinity::Downstream;
 };
 
-enum class UITextEditHitText : u8 {
+enum class UITextEditLayoutText : u8 {
     MatchesLayout,
     PendingLayout,
 };
@@ -71,7 +71,7 @@ enum class UITextEditHitText : u8 {
     std::string_view text, float relativeX, float relativeY, float scrollY,
     const UITextEditVisualLayout& layout,
     std::span<const UITextEditVisualLine> lines, float fallbackAdvance,
-    UITextEditHitText textState, std::span<const UITextScalarMetrics> glyphs = {},
+    UITextEditLayoutText textState, std::span<const UITextScalarMetrics> glyphs = {},
     UITextEditNavigationFont font = {}) noexcept;
 
 [[nodiscard]] bool isTextEditSoftWrapBoundary(
@@ -95,7 +95,7 @@ enum class UITextEditHitText : u8 {
 
 [[nodiscard]] Core::Result<UITextEditCommandPlan> planTextEditVisualCommand(
     std::string_view text, UITextSelection currentSelection, UITextEditCommand command,
-    bool extendSelection,
+    bool extendSelection, UITextEditLayoutText textState,
     std::span<const UITextEditVisualLine> lines, UITextEditCaretAffinity caretAffinity,
     std::optional<float> preferredX,
     float fallbackAdvance, std::span<const UITextScalarMetrics> glyphs = {},
