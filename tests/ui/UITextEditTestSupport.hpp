@@ -17,6 +17,9 @@ using WindowPool = Core::GenerationPool<int, Platform::WindowRegistryTag>;
 
 class VariableAdvanceTextRasterizer final : public UI::IUITextRasterizer {
 public:
+    usize shapeCalls = 0;
+    usize shapedBytes = 0;
+
     [[nodiscard]] Core::Result<UI::UIFontFaceId> openFace(
         std::span<const std::byte> fontBytes,
         i32 faceIndex) override
@@ -79,6 +82,8 @@ public:
     [[nodiscard]] Core::Result<UI::UITextShapeView> shape(
         UI::UIFontFaceId face, std::string_view utf8, UI::UITextStyle style) override
     {
+        ++shapeCalls;
+        shapedBytes += utf8.size();
         auto prepared = prepareGeometry(face, utf8, style);
         if (!prepared) { return Core::failure(prepared.error()); }
         return UI::UITextShapeView{prepared->metrics, prepared->baselineFromLineTop, prepared->scalars};
@@ -147,8 +152,8 @@ private:
     }
 
     static constexpr UI::UIFontFaceId Face{.index = 0, .generation = 1};
-    std::array<UI::UITextGlyphRaster, 8> m_glyphs{};
-    std::array<UI::UITextScalarMetrics, 8> m_scalars{};
+    std::array<UI::UITextGlyphRaster, 128> m_glyphs{};
+    std::array<UI::UITextScalarMetrics, 128> m_scalars{};
     bool m_open = false;
 };
 

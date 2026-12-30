@@ -1757,30 +1757,12 @@ UIContext::Impl::routeTextEditCommand(Platform::WindowId window, Platform::Platf
             isVerticalCommand && idx < textEditPreferredXByNodeIndex.size()
                 ? textEditPreferredXByNodeIndex[idx]
                 : std::nullopt;
-        std::span<const UITextScalarMetrics> glyphs{};
-        if (isVerticalCommand && textRasterizer != nullptr && textFace.hasValue())
-        {
-            // Re-shape each committed visual row. Paragraph-wide positions are
-            // invalid after soft wrapping, particularly for RTL and ligatures.
-            textEditNavigationScalars.clear();
-            for (const auto& line : textEditVisualLinesByNodeIndex[idx])
-            {
-                const usize begin = utf8ByteOffsetForCodepoint(current, line.beginCodepoint);
-                const usize end = utf8ByteOffsetForCodepoint(current, line.endCodepoint);
-                UITextStyle lineStyle = textStatesByIndex[idx].style;
-                lineStyle.direction = line.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
-                auto shaped = textRasterizer->shape(textFace, current.substr(begin, end - begin), lineStyle);
-                if (!shaped) { return Core::failure(shaped.error()); }
-                if (shaped->scalars.size() > textEditNavigationScalars.capacity() - textEditNavigationScalars.size())
-                { return fail(UIErrorCode::CapacityExceeded, "TextEdit navigation scalar budget exhausted"); }
-                textEditNavigationScalars.insert(textEditNavigationScalars.end(), shaped->scalars.begin(), shaped->scalars.end());
-            }
-            glyphs = textEditNavigationScalars;
-        }
-        plan = Detail::planTextEditVisualCommand(
+        auto visualPlan = Detail::planTextEditVisualCommand(
             current, editState->selection, command, extendSelection,
             textEditVisualLinesByNodeIndex[idx], currentCaretAffinity,
-            preferredX, fallback, glyphs);
+            preferredX, fallback, {}, {textRasterizer.get(), textFace, textStatesByIndex[idx].style});
+        if (!visualPlan) { return Core::failure(visualPlan.error()); }
+        plan = *visualPlan;
     }
     else
     {

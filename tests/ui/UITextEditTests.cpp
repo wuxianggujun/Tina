@@ -263,6 +263,50 @@ TEST_F(UITextEditTest, SoftWrapVerticalNavigationPreservesCaretRowAndPreferredCo
     EXPECT_GT(thirdCaret->y, secondCaret->y);
 }
 
+TEST_F(UITextEditTest, VerticalNavigationShapesOnlyRequiredVisualRows)
+{
+    auto rasterizer = std::make_unique<VariableAdvanceTextRasterizer>();
+    auto* counts = rasterizer.get();
+    auto local = UI::UIContext::Create(window,
+        {.textEditVisualLineCapacity = 64, .applyDefaultProductChrome = false},
+        std::move(rasterizer)).value();
+    auto localRoot = createRoot(*local);
+    auto tree = createUpdater(*local, localRoot);
+    // All 64 rows are 24 px wide. The second row reuses the rasterizer's
+    // scalar buffer but has six narrow letters instead of one wide letter.
+    const std::string value = "Wiiiiii" + std::string(62, 'W');
+    auto descriptor = UI::makeTextEditElement(value);
+    descriptor.textEditMultiline = {
+        .enabled = true, .wrapMode = UI::UITextEditWrapMode::SoftWrap, .maximumVisualLines = 64};
+    const auto edit = tree.createElement(localRoot.rootNodeId(), descriptor).value();
+    assertOk(tree.setLayoutStyle(edit, fixedSize(24.0F, 60.0F)));
+    assertOk(local->publication().commitLayout({120.0F, 60.0F}));
+    assertOk(local->input().requestFocus(edit));
+    using Command = UI::UITextEditCommand;
+    u64 sequence = 0;
+    const auto move = [&](Command command, bool extend, UI::UITextSelection expected,
+                          usize calls, usize bytes) {
+        counts->shapeCalls = counts->shapedBytes = 0;
+        ++sequence;
+        const auto result = local->text().routeTextEditCommand(
+            window, Platform::PlatformFrameId{sequence}, sequence, command, extend);
+        ASSERT_TRUE(result) << result.error().message;
+        EXPECT_EQ(tree.textSelection(edit).value(), expected);
+        EXPECT_EQ(counts->shapeCalls, calls);
+        EXPECT_EQ(counts->shapedBytes, bytes);
+    };
+    move(Command::MoveEnd, false, {1, 1}, 0, 0);
+    move(Command::MoveDown, false, {7, 7}, 2, 7);
+    move(Command::MoveDown, false, {8, 8}, 1, 1);
+    move(Command::MoveUp, true, {8, 7}, 1, 6);
+    move(Command::MoveUp, false, {7, 7}, 0, 0);
+    move(Command::MoveUp, false, {1, 1}, 2, 7);
+    move(Command::MoveRight, false, {1, 1}, 0, 0);
+    move(Command::MoveUp, false, {0, 0}, 2, 7);
+    move(Command::MoveHome, false, {0, 0}, 0, 0);
+    move(Command::MoveUp, false, {0, 0}, 1, 1);
+}
+
 TEST_F(UITextEditTest, SoftWrapPointerHitKeepsSharedBoundaryOnClickedRow)
 {
     UI::UIElementDescriptor descriptor = UI::makeTextEditElement("ABCD");

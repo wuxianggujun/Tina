@@ -48,7 +48,7 @@ UIContext::Impl::Impl(Platform::WindowId owner, UIContextCapacityConfig capaciti
       themeBindingsByNodeIndex(&allocationLedger->resource()), styleOverridesByNodeIndex(&allocationLedger->resource()),
       themeDirtyScratchByNodeIndex(&allocationLedger->resource()),
       textMetricsScratchByNodeIndex(&allocationLedger->resource()),
-      textEditNavigationScalars(&allocationLedger->resource()), textPaintScratch(allocationLedger->resource()),
+      textPaintScratch(allocationLedger->resource()),
       localSolidFillCacheByIndex(&allocationLedger->resource()),
       localTextColorCacheByIndex(&allocationLedger->resource()), textStatesByIndex(&allocationLedger->resource()),
       semanticsStatesByNodeIndex(&allocationLedger->resource()),

@@ -43,6 +43,21 @@ struct UITextEditVisualLayout final {
     float maximumScrollY = 0.0F;
 };
 
+// Visit rows in logical order, skipping any intervening rows or hard breaks.
+struct UITextEditLineCursor final {
+    usize byteOffset = 0;
+    u32 codepointOffset = 0;
+    usize lineBeginByte = 0;
+
+    [[nodiscard]] std::string_view next(std::string_view text, const UITextEditVisualLine& line) noexcept;
+};
+
+struct UITextEditNavigationFont final {
+    IUITextRasterizer* rasterizer = nullptr;
+    UIFontFaceId face{};
+    UITextStyle style{};
+};
+
 struct UITextEditVisualHit final {
     u32 codepoint = 0;
     UITextEditCaretAffinity affinity = UITextEditCaretAffinity::Downstream;
@@ -82,13 +97,13 @@ struct UITextEditVisualHit final {
     u32 codepoint, float fallbackAdvance,
     std::span<const UITextScalarMetrics> scalars) noexcept;
 
-[[nodiscard]] std::optional<UITextEditCommandPlan> planTextEditVisualCommand(
+[[nodiscard]] Core::Result<UITextEditCommandPlan> planTextEditVisualCommand(
     std::string_view text, UITextSelection currentSelection, UITextEditCommand command,
     bool extendSelection,
     std::span<const UITextEditVisualLine> lines, UITextEditCaretAffinity caretAffinity,
     std::optional<float> preferredX,
-    float fallbackAdvance,
-    std::span<const UITextScalarMetrics> glyphs = {}) noexcept;
+    float fallbackAdvance, std::span<const UITextScalarMetrics> glyphs = {},
+    UITextEditNavigationFont font = {});
 
 [[nodiscard]] std::optional<UITextEditCommandPlan> planTextEditCommand(
     std::string_view text, UITextSelection currentSelection,

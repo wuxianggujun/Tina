@@ -86,10 +86,6 @@ Core::Result<std::unique_ptr<UIContext>> UIContext::Create(Platform::WindowId ow
         {
             (*implResult)->textFace = *faceResult;
         }
-        const usize allocationBeforeNavigation = (*implResult)->allocationLedger->statistics().currentBytes;
-        (*implResult)->textEditNavigationScalars.reserve(textRasterizer->capacity().maxGlyphsPerRaster);
-        (*implResult)->pmrScratchReserveBytes += allocationIncrease(
-            allocationBeforeNavigation, (*implResult)->allocationLedger->statistics().currentBytes);
         (*implResult)->textRasterizer = std::move(textRasterizer);
 
         const usize allocationBeforeGlyphAtlas =

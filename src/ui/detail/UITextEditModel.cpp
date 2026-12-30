@@ -1,6 +1,8 @@
 #include "UITextEditModel.hpp"
 #include "UIGraphemeBreak.hpp"
 
+#include <tina/ui/UIErrors.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -88,6 +90,16 @@ usize utf8ByteOffsetForCodepoint(std::string_view text, u32 codepointOffset) noe
         ++codepoint;
     }
     return (std::min)(byteOffset, text.size());
+}
+
+std::string_view UITextEditLineCursor::next(std::string_view text, const UITextEditVisualLine& line) noexcept
+{
+    lineBeginByte = byteOffset + utf8ByteOffsetForCodepoint(
+        text.substr(byteOffset), line.beginCodepoint - codepointOffset);
+    byteOffset = lineBeginByte + utf8ByteOffsetForCodepoint(
+        text.substr(lineBeginByte), line.endCodepoint - line.beginCodepoint);
+    codepointOffset = line.endCodepoint;
+    return text.substr(lineBeginByte, byteOffset - lineBeginByte);
 }
 
 bool buildTextEditVisualLayout(
@@ -386,21 +398,22 @@ float textEditCaretHorizontalPosition(u32 codepoint, float fallbackAdvance,
     return x;
 }
 
-std::optional<UITextEditCommandPlan> planTextEditVisualCommand(
+Core::Result<UITextEditCommandPlan> planTextEditVisualCommand(
     std::string_view text, UITextSelection currentSelection, UITextEditCommand command,
     bool extendSelection,
     std::span<const UITextEditVisualLine> lines, UITextEditCaretAffinity caretAffinity,
     std::optional<float> preferredX,
-    float fallbackAdvance,
-    std::span<const UITextScalarMetrics> glyphs) noexcept
+    float fallbackAdvance, std::span<const UITextScalarMetrics> glyphs,
+    UITextEditNavigationFont font)
 {
     if (lines.empty() || (command != UITextEditCommand::MoveLeft && command != UITextEditCommand::MoveRight &&
                           command != UITextEditCommand::MoveUp && command != UITextEditCommand::MoveDown &&
                           command != UITextEditCommand::MoveHome && command != UITextEditCommand::MoveEnd) ||
         !isGraphemeBoundary(text, currentSelection.anchorCodepoint) ||
-        !isGraphemeBoundary(text, currentSelection.caretCodepoint))
+        (currentSelection.anchorCodepoint != currentSelection.caretCodepoint &&
+         !isGraphemeBoundary(text, currentSelection.caretCodepoint)))
     {
-        return std::nullopt;
+        return Core::failure(UIErrorCode::InvalidText, "Invalid TextEdit visual command or selection");
     }
     const u32 selectionBegin = (std::min)(currentSelection.anchorCodepoint, currentSelection.caretCodepoint);
     const u32 selectionEnd = (std::max)(currentSelection.anchorCodepoint, currentSelection.caretCodepoint);
@@ -491,7 +504,7 @@ std::optional<UITextEditCommandPlan> planTextEditVisualCommand(
         const UITextEditVisualLine& line = lines[index];
         if (line.beginCodepoint > line.endCodepoint)
         {
-            return std::nullopt;
+            return Core::failure(UIErrorCode::InvalidText, "Invalid TextEdit visual row");
         }
         const bool atSoftWrapBoundary = isTextEditSoftWrapBoundary(
             lines, index, currentSelection.caretCodepoint);
@@ -513,7 +526,7 @@ std::optional<UITextEditCommandPlan> planTextEditVisualCommand(
     }
     if (currentLine == lines.size())
     {
-        return std::nullopt;
+        return Core::failure(UIErrorCode::InvalidText, "TextEdit caret is outside the visual rows");
     }
     if (command == UITextEditCommand::MoveHome)
     {
@@ -536,52 +549,57 @@ std::optional<UITextEditCommandPlan> planTextEditVisualCommand(
     const UITextEditVisualLine& line = lines[targetLine];
     if (line.beginCodepoint > line.endCodepoint)
     {
-        return std::nullopt;
+        return Core::failure(UIErrorCode::InvalidText, "Invalid TextEdit target row");
     }
 
-    if (preferredX.has_value())
-    {
-        if (!std::isfinite(*preferredX) || *preferredX < 0.0F)
+    // Slice in document order even when moving up. Shape in navigation order
+    // so the source map can be consumed before the next shape invalidates it.
+    const auto& caretLine = lines[currentLine];
+    const bool needSource = !preferredX && currentLine != targetLine;
+    UITextEditLineCursor cursor;
+    std::string_view sourceText;
+    if (needSource && currentLine < targetLine) { sourceText = cursor.next(text, caretLine); }
+    const auto lineText = cursor.next(text, line);
+    if (needSource && currentLine > targetLine) { sourceText = cursor.next(text, caretLine); }
+
+    const auto rowMetrics = [&](const UITextEditVisualLine& row, std::string_view rowText)
+        -> Core::Result<std::span<const UITextScalarMetrics>> {
+        if (rowText.empty()) { return std::span<const UITextScalarMetrics>{}; }
+        if (font.rasterizer && font.face.hasValue())
         {
-            return std::nullopt;
+            // Wrapping changes visual positions, especially for RTL and ligatures.
+            auto style = font.style;
+            style.direction = row.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
+            auto shaped = font.rasterizer->shape(font.face, rowText, style);
+            if (!shaped) { return Core::failure(shaped.error()); }
+            return shaped->scalars;
         }
-    }
-    else
+        const usize begin = row.beginScalarIndex;
+        const usize count = row.endCodepoint - row.beginCodepoint;
+        return begin <= glyphs.size() && count <= glyphs.size() - begin
+                   ? glyphs.subspan(begin, count) : std::span<const UITextScalarMetrics>{};
+    };
+    const u32 caretOffset = currentSelection.caretCodepoint - caretLine.beginCodepoint;
+    if (needSource)
     {
-        const UITextEditVisualLine& caretLine = lines[currentLine];
-        const u32 caretOffset = currentSelection.caretCodepoint - caretLine.beginCodepoint;
-        const u32 caretLineCount = caretLine.endCodepoint - caretLine.beginCodepoint;
-        const usize caretLineBeginGlyph = caretLine.beginScalarIndex;
-        const std::span<const UITextScalarMetrics> caretLineGlyphs =
-            caretLineBeginGlyph <= glyphs.size() &&
-                    caretLineCount <= glyphs.size() - caretLineBeginGlyph
-                ? glyphs.subspan(caretLineBeginGlyph, caretLineCount)
-                : std::span<const UITextScalarMetrics>{};
-        const float caretX = textEditCaretHorizontalPosition(caretOffset, fallbackAdvance, caretLineGlyphs);
-        if (!std::isfinite(caretX) || caretX < 0.0F) { return std::nullopt; }
-        preferredX = caretX;
+        const auto source = rowMetrics(caretLine, sourceText);
+        if (!source) { return Core::failure(source.error()); }
+        preferredX = textEditCaretHorizontalPosition(caretOffset, fallbackAdvance, *source);
+    }
+    const auto target = rowMetrics(line, lineText);
+    if (!target) { return Core::failure(target.error()); }
+    if (!preferredX)
+    {
+        preferredX = textEditCaretHorizontalPosition(caretOffset, fallbackAdvance, *target);
+    }
+    if (!std::isfinite(*preferredX) || *preferredX < 0.0F)
+    {
+        return Core::failure(UIErrorCode::InvalidText, "Invalid TextEdit caret position");
     }
     plan.updatedPreferredX = preferredX;
-    const float x = *preferredX;
-    const u32 count = line.endCodepoint - line.beginCodepoint;
-    const usize lineBeginGlyph = line.beginScalarIndex;
-    const std::span<const UITextScalarMetrics> lineGlyphs =
-        lineBeginGlyph <= glyphs.size() && count <= glyphs.size() - lineBeginGlyph
-            ? glyphs.subspan(lineBeginGlyph, count)
-            : std::span<const UITextScalarMetrics>{};
-    const usize lineBeginByte =
-        utf8ByteOffsetForCodepoint(text, line.beginCodepoint);
-    const usize lineEndByte =
-        utf8ByteOffsetForCodepoint(text, line.endCodepoint);
-    if (lineBeginByte > lineEndByte || lineEndByte > text.size())
-    {
-        return std::nullopt;
-    }
-    const std::string_view lineText =
-        text.substr(lineBeginByte, lineEndByte - lineBeginByte);
     const u32 targetCaret = line.beginCodepoint +
                             textEditCodepointFromHorizontalPosition(
-                                lineText, x, fallbackAdvance, lineGlyphs);
+                                lineText, *preferredX, fallbackAdvance, *target);
     applyCaret(targetCaret);
     plan.nextCaretAffinity = isTextEditSoftWrapBoundary(lines, targetLine, targetCaret)
                                  ? UITextEditCaretAffinity::Upstream

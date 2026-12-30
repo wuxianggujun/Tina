@@ -137,7 +137,6 @@ struct UIContext::Impl final {
     std::pmr::vector<u16> styleOverridesByNodeIndex;
     std::pmr::vector<u8> themeDirtyScratchByNodeIndex;
     std::pmr::vector<UITextMetrics> textMetricsScratchByNodeIndex;
-    std::pmr::vector<UITextScalarMetrics> textEditNavigationScalars;
     mutable Detail::UITextEditPaintScratch textPaintScratch;
     std::pmr::vector<UIPremultipliedRgba8Color> localSolidFillCacheByIndex;
     std::pmr::vector<UIPremultipliedRgba8Color> localTextColorCacheByIndex;

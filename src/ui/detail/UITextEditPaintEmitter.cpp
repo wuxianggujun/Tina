@@ -190,23 +190,6 @@ usize caretLine(const DisplayText& display, UITextEditCaretAffinity affinity) no
     return display.lineCount - 1U;
 }
 
-struct DisplayLineCursor final {
-    usize byteOffset = 0;
-    u32 codepointOffset = 0;
-    usize lineBeginByte = 0;
-
-    std::string_view next(const DisplayText& display, const UITextEditVisualLine& line) noexcept
-    {
-        // Rows are in logical order. Scan each UTF-8 byte once, not the document
-        // prefix twice per row (quadratic for large multiline TextEdits).
-        lineBeginByte = byteOffset + utf8ByteOffsetForCodepoint(
-            display.text.substr(byteOffset), line.beginCodepoint - codepointOffset);
-        byteOffset = lineBeginByte + utf8ByteOffsetForCodepoint(
-            display.text.substr(lineBeginByte), line.endCodepoint - line.beginCodepoint);
-        codepointOffset = line.endCodepoint;
-        return display.text.substr(lineBeginByte, byteOffset - lineBeginByte);
-    }
-};
 }
 
 Core::Result<usize> UITextEditPaintEmitter::countEntries(
@@ -236,11 +219,11 @@ Core::Result<usize> UITextEditPaintEmitter::countEntries(
     DisplayText display;
     if (auto status = prepareDisplay(state, scratch, display); !status) { return Core::failure(status.error()); }
     usize count = state.focused ? 1U : 0U; // caret
-    DisplayLineCursor lineCursor;
+    UITextEditLineCursor lineCursor;
     for (usize index = 0; index < display.lineCount; ++index)
     {
         const auto& line = display.lines[index];
-        const auto text = lineCursor.next(display, line);
+        const auto text = lineCursor.next(display.text, line);
         auto lineState = state;
         lineState.style.direction = line.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
         if (!state.textColor.isTransparent())
@@ -344,11 +327,11 @@ Core::Result<std::optional<UITextEditCaretGeometry>> UITextEditPaintEmitter::app
     UILogicalPoint caretRunOrigin{};
     const bool followsGlyphRun = hasRaster(state);
     const auto pixelSnap = followsGlyphRun ? state.style.pixelSnap : UITextPixelSnap::None;
-    DisplayLineCursor lineCursor;
+    UITextEditLineCursor lineCursor;
     for (usize index = 0; index < display.lineCount; ++index)
     {
         const auto& line = display.lines[index];
-        const auto text = lineCursor.next(display, line);
+        const auto text = lineCursor.next(display.text, line);
         auto lineState = state;
         lineState.style.direction = line.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
         const float y = startY + line.top - scroll;

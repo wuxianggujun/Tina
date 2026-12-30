@@ -430,6 +430,37 @@ TEST(FreeTypeTextMeasurementTests, ShapeAndLongMultilineMeasureIgnoreImageBudget
     EXPECT_EQ(raster.error().code, UI::UIErrorCode::CapacityExceeded);
 }
 
+TEST(FreeTypeTextMeasurementTests, VerticalNavigationIgnoresDocumentWideGlyphImageBudget)
+{
+    const auto font = loadFontBytes(resolveOptionalFontPath());
+    if (font.empty()) { GTEST_SKIP() << "No outline font fixture"; }
+    auto windows = WindowPool::Create(1).value();
+    const auto window = windows.tryEmplace(1).value();
+    auto context = UI::UIContext::Create(window, {.applyDefaultProductChrome = false},
+        UI::createFreeTypeTextRasterizer({.maxGlyphsPerRaster = 4}).value()).value();
+    ASSERT_TRUE(context->text().openTextFont(font));
+    auto root = context->authoring().rootBuilder().createRoot().value();
+    auto updater = context->authoring().treeUpdater(root).value();
+    auto descriptor = UI::makeTextEditElement("中a\u0301\n\n中a\u0301\n中a\u0301");
+    descriptor.textEditMultiline = {.enabled = true, .maximumVisualLines = 4};
+    const auto edit = updater.createElement(root.rootNodeId(), descriptor).value();
+    ASSERT_TRUE(updater.setTextSelection(edit, {3, 3}));
+    ASSERT_TRUE(context->publication().commitLayout({320.0F, 120.0F}));
+    ASSERT_TRUE(context->input().requestFocus(edit));
+    const auto revision = context->publication().glyphAtlasPageRevision();
+    u64 sequence = 0;
+    for (const u32 caret : {4U, 8U, 12U, 8U, 4U, 3U})
+    {
+        ++sequence;
+        const auto command = sequence <= 3 ? UI::UITextEditCommand::MoveDown : UI::UITextEditCommand::MoveUp;
+        const auto result = context->text().routeTextEditCommand(
+            window, Platform::PlatformFrameId{sequence}, sequence, command, false);
+        ASSERT_TRUE(result) << result.error().message;
+        EXPECT_EQ(updater.textSelection(edit).value(), (UI::UITextSelection{caret, caret}));
+    }
+    EXPECT_EQ(context->publication().glyphAtlasPageRevision(), revision);
+}
+
 TEST(FreeTypeTextMeasurementTests, FontSlotsGrowFromZeroAndKeepStableGenerations)
 {
     const auto font = systemTestFont("NotoSans-Regular.ttf");
