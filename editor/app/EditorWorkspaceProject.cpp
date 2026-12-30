@@ -348,7 +348,12 @@ Core::Status EditorWorkspaceState::updateProjectAssetContextMenu(PrimaryWindowUI
 
 void EditorWorkspaceState::resetProjectAssetInteraction() noexcept
 {
+    projectAssetPointerCount_ = 0;
     projectAssetClick_.reset();
+    // The router still owns capture until release/cancel. Retire the old
+    // asset immediately so no further movement can act on its replacement.
+    if (projectAssetDragAssetId_) clearProjectAssetDrag();
+    preserveNodeInspectorOnProjectAssetSelection_ = false;
     // A replacement Catalog may contain the same ID at the same row.
     // Invalidate its old actions before publishing the new selection.
     if (pendingEditorCommand_ && pendingEditorCommand_->assetId) pendingEditorCommand_.reset();
@@ -1583,12 +1588,6 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     ++inspectorTools_.catalog;
     projectAssetRevealTarget_ = {};
     resetProjectAssetInteraction();
-    projectAssetDragAssetId_ = {};
-    projectAssetDragActive_ = false;
-    projectAssetPointerDownPreservedNodeInspector_ = false;
-    preserveNodeInspectorOnProjectAssetSelection_ = false;
-    projectAssetDragOverSpriteResource_ = false;
-    projectAssetDragOverViewport_ = false;
     pendingProjectAssetDrop_.reset();
     committedPlacement_.reset();
     commitProjectSwitchDocumentTabs(std::move(*candidateTabs));
@@ -2134,12 +2133,6 @@ auto EditorWorkspaceState::refreshProjectCatalog() -> Tina::Core::Status{
     ++inspectorTools_.catalog;
     pruneAssetImportHistoryToCatalog();
     resetProjectAssetInteraction();
-    projectAssetDragAssetId_ = {};
-    projectAssetDragActive_ = false;
-    projectAssetPointerDownPreservedNodeInspector_ = false;
-    preserveNodeInspectorOnProjectAssetSelection_ = false;
-    projectAssetDragOverSpriteResource_ = false;
-    projectAssetDragOverViewport_ = false;
     pendingProjectAssetDrop_.reset();
     commitProjectSwitchDocumentTabs(std::move(*candidateTabs));
     catalogRefreshPublished_ = false;

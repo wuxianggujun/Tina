@@ -65,6 +65,7 @@
 #include <tina/core/text/Utf8.hpp>
 #include <tina/desktop/DesktopEngine.hpp>
 #include <tina/platform/Clipboard.hpp>
+#include <tina/platform/PlatformFrame.hpp>
 #include <tina/platform/ShellReveal.hpp>
 #include <tina/gameplay2d/Scene2DRuntime.hpp>
 #include <tina/gameplay3d/Scene3DRuntime.hpp>
@@ -4659,18 +4660,31 @@ class EditorWorkspaceState final : public Tina::IGameState {
         UI::UILogicalPoint position) const noexcept;
     [[nodiscard]] std::optional<HierarchyDropRequest>
     hierarchyDropRequestAtPosition(UI::UILogicalPoint position) const noexcept;
-    [[nodiscard]] std::optional<u64> projectAssetVisibleIndexAtPosition(
-        UI::UILogicalPoint position) const noexcept;
+    struct ProjectAssetPointerSample final {
+        UI::UIPointerInputEvent input{};
+        UI::UINodeId pressedItem{};
+        Core::MonotonicTimePoint pressedAt{};
+        bool dragging = false;
+    };
+    struct ProjectAssetPointerCapture final {
+        Platform::PointerId pointer{};
+        UI::UILogicalPoint start{};
+        bool dragging = false;
+    };
+    [[nodiscard]] Core::Result<Core::AssetId> projectAssetAtPosition(
+        PrimaryWindowUITreeUpdater& tree, UI::UILogicalPoint position,
+        UI::UINodeId pressedItem = {}) const;
     [[nodiscard]] std::optional<u32> viewportStableIdAtPosition(
         UI::UILogicalPoint position) const noexcept;
     void handleHierarchyPointerDown(UI::UIRoutedPointerEvent& event) noexcept;
     void handleHierarchyPointerMove(UI::UIRoutedPointerEvent& event) noexcept;
     void handleHierarchyPointerUp(UI::UIRoutedPointerEvent& event) noexcept;
     void handleHierarchyPointerCancel(UI::UIRoutedPointerEvent& event) noexcept;
-    void handleProjectAssetPointerDown(UI::UIRoutedPointerEvent& event) noexcept;
-    void handleProjectAssetPointerMove(UI::UIRoutedPointerEvent& event) noexcept;
-    void handleProjectAssetPointerUp(UI::UIRoutedPointerEvent& event) noexcept;
-    void handleProjectAssetPointerCancel(UI::UIRoutedPointerEvent& event) noexcept;
+    void routeProjectAssetPointer(UI::UIRoutedPointerEvent& event) noexcept;
+    [[nodiscard]] Core::Status processProjectAssetPointerInput(PrimaryWindowUITreeUpdater& tree);
+    void updateProjectAssetDrag(UI::UILogicalPoint position);
+    void finishProjectAssetDrag(UI::UILogicalPoint position);
+    void clearProjectAssetDrag() noexcept;
     void setFileDropFeedback(
         FileDropFeedbackState state, std::string_view message) noexcept;
     void enqueueFileDrop(const Tina::Platform::FileDropEvent& drop) noexcept;
@@ -6408,7 +6422,6 @@ class EditorWorkspaceState final : public Tina::IGameState {
     float hierarchyTreeRowHeight_ = 28.0F;
     UI::UILogicalRect projectAssetListRect_{};
     UI::UILogicalRect projectAssetDropTargetRect_{};
-    UI::UIVirtualGridViewMetrics projectAssetListMetrics_{};
     UI::UILayoutStyle projectAssetListLayout_{};
     UI::UIVirtualGridViewStyle projectAssetListStyle_{};
     EditorDoubleClick<u32> hierarchyClick_{};
@@ -6444,17 +6457,19 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::optional<HierarchyDropRequest> pendingHierarchyDrop_{};
     std::array<UI::UIRoutedPointerListenerToken, 4>
         hierarchyPointerListeners_{};
-    Tina::Platform::PointerId projectAssetDragPointer_ =
-        Tina::Platform::PrimaryPointerId;
+    // Match the editor's platform input batch, plus a synthetic capture cancel.
+    std::array<ProjectAssetPointerSample,
+        Platform::PlatformFrameCapacityConfig::DefaultInputTransitionCapacity + 1U>
+        projectAssetPointerSamples_{};
+    Core::usize projectAssetPointerCount_ = 0;
+    std::optional<ProjectAssetPointerCapture> projectAssetCapture_{};
     EditorDoubleClick<Tina::Core::AssetId> projectAssetClick_{};
     Tina::Core::AssetId projectAssetDragAssetId_{};
     Core::AssetId pendingProjectAssetContextHit_{};
     std::optional<ProjectAssetCommandTarget> projectAssetMenuTarget_{};
     bool projectAssetMenuBusy_ = false;
     bool dismissProjectAssetMenu_ = false;
-    bool projectAssetDragActive_ = false;
     bool projectAssetPointerDownPreservedNodeInspector_ = false;
-    UI::UILogicalPoint projectAssetDragStartPosition_{};
     std::optional<ProjectAssetDropRequest> pendingProjectAssetDrop_{};
     bool preserveNodeInspectorOnProjectAssetSelection_ = false;
     std::optional<ProjectAssetRemoveConfirmation>

@@ -20,9 +20,9 @@ namespace Tina::EditorApp::WorkspaceInternal {
 template <typename Key>
 class EditorDoubleClick final {
 public:
-    void press(const UI::UIPointerInputEvent& input, Key key) noexcept
+    void press(const UI::UIPointerInputEvent& input, Key key,
+               Core::MonotonicTimePoint now = Core::MonotonicNativeClock::now()) noexcept
     {
-        const auto now = Core::MonotonicNativeClock::now();
         const bool second = phase_ == Phase::Released && key == key_ &&
                             input.pointer == pointer_ &&
                             !reachedDragThreshold(position_, input.position) &&

@@ -522,6 +522,8 @@ All/Images/Models/Scenes/Audio/Animation/Other 类型过滤、stable item key、
 高度为 60 logical px。两档共用相同的资源顺序、稳定键和选择，视口最高 1080 logical px，更多内容可垂直滚动查看。
 创建网格时按两档中较大的需求预留节点。每档用最大列数乘以最大可见行数，另为局部可见行和上下预加载各留一行。
 当前 Grid 最多占用 180 个节点，List 最多占用 19 个。编辑器按节点数为完整 UTF-8 文件名预留文本空间，资源总数增加时不会扩建节点池。
+两种视图都按输入发生时已显示的卡片判定目标。行列间隙、末行空位和滚动条不能启动资源拖放或打开资源右键菜单，点击这些区域会中断双击。
+指针按下时记录卡片节点和时间，UI 更新时用同一份已提交布局核对节点与矩形。双击的两次松开都必须落在同一资源上，拖放则始终使用按下时的 AssetId。键盘菜单沿用当前选中项。
 每个 materialized item 现在同时发布 primary label、kind secondary label、status label/status，以及 preview/icon metadata；Texture/Sprite 使用
 真实 cooked 缩略图，Grid 把 48 logical px 预览放在名称上方，List 把 40 logical px 预览放在名称左侧；选中背景先于
 图片绘制，不会再遮住预览。Mesh/Audio/World/Prefab/TileMap/Animation 使用稳定类型 icon fallback。缩略图 resolve 失败只把本项标为

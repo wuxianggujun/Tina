@@ -61,6 +61,7 @@ ListView、TreeView、VirtualGridView 和 DataGrid。
 - Project Assets 使用 `UIVirtualGridView`；每项现在同时发布稳定 key、主文本、kind secondary label、status label/status，以及 preview/icon image metadata。Texture/Sprite 会解析真实 cooked 缩略图，其他资源使用稳定类型 icon fallback；resolve 失败只把本项标为 `Missing`，不修改 authoring bytes。
 - Project Assets 已提供 ASCII case-insensitive 搜索、All/2D/3D/Media 组合过滤、stable item key，以及 Grid/List 两档（Grid 按最小宽度 116 和高度 84 自适应分列，List 固定单列、高度 60，单位为逻辑像素）。Breadcrumb、Start Center、无资源 EmptyState、导入 Activity 文本和失败 InlineCallout 已接入。导入状态按稳定 AssetId 记录 `Preparing/Copying/Cooking/ReadyToCommit/Committed/Error`，只更新当前批次映射到的资源。排队提示由来源列表和任务栏显示。
 - Project Assets 网格最多显示 12 列，Grid/List 共用最高 1080 逻辑像素的视口。两档按行距、局部可见行和上下预加载计算所需节点，取较大值建池，并为完整文件名预留文本空间。
+- Project Assets 将指针按下、拖动和松开按顺序交给当帧 UI 更新处理，连续拖动只保留最后一个位置。滚动或切换视图后立即右键命中当前卡片，空白和滚动条不会借用已选资源的菜单。键盘仍可对选中项调用菜单。
 - Project Assets 标题栏已有 Import、计数、Open、Refresh。Source Imports 使用三列 DataGrid（`Kind | Source | Status`）显示 intended set，其中 Source 列当前约 190 logical px。行池按最大可见行数和上下预加载量预留，侧栏宽度变化或滚动到半行时仍能显示完整的可见区域。
 - Source Imports 只有在展开并选中记录后才能移除。更新进度时保留当前行和列，清单变更后按完整路径跟随记录。移除和 Project Assets 共用确认框，移除选中记录后清空选择。
 - Source Import service 已拥有 Preparing、Copying、Cooking、Ready、Commit、Failure 等事务状态，失败时保留旧 Catalog。

@@ -6849,19 +6849,13 @@ auto EditorWorkspaceState::registerUiCallbacks(
             {
                 .node = projectAssetList_,
                 .kind = projectAssetPointerKinds[index],
-                .phases = collectionPhases(projectAssetPointerKinds[index]),
+                // Cards route through Capture. Gaps and the scrollbar target
+                // the grid itself, including on the initial button press.
+                .phases = UI::UIEventPhaseMask::Capture | UI::UIEventPhaseMask::Target,
             },
             UI::UIRoutedPointerCallback{
-                [this, index](UI::UIRoutedPointerEvent& event) noexcept {
-                    if (index == 0U) {
-                        handleProjectAssetPointerDown(event);
-                    } else if (index == 1U) {
-                        handleProjectAssetPointerMove(event);
-                    } else if (index == 2U) {
-                        handleProjectAssetPointerUp(event);
-                    } else {
-                        handleProjectAssetPointerCancel(event);
-                    }
+                [this](UI::UIRoutedPointerEvent& event) noexcept {
+                    routeProjectAssetPointer(event);
                 }});
         if (!listener) {
             return Tina::Core::failure(std::move(listener.error()));

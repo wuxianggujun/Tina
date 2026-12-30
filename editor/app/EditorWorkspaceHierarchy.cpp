@@ -832,40 +832,45 @@ auto EditorWorkspaceState::updateHierarchyPreselectionVisual(
     return tree.setLayoutStyle(hierarchyPreselectionNode_, layout);
 }
 
-auto EditorWorkspaceState::projectAssetVisibleIndexAtPosition(
-    UI::UILogicalPoint position) const noexcept -> std::optional<u64>
+auto EditorWorkspaceState::projectAssetAtPosition(
+    PrimaryWindowUITreeUpdater& tree, UI::UILogicalPoint position,
+    UI::UINodeId pressedItem) const -> Core::Result<Core::AssetId>
 {
-    const UI::UILogicalRect& rect = projectAssetListRect_;
-    const UI::UIVirtualGridViewMetrics& metrics = projectAssetListMetrics_;
-    const UI::UIVirtualGridViewStyle& style = projectAssetListStyle_;
-    if (rect.width <= 0.0F || rect.height <= 0.0F ||
-        position.x < rect.x || position.x >= rect.right() ||
-        position.y < rect.y || position.y >= rect.bottom() ||
-        metrics.logicalColumnCount == 0U || metrics.itemWidth <= 0.0F ||
-        style.itemHeight <= 0.0F) {
-        return std::nullopt;
+    if (pressedItem == projectAssetList_ || !pointInRect(projectAssetListRect_, position)) {
+        return Core::AssetId{};
     }
-    const float localX = position.x - rect.x;
-    const float localY = position.y - rect.y + metrics.scrollOffset;
-    const float columnStride = metrics.itemWidth + style.columnGap;
-    const float rowStride = style.itemHeight + style.rowGap;
-    if (localX < 0.0F || localY < 0.0F || columnStride <= 0.0F ||
-        rowStride <= 0.0F) {
-        return std::nullopt;
+    auto metrics = tree.virtualGridViewMetrics(projectAssetList_);
+    if (!metrics) return Core::failure(std::move(metrics.error()));
+    const float x = position.x - projectAssetListRect_.x;
+    const float y = position.y - projectAssetListRect_.y;
+    if (x >= metrics->viewportSize.width || y >= metrics->viewportSize.height ||
+        metrics->logicalColumnCount == 0U || metrics->itemWidth <= 0.0F) {
+        return Core::AssetId{};
     }
-    const u32 column = static_cast<u32>(localX / columnStride);
-    const u64 row = static_cast<u64>(localY / rowStride);
-    if (column >= metrics.logicalColumnCount ||
-        localX - static_cast<float>(column) * columnStride >= metrics.itemWidth ||
-        row > (std::numeric_limits<u64>::max)() /
-                    static_cast<u64>(metrics.logicalColumnCount)) {
-        return std::nullopt;
+
+    // Pick one candidate, splitting each gap in half so rounding at the
+    // leading edge of a fractional-width card cannot select its neighbour.
+    // The actual committed node and its half-open bounds decide the hit.
+    const auto& style = projectAssetListStyle_;
+    const auto column = static_cast<u32>((x + style.columnGap * 0.5F) /
+                                         (metrics->itemWidth + style.columnGap));
+    const auto row = static_cast<u64>((y + metrics->scrollOffset + style.rowGap * 0.5F) /
+                                      (style.itemHeight + style.rowGap));
+    if (column >= metrics->logicalColumnCount || row >= metrics->logicalRowCount) {
+        return Core::AssetId{};
     }
-    const u64 logicalIndex =
-        row * static_cast<u64>(metrics.logicalColumnCount) + column;
-    return logicalIndex < metrics.logicalItemCount
-               ? std::optional<u64>{logicalIndex}
-               : std::nullopt;
+    const u64 index = row * metrics->logicalColumnCount + column;
+    if (index >= metrics->logicalItemCount) return Core::AssetId{};
+    auto node = tree.virtualGridViewMaterializedItemNode(projectAssetList_, index);
+    if (!node) return Core::failure(std::move(node.error()));
+    if (!node->hasValue() || (pressedItem.hasValue() && pressedItem != *node)) {
+        return Core::AssetId{};
+    }
+    auto rect = tree.committedLayoutRect(*node);
+    if (!rect) return Core::failure(std::move(rect.error()));
+    if (!pointInRect(*rect, position)) return Core::AssetId{};
+    const auto* asset = projectAssets_.visibleItem(static_cast<Core::usize>(index));
+    return asset ? asset->assetId : Core::AssetId{};
 }
 
 void EditorWorkspaceState::handleHierarchyPointerDown(
@@ -977,84 +982,140 @@ void EditorWorkspaceState::handleHierarchyPointerCancel(
     hierarchyClick_.reset();
 }
 
-void EditorWorkspaceState::handleProjectAssetPointerDown(
+void EditorWorkspaceState::routeProjectAssetPointer(
     UI::UIRoutedPointerEvent& event) noexcept
 {
+    using Button = Platform::PointerButton;
+    using Kind = UI::UIRoutedPointerEventKind;
     const auto& input = event.input();
-    if (input.button != Tina::Platform::PointerButton::Primary) {
-        projectAssetClick_.reset();
-    }
-    if (input.button != Tina::Platform::PointerButton::Primary &&
-        input.button != Tina::Platform::PointerButton::Secondary) {
-        return;
-    }
-    const auto index = projectAssetVisibleIndexAtPosition(input.position);
-    const auto* asset = index ? projectAssets_.visibleItem(
-        static_cast<Tina::Core::usize>(*index)) : nullptr;
-    if (asset == nullptr) {
-        projectAssetClick_.reset();
-        if (input.button == Tina::Platform::PointerButton::Secondary) {
+    ProjectAssetPointerSample sample{.input = input};
+    if (input.kind == Kind::ButtonDown) {
+        sample.pressedItem = event.targetNode();
+        const bool onCard = sample.pressedItem != projectAssetList_;
+        if (input.button == Button::Secondary) {
+            // An action from an older menu must not run before this new hit
+            // is resolved. Keyboard invocations still use the grid selection.
+            projectAssetMenuTarget_.reset();
+            if (!onCard) {
+                event.preventDefaultAction();
+                event.consumeInputTransition();
+            }
+        } else if (input.button == Button::Primary && onCard) {
+            if (projectAssetCapture_ && input.pointer != projectAssetCapture_->pointer) return;
+            projectAssetCapture_ = ProjectAssetPointerCapture{input.pointer, input.position};
+            sample.pressedAt = Core::MonotonicNativeClock::now();
+            event.capturePointer();
+        }
+    } else {
+        if (!projectAssetCapture_ || input.pointer != projectAssetCapture_->pointer) return;
+        if (input.kind == Kind::Move) {
+            if (!projectAssetCapture_->dragging &&
+                !reachedDragThreshold(projectAssetCapture_->start, input.position)) return;
+            projectAssetCapture_->dragging = true;
+            sample.dragging = true;
+        } else {
+            if (input.kind == Kind::ButtonUp && input.button != Button::Primary) return;
+            sample.dragging = projectAssetCapture_->dragging;
+            event.releasePointerCapture();
+            projectAssetCapture_.reset();
+        }
+        if (sample.dragging || input.kind == Kind::PointerCancel) {
             event.preventDefaultAction();
             event.consumeInputTransition();
         }
+    }
+
+    // Input routing runs before updateUI. Only updateUI can read the layout
+    // that was hit, so keep the transitions in order until then. Hover feedback
+    // only needs the last drag position between button transitions.
+    if (input.kind == Kind::Move && projectAssetPointerCount_ != 0U &&
+        projectAssetPointerSamples_[projectAssetPointerCount_ - 1U].input.kind == Kind::Move) {
+        projectAssetPointerSamples_[projectAssetPointerCount_ - 1U] = sample;
         return;
     }
-    if (input.button == Tina::Platform::PointerButton::Secondary) {
-        // Only a secondary press supplies a pointer target. Keyboard menus
-        // resolve the selection after this frame's grid navigation.
-        pendingProjectAssetContextHit_ = asset->assetId;
+    if (projectAssetPointerCount_ == projectAssetPointerSamples_.size()) {
+        projectAssetPointerCount_ = 0;
+        projectAssetClick_.reset();
+        clearProjectAssetDrag();
+        dismissProjectAssetMenu_ = true;
         return;
     }
-    if (projectAssetDragAssetId_ && input.pointer != projectAssetDragPointer_) {
-        return;
-    }
-    projectAssetClick_.press(input, asset->assetId);
-    projectAssetDragPointer_ = input.pointer;
-    projectAssetDragAssetId_ = asset->assetId;
-    projectAssetDragStartPosition_ = input.position;
-    projectAssetDragActive_ = false;
-    // Keep a selected node's resource slot available for drag and assignment.
-    // A completed double click explicitly opens the asset on release.
-    projectAssetPointerDownPreservedNodeInspector_ =
-        sceneDocumentActive() &&
-        stableEntityIdForHierarchyItem(selectionKey_) != 0U;
-    preserveNodeInspectorOnProjectAssetSelection_ =
-        projectAssetPointerDownPreservedNodeInspector_;
-    event.capturePointer();
+    projectAssetPointerSamples_[projectAssetPointerCount_++] = sample;
 }
 
-void EditorWorkspaceState::handleProjectAssetPointerMove(
-    UI::UIRoutedPointerEvent& event) noexcept
+Core::Status EditorWorkspaceState::processProjectAssetPointerInput(PrimaryWindowUITreeUpdater& tree)
 {
-    if (event.input().pointer != projectAssetDragPointer_ ||
-        !projectAssetDragAssetId_) {
-        return;
+    using Button = Platform::PointerButton;
+    using Kind = UI::UIRoutedPointerEventKind;
+    const auto count = std::exchange(projectAssetPointerCount_, 0U);
+    for (const auto& sample : std::span(projectAssetPointerSamples_).first(count)) {
+        const auto& input = sample.input;
+        if (input.kind == Kind::ButtonDown) {
+            if (input.button != Button::Primary) projectAssetClick_.reset();
+            if (input.button != Button::Primary && input.button != Button::Secondary) continue;
+            auto id = projectAssetAtPosition(tree, input.position, sample.pressedItem);
+            if (!id) return Core::failure(std::move(id.error()));
+            if (input.button == Button::Secondary) {
+                pendingProjectAssetContextHit_ = *id;
+                dismissProjectAssetMenu_ = !*id;
+            } else if (*id) {
+                projectAssetClick_.press(input, *id, sample.pressedAt);
+                projectAssetDragAssetId_ = *id;
+                // Keep the selected node's resource slot reachable for assignment.
+                projectAssetPointerDownPreservedNodeInspector_ = sceneDocumentActive() &&
+                    stableEntityIdForHierarchyItem(selectionKey_) != 0U;
+                preserveNodeInspectorOnProjectAssetSelection_ = projectAssetPointerDownPreservedNodeInspector_;
+            } else {
+                projectAssetClick_.reset();
+            }
+        } else if (input.kind == Kind::PointerCancel) {
+            projectAssetClick_.reset();
+            preserveNodeInspectorOnProjectAssetSelection_ = false;
+            clearProjectAssetDrag();
+        } else if (input.kind == Kind::Move) {
+            projectAssetClick_.reset();
+            if (projectAssetDragAssetId_) updateProjectAssetDrag(input.position);
+        } else if (projectAssetDragAssetId_) {
+            if (sample.dragging) {
+                finishProjectAssetDrag(input.position);
+            } else {
+                auto id = projectAssetAtPosition(tree, input.position);
+                if (!id) return Core::failure(std::move(id.error()));
+                if (projectAssetClick_.release(input, *id)) {
+                    queueEditorCommand(EditorCommand::OpenSelectedProjectAsset, *id);
+                }
+            }
+            if (!sample.dragging && projectAssetPointerDownPreservedNodeInspector_) {
+                preserveNodeInspectorOnProjectAssetSelection_ = true;
+                assetInspectorActive_ = false;
+            } else if (!pendingProjectAssetDrop_) {
+                preserveNodeInspectorOnProjectAssetSelection_ = false;
+            }
+            clearProjectAssetDrag();
+        }
     }
-    if (!projectAssetDragActive_ &&
-        reachedDragThreshold(projectAssetDragStartPosition_, event.input().position)) {
-        projectAssetDragActive_ = true;
-        preserveNodeInspectorOnProjectAssetSelection_ = true;
-        assetInspectorActive_ = false;
-        projectAssetClick_.reset();
-    }
+    return Core::success();
+}
+
+void EditorWorkspaceState::updateProjectAssetDrag(UI::UILogicalPoint position)
+{
+    preserveNodeInspectorOnProjectAssetSelection_ = true;
+    assetInspectorActive_ = false;
     const auto* draggedAsset =
         projectAssets_.inspectorSnapshot(projectAssetDragAssetId_);
     const bool compatibleSpriteAsset = draggedAsset != nullptr &&
         (draggedAsset->assetKind == Tina::AssetFormat::AssetKind::Sprite ||
          draggedAsset->assetKind == Tina::AssetFormat::AssetKind::Texture2D);
-    const bool pointerOverSpriteResource = projectAssetDragActive_ &&
-        pointInRect(inspectorSpriteResourceRect_, event.input().position);
+    const bool pointerOverSpriteResource = pointInRect(inspectorSpriteResourceRect_, position);
     projectAssetDragOverSpriteResource_ =
         pointerOverSpriteResource && compatibleSpriteAsset;
-    const bool pointerOverViewport = projectAssetDragActive_ &&
-        pointInRect(viewportLogicalRect_, event.input().position);
+    const bool pointerOverViewport = pointInRect(viewportLogicalRect_, position);
     projectAssetDragOverViewport_ =
-        projectAssetDragActive_ && workspaceMode_ == WorkspaceMode::World2D &&
+        workspaceMode_ == WorkspaceMode::World2D &&
         compatibleSpriteAsset && pointerOverViewport;
     hierarchyPreselectionStableId_ = 0U;
-    if (projectAssetDragActive_ && compatibleSpriteAsset) {
-        const u32 targetStableId =
-            hierarchyStableIdAtPosition(event.input().position).value_or(0U);
+    if (compatibleSpriteAsset) {
+        const u32 targetStableId = hierarchyStableIdAtPosition(position).value_or(0U);
         const EditorHierarchyRow* target = hierarchyRow(targetStableId);
         if (target != nullptr &&
             (target->kindName == "Sprite2D" ||
@@ -1062,119 +1123,56 @@ void EditorWorkspaceState::handleProjectAssetPointerMove(
             hierarchyPreselectionStableId_ = targetStableId;
         }
     }
-    if (projectAssetDragActive_) {
-        if (projectAssetDragOverViewport_ &&
-            !projectAssetDragOverSpriteResource_) {
-            authoringFeedback_ = "Drop to create a Sprite2D at the viewport position";
-        } else if (projectAssetDragOverSpriteResource_) {
-            authoringFeedback_ = "Drop to assign this resource in the Sprite Inspector";
-        } else if (hierarchyPreselectionStableId_ != 0U) {
-            authoringFeedback_ = "Drop to assign this resource to the Sprite node";
-        } else if ((pointerOverViewport || pointerOverSpriteResource) &&
-                   !compatibleSpriteAsset) {
-            authoringFeedback_ =
-                "This drop target requires a Sprite or Texture2D Project Asset";
-        }
-        event.consumeInputTransition();
-        event.preventDefaultAction();
-    } else {
-        preserveNodeInspectorOnProjectAssetSelection_ = false;
+    if (projectAssetDragOverViewport_ && !projectAssetDragOverSpriteResource_) {
+        authoringFeedback_ = "Drop to create a Sprite2D at the viewport position";
+    } else if (projectAssetDragOverSpriteResource_) {
+        authoringFeedback_ = "Drop to assign this resource in the Sprite Inspector";
+    } else if (hierarchyPreselectionStableId_ != 0U) {
+        authoringFeedback_ = "Drop to assign this resource to the Sprite node";
+    } else if ((pointerOverViewport || pointerOverSpriteResource) && !compatibleSpriteAsset) {
+        authoringFeedback_ = "This drop target requires a Sprite or Texture2D Project Asset";
     }
 }
 
-void EditorWorkspaceState::handleProjectAssetPointerUp(
-    UI::UIRoutedPointerEvent& event) noexcept
+void EditorWorkspaceState::finishProjectAssetDrag(UI::UILogicalPoint position)
 {
-    if (!projectAssetDragAssetId_ || event.input().pointer != projectAssetDragPointer_ ||
-        event.input().button != Tina::Platform::PointerButton::Primary) {
-        return;
-    }
-    const bool completedDrag = projectAssetDragActive_;
-    if (completedDrag) {
-        const bool droppedOnInspectorResource =
-            pointInRect(inspectorSpriteResourceRect_, event.input().position);
-        const auto target = hierarchyStableIdAtPosition(event.input().position);
-        if (droppedOnInspectorResource) {
-            const u32 selectedStableId = stableEntityIdForHierarchyItem(selectionKey_);
-            const auto* selectedRow = hierarchyRow(selectedStableId);
-            if (selectedStableId != 0U && selectedRow != nullptr &&
-                (selectedRow->kindName == "Sprite2D" ||
-                 selectedRow->kindName == "AnimatedSprite2D")) {
-                pendingProjectAssetDrop_ = ProjectAssetDropRequest{
-                    .assetId = projectAssetDragAssetId_,
-                    .target = ProjectAssetDropTarget::InspectorResourceSlot,
-                    .targetStableId = selectedStableId,
-                };
-            } else {
-                authoringFeedback_ =
-                    "Resource drag cancelled: select a Sprite node before dropping";
-            }
-        } else if (workspaceMode_ == WorkspaceMode::World2D &&
-                   pointInRect(viewportLogicalRect_, event.input().position)) {
+    if (pointInRect(inspectorSpriteResourceRect_, position)) {
+        const u32 selectedStableId = stableEntityIdForHierarchyItem(selectionKey_);
+        const auto* selectedRow = hierarchyRow(selectedStableId);
+        if (selectedStableId != 0U && selectedRow != nullptr &&
+            (selectedRow->kindName == "Sprite2D" || selectedRow->kindName == "AnimatedSprite2D")) {
             pendingProjectAssetDrop_ = ProjectAssetDropRequest{
                 .assetId = projectAssetDragAssetId_,
-                .target = ProjectAssetDropTarget::Viewport,
-                .viewportPosition = event.input().position,
-            };
-        } else if (target.has_value() && *target != 0U) {
-            pendingProjectAssetDrop_ = ProjectAssetDropRequest{
-                .assetId = projectAssetDragAssetId_,
-                .target = ProjectAssetDropTarget::HierarchyNode,
-                .targetStableId = *target,
+                .target = ProjectAssetDropTarget::InspectorResourceSlot,
+                .targetStableId = selectedStableId,
             };
         } else {
-            authoringFeedback_ =
-                "Resource drag cancelled: release over a Sprite node in Hierarchy";
+            authoringFeedback_ = "Resource drag cancelled: select a Sprite node before dropping";
         }
-        event.consumeInputTransition();
-        event.preventDefaultAction();
+    } else if (workspaceMode_ == WorkspaceMode::World2D && pointInRect(viewportLogicalRect_, position)) {
+        pendingProjectAssetDrop_ = ProjectAssetDropRequest{
+            .assetId = projectAssetDragAssetId_,
+            .target = ProjectAssetDropTarget::Viewport,
+            .viewportPosition = position,
+        };
+    } else if (const auto target = hierarchyStableIdAtPosition(position); target.value_or(0U) != 0U) {
+        pendingProjectAssetDrop_ = ProjectAssetDropRequest{
+            .assetId = projectAssetDragAssetId_,
+            .target = ProjectAssetDropTarget::HierarchyNode,
+            .targetStableId = *target,
+        };
     } else {
-        const auto index = projectAssetVisibleIndexAtPosition(event.input().position);
-        const auto* asset = index ? projectAssets_.visibleItem(
-            static_cast<Tina::Core::usize>(*index)) : nullptr;
-        if (asset == nullptr) {
-            projectAssetClick_.reset();
-        } else if (projectAssetClick_.release(event.input(), asset->assetId)) {
-            queueEditorCommand(EditorCommand::OpenSelectedProjectAsset, asset->assetId);
-        }
+        authoringFeedback_ = "Resource drag cancelled: release over a Sprite node in Hierarchy";
     }
-    event.releasePointerCapture();
-    projectAssetDragAssetId_ = {};
-    projectAssetDragActive_ = false;
-    projectAssetDragOverSpriteResource_ = false;
-    projectAssetDragOverViewport_ = false;
-    hierarchyPreselectionStableId_ = 0U;
-    if (!completedDrag && projectAssetPointerDownPreservedNodeInspector_) {
-        // Selecting an asset while a scene node is selected is an assignment
-        // input, not a context switch: the node Inspector stays published so the
-        // resource slot and its assign action remain reachable. The read-only
-        // Asset Inspector is reached explicitly by double-click / Open.
-        preserveNodeInspectorOnProjectAssetSelection_ = true;
-        assetInspectorActive_ = false;
-    } else if (!pendingProjectAssetDrop_.has_value()) {
-        preserveNodeInspectorOnProjectAssetSelection_ = false;
-    }
-    projectAssetPointerDownPreservedNodeInspector_ = false;
 }
 
-void EditorWorkspaceState::handleProjectAssetPointerCancel(
-    UI::UIRoutedPointerEvent& event) noexcept
+void EditorWorkspaceState::clearProjectAssetDrag() noexcept
 {
-    if (!projectAssetDragAssetId_ ||
-        event.input().pointer != projectAssetDragPointer_) {
-        return;
-    }
-    event.releasePointerCapture();
-    event.consumeInputTransition();
-    event.preventDefaultAction();
     projectAssetDragAssetId_ = {};
-    projectAssetDragActive_ = false;
     projectAssetDragOverSpriteResource_ = false;
     projectAssetDragOverViewport_ = false;
     hierarchyPreselectionStableId_ = 0U;
-    preserveNodeInspectorOnProjectAssetSelection_ = false;
     projectAssetPointerDownPreservedNodeInspector_ = false;
-    projectAssetClick_.reset();
 }
 
 } // namespace Tina::EditorApp::WorkspaceInternal

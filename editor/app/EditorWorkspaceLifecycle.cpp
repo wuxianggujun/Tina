@@ -1415,22 +1415,11 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     } else {
         projectAssetDropTargetRect_ = projectAssetListRect_;
     }
+    inspectorSpriteResourceRect_ = {};
     if (nodePropertySections_[0].resourceSlot.hasValue()) {
         if (auto rect = tree->committedLayoutRect(
                 nodePropertySections_[0].resourceSlot); rect) {
             inspectorSpriteResourceRect_ = *rect;
-        }
-        auto theme = tree->productTheme();
-        if (!theme) {
-            return Tina::Core::failure(std::move(theme.error()));
-        }
-        if (auto status = tree->setBoxPaint(
-                nodePropertySections_[0].resourceSlot,
-                UI::makeSolidBox(projectAssetDragOverSpriteResource_
-                                     ? theme->colors.primaryContainer
-                                     : theme->colors.surfaceContainerLow));
-            !status) {
-            return status;
         }
     }
     const u32 inspectorStableId = stableEntityIdForHierarchyItem(selectionKey_);
@@ -1445,6 +1434,21 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     }
     if (auto rect = tree->committedLayoutRect(viewportPreviewLayer_); rect) {
         viewportLogicalRect_ = *rect;
+    }
+    if (auto status = processProjectAssetPointerInput(*tree); !status) return status;
+    if (nodePropertySections_[0].resourceSlot.hasValue()) {
+        auto theme = tree->productTheme();
+        if (!theme) {
+            return Tina::Core::failure(std::move(theme.error()));
+        }
+        if (auto status = tree->setBoxPaint(
+                nodePropertySections_[0].resourceSlot,
+                UI::makeSolidBox(projectAssetDragOverSpriteResource_
+                                     ? theme->colors.primaryContainer
+                                     : theme->colors.surfaceContainerLow));
+            !status) {
+            return status;
+        }
     }
     if (viewportAssetDropIndicator_.hasValue()) {
         UI::UILayoutStyle dropStyle = fixedSize(
@@ -1462,16 +1466,6 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
                 viewportAssetDropIndicator_, dropStyle); !status) {
             return status;
         }
-    }
-    if (auto metrics = tree->virtualGridViewMetrics(projectAssetList_); metrics) {
-        projectAssetListMetrics_ = *metrics;
-    } else {
-        return Tina::Core::failure(std::move(metrics.error()));
-    }
-    if (auto style = tree->virtualGridViewStyle(projectAssetList_); style) {
-        projectAssetListStyle_ = *style;
-    } else {
-        return Tina::Core::failure(std::move(style.error()));
     }
     if (auto status = processPendingMenuToggle(*tree); !status) {
         return status;
