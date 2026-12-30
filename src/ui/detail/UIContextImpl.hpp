@@ -260,8 +260,14 @@ struct UIContext::Impl final {
         UINodeId node{};
         float offset = 0.0F;
     };
-    TextInputScroll committedTextInputScrollX{};
-    TextInputScroll candidateTextInputScrollX{};
+    struct TextInputHorizontalScroll final {
+        UINodeId node{};
+        float offset = 0.0F;
+        // Multiline IME previews may move the painted viewport temporarily.
+        float documentOffset = 0.0F;
+    };
+    TextInputHorizontalScroll committedTextInputScrollX{};
+    TextInputHorizontalScroll candidateTextInputScrollX{};
     // Only the focused edit can move its viewport while painting. Stage its
     // offset separately so reusing published rows never mutates live scroll.
     TextInputScroll candidateTextInputScrollY{};

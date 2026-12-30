@@ -582,12 +582,14 @@ namespace Tina::UI {
         return {};
     }
     const UICommittedContentPlacement& placement = entry->contentPlacement;
+    const float scrollX = committedTextInputScrollX.node == textEdit
+                              ? committedTextInputScrollX.offset : 0.0F;
+    const float relativeX = position.x - placement.origin.x + scrollX;
     if (textEdit.index() < textEditMultilineByNodeIndex.size() &&
         textEditMultilineByNodeIndex[textEdit.index()].enabled &&
         textEdit.index() < textEditVisualLayoutsByNodeIndex.size() &&
         textEditVisualLayoutsByNodeIndex[textEdit.index()].lineCount != 0)
     {
-        const float relativeX = position.x - placement.origin.x;
         const float relativeY = position.y - placement.origin.y;
         const WidgetTextState& textState = textStatesByIndex[textEdit.index()];
         const float fallbackAdvance = textState.style.logicalSize * textState.style.advanceScale;
@@ -608,9 +610,6 @@ namespace Tina::UI {
     {
         return {};
     }
-    const float scrollX = committedTextInputScrollX.node == textEdit
-                              ? committedTextInputScrollX.offset : 0.0F;
-    const float relativeX = position.x - placement.origin.x + scrollX;
     const float fallbackAdvance =
         textState.style.logicalSize * textState.style.advanceScale;
 

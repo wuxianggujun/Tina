@@ -504,6 +504,55 @@ TEST(FreeTypeTextMeasurementTests, SingleLinePreeditKeepsAlignedGlyphsAndCaretSt
     }
 }
 
+TEST(FreeTypeTextMeasurementTests, MultilineNoWrapSharesFractionalRunOriginAcrossImeCommitAndClipping)
+{
+    const auto font = loadFontBytes(resolveOptionalFontPath());
+    if (font.empty()) { GTEST_SKIP() << "No outline font fixture"; }
+    auto windows = WindowPool::Create(1).value();
+    const auto window = windows.tryEmplace(1).value();
+    auto context = UI::UIContext::Create(window, {.applyDefaultProductChrome = false},
+        UI::createFreeTypeTextRasterizer().value()).value();
+    ASSERT_TRUE(context->text().openTextFont(font));
+    ASSERT_TRUE(context->text().setRasterScale({1.5F, 1.5F}));
+    auto root = context->authoring().rootBuilder().createRoot().value();
+    auto updater = context->authoring().treeUpdater(root).value();
+    auto descriptor = UI::makeTextEditElement("Wi中Wi\nAiB");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 15.5F, .lineHeightScale = 1.25F,
+                                           .pixelSnap = UI::UITextPixelSnap::RunOrigin};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    descriptor.textEditMultiline = {.enabled = true, .maximumVisualLines = 2};
+    descriptor.layout.size.width = UI::UILayoutLength::Px(36.5F);
+    descriptor.layout.size.height = UI::UILayoutLength::Px(48.0F);
+    descriptor.layout.padding.left = 4.25F;
+    const auto edit = updater.createElement(root.rootNodeId(), descriptor).value();
+    constexpr UI::UILogicalSize viewport{120, 60};
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    ASSERT_TRUE(context->input().requestFocus(edit));
+    ASSERT_TRUE(updater.setTextSelection(edit, {7, 8}));
+    const auto started = context->text().routeTextComposition(window, Platform::PlatformFrameId{1},
+        1, "中文输入", 4, Platform::TextCompositionStage::Started);
+    ASSERT_TRUE(started && started->applied);
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    const auto preview = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(preview);
+    EXPECT_FLOAT_EQ(preview->right(), 36.5F);
+    const auto entries = context->publication().committedPaint().entries();
+    ASSERT_FALSE(entries.empty());
+    const auto x = entries.back().glyphRunOrigin.x;
+    EXPECT_LT(x, 0.0F);
+    for (const auto& entry : entries) { EXPECT_FLOAT_EQ(entry.glyphRunOrigin.x, x); }
+    const auto committed = context->text().routeTextInput(window, Platform::PlatformFrameId{2}, 2, "中文输入");
+    ASSERT_TRUE(committed && committed->applied);
+    ASSERT_TRUE(context->publication().commitLayout(viewport));
+    EXPECT_EQ(context->publication().committedTextInputCaretRect(), preview);
+    ASSERT_TRUE(context->publication().commitLayout({20, 60}));
+    EXPECT_FALSE(context->publication().committedTextInputCaretRect());
+    const auto clipped = context->publication().committedPaint().entries();
+    ASSERT_FALSE(clipped.empty());
+    EXPECT_EQ(clipped.back().worldRect, *preview);
+    for (const auto& entry : clipped) { EXPECT_FLOAT_EQ(entry.glyphRunOrigin.x, x); }
+}
+
 TEST(FreeTypeTextMeasurementTests, MultilinePaintBudgetFollowsViewportAndCaret)
 {
     const auto font = loadFontBytes(resolveOptionalFontPath());

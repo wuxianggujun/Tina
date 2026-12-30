@@ -57,12 +57,12 @@ struct UITextEditPaintState final {
 struct UITextEditCaretGeometry final {
     UILogicalRect worldRect{};
     UILogicalRect effectiveClip{};
-    float scrollX = 0.0F;
 };
 
 struct UITextEditPaintResult final {
     std::optional<UITextEditCaretGeometry> caret{};
-    // An ancestor may clip the caret even after the edit scrolled to it.
+    // The viewport survives even when the caret row was culled.
+    float scrollX = 0.0F;
     float scrollY = 0.0F;
 };
 

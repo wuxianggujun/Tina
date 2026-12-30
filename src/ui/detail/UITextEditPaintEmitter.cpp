@@ -388,6 +388,18 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
     UILogicalPoint caretRunOrigin{};
     const bool followsGlyphRun = hasRaster(state);
     const auto pixelSnap = followsGlyphRun ? state.style.pixelSnap : UITextPixelSnap::None;
+    const auto& box = layout.contentPlacement.contentBox;
+    const bool scrollRows = state.focused && state.multilineEnabled &&
+                            state.wrapMode == UITextEditWrapMode::NoWrap && box.width > 0.0F;
+    const usize firstEntry = output.size();
+    float scrollX = 0.0F;
+    if (scrollRows)
+    {
+        // Keep the viewport while browsing vertically, even if the caret row
+        // is culled. A wider box or a shorter document can reduce its extent.
+        const float extent = startX - box.x + state.intrinsicWidth - box.width;
+        scrollX = std::clamp(state.scrollX, 0.0F, (std::max)(0.0F, extent));
+    }
     for (usize index = rows.first; index < rows.end; ++index)
     {
         const auto& line = display.lines[index];
@@ -409,14 +421,29 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
             lineWidth = batch->metrics.measuredSize.width;
             baselineY += batch->baselineFromLineTop;
         }
-        float lineX = startX;
+        float lineX = startX - scrollX;
         if (index == selectedLine)
         {
             const float caretX = textEditCaretHorizontalPosition(display.caret - line.beginCodepoint, fallback, scalars);
-            float scrollX = 0.0F;
-            const UILogicalRect& box = layout.contentPlacement.contentBox;
             const float caretWidth = (std::min)(CaretWidth, box.width);
-            if (!state.multilineEnabled && box.width > 0.0F)
+            if (scrollRows)
+            {
+                const float insertion = startX - box.x + caretX;
+                const float next = std::clamp(scrollX, insertion - box.width, insertion);
+                if (next != scrollX)
+                {
+                    // Reuse this row's shaped caret. Only earlier visible rows
+                    // of this edit need adjustment, never their viewport clips.
+                    lineX = startX - next;
+                    for (auto& entry : std::span(output).subspan(firstEntry))
+                    {
+                        entry.worldRect.x += scrollX - next;
+                        if (followsGlyphRun) { entry.glyphRunOrigin.x = lineX; }
+                    }
+                    scrollX = next;
+                }
+            }
+            else if (!state.multilineEnabled && box.width > 0.0F)
             {
                 // Only center/end origins depend on the width of the composed
                 // line. Keep the published origin for start/stretch placement.
@@ -438,11 +465,11 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
             float caretLeft = lineX + caretX;
             // Fit the stroke inside a full row without shifting text or pinning
             // offscreen insertion points to the edge of the viewport.
-            if (state.multilineEnabled && caretLeft <= box.right())
+            if (state.multilineEnabled && (scrollRows || caretLeft <= box.right()))
             {
                 caretLeft = (std::min)(caretLeft, box.right() - caretWidth);
             }
-            caret = UITextEditCaretGeometry{{caretLeft, y, caretWidth, height}, layout.effectiveClip, scrollX};
+            caret = UITextEditCaretGeometry{{caretLeft, y, caretWidth, height}, layout.effectiveClip};
         }
         const UILogicalPoint runOrigin = followsGlyphRun ? UILogicalPoint{lineX, baselineY} : UILogicalPoint{};
         // Paint the caret last, but retain its own row's scrolled baseline.
@@ -475,6 +502,6 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
             .kind = UICommittedPaintKind::SolidQuad, .glyphRunOrigin = caretRunOrigin,
             .glyphPixelSnap = pixelSnap, .followsGlyphRun = followsGlyphRun});
     }
-    return UITextEditPaintResult{caret, rows.scroll};
+    return UITextEditPaintResult{caret, scrollX, rows.scroll};
 }
 } // namespace Tina::UI::Detail

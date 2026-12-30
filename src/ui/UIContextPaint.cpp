@@ -821,7 +821,7 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         .scrollY = nodeIndex < scrollYByNodeIndex.size()
                        ? scrollYByNodeIndex[nodeIndex] : 0.0F,
         .scrollX = focused && committedTextInputScrollX.node == node
-                       ? committedTextInputScrollX.offset : 0.0F,
+                       ? committedTextInputScrollX.documentOffset : 0.0F,
     };
 }
 
@@ -1002,9 +1002,10 @@ Core::Status UIContext::Impl::appendTextGlyphPaints(std::pmr::vector<UICommitted
     {
         candidateTextInputScrollY = {layoutEntry.node, appended->scrollY};
     }
-    if (caretGeometry && caretGeometry->scrollX != 0.0F)
+    if (state.focused)
     {
-        candidateTextInputScrollX = {layoutEntry.node, caretGeometry->scrollX};
+        const float documentX = state.multilineEnabled && state.preeditActive ? state.scrollX : appended->scrollX;
+        candidateTextInputScrollX = {layoutEntry.node, appended->scrollX, documentX};
     }
     if (caretGeometry.has_value() && caretGeometry->effectiveClip.width > 0.0F &&
         caretGeometry->effectiveClip.height > 0.0F &&

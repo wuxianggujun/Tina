@@ -462,7 +462,9 @@ TEST_F(UITextEditTest, MultilinePreeditShapesTheCompositionOncePerPaintAttempt)
     EXPECT_EQ(tree.textSelection(edit).value(), (UI::UITextSelection{64, 63}));
 }
 
-TEST_F(UITextEditTest, FailedPaintOnlyCommitKeepsPublishedMultilinePointerRow)
+class MultilineFailedPaintTest : public UITextEditTest, public ::testing::WithParamInterface<UI::UITextEditWrapMode> {};
+
+TEST_P(MultilineFailedPaintTest, KeepsPublishedPointerRowAndColumn)
 {
     auto rasterizer = std::make_unique<VariableAdvanceTextRasterizer>();
     auto* probe = rasterizer.get();
@@ -475,7 +477,7 @@ TEST_F(UITextEditTest, FailedPaintOnlyCommitKeepsPublishedMultilinePointerRow)
     descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .lineHeightScale = 1.5F};
     descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
     descriptor.textEditMultiline = {
-        .enabled = true, .wrapMode = UI::UITextEditWrapMode::SoftWrap, .maximumVisualLines = 4};
+        .enabled = true, .wrapMode = GetParam(), .maximumVisualLines = 4};
     const auto edit = tree.createElement(localRoot.rootNodeId(), descriptor).value();
     assertOk(tree.setLayoutStyle(edit, fixedSize(24.0F, 15.0F)));
     const auto label = tree.createElement(localRoot.rootNodeId(), UI::makeLabelElement("i")).value();
@@ -488,7 +490,7 @@ TEST_F(UITextEditTest, FailedPaintOnlyCommitKeepsPublishedMultilinePointerRow)
     const auto revision = local->statistics().paintRevision;
 
     // The collapsed caret only needs shaping during append. Fail on the
-    // following label after the edit has staged a scroll to the last row.
+    // following label after the edit has staged a vertical or horizontal scroll.
     assertOk(tree.setTextSelection(edit, {3, 3}));
     probe->shapeCalls = 0;
     probe->failRasterAfterShape = "i";
@@ -504,6 +506,9 @@ TEST_F(UITextEditTest, FailedPaintOnlyCommitKeepsPublishedMultilinePointerRow)
     assertOk(local->publication().commitLayout(viewport));
     EXPECT_GT(local->statistics().paintRevision, revision);
 }
+
+INSTANTIATE_TEST_SUITE_P(TextEdit, MultilineFailedPaintTest,
+    ::testing::Values(UI::UITextEditWrapMode::SoftWrap, UI::UITextEditWrapMode::NoWrap));
 
 TEST_F(UITextEditTest, MultilinePointerUsesLiveGraphemeBoundariesBeforeRepublishingLayout)
 {
@@ -753,7 +758,7 @@ TEST_F(UITextEditTest, MultilineCaretFitsAtFullWidthWrapAndCompositionBoundaries
     EXPECT_EQ(updater.text(*edit).value(), "A中B");
 }
 
-TEST_F(UITextEditTest, MultilineNoWrapDistinguishesFullRowsFromOffscreenCarets)
+TEST_F(UITextEditTest, MultilineNoWrapKeepsFullRowsStillAndRevealsOverflowInNarrowBoxes)
 {
     auto descriptor = UI::makeTextEditElement("AB\nC");
     descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .advanceScale = 0.5F, .lineHeightScale = 1.5F};
@@ -774,12 +779,98 @@ TEST_F(UITextEditTest, MultilineNoWrapDistinguishesFullRowsFromOffscreenCarets)
 
     assertOk(updater.setLayoutStyle(*edit, fixedSize(1.0F, 30.0F)));
     publishLayout();
-    EXPECT_FALSE(context->publication().committedTextInputCaretRect());
+    const auto end = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(end);
+    EXPECT_EQ(*end, (UI::UILogicalRect{0.0F, 0.0F, 1.0F, 15.0F}));
+    EXPECT_FLOAT_EQ(context->publication().committedPaint().entries().front().worldRect.x, -9.0F);
     assertOk(updater.setTextSelection(*edit, {0, 0}));
     publishLayout();
+    EXPECT_FLOAT_EQ(context->publication().committedPaint().entries().front().worldRect.x, 0.0F);
     const auto narrow = context->publication().committedTextInputCaretRect();
     ASSERT_TRUE(narrow);
     EXPECT_EQ(*narrow, (UI::UILogicalRect{0.0F, 0.0F, 1.0F, 15.0F}));
+}
+
+TEST_F(UITextEditTest, MultilineNoWrapScrollsEveryRowAndUsesPublishedOffsetForDragSelection)
+{
+    auto descriptor = UI::makeTextEditElement("A中CDE\nFGHIJ\nKLMNO");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .advanceScale = 0.5F, .lineHeightScale = 1.5F};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    descriptor.textEditMultiline = {.enabled = true, .maximumVisualLines = 3};
+    const auto edit = updater.createElement(root.rootNodeId(), descriptor).value();
+    assertOk(updater.setLayoutStyle(edit, fixedSize(15.0F, 45.0F)));
+    focusWithTab(edit);
+    assertOk(updater.setTextSelection(edit, {0, 11}));
+    publishLayout();
+    const auto entries = context->publication().committedPaint().entries();
+    ASSERT_EQ(entries.size(), 18U); // 15 glyphs, two selection spans, one caret.
+    for (const auto& entry : entries) { EXPECT_FLOAT_EQ(entry.glyphRunOrigin.x, -10.0F); }
+    EXPECT_EQ(entries.front().worldRect, (UI::UILogicalRect{-10, 0, 25, 15}));
+    EXPECT_FLOAT_EQ(entries[1].worldRect.x, -10.0F);
+    EXPECT_FLOAT_EQ(entries[12].worldRect.x, -10.0F);
+    EXPECT_EQ(entries.back().worldRect, (UI::UILogicalRect{13, 15, 2, 15}));
+    EXPECT_EQ(context->publication().committedTextInputCaretRect(), entries.back().worldRect);
+
+    const auto down = context->input().routePointerInput(makePrimaryPointerDown(window, 1, 1.0F, 2.0F));
+    ASSERT_TRUE(down && down->consumed);
+    EXPECT_EQ(updater.textSelection(edit).value(), (UI::UITextSelection{2, 2}));
+    publishLayout();
+    const auto move = context->input().routePointerInput(
+        makePrimaryPointerInput(window, UI::UIRoutedPointerEventKind::Move, 2, 6.0F, 32.0F));
+    ASSERT_TRUE(move);
+    EXPECT_EQ(updater.textSelection(edit).value(), (UI::UITextSelection{2, 15}));
+    const auto up = context->input().routePointerInput(
+        makePrimaryPointerInput(window, UI::UIRoutedPointerEventKind::ButtonUp, 3, 11.0F, 32.0F));
+    ASSERT_TRUE(up && up->consumed);
+    EXPECT_EQ(updater.textSelection(edit).value(), (UI::UITextSelection{2, 16}));
+    assertOk(updater.setLayoutStyle(edit, fixedSize(30.0F, 45.0F)));
+    publishLayout();
+    EXPECT_FLOAT_EQ(context->publication().committedPaint().entries().front().glyphRunOrigin.x, 0.0F);
+}
+
+TEST_F(UITextEditTest, MultilineNoWrapRestoresHorizontalViewportOnImeCancelAndKeepsItWhileBrowsing)
+{
+    auto descriptor = UI::makeTextEditElement("ABCDE\nFGHIJ\nKLMNO");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .advanceScale = 0.5F, .lineHeightScale = 1.5F};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    descriptor.textEditMultiline = {.enabled = true, .maximumVisualLines = 3, .wheelStep = 30.0F};
+    const auto edit = updater.createElement(root.rootNodeId(), descriptor).value();
+    assertOk(updater.setLayoutStyle(edit, fixedSize(15.0F, 15.0F)));
+    focusWithTab(edit);
+    const auto expectOrigin = [&](float x) {
+        publishLayout();
+        const auto entries = context->publication().committedPaint().entries();
+        ASSERT_FALSE(entries.empty());
+        for (const auto& entry : entries) { EXPECT_FLOAT_EQ(entry.glyphRunOrigin.x, x); }
+    };
+    assertOk(updater.setTextSelection(edit, {4, 4}));
+    expectOrigin(-5.0F);
+    assertOk(updater.setTextSelection(edit, {2, 2}));
+    expectOrigin(-5.0F);
+    const auto before = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(before);
+    const auto started = context->text().routeTextComposition(
+        window, Platform::PlatformFrameId{1}, 1, "中文输入", 4, Platform::TextCompositionStage::Started);
+    ASSERT_TRUE(started && started->applied);
+    expectOrigin(-15.0F);
+    ASSERT_TRUE(context->publication().committedTextInputCaretRect());
+    const auto cancelled = context->text().routeTextComposition(
+        window, Platform::PlatformFrameId{2}, 2, "", 0, Platform::TextCompositionStage::Cancelled);
+    ASSERT_TRUE(cancelled && cancelled->applied);
+    expectOrigin(-5.0F);
+    EXPECT_EQ(context->publication().committedTextInputCaretRect(), before);
+
+    auto wheel = makePrimaryPointerInput(window, UI::UIRoutedPointerEventKind::Wheel, 3, 1.0F, 2.0F);
+    wheel.delta.y = -1.0F;
+    const auto scrolled = context->input().routePointerInput(wheel);
+    ASSERT_TRUE(scrolled && scrolled->consumed);
+    expectOrigin(-5.0F);
+    EXPECT_FALSE(context->publication().committedTextInputCaretRect());
+    const auto down = context->input().routePointerInput(makePrimaryPointerDown(window, 4, 1.0F, 2.0F));
+    ASSERT_TRUE(down && down->consumed);
+    EXPECT_EQ(updater.textSelection(edit).value(), (UI::UITextSelection{13, 13}));
+    assertOk(context->input().clearFocus());
+    expectOrigin(0.0F);
 }
 
 TEST_F(UITextEditTest, MultilineCaretIncludesContentAlignmentWhenRevealingTheLastRow)
