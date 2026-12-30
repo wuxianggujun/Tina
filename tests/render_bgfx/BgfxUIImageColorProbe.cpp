@@ -1,26 +1,14 @@
-#include "BgfxRenderDevice.hpp"
-#include "WindowSurfaceLeaseAccess.hpp"
+#include "BgfxUIReadback.hpp"
 
-#include <tina/core/id/GenerationPool.hpp>
-#include <tina/render/RenderFramePacket.hpp>
 #include <tina/ui/UIPaint.hpp>
 
 #include <gtest/gtest.h>
-
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
 
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <format>
-#include <memory>
 #include <span>
-#include <thread>
-#include <type_traits>
-#include <utility>
 
 namespace Tina::Render::Bgfx {
 namespace {
@@ -58,9 +46,6 @@ i32 overWhite(u8 value, u8 alpha, bool decode)
 
 void checkColorRows(const Rgba8FrameCapture& frame)
 {
-    ASSERT_EQ(frame.width, Width);
-    ASSERT_EQ(frame.height, Height);
-    ASSERT_EQ(frame.byteCount(), Width * Height * 4U);
     constexpr std::array rows{"SpriteLinear", "ImageLinear", "Solid", "ImageSrgb", "SpriteSrgb"};
     for (u32 row = 0; row < rows.size(); ++row)
     {
@@ -92,35 +77,9 @@ void checkColorRows(const Rgba8FrameCapture& frame)
 
 TEST(BgfxUIImageColorProbe, DirectPresentationMatchesSolidPaintWithUndecodedAtlas)
 {
-    // A real swap chain with no visible window or input focus. Destroy it after the device.
-    std::unique_ptr<std::remove_pointer_t<HWND>, decltype(&DestroyWindow)> window(
-        CreateWindowExW(0, L"STATIC", L"Tina UI color probe", WS_POPUP, 0, 0, Width, Height,
-                        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr), &DestroyWindow);
-    ASSERT_NE(window.get(), nullptr) << GetLastError();
-    struct Surface final {};
-    auto pool = Core::GenerationPool<Surface, Integration::WindowSurfaceRegistryTag>::Create(1);
-    ASSERT_TRUE(pool);
-    const auto id = pool->tryEmplace();
-    ASSERT_TRUE(id);
-    auto control = std::make_shared<Integration::Detail::NativeWindowSurfaceLeaseControl>();
-    control->ownerThread = std::this_thread::get_id();
-    auto lease = Integration::Detail::NativeWindowSurfaceLeaseAccess::Create(
-        control, *id, {.kind = Integration::Detail::NativeWindowBindingKind::Win32,
-                       .nativeWindow = reinterpret_cast<Core::uintptr>(window.get())});
-    ASSERT_TRUE(lease) << lease.error().message;
-    const RenderSurfaceState surface{
-        .surface = {id->owner().value(), id->index(), id->generation()},
-        .framebufferExtent = {Width, Height},
-        .sourceMetricsRevision = 1,
-        .surfaceRevision = 1,
-        .availability = RenderSurfaceAvailability::Active,
-    };
-    auto created = createBgfxRenderDevice({.initialPrimaryWindowSurface = surface,
-                                           .shadowMapExtents = {128, 128, 128},
-                                           .rendererApi = RendererApi::Direct3D11,
-                                           .vsync = false}, std::move(*lease));
-    ASSERT_TRUE(created) << created.error().message;
-    auto& device = **created;
+    BgfxUIReadback probe;
+    ASSERT_NO_FATAL_FAILURE(probe.initialize(Width, Height));
+    auto& device = probe.device();
 
     const Texture2DUploadLevel level{Swatches, 1, std::as_bytes(std::span{Pixels})};
     RenderFramePacket packet({.resourceCapacity = 2});
@@ -175,22 +134,14 @@ TEST(BgfxUIImageColorProbe, DirectPresentationMatchesSolidPaintWithUndecodedAtla
     ASSERT_TRUE(world) << world.error().message;
     auto list = ui->commit();
     ASSERT_TRUE(list) << list.error().message;
-    ASSERT_TRUE(device.requestPrimaryFrameCaptureOnNextPresent());
-    auto submitted = device.submitFrame({.frameIndex = packet.frameIndex(), .primaryWindowSurface = surface,
-                                         .resources = packet.resourceTableView(),
-                                         .primaryWindowUIDisplayList = *list, .primaryWorldScene = *world});
-    ASSERT_TRUE(submitted) << submitted.error().message;
-    ASSERT_TRUE(submitted->requiresPresent());
-    ASSERT_TRUE(device.present());
-    auto frame = device.collectPrimaryFrameCapture();
-    ASSERT_TRUE(frame) << frame.error().message;
-    ASSERT_TRUE(packet.complete());
+    Rgba8FrameCapture frame;
+    ASSERT_NO_FATAL_FAILURE(probe.capture(packet, *list, *world, frame));
     for (auto texture : textures)
     {
         EXPECT_TRUE(device.destroyTexture2D(texture));
     }
 
-    checkColorRows(*frame);
+    checkColorRows(frame);
 }
 
 } // namespace

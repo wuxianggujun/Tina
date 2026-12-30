@@ -643,27 +643,51 @@ struct ProjectedQuad final {
     const double endY = static_cast<double>(end.y);
     const double deltaX = endX - startX;
     const double deltaY = endY - startY;
-    const double length = std::hypot(deltaX, deltaY);
-    if (!std::isfinite(length) || length <= 0.0)
+    // Recognize the authored one-pixel width before rounding the two edges
+    // independently to float. Their difference can otherwise miss 1 by an
+    // ulp of the position. Snap only the normal, preserving cap positions
+    // and the winding for either direction of travel.
+    std::array<DoublePoint, 4> projected;
+    if (deltaY == 0.0 && deltaX != 0.0 && thickness == static_cast<float>(1.0 / projection.scaleY))
     {
-        return Core::failure(Core::CoreErrorCode::InvalidArgument,
-                             "A committed UI line is degenerate");
+        const double x0 = projection.viewportLeft + startX * projection.scaleX;
+        const double x1 = projection.viewportLeft + endX * projection.scaleX;
+        const double row = std::floor(projection.viewportTop + startY * projection.scaleY);
+        const double y0 = deltaX > 0.0 ? row : row + 1.0;
+        const double y1 = deltaX > 0.0 ? row + 1.0 : row;
+        projected = {{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}};
     }
-    const double halfThickness = static_cast<double>(thickness) * 0.5;
-    const double normalX = -deltaY / length * halfThickness;
-    const double normalY = deltaX / length * halfThickness;
-    const auto projectCorner = [&](double logicalX, double logicalY) noexcept {
-        return DoublePoint{
-            .x = projection.viewportLeft + logicalX * projection.scaleX,
-            .y = projection.viewportTop + logicalY * projection.scaleY,
+    else if (deltaX == 0.0 && deltaY != 0.0 && thickness == static_cast<float>(1.0 / projection.scaleX))
+    {
+        const double y0 = projection.viewportTop + startY * projection.scaleY;
+        const double y1 = projection.viewportTop + endY * projection.scaleY;
+        const double column = std::floor(projection.viewportLeft + startX * projection.scaleX);
+        const double x0 = deltaY > 0.0 ? column + 1.0 : column;
+        const double x1 = deltaY > 0.0 ? column : column + 1.0;
+        projected = {{{x0, y0}, {x0, y1}, {x1, y1}, {x1, y0}}};
+    }
+    else
+    {
+        const double length = std::hypot(deltaX, deltaY);
+        if (!std::isfinite(length) || length <= 0.0)
+        {
+            return Core::failure(Core::CoreErrorCode::InvalidArgument,
+                                 "A committed UI line is degenerate");
+        }
+        const double halfThickness = static_cast<double>(thickness) * 0.5;
+        const double normalX = -deltaY / length * halfThickness;
+        const double normalY = deltaX / length * halfThickness;
+        const auto projectCorner = [&](double logicalX, double logicalY) noexcept {
+            return DoublePoint{
+                .x = projection.viewportLeft + logicalX * projection.scaleX,
+                .y = projection.viewportTop + logicalY * projection.scaleY,
+            };
         };
-    };
-    const std::array projected{
-        projectCorner(startX - normalX, startY - normalY),
-        projectCorner(endX - normalX, endY - normalY),
-        projectCorner(endX + normalX, endY + normalY),
-        projectCorner(startX + normalX, startY + normalY),
-    };
+        projected = {projectCorner(startX - normalX, startY - normalY),
+                     projectCorner(endX - normalX, endY - normalY),
+                     projectCorner(endX + normalX, endY + normalY),
+                     projectCorner(startX + normalX, startY + normalY)};
+    }
 
     constexpr double MinimumCoordinate =
         static_cast<double>((std::numeric_limits<i32>::min)());

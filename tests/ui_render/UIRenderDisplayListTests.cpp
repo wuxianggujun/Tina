@@ -1125,6 +1125,41 @@ TEST_F(UIRenderDisplayListTest, Projects45DegreeSolidLineAsExactParallelogramWit
     EXPECT_EQ(result->displayList.statistics().solidQuadCommandCount, 1U);
 }
 
+TEST_F(UIRenderDisplayListTest, SnapsOnlyOnePixelLineNormalsBeforeRoundingFractionalVertices)
+{
+    constexpr UI::UILogicalRect clip{0, 0, 100, 100};
+    auto horizontal = solidEntry(0, {2, 10, 17, 2}, clip);
+    horizontal.kind = UI::UICommittedPaintKind::SolidLine;
+    horizontal.lineStart = {18.5F, 10.6F};
+    horizontal.lineEnd = {2.5F, 10.6F};
+    horizontal.lineThickness = 100.0F / 150;
+    auto vertical = solidEntry(1, {10, 2, 2, 17}, clip);
+    vertical.kind = UI::UICommittedPaintKind::SolidLine;
+    vertical.lineStart = {10.6F, 2.5F};
+    vertical.lineEnd = {10.6F, 18.5F};
+    vertical.lineThickness = 100.0F / 125;
+    auto thinner = horizontal;
+    thinner.paintOrdinal = 2;
+    thinner.lineThickness = std::nextafter(horizontal.lineThickness, 0.0F);
+    const std::array entries{horizontal, vertical, thinner};
+    auto builder = createBuilder({.commandCount = 3, .clipCount = 0, .batchCount = 1});
+    const auto result = Integration::buildUIDisplayList(
+        builder, paintView(entries, {100, 100}), {.framebufferViewport = {3, 2, 125, 150}});
+    ASSERT_TRUE(result) << result.error().message;
+    const auto commands = result->displayList.commands();
+    ASSERT_EQ(commands.size(), entries.size());
+    ASSERT_EQ(result->displayList.batches().size(), 1U);
+    EXPECT_EQ(commands[0].bounds, (Render::UIPixelRect{6, 17, 21, 1}));
+    EXPECT_EQ(commands[0].vertices, (Render::UISolidQuadVertices{
+        {26.125F, 18}, {6.125F, 18}, {6.125F, 17}, {26.125F, 17}}));
+    EXPECT_EQ(commands[1].bounds, (Render::UIPixelRect{16, 5, 1, 25}));
+    EXPECT_EQ(commands[1].vertices, (Render::UISolidQuadVertices{
+        {17, 5.75F}, {17, 29.75F}, {16, 29.75F}, {16, 5.75F}}));
+    ASSERT_TRUE(commands[2].vertices);
+    EXPECT_FLOAT_EQ(commands[2].vertices->topLeft.y, 18.4F);
+    EXPECT_FLOAT_EQ(commands[2].vertices->bottomLeft.y, 17.4F);
+}
+
 TEST_F(UIRenderDisplayListTest, RetainsOffscreenSolidLineGeometryAndSubmitsViewportScissor)
 {
     const std::array entries{

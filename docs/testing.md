@@ -151,6 +151,23 @@ cleanupStatus=complete
 临时资源状态非零、`buildTreeState` 不是 `absent`，或存在未登记的保留目录，都必须将 gate 标记为收尾未完成，
 不能报告“资源已释放”。无法查询的字段必须写 `unknown` 和原因，不能用 `0` 代替未知状态。
 
+## UI 细线读回测试
+
+Windows 上的 `tina_ui_line_coverage_probe` 使用隐藏窗口和 D3D11，关闭 MSAA。与图集颜色测试一样，
+需要显式构建，不加入默认无 GPU 测试集。
+
+```powershell
+cmake --build --preset windows-vnext-bgfx-product-2d-debug --target tina_ui_line_coverage_probe --parallel 2 -- /nr:false
+out\build\windows-msvc-vnext-bgfx-product-2d\bin\Debug\tina_ui_line_coverage_probe.exe
+```
+
+测试保持 210×210 帧缓冲不变，依次提交 210、168、140、120、105 逻辑单位的正方形视口，
+对应 100%、125%、150%、175%、200% 的 UI 投影。每帧从 `makeCanvasLine` 经过布局、绘制快照和
+DisplayList 到主窗口回读。黑底白线的 RGB 值应等于像素覆盖面积乘以 255。逐像素检查水平线、
+反向竖线的线身与平头端点，45° 斜线按像素内三角形面积计算。纯黑、纯白要求精确匹配，部分覆盖
+允许 1 级量化偏差。GoogleTest 报告按缩放比例记录穿过线身的连续三个像素值。
+此项验证同一设备上的逻辑到物理像素投影，不覆盖系统 DPI 切换、多显示器或跨 GPU 金标。
+
 ## 图集颜色读回测试
 
 Windows 上可单独运行 `tina_ui_image_color_probe`。它需要 D3D11 设备，用隐藏窗口读回一帧，

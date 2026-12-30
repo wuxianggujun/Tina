@@ -482,8 +482,9 @@ Scene/Runtime writer 不能创建 GPU resource。产品 State 在安全阶段上
 UI paint 通过 integration 转为固定容量 DisplayList。当前 command/batch 支持 SolidQuad、SolidEllipse、Glyph
 与 ImageQuad；clip 仍为 axis-aligned scissor。UI authoring 的 `UIBoxPaint` 支持 Rectangle/Ellipse/Line，
 Canvas 支持 `SolidRect`/`SolidEllipse`/`SolidLine`。SolidLine committed entry 保存 world-space 端点、logical
-thickness 和 conservative envelope；integration 在 logical 空间构造线宽法向的四个角点，再对每个角点分别
-应用 framebuffer `scaleX/scaleY`，以 exact `UISolidQuadVertices` 写入 SolidQuad command。其 integer bounds
+thickness 和 conservative envelope。水平线的逻辑厚度等于 `1 / scaleY`、竖线等于 `1 / scaleX` 时，
+integration 直接把线身投影到单行或单列，端点保留亚像素精度。其余线段在 logical 空间构造线宽法向的四个角点，
+再分别应用 framebuffer `scaleX/scaleY`，以 exact `UISolidQuadVertices` 写入 SolidQuad command。其 integer bounds
 只用于 culling/clip，因此 `scaleX != scaleY` 的 anisotropic 投影保留精确四顶点，不依赖 angle 或单一像素
 thickness 近似。
 
