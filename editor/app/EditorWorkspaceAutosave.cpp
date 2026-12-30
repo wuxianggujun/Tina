@@ -17,6 +17,13 @@ namespace {
     return 16U * 1024U * 1024U;
 }
 
+void setAutosaveFailureFeedback(std::string& feedback, std::string_view message) noexcept
+try {
+    feedback.assign(message);
+} catch (const std::bad_alloc&) {
+    // Reporting an allocation failure must not terminate the editor.
+}
+
 [[nodiscard]] std::string autosaveStem(Tina::Editor::EditorDocumentKey key)
 {
     const auto assetStem = [id = key.assetId](std::string_view prefix) -> std::string {
@@ -269,26 +276,30 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
         static_cast<double>(editorSettings_.autosaveMinutes) * 60.0;
     std::filesystem::path physicalDirectory;
     bool directoryChecked = false;
-    // Resolve the cache once, and only when a modified document is due.
+    // Resolve the cache on demand and reuse the result for this pass.
     const auto prepareDirectory = [&]() {
-        if (std::exchange(directoryChecked, true)) return !physicalDirectory.empty();
+        if (directoryChecked) return !physicalDirectory.empty();
         std::error_code error;
         auto directory = resolveAutosaveDirectory(*activeProjectWorkspace_, error);
         if (error) {
+            directoryChecked = true;
             authoringFeedback_ = "Autosave failed: cache path is redirected or inaccessible";
             return false;
         }
         const bool created = std::filesystem::create_directories(directory, error);
         if (error) {
+            directoryChecked = true;
             authoringFeedback_ = "Autosave failed: cache directory could not be created";
             return false;
         }
         if (created) directory = resolveAutosaveDirectory(*activeProjectWorkspace_, error);
         if (error) {
+            directoryChecked = true;
             authoringFeedback_ = "Autosave failed: cache path is redirected or inaccessible";
             return false;
         }
         physicalDirectory = std::move(directory);
+        directoryChecked = true;
         return true;
     };
     const auto publishBackup = [&](Tina::Editor::EditorDocumentKey key, auto publish) {
@@ -338,7 +349,8 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
             const auto* tab = index ? documentTabs_.tab(*index) : nullptr;
             // If editing resumed, leave the old backup until a new one is published.
             if (tab && !tab->dirty && !tryCleanupDocumentAutosave(key)) {
-                authoringFeedback_ = "Autosave cleanup failed again. Backup may remain";
+                setAutosaveFailureFeedback(authoringFeedback_,
+                                           "Autosave cleanup failed again. Backup may remain");
             }
         }
         if (!editorSettings_.autosaveEnabled) return;
@@ -348,7 +360,15 @@ auto EditorWorkspaceState::tickDocumentAutosave() noexcept -> void
         const auto elapsed = Tina::Core::durationBetween(
             lastAttempt != Tina::Core::MonotonicTimePoint{} ? lastAttempt : autosaveEpoch_, now);
         if (elapsed.count() + 0.001 < intervalSeconds) return;
-        switch (attemptBackup(*session)) {
+        BackupOutcome outcome = BackupOutcome::Failed;
+        try {
+            outcome = attemptBackup(*session);
+        } catch (const std::bad_alloc&) {
+            setAutosaveFailureFeedback(authoringFeedback_, "Autosave failed: out of memory");
+        } catch (const std::filesystem::filesystem_error&) {
+            setAutosaveFailureFeedback(authoringFeedback_, "Autosave failed: could not access the backup path");
+        }
+        switch (outcome) {
         case BackupOutcome::Written:
             session->autosaveLastWrite = now;
             session->autosaveLastFailure = {};
@@ -528,23 +548,32 @@ auto EditorWorkspaceState::queueAutosaveRestoreScan() noexcept -> void
     }
     std::filesystem::path directory;
     bool directoryChecked = false;
-    const auto consider = [&](Tina::Editor::EditorDocumentKey key) {
+    const auto inspectBackup = [&](Tina::Editor::EditorDocumentKey key) {
         auto* session = findDocumentSession(key);
         if (session == nullptr || session->autosaveRestoreChecked) return false;
+        const auto index = documentTabs_.find(key);
+        const auto* tab = index ? documentTabs_.tab(*index) : nullptr;
+        // Retrying a failed scan must not replace edits or offer this session's own backup.
+        if (!tab || tab->dirty || session->autosaveLastWrite != Tina::Core::MonotonicTimePoint{}) return false;
         const std::string stem = autosaveStem(key);
         if (stem.empty()) return false;
-        // A freshly opened session checks disk once. Switching to an existing
-        // tab must not offer the backup written during this editing session.
-        session->autosaveRestoreChecked = true;
-        if (!std::exchange(directoryChecked, true)) {
+        if (!directoryChecked) {
             std::error_code error;
             directory = resolveAutosaveDirectory(*activeProjectWorkspace_, error);
-            if (error) authoringFeedback_ = "Autosave scan skipped: cache path is redirected or inaccessible";
+            directoryChecked = true;
+            if (error) setAutosaveFailureFeedback(
+                authoringFeedback_, "Autosave scan skipped: cache path is redirected or inaccessible");
         }
         if (directory.empty()) return false;
         const auto autosavePath = directory / stem;
         std::error_code existsError;
         if (!autosaveFileExists(autosavePath, existsError)) {
+            if (existsError) {
+                setAutosaveFailureFeedback(
+                    authoringFeedback_, "Autosave scan skipped: backup is not an accessible regular file");
+            } else {
+                session->autosaveRestoreChecked = true;
+            }
             return false;
         }
         if (session->hasDocumentPath()) {
@@ -558,11 +587,23 @@ auto EditorWorkspaceState::queueAutosaveRestoreScan() noexcept -> void
                 documentPath /= root->view();
             }
             if (!fileIsNewer(autosavePath, documentPath)) {
+                session->autosaveRestoreChecked = true;
                 return false;
             }
         }
+        session->autosaveRestoreChecked = true;
         pendingAutosaveRestoreKey_ = key;
         return true;
+    };
+    const auto consider = [&](Tina::Editor::EditorDocumentKey key) noexcept {
+        try {
+            return inspectBackup(key);
+        } catch (const std::bad_alloc&) {
+            setAutosaveFailureFeedback(authoringFeedback_, "Autosave scan skipped: out of memory");
+        } catch (const std::filesystem::filesystem_error&) {
+            setAutosaveFailureFeedback(authoringFeedback_, "Autosave scan skipped: could not access the backup path");
+        }
+        return false;
     };
     using Tina::Editor::EditorDocumentKind;
     if (consider({.kind = EditorDocumentKind::World2D}) ||
