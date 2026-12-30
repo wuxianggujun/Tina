@@ -918,6 +918,10 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
         committedPaintViewportSize = viewportSize;
         committedTextInputCaretRect = candidateTextInputCaretRect;
         committedTextInputScrollX = candidateTextInputScrollX;
+        if (manuallyScrolledTextEdit != textInputFocus)
+        {
+            manuallyScrolledTextEdit = {};
+        }
         committedStyleInteractionNodes = currentStyleInteractionNodes();
     }
     if (semanticsNeedsCommit)

@@ -815,6 +815,8 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         .visualLayout = multilineEnabled && nodeIndex < visualLayoutsByNodeIndex.size()
                             ? visualLayoutsByNodeIndex[nodeIndex]
                             : Detail::UITextEditVisualLayout{},
+        .followCaretY = focused && multilineEnabled && textEditMultilineByNodeIndex[nodeIndex].verticalScrollEnabled &&
+                        manuallyScrolledTextEdit != node,
         .scrollY = nodeIndex < scrollYByNodeIndex.size()
                        ? scrollYByNodeIndex[nodeIndex] : 0.0F,
         .scrollX = focused && committedTextInputScrollX.node == node
@@ -988,12 +990,17 @@ Core::Status UIContext::Impl::appendTextGlyphPaints(std::pmr::vector<UICommitted
 {
     UICommittedLayoutEntry textLayoutEntry = layoutEntry;
     textLayoutEntry.contentPlacement = virtualGridTextPlacement(layoutEntry);
-    const auto appended = Detail::UITextEditPaintEmitter::append(textPaintScratch,
-        output, textLayoutEntry, nextPaintOrdinal,
-        resolveTextEditPaintStateFor(
-            textLayoutEntry, true, useCandidateTextEditVisualState));
+    const auto state = resolveTextEditPaintStateFor(textLayoutEntry, true, useCandidateTextEditVisualState);
+    const auto appended = Detail::UITextEditPaintEmitter::append(
+        textPaintScratch, output, textLayoutEntry, nextPaintOrdinal, state);
     if (!appended) { return Core::failure(appended.error()); }
     const auto& caretGeometry = *appended;
+    // Preedit rows only exist in paint scratch. Keep their temporary offset
+    // out of the committed document so cancellation restores the same view.
+    if (caretGeometry && useCandidateTextEditVisualState && state.followCaretY && !state.preeditActive)
+    {
+        candidateTextEditScrollYByNodeIndex[layoutEntry.node.index()] = caretGeometry->scrollY;
+    }
     if (caretGeometry && caretGeometry->scrollX != 0.0F)
     {
         candidateTextInputScrollX = {layoutEntry.node, caretGeometry->scrollX};

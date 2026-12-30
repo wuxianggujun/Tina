@@ -45,6 +45,7 @@ struct UITextEditPaintState final {
     UITextEditWrapMode wrapMode = UITextEditWrapMode::NoWrap;
     std::span<const UITextEditVisualLine> visualLines{};
     UITextEditVisualLayout visualLayout{};
+    bool followCaretY = false;
     float scrollY = 0.0F;
     float scrollX = 0.0F;
 };
@@ -56,6 +57,7 @@ struct UITextEditCaretGeometry final {
     UILogicalRect worldRect{};
     UILogicalRect effectiveClip{};
     float scrollX = 0.0F;
+    float scrollY = 0.0F;
 };
 
 // Scratch belongs to UIContext, never to the stack or a process-global cache.

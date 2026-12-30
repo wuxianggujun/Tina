@@ -1301,6 +1301,10 @@ namespace Tina::UI {
         return Core::failure(dirty.error());
     }
     textEditScrollYByNodeIndex[idx] = next;
+    if (textInputFocus == textEdit)
+    {
+        manuallyScrolledTextEdit = textEdit;
+    }
     return true;
 }
 

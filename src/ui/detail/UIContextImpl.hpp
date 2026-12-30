@@ -263,6 +263,8 @@ struct UIContext::Impl final {
     };
     TextInputHorizontalScroll committedTextInputScrollX{};
     TextInputHorizontalScroll candidateTextInputScrollX{};
+    // A wheel gesture may deliberately leave the focused caret off-screen.
+    UINodeId manuallyScrolledTextEdit{};
     u64 committedSemanticsRevision = 0;
     u64 committedSemanticsStructureRevision = 0;
     u64 committedSemanticsLayoutRevision = 0;

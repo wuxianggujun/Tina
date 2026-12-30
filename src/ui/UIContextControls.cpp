@@ -693,6 +693,7 @@ namespace Tina::UI {
         return composition;
     }
     state->selection = next;
+    if (manuallyScrolledTextEdit == textEdit) { manuallyScrolledTextEdit = {}; }
     // Pointer caret placement resets preferred-X.
     if (textEdit.index() < textEditPreferredXByNodeIndex.size())
     {

@@ -327,7 +327,8 @@ TEST_F(UITextEditTest, MultilinePaintAndPointerKeepTheSameRowsAcrossFocusAndScro
     ASSERT_TRUE(edit.has_value());
     assertOk(updater.setLayoutStyle(*edit, fixedSize(12.0F, 15.0F)));
     focusWithTab(*edit);
-    assertOk(updater.setTextSelection(*edit, {.anchorCodepoint = 0, .caretCodepoint = 2}));
+    // Keep the active endpoint on the first row before losing focus.
+    assertOk(updater.setTextSelection(*edit, {.anchorCodepoint = 2, .caretCodepoint = 0}));
     publishLayout();
 
     // The placeholder font emits one quad per scalar except LF. No selection
@@ -365,6 +366,121 @@ TEST_F(UITextEditTest, MultilinePaintAndPointerKeepTheSameRowsAcrossFocusAndScro
     ASSERT_TRUE(caret.has_value());
     EXPECT_FLOAT_EQ(caret->x, 0.0F);
     EXPECT_FLOAT_EQ(caret->y, 0.0F);
+}
+
+TEST_F(UITextEditTest, MultilineCaretFollowsNavigationAndTypingButAllowsWheelBrowsing)
+{
+    auto descriptor = UI::makeTextEditElement("A中CD\nEF");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .advanceScale = 0.5F, .lineHeightScale = 1.5F};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    descriptor.textEditMultiline = {
+        .enabled = true, .wrapMode = UI::UITextEditWrapMode::SoftWrap,
+        .maximumVisualLines = 6, .wheelStep = 15.0F,
+    };
+    const auto edit = updater.createElement(root.rootNodeId(), descriptor);
+    ASSERT_TRUE(edit.has_value());
+    assertOk(updater.setLayoutStyle(*edit, fixedSize(12.0F, 15.0F)));
+    focusWithTab(*edit);
+    const auto expectCaret = [&](float x) {
+        publishLayout();
+        const auto caret = context->publication().committedTextInputCaretRect();
+        ASSERT_TRUE(caret.has_value());
+        EXPECT_FLOAT_EQ(caret->x, x);
+        EXPECT_FLOAT_EQ(caret->y, 0.0F);
+    };
+    const auto move = [&](u64 sequence, UI::UITextEditCommand command, bool extend = false) {
+        const auto result = context->text().routeTextEditCommand(
+            window, Platform::PlatformFrameId{sequence}, sequence, command, extend);
+        ASSERT_TRUE(result && result->applied);
+    };
+    // Same scalar boundary, opposite sides of the soft wrap.
+    move(1, UI::UITextEditCommand::MoveEnd);
+    expectCaret(10.0F);
+    move(2, UI::UITextEditCommand::MoveRight);
+    expectCaret(0.0F);
+    move(3, UI::UITextEditCommand::MoveDown, true);
+    expectCaret(0.0F);
+    move(4, UI::UITextEditCommand::MoveUp, true);
+    expectCaret(0.0F);
+
+    auto wheel = makePrimaryPointerInput(window, UI::UIRoutedPointerEventKind::Wheel, 5, 1.0F, 2.0F);
+    wheel.delta.y = 1.0F;
+    const auto scrolled = context->input().routePointerInput(wheel);
+    ASSERT_TRUE(scrolled && scrolled->consumed);
+    publishLayout();
+    EXPECT_FALSE(context->publication().committedTextInputCaretRect().has_value());
+    assertOk(updater.setBoxPaint(*edit, UI::makeSolidBox(UI::rgb(0x102030))));
+    publishLayout();
+    EXPECT_FALSE(context->publication().committedTextInputCaretRect().has_value());
+
+    const auto typed = context->text().routeTextInput(window, Platform::PlatformFrameId{6}, 6, "Q\nZ");
+    ASSERT_TRUE(typed && typed->applied);
+    expectCaret(5.0F);
+    const auto clicked = context->input().routePointerInput(makePrimaryPointerDown(window, 7, 1.0F, 2.0F));
+    ASSERT_TRUE(clicked && clicked->consumed);
+    const auto selection = updater.textSelection(*edit);
+    ASSERT_TRUE(selection.has_value());
+    EXPECT_EQ(*selection, (UI::UITextSelection{4, 4})); // Before Z in A中Q\nZCD\nEF.
+}
+
+TEST_F(UITextEditTest, MultilineCaretIncludesContentAlignmentWhenRevealingTheLastRow)
+{
+    auto descriptor = UI::makeTextEditElement("A中CDZ");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .advanceScale = 0.5F, .lineHeightScale = 1.5F};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::End};
+    descriptor.textEditMultiline = {
+        .enabled = true, .wrapMode = UI::UITextEditWrapMode::SoftWrap, .maximumVisualLines = 4,
+    };
+    const auto edit = updater.createElement(root.rootNodeId(), descriptor);
+    ASSERT_TRUE(edit.has_value());
+    assertOk(updater.setLayoutStyle(*edit, fixedSize(12.0F, 45.0F)));
+    focusWithTab(*edit);
+    assertOk(updater.setTextSelection(*edit, {5, 5}));
+    publishLayout();
+    const auto last = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(last.has_value());
+    EXPECT_FLOAT_EQ(last->y, 30.0F);
+    const auto clicked = context->input().routePointerInput(makePrimaryPointerDown(window, 1, 1.0F, 17.0F));
+    ASSERT_TRUE(clicked && clicked->consumed);
+    const auto selection = updater.textSelection(*edit);
+    ASSERT_TRUE(selection.has_value());
+    EXPECT_EQ(*selection, (UI::UITextSelection{2, 2}));
+    assertOk(updater.setLayoutStyle(*edit, fixedSize(12.0F, 9.0F)));
+    publishLayout();
+    const auto shortBox = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(shortBox.has_value());
+    EXPECT_FLOAT_EQ(shortBox->y, 0.0F);
+}
+
+TEST_F(UITextEditTest, MultilinePreeditRevealsWrappedCaretAndRestoresCommittedRowOnCancel)
+{
+    auto descriptor = UI::makeTextEditElement("A");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .advanceScale = 0.5F, .lineHeightScale = 1.5F};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    descriptor.textEditMultiline = {
+        .enabled = true, .wrapMode = UI::UITextEditWrapMode::SoftWrap, .maximumVisualLines = 4,
+    };
+    const auto edit = updater.createElement(root.rootNodeId(), descriptor);
+    ASSERT_TRUE(edit.has_value());
+    assertOk(updater.setLayoutStyle(*edit, fixedSize(12.0F, 15.0F)));
+    assertOk(updater.setTextSelection(*edit, {1, 1}));
+    focusWithTab(*edit);
+    const auto started = context->text().routeTextComposition(
+        window, Platform::PlatformFrameId{1}, 1, "zhong", 4, Platform::TextCompositionStage::Started);
+    ASSERT_TRUE(started && started->applied);
+    publishLayout();
+    const auto composing = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(composing.has_value());
+    EXPECT_FLOAT_EQ(composing->x, 5.0F);
+    EXPECT_FLOAT_EQ(composing->y, 0.0F);
+    const auto cancelled = context->text().routeTextComposition(
+        window, Platform::PlatformFrameId{2}, 2, "", 0, Platform::TextCompositionStage::Cancelled);
+    ASSERT_TRUE(cancelled && cancelled->applied);
+    publishLayout();
+    const auto restored = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(restored.has_value());
+    EXPECT_EQ(*restored, *composing);
+    EXPECT_EQ(*updater.text(*edit), "A");
 }
 
 TEST_F(UITextEditTest, SoftWrapHorizontalNavigationPublishesBothBoundarySides)

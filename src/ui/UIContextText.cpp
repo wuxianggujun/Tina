@@ -37,10 +37,15 @@ namespace Tina::UI {
             if (!shaped) { return Core::failure(shaped.error()); }
             glyphs = shaped->scalars;
         }
+        // Placement aligns the intrinsic text before soft wrapping. Count the
+        // leading space in the scroll extent so the last row can reach the box.
+        const auto& placement = entry.contentPlacement;
+        const float insetY = placement.origin.y - placement.contentBox.y;
+        const float availableHeight = (std::max)(0.0F, placement.contentBox.height - insetY);
         Detail::UITextEditVisualLayout result{};
         if (!Detail::buildTextEditVisualLayout(
-                textViewFor(index), entry.contentPlacement.contentBox.width,
-                entry.contentPlacement.contentBox.height, lineHeight, fallback,
+                textViewFor(index), placement.contentBox.width,
+                availableHeight, lineHeight, fallback,
                 config.wrapMode, glyphs, lines, result))
         {
             return fail(UIErrorCode::CapacityExceeded,
@@ -430,6 +435,7 @@ Core::Result<UITextMetrics> UIContext::Impl::measureWrappedWidgetText(
         return paintStatus;
     }
 
+    if (manuallyScrolledTextEdit == node) { manuallyScrolledTextEdit = {}; }
     if (utf8.empty())
     {
         textStorage.release(state.allocation);
@@ -1032,6 +1038,7 @@ UIContext::Impl::textLineClampFromUpdater(
     if (textInputFocus == textEdit)
     {
         static_cast<void>(clearImeComposition());
+        manuallyScrolledTextEdit = {};
     }
     state->selection = selection;
     if (textEdit.index() < textEditPreferredXByNodeIndex.size())
@@ -1514,6 +1521,7 @@ UIContext::Impl::routeTextComposition(Platform::WindowId window, Platform::Platf
         return Core::failure(paintStatus.error());
     }
     imeComposition.assign(preeditUtf8, cursorCodepoint, *codepoints);
+    manuallyScrolledTextEdit = {};
     hardDismissAllTooltipsNoFail(true);
     return UITextInputRouteResult{.consumed = true, .applied = true};
 }
@@ -1638,6 +1646,7 @@ UIContext::Impl::routeTextComposition(Platform::WindowId window, Platform::Platf
     const u32 insertedEnd = selectionBegin + insertedCodepoints.value_or(0U);
     const u32 nextCaret =
         Detail::graphemeBoundaryAtOrAfter(combined, insertedEnd);
+    manuallyScrolledTextEdit = {};
     textInputState->selection = {
         .anchorCodepoint = nextCaret,
         .caretCodepoint = nextCaret,
@@ -1817,6 +1826,7 @@ UIContext::Impl::routeTextEditCommand(Platform::WindowId window, Platform::Platf
             return Core::failure(status.error());
         }
         editState->selection = plan->nextSelection;
+        manuallyScrolledTextEdit = {};
         commitNavigationState();
         return UITextInputRouteResult{.consumed = true, .applied = true};
     }

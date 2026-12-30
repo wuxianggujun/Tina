@@ -323,10 +323,23 @@ Core::Result<std::optional<UITextEditCaretGeometry>> UITextEditPaintEmitter::app
     if (auto status = prepareDisplay(state, scratch, display); !status) { return Core::failure(status.error()); }
     const float height = state.style.logicalSize * state.style.lineHeightScale;
     const float fallback = state.style.logicalSize * state.style.advanceScale;
-    const float scroll = state.multilineEnabled && std::isfinite(state.scrollY) ? state.scrollY : 0.0F;
+    float scroll = state.multilineEnabled && std::isfinite(state.scrollY) ? state.scrollY : 0.0F;
     const usize selectedLine = state.focused
         ? caretLine(display, state.preeditActive ? UITextEditCaretAffinity::Downstream : state.caretAffinity)
         : display.lineCount;
+    const auto& viewport = layout.contentPlacement.contentBox;
+    if (state.followCaretY && selectedLine < display.lineCount && viewport.height > 0.0F)
+    {
+        // Reuse the exact row chosen for painting, including wrap affinity and
+        // preedit. If a full line cannot fit, keep its top in view.
+        const float insetY = startY - viewport.y;
+        const float top = insetY + display.lines[selectedLine].top;
+        const float slack = (std::max)(0.0F, viewport.height - height);
+        const float maxScroll = state.preeditActive
+            ? (std::max)(0.0F, insetY + display.lines.back().top + height - viewport.height)
+            : state.visualLayout.maximumScrollY;
+        scroll = std::clamp(std::clamp(scroll, top - slack, top), 0.0F, maxScroll);
+    }
     std::optional<UITextEditCaretGeometry> caret;
     UILogicalPoint caretRunOrigin{};
     const bool followsGlyphRun = hasRaster(state);
@@ -373,7 +386,7 @@ Core::Result<std::optional<UITextEditCaretGeometry>> UITextEditPaintEmitter::app
                     lineX -= scrollX;
                 }
             }
-            caret = UITextEditCaretGeometry{{lineX + caretX, y, caretWidth, height}, layout.effectiveClip, scrollX};
+            caret = UITextEditCaretGeometry{{lineX + caretX, y, caretWidth, height}, layout.effectiveClip, scrollX, scroll};
         }
         const UILogicalPoint runOrigin = followsGlyphRun ? UILogicalPoint{lineX, baselineY} : UILogicalPoint{};
         // Paint the caret last, but retain its own row's scrolled baseline.
