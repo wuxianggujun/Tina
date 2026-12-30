@@ -1831,15 +1831,16 @@ namespace Tina::UI {
                     "UI RadioButton paint metrics must be finite and non-negative");
     }
     RadioButtonState& state = radioButtonStatesByNodeIndex[radioButton.index()];
-    if (state.paint == paint)
+    if (state.paint == paint &&
+        (styleOverridesByNodeIndex[radioButton.index()] & static_cast<u16>(UIStyleOverride::RadioButtonPaint)) != 0)
     {
-        detachThemeBinding(radioButton.index(), ThemeBindingRadioButtonPaint);
         return Core::success();
     }
     const bool layoutChanged = state.paint.indicatorExtent != paint.indicatorExtent ||
                                state.paint.labelGap != paint.labelGap ||
                                state.paint.indicatorVisible != paint.indicatorVisible;
-    Core::Status dirty = layoutChanged ? markLayoutStyleDirty(radioButton) : markPaintDirty(radioButton);
+    Core::Status dirty = layoutChanged ? markLayoutStyleDirty(radioButton)
+                                       : markPaintDirtyBatch({radioButton}, PaintInvalidation::VisualOnly);
     if (!dirty)
     {
         return dirty;

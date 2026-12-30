@@ -364,6 +364,61 @@ TEST_F(UIRadioButtonTest, IndicatorPaintPublishesDeterministicGeometry)
         }));
 }
 
+TEST_F(UIRadioButtonTest, IndicatorUpdatesReuseSemanticsAndPreserveExclusiveSelectionChanges)
+{
+    const auto first = createRadioButton();
+    const auto second = createRadioButton();
+    assertOk(updater.setRadioButtonSelected(first, true));
+    publishLayout();
+    const auto before = context->statistics();
+
+    UI::UIRadioButtonPaint paint{.selectedIndicatorColor = UI::rgb(0x3399CC)};
+    assertOk(updater.setRadioButtonPaint(first, paint));
+    publishLayout();
+    ASSERT_EQ(context->publication().committedPaint().size(), 1U);
+    EXPECT_EQ(context->publication().committedPaint().entries()[0].solidFill,
+              UI::premultiply(paint.selectedIndicatorColor));
+    EXPECT_EQ(context->statistics().semanticsRevision, before.semanticsRevision);
+
+    paint.selectedIndicatorInset = 3.0F;
+    assertOk(updater.setRadioButtonPaint(first, paint));
+    publishLayout();
+    const auto updated = context->statistics();
+    EXPECT_EQ(updated.paintRevision, before.paintRevision + 2);
+    EXPECT_EQ(updated.layoutRevision, before.layoutRevision);
+    EXPECT_EQ(updated.hitRevision, before.hitRevision);
+    EXPECT_EQ(updated.semanticsRevision, before.semanticsRevision);
+    EXPECT_EQ(updated.pmrAllocationCount, before.pmrAllocationCount);
+    ASSERT_EQ(context->publication().committedPaint().size(), 1U);
+    EXPECT_EQ(context->publication().committedPaint().entries()[0].worldRect,
+              (UI::UILogicalRect{.x = 3.0F, .y = 7.0F, .width = 10.0F, .height = 10.0F}));
+
+    const auto checkSelection = [&](UI::UINodeId selected, UI::UINodeId other) {
+        const auto semantics = context->publication().committedSemantics();
+        const auto* active = findSemanticsEntry(semantics, selected);
+        const auto* inactive = findSemanticsEntry(semantics, other);
+        ASSERT_NE(active, nullptr);
+        ASSERT_NE(inactive, nullptr);
+        EXPECT_TRUE(active->checked);
+        EXPECT_FALSE(inactive->checked);
+        const auto entries = context->publication().committedPaint().entries();
+        ASSERT_EQ(entries.size(), 1U);
+        EXPECT_EQ(entries[0].node, selected);
+        EXPECT_EQ(entries[0].solidFill, UI::premultiply(paint.selectedIndicatorColor));
+    };
+    assertOk(updater.setRadioButtonPaint(second, paint));
+    assertOk(updater.setRadioButtonSelected(second, true));
+    publishLayout();
+    checkSelection(second, first);
+
+    assertOk(updater.setRadioButtonSelected(first, true));
+    paint.selectedIndicatorColor = UI::rgb(0xCC9933);
+    assertOk(updater.setRadioButtonPaint(first, paint));
+    publishLayout();
+    checkSelection(first, second);
+    EXPECT_EQ(context->statistics().semanticsRevision, updated.semanticsRevision + 2);
+}
+
 TEST_F(UIRadioButtonTest, HoveredFocusedPressedAndDisabledStatesResolveCommittedIndicatorPaint)
 {
     const UI::UINodeId radioButton = createRadioButton(40.0F, 24.0F);
@@ -497,6 +552,13 @@ TEST_F(UIRadioButtonTest, AutoWidthUsesIndicatorExtentAndTracksLabelGap)
     ASSERT_NE(secondLayout, nullptr);
     EXPECT_FLOAT_EQ(secondLayout->worldRect.width, firstWidth + 10.0F);
     EXPECT_FLOAT_EQ(secondLayout->worldRect.height, 40.0F);
+
+    assertOk(updater.setRadioButtonPaint(radioButton, {.indicatorExtent = 20.0F, .labelGap = 20.0F}));
+    EXPECT_TRUE(context->statistics().layoutDirty);
+    publishLayout();
+    const auto* enlarged = findLayoutEntry(context->publication().committedLayout(), radioButton);
+    ASSERT_NE(enlarged, nullptr);
+    EXPECT_FLOAT_EQ(enlarged->worldRect.width, firstWidth + 14.0F);
 }
 
 TEST_F(UIRadioButtonTest, IndicatorlessAutoWidthDoesNotReserveLeadingSpace)
