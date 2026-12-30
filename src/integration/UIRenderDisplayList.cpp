@@ -55,6 +55,24 @@ struct PixelProjection final {
     return rect;
 }
 
+// Layout intersects in float, storing (right - left, bottom - top). When the
+// clip spans the box on an axis, use that same extent before projecting in
+// double. Otherwise ceil can put the last border pixel outside its own clip.
+// A real ancestor cut must still clip the border at its original position.
+[[nodiscard]] UI::UILogicalRect boxProjectionRect(
+    UI::UILogicalRect box, const UI::UILogicalRect& clip) noexcept
+{
+    if (box.width > clip.width && box.x == clip.x && box.right() - box.x == clip.width)
+    {
+        box.width = clip.width;
+    }
+    if (box.height > clip.height && box.y == clip.y && box.bottom() - box.y == clip.height)
+    {
+        box.height = clip.height;
+    }
+    return box;
+}
+
 struct TransientTransformRange final {
     u32 begin = 0;
     u32 end = (std::numeric_limits<u32>::max)();
@@ -1430,9 +1448,16 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         const auto transformPoint = [transientTransform, offset](UI::UILogicalPoint point) noexcept {
             return transientTransform ? UI::UILogicalPoint{point.x + offset.x, point.y + offset.y} : point;
         };
-        const auto worldRect = transientTransform ? translatedRect(entry.worldRect, offset) : entry.worldRect;
         const bool solidLine = entry.kind == UI::UICommittedPaintKind::SolidLine;
         const bool grid = entry.gridPart != UI::UICommittedGridPart::None;
+        auto worldRect = entry.worldRect;
+        if (entry.kind == UI::UICommittedPaintKind::SolidQuad && !grid &&
+            !entry.followsGlyphRun && entry.rotationRadians == 0.0F)
+        {
+            // Compare in the original layout space, before moving either origin.
+            worldRect = boxProjectionRect(worldRect, entry.effectiveClip);
+        }
+        if (transientTransform) { worldRect = translatedRect(worldRect, offset); }
         std::optional<Render::UISolidQuadVertices> explicitVertices;
         if ((entry.kind == UI::UICommittedPaintKind::Glyph || entry.followsGlyphRun) &&
             entry.worldRect.width > 0.0F && entry.worldRect.height > 0.0F)

@@ -469,6 +469,97 @@ TEST_F(UIRenderDisplayListTest, SquarePanelKeepsBevelWidthsAndCornersAcrossDpiAn
     EXPECT_EQ(storage.allocationCount(), allocations);
 }
 
+TEST_F(UIRenderDisplayListTest, EqualFlexButtonsKeepBothTrailingBorderPixelsAtDoubleScale)
+{
+    auto created = UI::UIContext::Create(window, {
+        .nodeCapacity = 5, .rootCapacity = 1, .paintSnapshotCapacity = 15, .applyDefaultProductChrome = false});
+    ASSERT_TRUE(created) << created.error().message;
+    auto context = std::move(*created);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto updater = context->authoring().treeUpdater(root);
+    ASSERT_TRUE(updater);
+    UI::UILayoutStyle row;
+    row.placement = UI::UILayoutPlacement::Overlay;
+    row.overlay.horizontal = row.overlay.vertical = UI::UIAxisAlignment::Center;
+    row.size = {UI::UILayoutLength::Percent(92), UI::UILayoutLength::Percent(18)};
+    row.padding = UI::UIEdgeSpacing::All(8);
+    row.flexContainer.direction = UI::UIFlexDirection::Row;
+    row.flexContainer.gap = UI::UILayoutGap::All(8);
+    auto panel = updater->createElement(root.rootNodeId(), UI::makePanelElement(row));
+    ASSERT_TRUE(panel);
+    UI::UILayoutStyle item;
+    item.size.width = UI::UILayoutLength::Px(0);
+    item.flexItem.grow = 1;
+    auto button = UI::makeButtonElement({}, item);
+    button.visual.styleRole = UI::UIStyleRoleId::None;
+    UI::UIBoxPaint paint;
+    paint.solidFill = UI::UISolidFill{.color = UI::rgb(0x2F2C26)};
+    paint.borderLight = paint.borderDark = UI::rgb(0x806545);
+    paint.borderWidth = 1;
+    button.visual.boxPaint = paint;
+    for (int i = 0; i < 3; ++i)
+    {
+        ASSERT_TRUE(updater->createElement(*panel, button));
+    }
+
+    TrackingMemoryResource storage;
+    auto builder = createBuilder({.commandCount = 15, .clipCount = 0, .batchCount = 1}, storage);
+    const auto allocations = storage.allocationCount();
+    struct WindowSize { u32 width; u32 height; i32 right; };
+    constexpr WindowSize sizes[] = {{1600, 900, 1520}, {1200, 900, 1136}, {1537, 865, 1460}, {1366, 768, 1296}};
+    for (const auto [width, height, right] : sizes)
+    {
+        SCOPED_TRACE(testing::Message() << width << 'x' << height);
+        ASSERT_TRUE(context->publication().commitLayout({static_cast<float>(width) * 0.5F,
+                                                         static_cast<float>(height) * 0.5F}));
+        auto result = Integration::buildUIDisplayList(builder, context->publication().committedPaint(),
+                                                      {.framebufferViewport = {0, 0, width, height}});
+        ASSERT_TRUE(result) << result.error().message;
+        const auto commands = result->displayList.commands();
+        ASSERT_EQ(commands.size(), 15U);
+        EXPECT_EQ(result->displayList.batches().size(), 1U);
+        EXPECT_EQ(result->statistics.redundantClipElisionCount, 15U);
+        for (usize i = 0; i < commands.size(); i += 5)
+        {
+            const auto box = commands[i].bounds;
+            EXPECT_EQ(commands[i + 1].bounds.height, 2U);
+            EXPECT_EQ(commands[i + 2].bounds.width, 2U);
+            EXPECT_EQ(commands[i + 3].bounds.height, 2U);
+            EXPECT_EQ(commands[i + 4].bounds, (Render::UIPixelRect{
+                box.x + static_cast<i32>(box.width) - 2, box.y, 2, box.height - 2}));
+        }
+        EXPECT_EQ(commands.back().bounds.x, right - 2);
+    }
+    EXPECT_EQ(storage.allocationCount(), allocations);
+}
+
+TEST_F(UIRenderDisplayListTest, SharedBottomEdgeKeepsThicknessWhileRealRightClipCutsOnePixel)
+{
+    // The bottom is exactly 760 in layout. Adding the same floats in double
+    // would put the projected end just beyond pixel 1520. The right cut is real.
+    constexpr UI::UILogicalRect box{10, 525.3333740234375F, 20, 234.666656494140625F};
+    constexpr UI::UILogicalRect clip{box.x, box.y, 19.5F, box.bottom() - box.y};
+    auto bottom = solidEntry(1, box, clip);
+    bottom.borderEdge = UI::UICommittedBorderEdge::Bottom;
+    bottom.borderWidth = 1;
+    auto right = bottom;
+    right.paintOrdinal = 2;
+    right.borderEdge = UI::UICommittedBorderEdge::Right;
+    const std::array entries{bottom, right};
+    auto builder = createBuilder({.commandCount = 2, .clipCount = 1, .batchCount = 1});
+    auto result = Integration::buildUIDisplayList(builder, paintView(entries, {100, 800}),
+                                                  {.framebufferViewport = {7, 9, 200, 1600}});
+    ASSERT_TRUE(result) << result.error().message;
+    const auto commands = result->displayList.commands();
+    ASSERT_EQ(commands.size(), 2U);
+    EXPECT_EQ(commands[0].bounds, (Render::UIPixelRect{27, 1527, 40, 2}));
+    EXPECT_EQ(commands[1].bounds, (Render::UIPixelRect{65, 1059, 2, 468}));
+    const auto* scissor = result->displayList.resolveClip(commands[1].clip);
+    ASSERT_NE(scissor, nullptr);
+    EXPECT_EQ(*scissor, (Render::UIPixelRect{27, 1059, 39, 470}));
+}
+
 TEST_F(UIRenderDisplayListTest, UnfilledPanelCanDrawEitherBorderPairAtDifferentAxisScales)
 {
     auto context = createContext(window);
