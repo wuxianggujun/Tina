@@ -1333,77 +1333,8 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     if (!tree) {
         return Tina::Core::failure(std::move(tree.error()));
     }
-    // The palette projection depends on the resolved tileset payload and on the
-    // editing context that gates each row. Invalidate only on a changed input.
-    const Tina::Core::ContentHash tilesetHash = [&]() noexcept {
-        if (!previewTilesetAsset_ || !assetResources_.system.has_value()) {
-            return Tina::Core::ContentHash{};
-        }
-        const auto* file = assetResources_.system->tryGet(previewTilesetAsset_);
-        return file != nullptr ? file->header().contentHash : Tina::Core::ContentHash{};
-    }();
-    const bool tileMapEditing = tileMapEditingContext();
-    if (!tilePaletteProjectionInitialized_ ||
-        observedTilePaletteTilesetAsset_ != previewTilesetAsset_ ||
-        observedTilePaletteTilesetHash_ != tilesetHash ||
-        observedTilePaletteEditingContext_ != tileMapEditing) {
-        observedTilePaletteTilesetAsset_ = previewTilesetAsset_;
-        observedTilePaletteTilesetHash_ = tilesetHash;
-        observedTilePaletteEditingContext_ = tileMapEditing;
-        tilePaletteProjectionInitialized_ = true;
-        tilePaletteTileCount_ = 0U;
-        if (previewTilesetAsset_ && assetResources_.system.has_value()) {
-            if (const auto* file = assetResources_.system->tryGet(previewTilesetAsset_);
-                file != nullptr) {
-                auto payload = Tina::AssetFormat::parseTilesetPayload(file->payload());
-                if (payload) {
-                    const u32 count = (std::min)(payload->tileCount,
-                        static_cast<u32>(tilePaletteTiles_.size()));
-                    for (u32 index = 0; index < count; ++index) {
-                        const auto tile = payload->tile(index);
-                        if (!tile.has_value()) continue;
-                        tilePaletteTiles_[tilePaletteTileCount_] = *tile;
-                        tilePaletteLabels_[tilePaletteTileCount_] =
-                            "Tile " + std::to_string(tile->localId);
-                        ++tilePaletteTileCount_;
-                    }
-                }
-            }
-        }
-        observedTilePaletteSelection_.reset();
-        if (auto status = tree->clearVirtualGridViewSelection(tilePaletteGrid_); !status) {
-            return status;
-        }
-        if (auto status = tree->invalidateVirtualGridViewItems(tilePaletteGrid_); !status) {
-            return status;
-        }
-    }
-    if (auto selection = tree->virtualGridViewSelection(tilePaletteGrid_); selection) {
-        if (selection->hasValue() && observedTilePaletteSelection_ != selection->logicalIndex &&
-            selection->logicalIndex < tilePaletteTileCount_) {
-            selectedTileId_ = tilePaletteTiles_[selection->logicalIndex].localId;
-            observedTilePaletteSelection_ = selection->logicalIndex;
-        }
-        if (!selection->hasValue() && tilePaletteTileCount_ != 0U) {
-            auto metrics = tree->virtualGridViewMetrics(tilePaletteGrid_);
-            if (!metrics) {
-                return Tina::Core::failure(std::move(metrics.error()));
-            }
-            if (metrics->logicalColumnCount != 0U &&
-                metrics->logicalItemCount == static_cast<u64>(tilePaletteTileCount_)) {
-                for (u32 index = 0; index < tilePaletteTileCount_; ++index) {
-                    if (tilePaletteTiles_[index].localId == selectedTileId_) {
-                        if (auto status = tree->setVirtualGridViewSelectedIndex(
-                                tilePaletteGrid_, index);
-                            !status) {
-                            return status;
-                        }
-                        observedTilePaletteSelection_ = index;
-                        break;
-                    }
-                }
-            }
-        }
+    if (auto status = syncTilePalette(*tree); !status) {
+        return status;
     }
     projectAssetListRect_ = {};
     if (projectAssetListLayout_.visibility == UI::UIVisibility::Visible) {
@@ -2393,11 +2324,9 @@ auto EditorWorkspaceState::processEditorShortcuts(
     const Tina::FrameActionSnapshot& actions) -> Tina::Core::Status{
     const bool control = actions.isActive(EditorShortcutActions::Control);
     const bool shift = actions.isActive(EditorShortcutActions::Shift);
-    // Publish the held modifiers for the tile brush before any early return
-    // below: a modal path returns early, and a stale chord would leave a live
-    // stroke stuck in the mode it had when the dialog opened.
+    const bool alt = actions.isActive(EditorShortcutActions::Alt);
+    // Update the rectangle modifier even on frames consumed by a modal.
     tileBrushShiftActive_ = shift;
-    tileBrushAltActive_ = actions.isActive(EditorShortcutActions::Alt);
     const auto queue = [this](EditorCommand command) noexcept {
         queueEditorCommand(command);
     };
@@ -2474,7 +2403,7 @@ auto EditorWorkspaceState::processEditorShortcuts(
     if (control &&
         editorShortcutStarted(actions, EditorShortcutActions::CommandPalette)) {
         queue(EditorCommand::ShowCommandPalette);
-    } else if (!control && !shift && !tileBrushAltActive_ && authoringEnabled() && sceneDocumentActive() &&
+    } else if (!control && !shift && !alt && authoringEnabled() && sceneDocumentActive() &&
                editorShortcutStarted(actions, EditorShortcutActions::RenameSelection)) {
         // The live tree selection and keyboard focus are available in updateUI.
         pendingHierarchyRenameShortcut_ = true;

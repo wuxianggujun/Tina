@@ -203,8 +203,14 @@ smoke。统一 gate 的失败集中修复后只重跑失败或直接受影响项
 
 ### Tile Palette、设置与最近项目
 
-TileMap Inspector 已提供固定容量 Tile Palette：数据来自当前 resident Tileset 的 cooked payload，选择 tile 不产生
-document revision，且无 Tileset 时 Paint 控件禁用。Editor 私有 settings carrier 已接入启动读取和退出原子写入，保存
+在 2D 视口切换到 TileMap 后，可从 Inspector 的 Tile Palette 选择画刷。使用绘制或擦除工具时，按住 Alt 单击
+当前图层的非空单元格即可取样。调色板会选中对应瓦片并将它滚入视野。取样保留当前工具，擦除工具下需切回绘制
+才能使用新画刷。空单元格或调色板中找不到的瓦片会保留原画刷。选择和取样均不修改地图，也不占用撤销记录。
+
+Tile Palette 从已加载的 Tileset 读取瓦片，按 localId 匹配画刷。更换 Tileset 时，如果新集合缺少原编号，
+画刷会切换到第一块可用瓦片。未加载 Tileset 时，Inspector 的 Paint cell 按钮禁用。
+
+Editor 私有 settings carrier 已接入启动读取和退出原子写入，保存
 SplitView 布局比例、面板可见性、Layout Debugger 和视口吸附设置。
 `Edit > Preferences...` 可设置 2D 和 3D 视口共用的移动、旋转、缩放吸附步长。Apply 成功后立即生效，重启后保留。
 使用视口的 Snap 按钮启用或关闭吸附。在移动、旋转或缩放工具下，悬停该按钮可查看开关状态和三项步长。
