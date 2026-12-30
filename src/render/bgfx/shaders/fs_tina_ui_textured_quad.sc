@@ -25,26 +25,93 @@ float msdfCoverage(vec2 uv, vec2 unitRange, vec4 limits)
     // Interpolated UV derivatives can straddle a cutoff within one glyph.
     // Skip the extra taps when their smoothstep weight is below 0.000003.
     const float rangeTolerance = 0.0005;
+    // A single initialized result avoids FXC's X4000 on early returns.
+    float coverage = 0.0;
     if (rangePx >= 2.0 - rangeTolerance)
     {
-        return glyphCoverage(uv, rangePx, limits);
+        coverage = glyphCoverage(uv, rangePx, limits);
+    }
+    else
+    {
+        // Keep the quadrants disjoint to avoid counting thin stems twice.
+        float subRange = max(2.0 * rangePx, 1.0);
+        vec2 a = (dx + dy) * 0.25;
+        vec2 b = (dx - dy) * 0.25;
+        coverage = 0.25 * (glyphCoverage(uv - a, subRange, limits) +
+                           glyphCoverage(uv + a, subRange, limits) +
+                           glyphCoverage(uv - b, subRange, limits) +
+                           glyphCoverage(uv + b, subRange, limits));
+        if (rangePx > 1.5 + rangeTolerance)
+        {
+            coverage = mix(coverage, glyphCoverage(uv, rangePx, limits), smoothstep(1.5, 2.0, rangePx));
+        }
+    }
+    return coverage;
+}
+
+// Integrate a boundary pixel folded into one quadrant, along the shallower axis.
+float diskEdgeCoverage(vec2 lo, vec2 hi, float radius)
+{
+    if (hi.y == hi.x && lo.x == 0.0 && radius <= hi.x)
+    {
+        // The whole quadrant fits in this pixel, including subpixel holes.
+        return 0.7853981634 * radius * radius / (hi.x * hi.y);
     }
 
-    // A center sample can miss a thin stem. Integrate four subpixels when
-    // the MSDF range spans less than two pixels. Keep the quadrants disjoint:
-    // moving them toward the center would double-count the middle of a stem.
-    float subRange = max(2.0 * rangePx, 1.0);
-    vec2 a = (dx + dy) * 0.25;
-    vec2 b = (dx - dy) * 0.25;
-    float coverage = 0.25 * (glyphCoverage(uv - a, subRange, limits) +
-                             glyphCoverage(uv + a, subRange, limits) +
-                             glyphCoverage(uv - b, subRange, limits) +
-                             glyphCoverage(uv + b, subRange, limits));
-    if (rangePx <= 1.5 + rangeTolerance)
+    // Split into a full strip, the arc between the two horizontal edges,
+    // and an empty strip. Only the arc needs two-point Gauss quadrature.
+    vec2 heights = vec2(hi.y, lo.y);
+    vec2 ends = sqrt(max((radius - heights) * (radius + heights), vec2(0.0, 0.0)));
+    ends = clamp(ends, vec2(lo.x, lo.x), vec2(hi.x, hi.x));
+    float span = ends.y - ends.x;
+    vec2 taps = ends.x + span * vec2(0.2113248654, 0.7886751346);
+    vec2 arc = sqrt(max((radius - taps) * (radius + taps), vec2(0.0, 0.0)));
+    vec2 size = hi - lo;
+    float area = (ends.x - lo.x) * size.y + span * (0.5 * (arc.x + arc.y) - lo.y);
+    return clamp(area / (size.x * size.y), 0.0, 1.0);
+}
+
+float circleCoverage(vec2 uv, float radius, float strokeWidth)
+{
+    vec2 center = abs(floor(uv * (2.0 * radius)) + 0.5 - radius);
+    vec2 p = vec2(min(center.x, center.y), max(center.x, center.y));
+    // Geometry clamps the stroke to the projected radius.
+    float inner = strokeWidth > 0.0 ? radius - strokeWidth : 0.0;
+    if (radius >= 2.0 && (inner == 0.0 || inner >= 2.0))
     {
-        return coverage;
+        // Approximate both arcs by parallel lines. The mean sag over a
+        // unit interval is 1/(24*r). Scale distances and the pixel projection
+        // by r so both edges share a single reciprocal. The center pixel is
+        // far from either edge, so a half-pixel minimum avoids a zero normal.
+        float r2 = max(dot(p, p), 0.25);
+        vec2 d = vec2(radius, inner) * sqrt(r2) - (r2 + 1.0 / 24.0);
+        vec2 extent = max(p, vec2(0.01, 0.5));
+        vec2 depth = max(0.5 * (extent.x + extent.y) - abs(d), vec2(0.0, 0.0));
+        vec2 ramp = min(depth, extent.xx);
+        vec2 tail = ((depth - ramp) * extent.x + 0.5 * ramp * ramp) / (extent.x * extent.y);
+        float outerArea = d.x < 0.0 ? tail.x : 1.0 - tail.x;
+        float innerArea = d.y < 0.0 ? tail.y : 1.0 - tail.y;
+        return clamp(outerArea - innerArea, 0.0, 1.0);
     }
-    return mix(coverage, glyphCoverage(uv, rangePx, limits), smoothstep(1.5, 2.0, rangePx));
+
+    // Small disks and holes can cross both sides of the same pixel. Fold
+    // the center row/column at the axis and normalize by the folded area.
+    vec2 lo = max(p - 0.5, vec2(0.0, 0.0));
+    vec2 hi = p + 0.5;
+    float nearSq = dot(lo, lo);
+    float farSq = dot(hi, hi);
+    float outerSq = radius * radius;
+    float innerSq = inner * inner;
+    if (nearSq >= outerSq || farSq <= innerSq)
+    {
+        return 0.0;
+    }
+    float area = farSq <= outerSq ? 1.0 : diskEdgeCoverage(lo, hi, radius);
+    if (nearSq < innerSq)
+    {
+        area -= diskEdgeCoverage(lo, hi, inner);
+    }
+    return max(area, 0.0);
 }
 
 float ellipseSignedDistance(vec2 localPoint, vec2 halfExtent)
@@ -162,6 +229,29 @@ void main()
         gl_FragColor = v_color0 * (overlap.x * overlap.y);
         return;
     }
+    if (v_shapeParams.z <= -1.0)
+    {
+        vec2 halfExtent = v_shapeParams.xy * 0.5;
+        float strokeWidth = -v_shapeParams.z - 1.0;
+        float coverage;
+        if (halfExtent.x == halfExtent.y)
+        {
+            coverage = circleCoverage(v_texcoord0, halfExtent.x, strokeWidth);
+        }
+        else
+        {
+            // Keep the inward band uniform under anisotropic projection.
+            vec2 localPoint = (v_texcoord0 - vec2(0.5, 0.5)) * v_shapeParams.xy;
+            float distance = ellipseSignedDistance(localPoint, halfExtent);
+            coverage = clamp(0.5 - distance, 0.0, 1.0);
+            if (strokeWidth > 0.0 && strokeWidth < min(halfExtent.x, halfExtent.y))
+            {
+                coverage -= clamp(0.5 - (distance + strokeWidth), 0.0, 1.0);
+            }
+        }
+        gl_FragColor = v_color0 * coverage;
+        return;
+    }
     if (v_shapeParams.w > 0.5 && v_shapeParams.w < 1.5)
     {
         gl_FragColor = v_color0 * msdfCoverage(v_texcoord0, v_shapeParams.xy, v_cornerRadii);
@@ -186,26 +276,5 @@ void main()
         gl_FragColor = sampled * v_color0.a;
         return;
     }
-    float coverage = sampled.r;
-    float shapeParameter = v_shapeParams.z;
-    if (shapeParameter < 0.0)
-    {
-        vec2 halfExtent = v_shapeParams.xy * 0.5;
-        vec2 localPoint = (v_texcoord0 - vec2(0.5, 0.5)) * v_shapeParams.xy;
-        float signedDistance = ellipseSignedDistance(localPoint, halfExtent);
-        float outerCoverage = clamp(0.5 - signedDistance, 0.0, 1.0);
-        float strokeWidth = max(-shapeParameter - 1.0, 0.0);
-        if (strokeWidth > 0.0 &&
-            strokeWidth < min(halfExtent.x, halfExtent.y))
-        {
-            // Offset the outer screen-space signed distance instead of shrinking
-            // both ellipse axes. This keeps the inward band width uniform for
-            // non-circular ellipses and anisotropic logical-to-pixel projection.
-            float innerCoverage = clamp(
-                0.5 - (signedDistance + strokeWidth), 0.0, 1.0);
-            outerCoverage = clamp(outerCoverage - innerCoverage, 0.0, 1.0);
-        }
-        coverage *= outerCoverage;
-    }
-    gl_FragColor = v_color0 * coverage;
+    gl_FragColor = v_color0 * sampled.r;
 }

@@ -1153,8 +1153,11 @@ DataGrid 表头和单元格的背景、分隔线及其裁剪区采用就近取�
 已提交的起点和终点，窗口裁剪区保持固定。
 右线和底线各占 1 个逻辑像素，按各轴缩放后取整，100%、125%、150%、200% 下分别占 1、1、2、2 个物理像素。
 线宽不超过单元格的像素尺寸，交点只由底线绘制一次，半透明线不会在交点叠色。
-SolidEllipse 使用像素 extent 与 local UV 计算填充 coverage，正 stroke width 再减去内层 coverage，
-形成向内描边。Line 则在 logical 空间构造线宽法向的四个角点，
+SolidEllipse 跳过白纹理采样。投影后宽高相等时，按圆与物理像素相交的面积估算覆盖率，
+向内描边扣除内圆面积。外半径或非零内孔半径小于 2 个物理像素时，直接对圆弧积分，
+跨过圆心的像素按对称区域折算，直径 1 像素的实心圆覆盖率为 π/4。其余圆弧按切线覆盖率加曲率补偿计算。
+投影后宽高不等时，仍按椭圆边缘的近似有符号距离计算等宽描边。描边宽度达到短半轴时按实心绘制。
+Line 则在 logical 空间构造线宽法向的四个角点，
 逐点应用 framebuffer `scaleX/scaleY` 后作为 exact `UISolidQuadVertices` 提交；integer bounds 只作
 conservative AABB，因此 anisotropic 投影也不会退化为 angle + 单一缩放的近似。上述路径保持相邻 batch
 无 per-command uniform。片元颜色是顶点 premultiplied 颜色乘 coverage，
