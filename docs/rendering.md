@@ -234,9 +234,10 @@ Mesh3D Blend 输出 straight RGB/A，不能共用错误的 alpha 数学约定。
 `source -> Cooked Texture2D -> binding -> Sprite2D/TileMap/UI/Transparent3D` 链路复现；若基础 alpha
 数据正确，后续应作为独立 Water Material/后处理切片实现，不能修改通用 Sprite2D alpha 契约来“适配”水。
 
-另有独立颜色风险：`BgfxTexture2DUpload.cpp` 为 sRGB texture 设置硬件解码 flag，而内置
-`fs_tina_opaque3d_mr.sc` 对采样 RGB 又调用 `srgbToLinear`。该重复转换路径尚待统一修复和像素验证，
-不影响其 `texture alpha * vertex alpha` 公式；不要把颜色偏暗直接判断为 alpha 丢失。
+颜色偏暗时先检查纹理采样和最终输出。`BgfxTexture2DUpload.cpp` 为 sRGB 纹理开启硬件 RGB 解码，
+alpha 保持原值。`tina_mesh3d.sh` 直接使用解码后的 base color 和 emissive，只有直接呈现时才在末尾编码为
+sRGB。内置 Sprite2D 和 UI ImageQuad 直接呈现时都没有这一步，像素图集的上传方式见
+[像素图集与纯色对齐](ui.md#像素图集与纯色对齐)。
 
 `EngineConfig::shadowMapExtents` 是 device-lifetime 不可变启动配置，并原样传播到
 `RenderDeviceCreateParams`。`directionalCascadeTileExtent`、`spotLightMapExtent` 与
