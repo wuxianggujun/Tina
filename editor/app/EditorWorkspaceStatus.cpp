@@ -1211,6 +1211,46 @@ auto EditorWorkspaceState::refreshMainMenuUi(
     return tree.setEnabled(helpAboutMenuItem_, true);
 }
 
+auto EditorWorkspaceState::refreshHierarchyContextMenuUi(PrimaryWindowUITreeUpdater& tree) -> Core::Status
+{
+    const bool editable = authoringEnabled() && sceneDocumentActive();
+    const auto* target = hierarchyRow(hierarchyContextStableId_);
+    const bool available = editable && hierarchyContextStableId_ != 0U && target;
+    bool hasPrevious = false;
+    bool hasNext = false;
+    if (available) {
+        bool seenTarget = false;
+        for (const auto& row : hierarchyRows_) {
+            if (&row == target) {
+                seenTarget = true;
+            } else if (row.stableId != 0U && row.parentStableId == target->parentStableId) {
+                if (seenTarget) {
+                    hasNext = true;
+                    break;
+                }
+                hasPrevious = true;
+            }
+        }
+    }
+    const bool canPaste = sceneClipboardKind_ == (workspaceMode_ == WorkspaceMode::World2D
+        ? SceneClipboardKind::World2D : SceneClipboardKind::World3D);
+    const bool canDelete = workspaceMode_ == WorkspaceMode::World2D || document3D_.nodeCount() > 1U;
+    if (auto status = tree.setEnabled(hierarchyContextMenu_, editable); !status) return status;
+    for (const auto& [item, enabled] : {
+             std::pair{hierarchyContextRenameItem_, available},
+             std::pair{hierarchyContextMoveUpItem_, hasPrevious},
+             std::pair{hierarchyContextMoveDownItem_, hasNext},
+             std::pair{hierarchyContextMoveToRootItem_, available && target->parentStableId != 0U},
+             std::pair{hierarchyContextCopyItem_, available},
+             std::pair{hierarchyContextPasteItem_, available && canPaste},
+             std::pair{hierarchyContextSaveTemplateItem_, available},
+             std::pair{hierarchyContextPasteTemplateItem_, available},
+             std::pair{hierarchyContextDeleteItem_, available && canDelete}}) {
+        if (auto status = tree.setEnabled(item, enabled); !status) return status;
+    }
+    return Core::success();
+}
+
 auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status{
     publishWorkspaceSessionCounters();
     const bool dirty = counters_.documentDirty;
@@ -1529,73 +1569,7 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
         !status) {
         return status;
     }
-    const EditorHierarchyRow* contextRow = hierarchyRow(hierarchyContextStableId_);
-    const bool contextItemAvailable = sceneAuthoringAvailable &&
-        hierarchyContextStableId_ != 0U && contextRow != nullptr;
-    u32 contextPreviousSibling = 0U;
-    u32 contextNextSibling = 0U;
-    bool contextSourceSeen = false;
-    if (contextItemAvailable) {
-        for (const EditorHierarchyRow& row : hierarchyRows_) {
-            if (row.stableId == hierarchyContextStableId_) {
-                contextSourceSeen = true;
-                continue;
-            }
-            if (row.stableId == 0U || row.parentStableId != contextRow->parentStableId) {
-                continue;
-            }
-            if (!contextSourceSeen) {
-                contextPreviousSibling = row.stableId;
-            } else if (contextNextSibling == 0U) {
-                contextNextSibling = row.stableId;
-            }
-        }
-    }
-    if (auto status = tree.setEnabled(hierarchyContextMenu_, sceneAuthoringAvailable); !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(
-            hierarchyContextRenameItem_, contextItemAvailable); !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(
-            hierarchyContextMoveUpItem_, contextItemAvailable &&
-                contextPreviousSibling != 0U); !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(
-            hierarchyContextMoveDownItem_, contextItemAvailable &&
-                contextNextSibling != 0U); !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(
-            hierarchyContextMoveToRootItem_, contextItemAvailable &&
-                contextRow->parentStableId != 0U); !status) {
-        return status;
-    }
-    const bool contextCanDelete = contextItemAvailable &&
-        (workspaceMode_ == WorkspaceMode::World2D || document3D_.nodeCount() > 1U);
-    if (auto status = tree.setEnabled(
-            hierarchyContextCopyItem_, contextItemAvailable); !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(
-            hierarchyContextPasteItem_,
-            contextItemAvailable && sceneClipboardMatchesWorkspace); !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(
-            hierarchyContextSaveTemplateItem_, contextItemAvailable); !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(
-            hierarchyContextPasteTemplateItem_, contextItemAvailable); !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(
-            hierarchyContextDeleteItem_, contextCanDelete); !status) {
-        return status;
-    }
+    if (auto status = refreshHierarchyContextMenuUi(tree); !status) return status;
     const Tina::Editor::ProjectAssetDescriptor* contextAsset =
         projectAssets_.inspectorSnapshot(projectAssetContextAssetId_);
     const bool projectAssetContextAvailable =

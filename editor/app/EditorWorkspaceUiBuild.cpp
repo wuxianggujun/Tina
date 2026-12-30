@@ -748,14 +748,12 @@ auto EditorWorkspaceState::buildLeftDockUi(
     // Godot-style inline rename editor. It is a sibling overlay of the
     // virtualized TreeView, so the input covers only the active row label and
     // never changes the hierarchy panel's flow height.
-    hierarchyRenameRootLayout_ = hierarchyRenameLayout(UI::UIVisibility::Collapsed);
     if (auto status = storeNode(
-            ui.createTextEdit(left, {}, hierarchyRenameRootLayout_, true),
-            hierarchyRenameRoot_);
+            ui.createTextEdit(left, {}, hierarchyRenameLayout(UI::UIVisibility::Collapsed), true),
+            hierarchyRenameInput_);
         !status) {
         return status;
     }
-    hierarchyRenameInput_ = hierarchyRenameRoot_;
 
     UI::UILayoutStyle projectHeaderStyle = fillWidth(ui.productTheme.controls.buttonHeight);
     auto projectHeader = EditorPanelHeader::Build(
@@ -5618,12 +5616,31 @@ auto EditorWorkspaceState::buildSnackbarUi(
 auto EditorWorkspaceState::registerUiCallbacks(
     UiBuildContext& ui, UI::UINodeId rootNode) -> Tina::Core::Status
 {
-    // TextEdit consumes both Enter keys during input routing. Retain only the
-    // source node here. Document edits belong to updateUI, after input routing.
+    // Non-focusable chrome does not necessarily blur a TextEdit. Let the
+    // original click proceed and retire the draft in updateUI without refocusing.
+    auto renamePointer = ui.tree.addRoutedPointerListener(
+        {.node = rootNode, .kind = UI::UIRoutedPointerEventKind::ButtonDown,
+         .phases = UI::UIEventPhaseMask::Capture | UI::UIEventPhaseMask::Target},
+        UI::UIRoutedPointerCallback{[this](UI::UIRoutedPointerEvent& event) noexcept {
+            if (hierarchyRename_ && event.targetNode() != hierarchyRenameInput_) {
+                hierarchyRename_->phase = HierarchyRenameEdit::Phase::Dismissed;
+            }
+        }});
+    if (!renamePointer) return Core::failure(std::move(renamePointer.error()));
+    hierarchyRenamePointerListener_ = std::move(*renamePointer);
+    if (auto status = ui.tree.setTextChangedCallback(
+            hierarchyRenameInput_, UI::UITextChangedCallback{[this](const UI::UITextChangedEvent& event) noexcept {
+                // An Enter earlier in this input batch did not submit the new text.
+                if (event.userInitiated && hierarchyRename_ && hierarchyRename_->key == HierarchyRenameEdit::Key::Submit) {
+                    hierarchyRename_->key = HierarchyRenameEdit::Key::None;
+                }
+            }}); !status) {
+        return status;
+    }
     if (auto status = ui.tree.setTextSubmitCallback(
             hierarchyRenameInput_, UI::UITextSubmitCallback{[this](const UI::UITextSubmitEvent& event) noexcept {
-                if (hierarchyRenameVisible_ && event.textEdit == hierarchyRenameInput_) {
-                    pendingHierarchyRenameCommit_ = true;
+                if (hierarchyRename_ && event.textEdit == hierarchyRenameInput_) {
+                    hierarchyRename_->key = HierarchyRenameEdit::Key::Submit;
                 }
             }}); !status) {
         return status;

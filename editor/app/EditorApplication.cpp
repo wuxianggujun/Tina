@@ -312,6 +312,7 @@ class EditorApplication final : public Tina::IGameApplication {
         editorShortcutBinding(Key::C, EditorShortcutActions::CopySelection),
         editorShortcutBinding(Key::V, EditorShortcutActions::PasteSelection),
         editorShortcutBinding(Key::Delete, EditorShortcutActions::DeleteSelection),
+        editorShortcutBinding(Key::F2, EditorShortcutActions::RenameSelection),
         editorShortcutBinding(Key::Digit1, EditorShortcutActions::Switch2D),
         editorShortcutBinding(Key::Digit2, EditorShortcutActions::Switch3D),
         editorShortcutBinding(Key::Digit0, EditorShortcutActions::FrameAll),

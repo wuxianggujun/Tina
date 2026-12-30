@@ -1533,7 +1533,7 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
             return status;
         }
     }
-    if (auto status = processPendingHierarchyRename(*tree); !status) {
+    if (auto status = processPendingHierarchyRename(*tree, context); !status) {
         return status;
     }
     if (auto status = processPendingHierarchyDrop(*tree); !status) {
@@ -1603,21 +1603,6 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
             return status;
         }
         pendingAboutDialogFocus_ = false;
-    } else if (pendingHierarchyRenameFocus_) {
-        if (hierarchyRenameFocusDeferralFrames_ != 0U) {
-            --hierarchyRenameFocusDeferralFrames_;
-        } else if (!hierarchyRenameVisible_ || !hierarchyRenameInput_.hasValue()) {
-            pendingHierarchyRenameFocus_ = false;
-        } else if (auto status = tree->requestFocus(hierarchyRenameInput_); !status) {
-            // A layout rebuild can take one additional pass after a document
-            // refresh. Keep the request pending instead of turning a transient
-            // focusability state into an editor-fatal UI error.
-            if (status.error().code != UI::UIErrorCode::InvalidFocusTarget) {
-                return status;
-            }
-        } else {
-            pendingHierarchyRenameFocus_ = false;
-        }
     }
     if (auto status = processPendingInspectorSectionUpdates(*tree); !status) {
         return status;
@@ -1732,13 +1717,22 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
         const u32 stableId = *pendingSelectionStableId_;
         pendingSelectionStableId_.reset();
         const auto index = visibleHierarchyIndex(stableId);
-        if (!index.has_value()) {
+        if (!index && pendingViewportContextMenuOpen_) {
+            // Viewport picking can reach descendants hidden by a collapsed
+            // branch or search. Resolve the same target as Inspector Locate.
+            if (auto status = revealInspectorNode(*tree, stableId); !status) return status;
+        } else if (!index) {
             return Tina::Core::failure(
                 Tina::Editor::EditorErrorCode::EntityNotFound,
                 "Editor automatic hierarchy target is no longer visible");
-        }
-        if (auto status = tree->setTreeViewSelectedIndex(hierarchyTree_, *index); !status) {
+        } else if (auto status = tree->setTreeViewSelectedIndex(hierarchyTree_, *index); !status) {
             return status;
+        }
+        // Right-clicking the selected row does not trigger the selection
+        // observer below. Its menu must still reflect this particular target.
+        if (!pendingViewportContextMenuOpen_ && stableId == hierarchyContextStableId_ &&
+            stableId == stableEntityIdForHierarchyItem(selectionKey_)) {
+            if (auto status = refreshHierarchyContextMenuUi(*tree); !status) return status;
         }
     }
     if (pendingViewportContextMenuOpen_) {
@@ -2061,6 +2055,7 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     if (auto status = updateHierarchyPreselectionVisual(*tree); !status) {
         return status;
     }
+    if (auto status = refreshHierarchyDropIndicator(*tree); !status) return status;
     if (auto status = refreshHierarchyRenameLayout(*tree); !status) {
         return status;
     }
@@ -2481,9 +2476,9 @@ auto EditorWorkspaceState::processEditorShortcuts(
         }
         return Tina::Core::success();
     }
-    if (hierarchyRenameVisible_) {
+    if (hierarchyRename_) {
         if (editorShortcutStarted(actions, EditorShortcutActions::Escape)) {
-            pendingHierarchyRenameCancel_ = true;
+            hierarchyRename_->key = HierarchyRenameEdit::Key::Cancel;
         }
         return Tina::Core::success();
     }
@@ -2497,6 +2492,10 @@ auto EditorWorkspaceState::processEditorShortcuts(
     if (control &&
         editorShortcutStarted(actions, EditorShortcutActions::CommandPalette)) {
         queue(EditorCommand::ShowCommandPalette);
+    } else if (!control && !shift && !tileBrushAltActive_ && authoringEnabled() && sceneDocumentActive() &&
+               editorShortcutStarted(actions, EditorShortcutActions::RenameSelection)) {
+        // The live tree selection and keyboard focus are available in updateUI.
+        pendingHierarchyRenameShortcut_ = true;
     } else if (!playSessionActive() && control &&
         editorShortcutStarted(actions, EditorShortcutActions::Save)) {
         queue(shift ? EditorCommand::SaveAs : EditorCommand::Save);

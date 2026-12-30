@@ -346,6 +346,7 @@ inline constexpr Tina::InputActionId PlayerJump{20};
 inline constexpr Tina::InputActionId PlayerBackward{21};
 inline constexpr Tina::InputActionId PlayerRight{22};
 inline constexpr Tina::InputActionId CommandPalette{25};
+inline constexpr Tina::InputActionId RenameSelection{26};
 
 }
 // namespace EditorShortcutActions
@@ -3202,6 +3203,17 @@ struct EditorHierarchyRow final {
     // hierarchy and the Inspector report the same kind vocabulary.
     std::string_view kindName{};
 };
+struct HierarchyRenameEdit final {
+    // Both scrolling a virtual row into view and showing its sibling TextEdit
+    // take effect on the next layout publication.
+    enum class Phase { Requested, Revealing, Focusing, Editing, Dismissed };
+    enum class Key { None, Submit, Cancel };
+    InspectorTarget owner{};
+    u32 stableId = 0;
+    Phase phase = Phase::Requested;
+    Key key = Key::None;
+    bool composing = false;
+};
 struct InspectorNavigation final {
     Tina::Editor::EditorDocumentKey documentKey{};
     u32 sourceStableId = 0;
@@ -4560,22 +4572,23 @@ class EditorWorkspaceState final : public Tina::IGameState {
     void resetProjectAssetInteraction() noexcept;
     [[nodiscard]] Tina::Core::Status updateSceneAddSearch(
         Tina::PrimaryWindowUITreeUpdater& tree);
+    void requestHierarchyRename(u32 stableId) noexcept;
     [[nodiscard]] Tina::Core::Status processPendingHierarchyRename(
-        Tina::PrimaryWindowUITreeUpdater& tree);
+        Tina::PrimaryWindowUITreeUpdater& tree, const Tina::UIUpdateContext& context);
     [[nodiscard]] Tina::Core::Status processPendingHierarchyDrop(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status processPendingProjectAssetDrop(
         Tina::PrimaryWindowUITreeUpdater& tree);
-    [[nodiscard]] Tina::Core::Status showHierarchyRename(
-        Tina::PrimaryWindowUITreeUpdater& tree, u32 stableId);
     [[nodiscard]] Tina::Core::Status refreshHierarchyRenameLayout(
+        Tina::PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Tina::Core::Status refreshHierarchyContextMenuUi(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status refreshHierarchyDropIndicator(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status hideHierarchyRename(
-        Tina::PrimaryWindowUITreeUpdater& tree);
+        Tina::PrimaryWindowUITreeUpdater& tree, bool restoreTreeFocus = false);
     [[nodiscard]] Tina::Core::Status applyHierarchyRename(
-        Tina::PrimaryWindowUITreeUpdater& tree);
+        Tina::PrimaryWindowUITreeUpdater& tree, const EditorHierarchyRow& row);
     [[nodiscard]] std::optional<u32> hierarchyStableIdAtPosition(
         UI::UILogicalPoint position) const noexcept;
     [[nodiscard]] std::optional<HierarchyDropRequest>
@@ -5685,9 +5698,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId hierarchyTree_{};
     UI::UINodeId hierarchyCount_{};
     UI::UINodeId hierarchySearchInput_{};
-    UI::UINodeId hierarchyRenameRoot_{};
     UI::UINodeId hierarchyRenameInput_{};
-    UI::UILayoutStyle hierarchyRenameRootLayout_{};
+    UI::UIRoutedPointerListenerToken hierarchyRenamePointerListener_{};
     UI::UINodeId hierarchyDropIndicator_{};
     UI::UINodeId hierarchyPreselectionNode_{};
     UI::UILayoutStyle hierarchyDropIndicatorLayout_{};
@@ -6310,7 +6322,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     // consumes this value instead of re-deriving insertion semantics from a
     // potentially different layout/position.
     std::optional<HierarchyDropRequest> hierarchyPublishedDrop_{};
-    std::optional<u32> pendingHierarchyRenameStableId_{};
+    std::optional<HierarchyRenameEdit> hierarchyRename_{};
+    bool pendingHierarchyRenameShortcut_ = false;
     u32 hierarchyContextStableId_ = 0;
     struct ViewportContextClickState final {
         Tina::Platform::PointerId pointer{};
@@ -6327,14 +6340,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     u32 observedCameraPreviewStableId_ = 0;
     std::optional<Tina::Editor::EditorViewport2DNavigationState>
         cameraPreviewNavigationRestore_{};
-    bool pendingHierarchyRenameCancel_ = false;
-    bool pendingHierarchyRenameCommit_ = false;
-    bool pendingHierarchyRenameFocus_ = false;
-    u8 hierarchyRenameFocusDeferralFrames_ = 0;
     std::optional<HierarchyDropRequest> pendingHierarchyDrop_{};
-    u32 hierarchyRenameStableId_ = 0;
-    InspectorTarget hierarchyRenameOwner_{};
-    bool hierarchyRenameVisible_ = false;
     std::array<UI::UIRoutedPointerListenerToken, 4>
         hierarchyPointerListeners_{};
     Tina::Platform::PointerId projectAssetDragPointer_ =

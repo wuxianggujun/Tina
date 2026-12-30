@@ -349,7 +349,7 @@ bool EditorWorkspaceState::workspaceShortcutsBlocked() const noexcept
     return commandPaletteOpen_ || preferencesOpen_ || pendingSceneAddRequest_ ||
            spriteAssetPickerVisible_ || pendingSceneDeleteConfirmation_ ||
            pendingProjectAssetRemoveConfirmation_ || projectAssetNameEdit_ || pendingDirtyCloseKey_ ||
-           autosaveRecoveryPending() || hierarchyRenameVisible_;
+           autosaveRecoveryPending() || hierarchyRename_;
 }
 
 auto EditorWorkspaceState::showCommandPalette(Tina::PrimaryWindowUITreeUpdater& tree)

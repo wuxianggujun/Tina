@@ -920,9 +920,6 @@ void EditorWorkspaceState::handleHierarchyPointerMove(
     if (!hierarchyDragActive_ && reachedDragThreshold(hierarchyDragStartPosition_, position)) {
         hierarchyDragActive_ = true;
         hierarchyClick_.reset();
-        if (hierarchyRenameVisible_) {
-            pendingHierarchyRenameCancel_ = true;
-        }
     }
     if (hierarchyDragActive_) {
         hierarchyPublishedDrop_ = hierarchyDropRequestAtPosition(position);
@@ -950,7 +947,7 @@ void EditorWorkspaceState::handleHierarchyPointerUp(
         event.consumeInputTransition();
         event.preventDefaultAction();
     } else if (hierarchyClick_.release(event.input(), hierarchyPreselectionStableId_)) {
-        pendingHierarchyRenameStableId_ = hierarchyDragStableId_;
+        requestHierarchyRename(hierarchyDragStableId_);
     }
     event.releasePointerCapture();
     hierarchyDragStableId_ = 0;

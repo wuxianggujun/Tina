@@ -2,11 +2,13 @@
 #include <tina/core/text/ParseInteger.hpp>
 #include <tina/core/base/Types.hpp>
 #include <tina/editor/EditorErrors.hpp>
+#include <tina/ui/UIErrors.hpp>
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <filesystem>
+#include <format>
 #include <utility>
 
 namespace Tina::EditorApp::WorkspaceInternal {
@@ -312,69 +314,55 @@ auto EditorWorkspaceState::updateSceneAddSearch(
     return Tina::Core::success();
 }
 
-auto EditorWorkspaceState::showHierarchyRename(
-    Tina::PrimaryWindowUITreeUpdater& tree, u32 stableId) -> Tina::Core::Status
+void EditorWorkspaceState::requestHierarchyRename(u32 stableId) noexcept
 {
-    const EditorHierarchyRow* row = hierarchyRow(stableId);
-    if (row == nullptr || stableId == 0U || !sceneDocumentActive() || !authoringEnabled() ||
-        !hierarchyRenameRoot_.hasValue() || !hierarchyRenameInput_.hasValue()) {
-        return Tina::Core::success();
-    }
-    hierarchyRenameStableId_ = stableId;
-    hierarchyRenameOwner_ = inspectorTarget().documentOnly();
-    hierarchyRenameVisible_ = true;
-    if (auto status = tree.setText(hierarchyRenameInput_, row->label); !status) {
-        return status;
-    }
-    if (auto status = tree.setTextSelection(
-        hierarchyRenameInput_, UI::UITextSelection{
-                .anchorCodepoint = 0,
-                .caretCodepoint = Tina::Core::countStrictUtf8CodepointsWithoutNul(
-                    row->label).value_or(0U)}); !status) {
-        return status;
-    }
-    if (auto status = refreshHierarchyRenameLayout(tree); !status) {
-        return status;
-    }
-    // The visibility mutation becomes a committed layout only after this UI
-    // update returns. Focus is requested by the next update pass, otherwise
-    // the TextEdit is still a collapsed, non-focusable committed node.
-    pendingHierarchyRenameFocus_ = true;
-    hierarchyRenameFocusDeferralFrames_ = 1U;
-    return Tina::Core::success();
+    if (stableId == 0U || !sceneDocumentActive() || !authoringEnabled()) return;
+    hierarchyRename_ = HierarchyRenameEdit{.owner = inspectorTarget().documentOnly(), .stableId = stableId};
 }
+
+namespace {
+
+// Read both rectangles from the same layout publication. The editor caches the
+// tree bounds later in updateUI, after the input callbacks can request a rename.
+auto visibleHierarchyRenameRect(PrimaryWindowUITreeUpdater& tree, UI::UINodeId hierarchy, u64 index)
+    -> Core::Result<std::optional<UI::UILogicalRect>>
+{
+    auto node = tree.treeViewMaterializedItemNode(hierarchy, index);
+    if (!node) return Core::failure(std::move(node.error()));
+    if (!node->hasValue()) return std::nullopt;
+    auto rect = tree.committedLayoutRect(*node);
+    if (!rect) return Core::failure(std::move(rect.error()));
+    auto viewport = tree.committedLayoutRect(hierarchy);
+    if (!viewport) return Core::failure(std::move(viewport.error()));
+    // The pool includes overscan rows. The input is a sibling of the tree and
+    // would otherwise extend outside the clip or cover an unrelated row.
+    constexpr float tolerance = 0.01F;
+    if (rect->width <= 0.0F || rect->height <= 0.0F || rect->y < viewport->y - tolerance ||
+        rect->bottom() > viewport->bottom() + tolerance) return std::nullopt;
+    return *rect;
+}
+
+} // namespace
 
 auto EditorWorkspaceState::refreshHierarchyRenameLayout(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
-    if (auto status = refreshHierarchyDropIndicator(tree); !status) {
-        return status;
-    }
-    if (!hierarchyRenameVisible_ || hierarchyRenameStableId_ == 0U ||
-        !hierarchyRenameRoot_.hasValue() || !hierarchyRenameInput_.hasValue()) {
-        return Tina::Core::success();
-    }
-    if (!authoringEnabled() || hierarchyRenameOwner_ != inspectorTarget().documentOnly()) {
+    using Phase = HierarchyRenameEdit::Phase;
+    if (!hierarchyRename_) return Core::success();
+    auto& edit = *hierarchyRename_;
+    const auto* row = hierarchyRow(edit.stableId);
+    if (!authoringEnabled() || edit.owner != inspectorTarget().documentOnly() ||
+        !row || !row->visibleIndex || row->key != selectionKey_) {
         return hideHierarchyRename(tree);
     }
-    const EditorHierarchyRow* row = hierarchyRow(hierarchyRenameStableId_);
-    const auto logicalIndex = visibleHierarchyIndex(hierarchyRenameStableId_);
-    if (row == nullptr || !logicalIndex.has_value()) {
-        return hideHierarchyRename(tree);
-    }
-    auto rowNode = tree.treeViewMaterializedItemNode(hierarchyTree_, *logicalIndex);
-    if (!rowNode) {
-        return Tina::Core::failure(std::move(rowNode.error()));
-    }
-    // A double-click can only target a committed materialized row. If a
-    // filter/scroll change moves it outside the pool, keep the editor state
-    // alive and wait for the next committed materialization pass.
-    if (!rowNode->hasValue()) {
-        return Tina::Core::success();
-    }
-    auto rowRect = tree.committedLayoutRect(*rowNode);
-    if (!rowRect) {
-        return Tina::Core::failure(std::move(rowRect.error()));
+    auto bounds = visibleHierarchyRenameRect(tree, hierarchyTree_, *row->visibleIndex);
+    if (!bounds) return Core::failure(std::move(bounds.error()));
+    if (!*bounds) {
+        // A viewport command or F2 can target a row outside the current pool.
+        // Reveal once on entry. Later scrolling belongs to the user.
+        if (edit.phase != Phase::Requested) return hideHierarchyRename(tree);
+        edit.phase = Phase::Revealing;
+        return tree.scrollTreeViewToIndex(hierarchyTree_, *row->visibleIndex, UI::UITreeViewScrollAlignment::Nearest);
     }
     auto treeStyle = tree.treeViewStyle(hierarchyTree_);
     if (!treeStyle) {
@@ -384,66 +372,63 @@ auto EditorWorkspaceState::refreshHierarchyRenameLayout(
     if (!dockRect) {
         return Tina::Core::failure(std::move(dockRect.error()));
     }
-    const float labelInset = 8.0F +
-                             static_cast<float>(row->level) * treeStyle->indentation +
+    if (edit.phase == Phase::Requested || edit.phase == Phase::Revealing) {
+        if (auto status = tree.setText(hierarchyRenameInput_, row->label); !status) return status;
+        if (auto status = tree.setTextSelection(hierarchyRenameInput_, {
+                .anchorCodepoint = 0,
+                .caretCodepoint = Core::countStrictUtf8CodepointsWithoutNul(row->label).value_or(0U)});
+            !status) return status;
+        edit.phase = Phase::Focusing;
+    }
+    // Deeply indented nodes still need a usable edit width inside the dock.
+    const auto& rect = **bounds;
+    constexpr float rowPadding = 8.0F;
+    const float labelInset = rowPadding + static_cast<float>(row->level) * treeStyle->indentation +
                              treeStyle->disclosureExtent + treeStyle->disclosureGap;
-    const float editorWidth = (std::max)(32.0F, rowRect->width - labelInset - 8.0F);
-    const float contentOriginX = dockRect->x + leftDockLayout_.padding.left;
-    const float contentOriginY = dockRect->y + leftDockLayout_.padding.top;
-    const float offsetX = rowRect->x + labelInset - contentOriginX;
-    const float offsetY = rowRect->y - contentOriginY;
-    hierarchyRenameRootLayout_ = hierarchyRenameLayout(
-        UI::UIVisibility::Visible, offsetX, offsetY,
-        editorWidth, rowRect->height);
-    return tree.setLayoutStyle(hierarchyRenameRoot_, hierarchyRenameRootLayout_);
+    const float available = (std::max)(0.0F, rect.width - rowPadding);
+    const float inset = (std::min)(labelInset, (std::max)(0.0F, available - 64.0F));
+    auto layout = hierarchyRenameLayout(UI::UIVisibility::Visible,
+        rect.x - dockRect->x + inset, rect.y - dockRect->y, available - inset, rect.height);
+    layout.overlay.anchorToBorderBox = true;
+    return tree.setLayoutStyle(hierarchyRenameInput_, layout);
 }
 
 auto EditorWorkspaceState::hideHierarchyRename(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+    Tina::PrimaryWindowUITreeUpdater& tree, bool restoreTreeFocus) -> Tina::Core::Status
 {
-    hierarchyRenameVisible_ = false;
-    hierarchyRenameStableId_ = 0;
-    hierarchyRenameOwner_ = {};
-    pendingHierarchyRenameCancel_ = false;
-    pendingHierarchyRenameCommit_ = false;
-    pendingHierarchyRenameFocus_ = false;
-    hierarchyRenameFocusDeferralFrames_ = 0U;
-    if (!hierarchyRenameRoot_.hasValue()) return Tina::Core::success();
-    hierarchyRenameRootLayout_ = hierarchyRenameLayout(UI::UIVisibility::Collapsed);
-    return tree.setLayoutStyle(hierarchyRenameRoot_, hierarchyRenameRootLayout_);
+    hierarchyRename_.reset();
+    if (auto status = tree.setLayoutStyle(hierarchyRenameInput_, hierarchyRenameLayout(UI::UIVisibility::Collapsed));
+        !status) return status;
+    if (restoreTreeFocus) {
+        auto status = tree.requestFocus(hierarchyTree_);
+        if (!status && status.error().code != UI::UIErrorCode::InvalidFocusTarget) return status;
+    }
+    return Core::success();
 }
 
 auto EditorWorkspaceState::applyHierarchyRename(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+    Tina::PrimaryWindowUITreeUpdater& tree, const EditorHierarchyRow& row) -> Tina::Core::Status
 {
-    if (!hierarchyRenameVisible_ || hierarchyRenameStableId_ == 0U ||
-        !hierarchyRenameInput_.hasValue()) {
-        if (hierarchyRenameVisible_ && !hierarchyRenameInput_.hasValue()) {
-            return hideHierarchyRename(tree);
-        }
-        return Tina::Core::success();
-    }
-    if (!authoringEnabled() || hierarchyRenameOwner_ != inspectorTarget().documentOnly() ||
-        hierarchyRow(hierarchyRenameStableId_) == nullptr) {
-        authoringFeedback_ = "Rename cancelled: the scene document changed";
-        return hideHierarchyRename(tree);
-    }
     auto text = tree.text(hierarchyRenameInput_);
     if (!text) {
         return Tina::Core::failure(std::move(text.error()));
     }
-    if (text->empty() || text->size() > 128U ||
-        !Tina::Core::isStrictUtf8WithoutNul(*text)) {
-        authoringFeedback_ = "Rename rejected: enter a non-empty UTF-8 name";
-        return Tina::Core::success();
+    // Unnamed nodes display a synthesized label. Accepting it unchanged must
+    // not write the label into the document or stage an undo history entry.
+    if (*text == row.label) return hideHierarchyRename(tree, true);
+    const auto limit = workspaceMode_ == WorkspaceMode::World2D
+        ? AssetFormat::World2DSnapshotWire::MaximumNameBytes : AssetFormat::PrefabWire::MaximumNameBytes;
+    if (text->empty() || text->size() > limit || !Core::isStrictUtf8WithoutNul(*text)) {
+        authoringFeedback_ = std::format("Rename rejected: enter a name of 1 to {} UTF-8 bytes (currently {})",
+                                         limit, text->size());
+        return Core::success();
     }
+    const u32 renamedStableId = row.stableId;
     const u64 revisionBefore = activeDocumentRevision();
     stageActiveDocumentHistoryLabel("Rename");
     const Tina::Core::Status renameStatus = workspaceMode_ == WorkspaceMode::World2D
-        ? Tina::Editor::renameWorld2DNode(
-              document_, hierarchyRenameStableId_, *text)
-        : Tina::Editor::renameWorld3DNode(
-              document3D_, hierarchyRenameStableId_, *text);
+        ? Editor::renameWorld2DNode(document_, renamedStableId, *text)
+        : Editor::renameWorld3DNode(document3D_, renamedStableId, *text);
     if (!renameStatus) {
         clearPendingHistoryLabels();
         if (renameStatus.error().code ==
@@ -455,17 +440,14 @@ auto EditorWorkspaceState::applyHierarchyRename(
         }
         return renameStatus;
     }
-    const u32 renamedStableId = hierarchyRenameStableId_;
-    if (activeDocumentRevision() != revisionBefore) {
-        ++counters_.authoringEdits;
-        if (auto previewStatus = validateRuntimePreview(); !previewStatus) {
-            return previewStatus;
-        }
-        authoringFeedback_ = "Scene node renamed as one canonical revision";
+    if (activeDocumentRevision() == revisionBefore) {
+        clearPendingHistoryLabels();
+        return hideHierarchyRename(tree, true);
     }
-    if (auto status = hideHierarchyRename(tree); !status) {
-        return status;
-    }
+    ++counters_.authoringEdits;
+    if (auto status = validateRuntimePreview(); !status) return status;
+    authoringFeedback_ = "Scene node renamed";
+    if (auto status = hideHierarchyRename(tree, true); !status) return status;
     if (auto status = refreshHierarchyTree(tree, renamedStableId); !status) return status;
     // A rename keeps the same selected key, so selection polling won't refresh
     // the Inspector, history or Save state for this revision.
@@ -473,22 +455,56 @@ auto EditorWorkspaceState::applyHierarchyRename(
 }
 
 auto EditorWorkspaceState::processPendingHierarchyRename(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+    Tina::PrimaryWindowUITreeUpdater& tree, const Tina::UIUpdateContext& context) -> Tina::Core::Status
 {
-    if (pendingHierarchyRenameCancel_) {
+    using Phase = HierarchyRenameEdit::Phase;
+    using Key = HierarchyRenameEdit::Key;
+    const bool shortcut = std::exchange(pendingHierarchyRenameShortcut_, false);
+    if (!hierarchyRename_ && !shortcut) return Core::success();
+    auto focus = tree.focusedNode();
+    if (!focus) return Core::failure(std::move(focus.error()));
+    if (!hierarchyRename_) {
+        if (*focus != hierarchyTree_ || workspaceShortcutsBlocked()) return Core::success();
+        auto selection = tree.treeViewSelection(hierarchyTree_);
+        if (!selection) return Core::failure(std::move(selection.error()));
+        requestHierarchyRename(stableEntityIdForHierarchyItem(selection->key));
+        return Core::success();
+    }
+
+    auto& edit = *hierarchyRename_;
+    const auto* row = hierarchyRow(edit.stableId);
+    if (edit.phase == Phase::Dismissed || !authoringEnabled() || edit.owner != inspectorTarget().documentOnly() ||
+        !row || !row->visibleIndex || (edit.phase == Phase::Editing && *focus != hierarchyRenameInput_)) {
         return hideHierarchyRename(tree);
     }
-    if (pendingHierarchyRenameCommit_) {
-        pendingHierarchyRenameCommit_ = false;
-        pendingHierarchyRenameStableId_.reset();
-        return applyHierarchyRename(tree);
+    const auto key = std::exchange(edit.key, Key::None);
+    if (edit.phase == Phase::Requested || edit.phase == Phase::Revealing) {
+        return key == Key::Cancel ? hideHierarchyRename(tree) : Core::success();
     }
-    if (!pendingHierarchyRenameStableId_.has_value()) {
-        return Tina::Core::success();
+    if (edit.phase == Phase::Focusing) {
+        if (*focus != hierarchyRenameInput_) {
+            if (auto status = tree.requestFocus(hierarchyRenameInput_); !status) {
+                if (status.error().code != UI::UIErrorCode::InvalidFocusTarget) return status;
+                return hideHierarchyRename(tree);
+            }
+        }
+        edit.phase = Phase::Editing;
     }
-    const u32 stableId = *pendingHierarchyRenameStableId_;
-    pendingHierarchyRenameStableId_.reset();
-    return showHierarchyRename(tree, stableId);
+    // The key ending composition can share a frame with the final IME event.
+    auto composing = context.imeCompositionActive();
+    if (!composing) return Core::failure(std::move(composing.error()));
+    const bool wasComposing = std::exchange(edit.composing, *composing);
+    if (wasComposing || *composing || key == Key::None) return Core::success();
+    if (key == Key::Cancel) return hideHierarchyRename(tree, true);
+    // Enter can arrive immediately after scrolling, before the overlay has
+    // been hidden. Never commit through a stale selection or recycled row.
+    auto selection = tree.treeViewSelection(hierarchyTree_);
+    if (!selection) return Core::failure(std::move(selection.error()));
+    if (selection->key != row->key || selection->logicalIndex != *row->visibleIndex) return hideHierarchyRename(tree);
+    auto bounds = visibleHierarchyRenameRect(tree, hierarchyTree_, *row->visibleIndex);
+    if (!bounds) return Core::failure(std::move(bounds.error()));
+    if (!*bounds) return hideHierarchyRename(tree);
+    return applyHierarchyRename(tree, *row);
 }
 
 auto EditorWorkspaceState::processPendingHierarchyDrop(
@@ -1958,11 +1974,7 @@ auto EditorWorkspaceState::executeEditorCommand(
         }
         break;
     case EditorCommand::SceneRenameContext: {
-        const u32 stableId = hierarchyContextStableId_;
-        hierarchyContextStableId_ = 0U;
-        if (sceneDocumentActive() && stableId != 0U && hierarchyRow(stableId) != nullptr) {
-            pendingHierarchyRenameStableId_ = stableId;
-        }
+        requestHierarchyRename(std::exchange(hierarchyContextStableId_, 0U));
         break;
     }
     case EditorCommand::SceneMoveUpContext:
