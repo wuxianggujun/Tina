@@ -1113,7 +1113,8 @@ UI 不调用 bgfx。`tina_ui_render_integration` 把 committed paint 转为固�
 
 当前支持 SolidQuad/SolidEllipse/Glyph/ImageQuad；Element `UIBoxPaint` 可选择 Rectangle/Ellipse/Line，
 Canvas 可提交 `SolidRect`/`SolidEllipse`/`SolidLine`/Image/NineSlice，clip 仍为 axis-aligned scissor。
-bgfx 对 `SolidLine` 的两侧和端点按物理像素计算覆盖率。正好一个物理像素宽的水平、垂直线沿法向吸附到像素中心，
+UI 投影时，正好一个物理像素宽的水平、垂直线沿法向吸附到像素中心。投影先按逻辑厚度和视口比例识别线宽，
+再写入浮点顶点，避免小数坐标舍入让细线分散到两行或两列。bgfx 对 `SolidLine` 的两侧和端点按物理像素计算覆盖率，
 整数边界直接绘制。其他线段保留亚像素位置，使用原来的四个顶点和六个索引，无需打开场景 MSAA。
 线段端点为平头，极端非等比缩放使两轴近乎平行时退回普通四边形。此处理不改变字体、图片和普通矩形的采样。
 
