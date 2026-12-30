@@ -1,5 +1,7 @@
 #include "BgfxUIDisplayGeometry.hpp"
 
+#include "../UIQuadValidation.hpp"
+
 #include <tina/core/base/ScopeExit.hpp>
 #include <tina/render/RenderErrors.hpp>
 
@@ -77,66 +79,6 @@ geometryCapacityFailure(const char* message)
         (std::max)(radii.bottomRight, radii.bottomLeft));
 }
 
-[[nodiscard]] constexpr std::array<UISubpixelPoint, VerticesPerQuad> quadPoints(
-    const UISolidQuadVertices& vertices) noexcept
-{
-    return {
-        vertices.topLeft,
-        vertices.topRight,
-        vertices.bottomRight,
-        vertices.bottomLeft,
-    };
-}
-
-[[nodiscard]] bool validSolidQuadVertices(
-    const UISolidQuadVertices& vertices,
-    const UIPixelRect& bounds) noexcept
-{
-    const std::array points = quadPoints(vertices);
-    const double left = static_cast<double>(bounds.x);
-    const double top = static_cast<double>(bounds.y);
-    const double right = left + static_cast<double>(bounds.width);
-    const double bottom = top + static_cast<double>(bounds.height);
-    for (const UISubpixelPoint point : points)
-    {
-        if (!std::isfinite(point.x) || !std::isfinite(point.y) ||
-            static_cast<double>(point.x) < left ||
-            static_cast<double>(point.x) > right ||
-            static_cast<double>(point.y) < top ||
-            static_cast<double>(point.y) > bottom)
-        {
-            return false;
-        }
-    }
-
-    int winding = 0;
-    for (usize index = 0; index < points.size(); ++index)
-    {
-        const UISubpixelPoint current = points[index];
-        const UISubpixelPoint next = points[(index + 1U) % points.size()];
-        const UISubpixelPoint following = points[(index + 2U) % points.size()];
-        const double firstX = static_cast<double>(next.x) - current.x;
-        const double firstY = static_cast<double>(next.y) - current.y;
-        const double secondX = static_cast<double>(following.x) - next.x;
-        const double secondY = static_cast<double>(following.y) - next.y;
-        const double cross = firstX * secondY - firstY * secondX;
-        if (!std::isfinite(cross) || cross == 0.0)
-        {
-            return false;
-        }
-        const int edgeWinding = cross > 0.0 ? 1 : -1;
-        if (winding == 0)
-        {
-            winding = edgeWinding;
-        }
-        else if (winding != edgeWinding)
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
 [[nodiscard]] Core::Status validateCommand(const UIDrawCommand& command, const BgfxUIAtlasPageTable* pages)
 {
     if (!isSupportedCommandKind(command.kind))
@@ -170,7 +112,7 @@ geometryCapacityFailure(const char* message)
         (command.kind == UIDrawCommandKind::SolidEllipse ||
          !command.cornerRadii.empty() ||
          command.strokeWidth != 0.0F ||
-         !validSolidQuadVertices(*command.vertices, command.bounds)))
+         !Detail::validSolidQuadVertices(*command.vertices, command.bounds)))
     {
         return Core::failure(Core::CoreErrorCode::InvalidArgument,
                              "The UI DisplayList contains invalid explicit quad vertices");
@@ -319,7 +261,7 @@ void writeQuads(std::span<const UIDrawCommand> commands, usize firstQuad,
         std::array<std::array<float, 2>, VerticesPerQuad> positions{};
         if (command.vertices.has_value())
         {
-            const std::array points = quadPoints(*command.vertices);
+            const std::array points = Detail::quadPoints(*command.vertices);
             for (usize pointIndex = 0; pointIndex < points.size(); ++pointIndex)
             {
                 positions[pointIndex] = {points[pointIndex].x, points[pointIndex].y};

@@ -258,6 +258,39 @@ TEST(BgfxUIDisplayGeometryTest, ExpandsGlyphCommandsWithNormalizedAtlasUv)
     EXPECT_EQ(indices[5], 3U);
 }
 
+TEST(BgfxUIDisplayGeometryTest, PreservesFractionalGlyphEdgesAndRejectsOutOfBoundsBeforeWriting)
+{
+    auto builder = createBuilder(2);
+    ASSERT_TRUE(builder.beginFrame());
+    const UISolidQuadVertices corners{{0.25F, 0.5F}, {7.75F, 0.5F}, {7.75F, 8}, {0.25F, 8}};
+    for (u32 i = 0; i < 2; ++i)
+    {
+        ASSERT_TRUE(builder.addGlyphQuad({.paintOrdinal = i, .bounds = {0, 0, 8, 8},
+            .color = {255, 255, 255, 255}, .atlasUv = {0, 0, 8, 8}, .vertices = corners}));
+    }
+    auto list = builder.commit();
+    ASSERT_TRUE(list);
+    BgfxUIAtlasPageTable pages{};
+    pages.pages[0] = {16, 16};
+    pages.pageCount = 1;
+    std::array<BgfxUIDisplayVertex, 8> vertices{};
+    std::array<u32, 12> indices{};
+    ASSERT_TRUE(writeGeometry(*list, vertices, indices, pages));
+    EXPECT_EQ(vertices[0].x, 0.25F);
+    EXPECT_EQ(vertices[0].y, 0.5F);
+    EXPECT_EQ(vertices[2].x, 7.75F);
+    EXPECT_EQ(vertices[2].y, 8.0F);
+
+    auto& corrupt = const_cast<UIDrawCommand&>(list->commands()[1]);
+    corrupt.vertices->topRight.x = corrupt.vertices->bottomRight.x = 8.25F;
+    vertices[0].x = 123.0F;
+    indices[0] = 456;
+    EXPECT_FALSE(checkedGeometryRequirements(*list));
+    EXPECT_FALSE(writeGeometry(*list, vertices, indices, pages));
+    EXPECT_EQ(vertices[0].x, 123.0F);
+    EXPECT_EQ(indices[0], 456U);
+}
+
 TEST(BgfxUIDisplayGeometryTest, MsdfSubpixelTapsStayInsideEachGlyphInTheSameBatch)
 {
     auto builder = createBuilder(2);

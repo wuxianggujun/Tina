@@ -1,5 +1,7 @@
 #include <tina/render/UIDisplayList.hpp>
 
+#include "UIQuadValidation.hpp"
+
 #include <tina/render/RenderErrors.hpp>
 
 #include <algorithm>
@@ -30,17 +32,6 @@ namespace {
            static_cast<i64>(left.y) < rightBottom && static_cast<i64>(right.y) < leftBottom;
 }
 
-[[nodiscard]] constexpr std::array<UISubpixelPoint, 4> quadPoints(
-    const UISolidQuadVertices& vertices) noexcept
-{
-    return {
-        vertices.topLeft,
-        vertices.topRight,
-        vertices.bottomRight,
-        vertices.bottomLeft,
-    };
-}
-
 [[nodiscard]] bool validCornerRadii(const UIPixelCornerRadii& radii,
                                     float maximumRadius) noexcept
 {
@@ -53,55 +44,6 @@ namespace {
     return std::ranges::all_of(values, [maximumRadius](float radius) noexcept {
         return std::isfinite(radius) && radius >= 0.0F && radius <= maximumRadius;
     });
-}
-
-[[nodiscard]] bool validSolidQuadVertices(
-    const UISolidQuadVertices& vertices,
-    const UIPixelRect& bounds) noexcept
-{
-    const std::array points = quadPoints(vertices);
-    const double left = static_cast<double>(bounds.x);
-    const double top = static_cast<double>(bounds.y);
-    const double right = left + static_cast<double>(bounds.width);
-    const double bottom = top + static_cast<double>(bounds.height);
-    for (const UISubpixelPoint point : points)
-    {
-        if (!std::isfinite(point.x) || !std::isfinite(point.y) ||
-            static_cast<double>(point.x) < left ||
-            static_cast<double>(point.x) > right ||
-            static_cast<double>(point.y) < top ||
-            static_cast<double>(point.y) > bottom)
-        {
-            return false;
-        }
-    }
-
-    int winding = 0;
-    for (usize index = 0; index < points.size(); ++index)
-    {
-        const UISubpixelPoint current = points[index];
-        const UISubpixelPoint next = points[(index + 1U) % points.size()];
-        const UISubpixelPoint following = points[(index + 2U) % points.size()];
-        const double firstX = static_cast<double>(next.x) - current.x;
-        const double firstY = static_cast<double>(next.y) - current.y;
-        const double secondX = static_cast<double>(following.x) - next.x;
-        const double secondY = static_cast<double>(following.y) - next.y;
-        const double cross = firstX * secondY - firstY * secondX;
-        if (!std::isfinite(cross) || cross == 0.0)
-        {
-            return false;
-        }
-        const int edgeWinding = cross > 0.0 ? 1 : -1;
-        if (winding == 0)
-        {
-            winding = edgeWinding;
-        }
-        else if (winding != edgeWinding)
-        {
-            return false;
-        }
-    }
-    return true;
 }
 
 // The clip block stores the published rectangle array followed by private
@@ -307,7 +249,7 @@ Core::Status UIDisplayListBuilder::addSolidQuad(const UISolidQuadInput& input)
     }
     if (input.vertices.has_value() &&
         (!input.cornerRadii.empty() ||
-         !validSolidQuadVertices(*input.vertices, input.bounds)))
+         !Detail::validSolidQuadVertices(*input.vertices, input.bounds)))
     {
         ++m_statistics.invalidInputFailureCount;
         return failBuild(
@@ -546,7 +488,7 @@ Core::Status UIDisplayListBuilder::addGlyphQuad(const UIGlyphQuadInput& input)
     if (input.imageKind > UIGlyphImageKind::BitmapColor || !std::isfinite(input.distanceRange) ||
         (input.imageKind == UIGlyphImageKind::Msdf ? (input.distanceRange <= 0.0F || input.distanceRange > 128.0F)
                                                  : input.distanceRange != 0.0F) ||
-        (input.vertices.has_value() && !validSolidQuadVertices(*input.vertices, input.bounds)))
+        (input.vertices.has_value() && !Detail::validSolidQuadVertices(*input.vertices, input.bounds)))
     {
         ++m_statistics.invalidInputFailureCount;
         return failBuild(RenderErrorCode::InvalidDrawCommand, "Invalid glyph image interpretation, range, or exact geometry");
@@ -718,7 +660,7 @@ Core::Status UIDisplayListBuilder::addImageQuad(const UIImageQuadInput& input)
         }
     }
     if (!Core::isSupportedBlendMode(input.blendMode) ||
-        (input.vertices.has_value() && !validSolidQuadVertices(*input.vertices, input.bounds)))
+        (input.vertices.has_value() && !Detail::validSolidQuadVertices(*input.vertices, input.bounds)))
     {
         ++m_statistics.invalidInputFailureCount;
         return failBuild(RenderErrorCode::InvalidDrawCommand,
@@ -863,7 +805,7 @@ u64 UIDisplayListBuilder::calculatePaintOrderChecksum(std::span<const UIDrawComm
         if (command.lineCoverage) { hashByte(checksum, 1U); }
         if (command.vertices.has_value())
         {
-            for (const UISubpixelPoint point : quadPoints(*command.vertices))
+            for (const UISubpixelPoint point : Detail::quadPoints(*command.vertices))
             {
                 hashU32(checksum, std::bit_cast<u32>(point.x));
                 hashU32(checksum, std::bit_cast<u32>(point.y));

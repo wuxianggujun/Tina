@@ -89,6 +89,37 @@ TEST(UIDisplayListTest, RejectsInvalidCapacityAndFixedStorageAllocationFailure)
     EXPECT_EQ(unavailable.error().code, Render::RenderErrorCode::DisplayListStorageAllocationFailed);
 }
 
+TEST(UIDisplayListTest, ExactGlyphRectanglesKeepStrictConvexityAndIntegerBounds)
+{
+    auto builder = createBuilder({.commandCount = 1, .clipCount = 0, .batchCount = 1});
+    const auto check = [&](Render::UIPixelRect bounds, Render::UISolidQuadVertices vertices, bool valid) {
+        ASSERT_TRUE(builder.beginFrame());
+        const auto added = builder.addGlyphQuad({.paintOrdinal = 1, .bounds = bounds,
+            .color = opaque(255, 255, 255), .atlasUv = {0, 0, 8, 8}, .vertices = vertices});
+        EXPECT_EQ(added.has_value(), valid);
+        const auto display = builder.commit();
+        ASSERT_EQ(display.has_value(), valid);
+        if (valid)
+        {
+            ASSERT_EQ(display->commands().size(), 1U);
+            EXPECT_EQ(display->commands()[0].vertices, vertices);
+        }
+    };
+    constexpr Render::UIPixelRect bounds{-2, -1, 8, 9};
+    check(bounds, {{-2, -1}, {6, -1}, {6, 8}, {-2, 8}}, true);
+    check(bounds, {{6, -1}, {-2, -1}, {-2, 8}, {6, 8}}, true); // Mirrored winding.
+    check(bounds, {{-2, -1}, {-2, -1}, {-2, 8}, {-2, 8}}, false);
+    check(bounds, {{-2, -1}, {6, -1}, {6, -1}, {-2, -1}}, false);
+    check(bounds, {{-2, -1}, {6, -1}, {6, 8}, {-2.25F, 8}}, false);
+    check(bounds, {{-2, -1}, {6, -1}, {6, 8}, {5, 0}}, false); // Concave.
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    check(bounds, {{-2, -1}, {6, nan}, {6, 8}, {-2, 8}}, false);
+    const float inf = std::numeric_limits<float>::infinity();
+    check(bounds, {{-2, -1}, {inf, -1}, {inf, 8}, {-2, 8}}, false);
+    // Rounding the integer right edge to float would accept a one-pixel overrun.
+    check({16777216, 0, 3, 8}, {{16777216, 0}, {16777220, 0}, {16777220, 8}, {16777216, 8}}, false);
+}
+
 TEST(UIDisplayListTest, BitmapAndOutlineGlyphsSplitBatchesBySamplingNotPerGlyphColor)
 {
     auto builder = createBuilder({.commandCount = 5, .clipCount = 0, .batchCount = 5});
