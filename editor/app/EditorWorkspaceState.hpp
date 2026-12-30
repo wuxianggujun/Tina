@@ -238,7 +238,6 @@ inline constexpr u32 InitialWorld2DAuthoringEntityCount = 17;
 inline constexpr u32 AnimationVisibleFrameSlots = 6;
 inline constexpr u32 DocumentTabSlots = 7;
 inline constexpr u32 RecentProjectCapacity = 10;
-inline constexpr u32 TilePaletteMaterializedCapacity = 64;
 // Status-bar frame metrics refresh interval. Long enough that the readout text
 // is byte-identical across most frames, short enough to stay legible as a live
 // reading.
@@ -246,6 +245,12 @@ inline constexpr double StatusFrameMetricIntervalSeconds = 0.25;
 inline constexpr float SnackbarSlideDistance = 8.0F;
 inline constexpr float TilePaletteMinimumItemWidth = 72.0F;
 inline constexpr float TilePaletteItemHeight = 64.0F;
+inline constexpr u32 TilePaletteVisibleRows = 3U;
+inline constexpr u32 TilePaletteMaxColumns = 10U;
+inline constexpr u32 TilePaletteOverscanRows = 1U;
+// Fractional scrolling can expose one extra row between the two overscan bands.
+inline constexpr u32 TilePaletteMaterializedCapacity =
+    TilePaletteMaxColumns * (TilePaletteVisibleRows + 1U + 2U * TilePaletteOverscanRows);
 inline constexpr u32 MainMenuCount = 4;
 inline constexpr u32 AutomaticColorPickerVisibleStage = 52;
 inline constexpr u32 AutomaticFinalSelectionCommitStage = 56;

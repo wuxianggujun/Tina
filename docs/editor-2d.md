@@ -207,7 +207,8 @@ smoke。统一 gate 的失败集中修复后只重跑失败或直接受影响项
 当前图层的非空单元格即可取样。调色板会选中对应瓦片并将它滚入视野。取样保留当前工具，擦除工具下需切回绘制
 才能使用新画刷。空单元格或调色板中找不到的瓦片会保留原画刷。选择和取样均不修改地图，也不占用撤销记录。
 
-Tile Palette 从已加载的 Tileset 读取瓦片，按 localId 匹配画刷。更换 Tileset 时，如果新集合缺少原编号，
+Tile Palette 在 Inspector 中显示三行，按面板宽度排布，最多十列。滚轮每次移动一行。
+调色板从已加载的 Tileset 读取瓦片，按 localId 匹配画刷。更换 Tileset 时，如果新集合缺少原编号，
 画刷会切换到第一块可用瓦片。未加载 Tileset 时，Inspector 的 Paint cell 按钮禁用。
 
 Editor 私有 settings carrier 已接入启动读取和退出原子写入，保存
