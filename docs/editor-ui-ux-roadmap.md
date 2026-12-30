@@ -225,23 +225,13 @@ CatalogSnapshot
 
 ### 5.6 右键和快捷操作
 
-资源项右键菜单建议包含：
+右键资源时，菜单绑定点击项的 `AssetId`。菜单键、`Shift+F10` 和命令面板使用当前可见的选中项。
+更换筛选条件、切换 Grid/List 或刷新 Catalog 后，旧菜单和排队中的资源操作失效。
 
-- Open / Open in Inspector
-- Reimport
-- Locate Source
-- Copy AssetId
-- Copy Source Path
-- Reveal Dependencies
-- Delete / Remove from intended set（按资源状态区分）
-
-菜单命令必须绑定 stable AssetId 或 stable logical row，不依赖当前 Inspector 选择；删除和丢弃动作仍使用 Dialog 确认。
-
-当前实现已接入 Project Assets anchored context menu：Open、Open in Inspector、按选中 AssetId 对应 source mapping 的 Reimport、Reveal Dependencies
-和带确认 Dialog 的 Remove from intended set 均复用 stable `AssetId` 与既有 SourceImport 事务。Copy AssetId 与
-Copy Source Path 已接通平台 `IClipboard`：启用条件是剪贴板真实存在，Copy Source Path 还要求该 asset 有非空
-source path（生成资产没有 source-import owner，复制空字符串会静默清掉用户剪贴板）。Locate Source 仍显式禁用，
-因为平台层尚未提供安全的文件 reveal adapter；未伪造 shell 行为。
+- `Select in Inspector` 切换检查对象，`Reveal Dependencies` 显示该资源的依赖。双击或按 Enter 可打开资源标签页。
+- `Rename Source File` 用于独立导入的纹理和音频主资源。`New Folder` 在项目源目录下创建文件夹。
+- `Copy AssetId` 和 `Copy Source Path` 需要平台提供 `IClipboard`。`Locate Source` 需要 `IShellReveal`。复制路径和定位均要求资源具有源路径。
+- `Reimport` 和 `Remove from Project...` 根据资源所属的导入记录执行。移除前显示源文件名和目录，确认后移除该记录生成的全部资源，保留磁盘上的源文件。
 
 ## 6. 外部文件拖入与导入反馈
 

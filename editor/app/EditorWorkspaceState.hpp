@@ -6217,7 +6217,6 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId viewportCameraPreviewLabel_{};
     UI::UINodeId projectAssetContextMenu_{};
     UI::UINodeId projectAssetContextInspectItem_{};
-    UI::UINodeId projectAssetContextInspectItem_{};
     UI::UINodeId projectAssetContextRenameItem_{};
     UI::UINodeId projectAssetContextNewFolderItem_{};
     UI::UINodeId projectAssetContextReimportItem_{};
