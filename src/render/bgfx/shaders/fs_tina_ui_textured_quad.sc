@@ -22,7 +22,10 @@ float msdfCoverage(vec2 uv, vec2 unitRange, vec4 limits)
     vec2 dy = dFdy(uv);
     vec2 screenTexSize = vec2(1.0, 1.0) / max(abs(dx) + abs(dy), vec2(0.00000001, 0.00000001));
     float rangePx = 0.5 * dot(unitRange, screenTexSize);
-    if (rangePx >= 2.0)
+    // Interpolated UV derivatives can straddle a cutoff within one glyph.
+    // Skip the extra taps when their smoothstep weight is below 0.000003.
+    const float rangeTolerance = 0.0005;
+    if (rangePx >= 2.0 - rangeTolerance)
     {
         return glyphCoverage(uv, rangePx, limits);
     }
@@ -37,7 +40,7 @@ float msdfCoverage(vec2 uv, vec2 unitRange, vec4 limits)
                              glyphCoverage(uv + a, subRange, limits) +
                              glyphCoverage(uv - b, subRange, limits) +
                              glyphCoverage(uv + b, subRange, limits));
-    if (rangePx <= 1.5)
+    if (rangePx <= 1.5 + rangeTolerance)
     {
         return coverage;
     }
