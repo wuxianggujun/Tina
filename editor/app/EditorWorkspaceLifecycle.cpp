@@ -2325,8 +2325,11 @@ auto EditorWorkspaceState::processEditorShortcuts(
     const bool control = actions.isActive(EditorShortcutActions::Control);
     const bool shift = actions.isActive(EditorShortcutActions::Shift);
     const bool alt = actions.isActive(EditorShortcutActions::Alt);
-    // Update the rectangle modifier even on frames consumed by a modal.
-    tileBrushShiftActive_ = shift;
+    // Shift alone can toggle the preview while the pointer is stationary.
+    // Once released, the stroke already holds the exact routed modifier.
+    if (tileStroke_.captured && !tileStroke_.commitRequested) {
+        tileStroke_.rectangle = shift;
+    }
     const auto queue = [this](EditorCommand command) noexcept {
         queueEditorCommand(command);
     };
@@ -2478,6 +2481,9 @@ auto EditorWorkspaceState::processEditorShortcuts(
             }
             if (viewportMarquee_.captured) {
                 viewportMarquee_.cancelRequested = true;
+            }
+            if (tileStroke_.captured) {
+                tileStroke_.cancelRequested = true;
             }
             viewportNavigationDrag_ = {};
         }

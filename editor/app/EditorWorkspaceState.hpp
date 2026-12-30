@@ -131,6 +131,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <bitset>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -278,9 +279,6 @@ inline constexpr u32 InitialTileMapHeightCells = 4;
 inline constexpr u32 TileMapAuthoringLayerCapacity = 16;
 inline constexpr u32 InitialTileMapCellCount = 12;
 inline constexpr u32 InitialTileMapChunkCount = 2;
-inline constexpr u32 EditorViewportSpriteCapacity =
-    GpuViewportSpriteCount + InitialTileMapWidthCells * InitialTileMapHeightCells *
-                                 TileMapAuthoringLayerCapacity;
 inline constexpr Tina::AssetFormat::TileMapLayerId InitialTileMapLayerId = 1;
 inline constexpr Tina::AssetFormat::TileMapLayerId InitialGameplayObjectLayerId = 2;
 inline constexpr Tina::Core::u8 NavigationPreviewAssetMarker = 0x52U;
@@ -308,13 +306,10 @@ inline constexpr Tina::Core::usize ViewportPreselectionVisualNodeCapacity = 1;
 // many shapes an outline pass can draw; extra shapes are skipped, never dropped
 // from the document.
 inline constexpr Tina::Core::usize ViewportCollisionShapeVisualNodeCapacity = 128;
-// Cells one stroke may accumulate before it must be committed. A stroke is a
-// single revision, so this is also the largest batch `setCells` receives from the
-// Editor. Sized well above a plausible drag across the widest authored map
-// (TileMapWire::MaxDimension is 1024) while staying a fixed allocation.
+// One stroke is a single transaction. Reject an oversized batch in full.
 inline constexpr Tina::Core::usize TileBrushStrokeCellCapacity = 4096;
-// Hover feedback nodes: one cell cursor plus the rectangle-fill preview outline.
-// The outline is four edges, so the cursor quad and those edges are five nodes.
+inline constexpr Tina::Core::usize TileBrushMapStride = Tina::AssetFormat::TileMapWire::MaxDimension;
+// Four edges for the cell cursor and four for the rectangle preview.
 inline constexpr Tina::Core::usize TileBrushCursorVisualNodeCapacity = 8;
 inline constexpr Tina::Core::usize ViewportOrientationAxisCount = 3;
 inline constexpr float ViewportOrientationCompassExtent = 82.0F;
@@ -838,40 +833,33 @@ struct ViewportMarqueeTransaction final {
     bool commitRequested = false;
     bool cancelRequested = false;
 };
-// One tile brush gesture, from pointer-down to pointer-up, published as exactly
-// one document revision.
-//
-// The reason this is a transaction rather than a paint-per-event path: painting a
-// 30x20 region one cell at a time produces 600 revisions against a 32-entry
-// history, so the region is un-undoable before the drag even ends. Accumulating
-// the stroke and committing once keeps a stroke worth exactly one undo step.
-//
-// `cells` holds distinct coordinates in first-touched order. `setCells` rejects a
-// batch containing duplicate coordinates, so re-entering an already-painted cell
-// mid-drag must update that entry in place rather than append.
+// One pointer gesture publishes at most one revision. Keep the freehand path
+// while Shift previews a rectangle so switching back never bakes in a fill.
 struct ViewportTileBrushStroke final {
     Tina::Platform::PointerId pointer = Tina::Platform::PrimaryPointerId;
     Tina::AssetFormat::TileMapLayerId layerId = 0;
+    Tina::Core::u64 revision = 0;
     // The tile written by this stroke. Captured at pointer-down so changing the
     // palette selection mid-drag cannot split one gesture across two tile ids.
     Tina::Core::u16 localTileId = Tina::AssetFormat::TileMapWire::EmptyTileId;
-    // Rectangle mode spans anchor..current and recomputes its cell set on every
-    // move; freehand mode appends the cells the pointer actually crossed.
     bool rectangle = false;
     Tina::Core::u32 anchorX = 0;
     Tina::Core::u32 anchorY = 0;
     Tina::Core::u32 currentX = 0;
     Tina::Core::u32 currentY = 0;
-    std::array<Tina::Editor::TileMapAuthoringCellEdit, TileBrushStrokeCellCapacity>
-        cells{};
     Tina::Core::usize cellCount = 0;
-    // Set when the gesture reached the cell capacity. The stroke keeps the cells
-    // it already holds and stops growing, so the commit stays a valid batch
-    // instead of failing the whole drag at the boundary.
-    bool truncated = false;
+    bool continuous = true;
+    bool freehandOverflow = false;
     bool captured = false;
     bool commitRequested = false;
     bool cancelRequested = false;
+
+    [[nodiscard]] bool exceedsCapacity() const noexcept {
+        if (!rectangle) return freehandOverflow;
+        const auto [left, right] = (std::minmax)(anchorX, currentX);
+        const auto [bottom, top] = (std::minmax)(anchorY, currentY);
+        return (right - left + 1U) * (top - bottom + 1U) > TileBrushStrokeCellCapacity;
+    }
 };
 struct ViewportProjectedPoint final {
     UI::UILogicalPoint screen{};
@@ -4809,13 +4797,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
         UI::UILogicalPoint position) noexcept;
     [[nodiscard]] bool updateViewportTileStroke(
         Tina::Platform::PointerId pointer,
-        UI::UILogicalPoint position) noexcept;
-    // Appends one cell, or updates it in place when the stroke already covers it.
-    // Returns false once the stroke is full.
-    [[nodiscard]] bool appendViewportTileStrokeCell(Tina::Core::u32 x,
-                                                    Tina::Core::u32 y) noexcept;
-    // Rebuilds the whole cell set from anchor..current for a rectangle stroke.
-    void rebuildViewportTileStrokeRectangle() noexcept;
+        const std::optional<Tina::Editor::TileMapAuthoringCellEdit>& cell) noexcept;
+    void appendViewportTileStrokeCell(Tina::Core::u32 x, Tina::Core::u32 y) noexcept;
     [[nodiscard]] Tina::Core::Status processViewportTileStroke(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status updateViewportTileCursorVisual(
@@ -6544,12 +6527,14 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::string_view pendingTilePickFeedback_{};
     std::optional<Tina::Editor::TileMapAuthoringCellEdit> lastPaintedTile_{};
     ViewportTileBrushStroke tileStroke_{};
+    // Reuse scratch storage across gestures. Pointer callbacks never allocate,
+    // and consuming or cancelling a stroke only resets its small descriptor.
+    std::array<Tina::Editor::TileMapAuthoringCellEdit, TileBrushStrokeCellCapacity>
+        tileStrokeCells_{};
+    std::bitset<TileBrushMapStride * TileBrushMapStride> tileStrokeVisited_{};
     // Cell under the pointer, refreshed on move. Drives the hover cursor; absent
     // means the pointer is off the map and no cursor is drawn.
     std::optional<Tina::Editor::TileMapAuthoringCellEdit> hoveredTileCell_{};
-    // Shift can change the rectangle mode while a stroke is held. Alt belongs
-    // to the individual press and comes from the routed event.
-    bool tileBrushShiftActive_ = false;
     std::vector<Tina::Scene::World2DEntityBinding> previewBindings_{};
     std::vector<World3DPreviewBinding> preview3DBindings_{};
     std::vector<World3DPreviewSkinnedPose> preview3DSkinnedPoses_{};

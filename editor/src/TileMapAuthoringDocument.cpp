@@ -641,15 +641,24 @@ Core::Status TileMapAuthoringDocument::setCells(
     }
     try
     {
-        for (Core::usize index = 0; index < edits.size(); ++index)
+        // A rectangle arrives in row-major order. Check adjacent keys directly
+        // in that case and sort only the keys for an unordered brush path.
+        if (edits.size() > 1U)
         {
-            for (Core::usize prior = 0; prior < index; ++prior)
+            std::vector<Core::u64> coordinates;
+            coordinates.reserve(edits.size());
+            for (const auto& edit : edits)
             {
-                if (edits[index].x == edits[prior].x && edits[index].y == edits[prior].y)
-                {
-                    return Core::failure(EditorErrorCode::InvalidAuthoringOperation,
-                                         "TileMap brush batch contains duplicate cell coordinates");
-                }
+                coordinates.push_back((static_cast<Core::u64>(edit.y) << 32U) | edit.x);
+            }
+            if (!std::is_sorted(coordinates.begin(), coordinates.end()))
+            {
+                std::sort(coordinates.begin(), coordinates.end());
+            }
+            if (std::adjacent_find(coordinates.begin(), coordinates.end()) != coordinates.end())
+            {
+                return Core::failure(EditorErrorCode::InvalidAuthoringOperation,
+                                     "TileMap brush batch contains duplicate cell coordinates");
             }
         }
 
@@ -674,6 +683,8 @@ Core::Status TileMapAuthoringDocument::setCells(
                                  "TileMap cells can only be edited on tile layers");
         }
 
+        auto chunk = layer->chunks.end();
+        ChunkExtent extent{};
         for (const TileMapAuthoringCellEdit& edit : edits)
         {
             if (edit.x >= authored->widthCells || edit.y >= authored->heightCells)
@@ -683,45 +694,44 @@ Core::Status TileMapAuthoringDocument::setCells(
             }
             const Core::u32 chunkX = edit.x / authored->chunkSizeCells;
             const Core::u32 chunkY = edit.y / authored->chunkSizeCells;
-            auto chunk = std::find_if(
-                layer->chunks.begin(), layer->chunks.end(),
-                [chunkX, chunkY](const TileMapAuthoringChunk& candidate) {
-                    return candidate.chunkX == chunkX && candidate.chunkY == chunkY;
-                });
-            if (chunk == layer->chunks.end())
+            if (chunk == layer->chunks.end() || chunk->chunkX != chunkX || chunk->chunkY != chunkY)
             {
-                if (edit.localTileId == AssetFormat::TileMapWire::EmptyTileId)
+                chunk = std::find_if(
+                    layer->chunks.begin(), layer->chunks.end(),
+                    [chunkX, chunkY](const TileMapAuthoringChunk& candidate) {
+                        return candidate.chunkX == chunkX && candidate.chunkY == chunkY;
+                    });
+                if (chunk == layer->chunks.end() && edit.localTileId == AssetFormat::TileMapWire::EmptyTileId)
                 {
                     continue;
                 }
+                auto resolved = chunkExtent(*authored, chunkX, chunkY);
+                if (!resolved)
+                {
+                    return Core::failure(std::move(resolved.error()));
+                }
+                extent = *resolved;
+            }
+            if (chunk == layer->chunks.end())
+            {
                 if (current().chunks.size() + 1U > m_config.chunkCapacity)
                 {
                     return Core::failure(EditorErrorCode::DocumentCapacityExceeded,
                                          "TileMap authoring chunk capacity is exhausted");
                 }
-                auto extent = chunkExtent(*authored, chunkX, chunkY);
-                if (!extent)
-                {
-                    return Core::failure(std::move(extent.error()));
-                }
                 layer->chunks.push_back(TileMapAuthoringChunk{
                     .chunkX = chunkX,
                     .chunkY = chunkY,
                     .cells = std::vector<Core::u16>(
-                        static_cast<Core::usize>(extent->width) * extent->height,
+                        static_cast<Core::usize>(extent.width) * extent.height,
                         AssetFormat::TileMapWire::EmptyTileId),
                 });
                 chunk = std::prev(layer->chunks.end());
             }
-            auto extent = chunkExtent(*authored, chunkX, chunkY);
-            if (!extent)
-            {
-                return Core::failure(std::move(extent.error()));
-            }
             const Core::u32 localX = edit.x - chunkX * authored->chunkSizeCells;
             const Core::u32 localY = edit.y - chunkY * authored->chunkSizeCells;
             const Core::usize cellIndex =
-                static_cast<Core::usize>(localY) * extent->width + localX;
+                static_cast<Core::usize>(localY) * extent.width + localX;
             if (cellIndex >= chunk->cells.size())
             {
                 return Core::failure(EditorErrorCode::InvalidAuthoringOperation,

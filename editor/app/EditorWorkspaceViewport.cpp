@@ -660,6 +660,13 @@ auto EditorWorkspaceState::updateViewportNavigation(
 
 auto EditorWorkspaceState::handleViewportPointerDown(UI::UIRoutedPointerEvent& event) noexcept -> void{
     const UI::UIPointerInputEvent& input = event.input();
+    if (tileStroke_.captured && input.button != Tina::Platform::PointerButton::Primary) {
+        // Panning or a context click must not take the brush's capture.
+        (void)event.claimPointerButton(input.button);
+        event.consumeInputTransition();
+        event.preventDefaultAction();
+        return;
+    }
     viewportPreselectionStableId_ =
         viewportStableIdAtPosition(input.position).value_or(0U);
     if (input.button == Tina::Platform::PointerButton::Secondary) {
@@ -767,7 +774,7 @@ auto EditorWorkspaceState::handleViewportPointerMove(UI::UIRoutedPointerEvent& e
         // Hover tracking runs whether or not a stroke is active: the cursor must
         // follow the pointer before the first press, which is how the user aims.
         hoveredTileCell_ = viewportTileCellAtPosition(input.position);
-        if (updateViewportTileStroke(input.pointer, input.position)) {
+        if (updateViewportTileStroke(input.pointer, hoveredTileCell_)) {
             viewportPreselectionStableId_ = 0U;
             (void)event.claimPointerButton(Tina::Platform::PointerButton::Primary);
             event.consumeInputTransition();
@@ -828,7 +835,11 @@ auto EditorWorkspaceState::handleViewportPointerUp(UI::UIRoutedPointerEvent& eve
         return;
     }
     if (tileStroke_.captured && input.pointer == tileStroke_.pointer) {
-        (void)updateViewportTileStroke(input.pointer, input.position);
+        hoveredTileCell_ = viewportTileCellAtPosition(input.position);
+        (void)updateViewportTileStroke(input.pointer, hoveredTileCell_);
+        // The key can change again before frame actions are mapped. The
+        // release event decides which of the two previews is committed.
+        tileStroke_.rectangle = input.modifiers.shift;
         // Release only requests the commit; the document edit happens in
         // updateUI, where a failure can still be reported through the authoring
         // path rather than from inside a noexcept pointer callback.
@@ -882,6 +893,7 @@ auto EditorWorkspaceState::handleViewportPointerCancel(UI::UIRoutedPointerEvent&
         // A cancelled stroke publishes nothing, so the accumulated cells are
         // discarded and the document keeps the revision it had before the drag.
         tileStroke_.cancelRequested = true;
+        hoveredTileCell_.reset();
         handled = true;
     }
     viewportPreselectionStableId_ = 0U;
@@ -896,7 +908,7 @@ auto EditorWorkspaceState::handleViewportPointerCancel(UI::UIRoutedPointerEvent&
 auto EditorWorkspaceState::handleViewportPointerWheel(UI::UIRoutedPointerEvent& event) noexcept -> void{
     const UI::UIPointerInputEvent& input = event.input();
     if (viewportNavigationDrag_.captured || viewportGizmo_.captured ||
-        viewportMarquee_.captured || viewportLogicalRect_.width <= 0.0F ||
+        viewportMarquee_.captured || tileStroke_.captured || viewportLogicalRect_.width <= 0.0F ||
         viewportLogicalRect_.height <= 0.0F) {
         return;
     }

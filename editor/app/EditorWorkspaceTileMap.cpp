@@ -129,42 +129,21 @@ auto EditorWorkspaceState::authoredTileAt(u32 x, u32 y) const noexcept
     return empty;
 }
 
-auto EditorWorkspaceState::appendViewportTileStrokeCell(u32 x, u32 y) noexcept -> bool{
-    for (Tina::Core::usize index = 0; index < tileStroke_.cellCount; ++index) {
-        if (tileStroke_.cells[index].x == x && tileStroke_.cells[index].y == y) {
-            // Already covered. Rewriting in place keeps the batch free of the
-            // duplicate coordinates setCells rejects, which is what a drag that
-            // wanders back over its own path would otherwise produce.
-            tileStroke_.cells[index].localTileId = tileStroke_.localTileId;
-            return true;
-        }
+void EditorWorkspaceState::appendViewportTileStrokeCell(u32 x, u32 y) noexcept {
+    // Both endpoints come from the validated map. The tile id is fixed at
+    // press time, so revisiting a coordinate cannot change its intended value.
+    const auto index = y * TileBrushMapStride + x;
+    if (tileStrokeVisited_[index]) return;
+    if (tileStroke_.cellCount == tileStrokeCells_.size()) {
+        tileStroke_.freehandOverflow = true;
+        return;
     }
-    if (tileStroke_.cellCount == tileStroke_.cells.size()) {
-        tileStroke_.truncated = true;
-        return false;
-    }
-    tileStroke_.cells[tileStroke_.cellCount++] = Tina::Editor::TileMapAuthoringCellEdit{
+    tileStrokeVisited_[index] = true;
+    tileStrokeCells_[tileStroke_.cellCount++] = {
         .x = x,
         .y = y,
         .localTileId = tileStroke_.localTileId,
     };
-    return true;
-}
-
-auto EditorWorkspaceState::rebuildViewportTileStrokeRectangle() noexcept -> void{
-    tileStroke_.cellCount = 0;
-    tileStroke_.truncated = false;
-    const u32 minX = (std::min)(tileStroke_.anchorX, tileStroke_.currentX);
-    const u32 maxX = (std::max)(tileStroke_.anchorX, tileStroke_.currentX);
-    const u32 minY = (std::min)(tileStroke_.anchorY, tileStroke_.currentY);
-    const u32 maxY = (std::max)(tileStroke_.anchorY, tileStroke_.currentY);
-    for (u32 y = minY; y <= maxY; ++y) {
-        for (u32 x = minX; x <= maxX; ++x) {
-            if (!appendViewportTileStrokeCell(x, y)) {
-                return;
-            }
-        }
-    }
 }
 
 auto EditorWorkspaceState::beginViewportTileStroke(
@@ -182,9 +161,12 @@ auto EditorWorkspaceState::beginViewportTileStroke(
         return false;
     }
     const bool erase = viewportToolMode_ == ViewportToolMode::TileErase;
+    hoveredTileCell_ = cell;
+    tileStrokeVisited_.reset();
     tileStroke_ = ViewportTileBrushStroke{
         .pointer = pointer,
         .layerId = activeTileMapLayerId_,
+        .revision = tileMapDocument_.revision(),
         .localTileId = erase ? Tina::AssetFormat::TileMapWire::EmptyTileId
                              : selectedTileId_,
         .anchorX = cell->x,
@@ -193,31 +175,43 @@ auto EditorWorkspaceState::beginViewportTileStroke(
         .currentY = cell->y,
         .captured = true,
     };
-    // Start with one cell. processViewportTileStroke tracks Shift throughout
-    // the gesture, including changes after this press.
-    return appendViewportTileStrokeCell(cell->x, cell->y);
+    appendViewportTileStrokeCell(cell->x, cell->y);
+    return true;
 }
 
 auto EditorWorkspaceState::updateViewportTileStroke(
     Tina::Platform::PointerId pointer,
-    UI::UILogicalPoint position) noexcept -> bool{
+    const std::optional<Tina::Editor::TileMapAuthoringCellEdit>& cell) noexcept -> bool{
     if (!tileStroke_.captured || pointer != tileStroke_.pointer ||
         tileStroke_.commitRequested || tileStroke_.cancelRequested) {
         return false;
     }
-    const auto cell = viewportTileCellAtPosition(position);
     if (!cell.has_value()) {
-        // Leaving the map does not end the gesture: the pointer can travel back
-        // in. It just contributes no cell, so no clamped edge cell is painted.
+        // A trip outside the canvas breaks the line. Never draw a shortcut
+        // between the exit and re-entry cells or clamp to a border cell.
+        tileStroke_.continuous = false;
         return true;
     }
-    tileStroke_.currentX = cell->x;
-    tileStroke_.currentY = cell->y;
-    if (tileStroke_.rectangle) {
-        rebuildViewportTileStrokeRectangle();
+    const u32 fromX = std::exchange(tileStroke_.currentX, cell->x);
+    const u32 fromY = std::exchange(tileStroke_.currentY, cell->y);
+    if (tileStroke_.freehandOverflow) return true;
+    if (!tileStroke_.continuous) {
+        tileStroke_.continuous = true;
+        appendViewportTileStrokeCell(cell->x, cell->y);
         return true;
     }
-    (void)appendViewportTileStrokeCell(cell->x, cell->y);
+
+    // Platform moves may be coalesced. Step once per cell on the longer axis
+    // and round absolute coordinates so a reversed segment hits the same cells.
+    const u32 dx = fromX < cell->x ? cell->x - fromX : fromX - cell->x;
+    const u32 dy = fromY < cell->y ? cell->y - fromY : fromY - cell->y;
+    const u32 steps = (std::max)(dx, dy);
+    for (u32 i = 1; i <= steps && !tileStroke_.freehandOverflow; ++i) {
+        const auto interpolate = [i, steps](u32 from, u32 to) noexcept {
+            return (from * (steps - i) + to * i + steps / 2U) / steps;
+        };
+        appendViewportTileStrokeCell(interpolate(fromX, cell->x), interpolate(fromY, cell->y));
+    }
     return true;
 }
 
@@ -338,47 +332,59 @@ auto EditorWorkspaceState::pickViewportTileUnderCursor(
 }
 
 auto EditorWorkspaceState::processViewportTileStroke(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status{
+    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status try {
     if (!tileStroke_.captured) {
         return Tina::Core::success();
     }
-    if (tileStroke_.cancelRequested) {
+    // A document change owns its own feedback (for example Undo). For a
+    // cancelled gesture on the same revision, clear the previous paint result.
+    const bool sameDocument = tileMapEditingContext() && authoringEnabled() &&
+                              tileStroke_.revision == tileMapDocument_.revision();
+    if (tileStroke_.cancelRequested || !sameDocument || tileStroke_.layerId != activeTileMapLayerId_) {
         tileStroke_ = {};
+        if (sameDocument) authoringFeedback_ = "Tile stroke cancelled. Map unchanged.";
         return refreshAuthoringUi(tree);
-    }
-    // Resolve the gesture's mode now that this frame's chord is mapped. Promoting
-    // mid-gesture is deliberate: the user may press Shift after starting to drag,
-    // and the rectangle then spans from the original anchor.
-    if (tileBrushShiftActive_ != tileStroke_.rectangle) {
-        tileStroke_.rectangle = tileBrushShiftActive_;
-        if (tileStroke_.rectangle) {
-            rebuildViewportTileStrokeRectangle();
-        }
     }
     if (!tileStroke_.commitRequested) {
         return Tina::Core::success();
     }
 
-    const ViewportTileBrushStroke stroke = tileStroke_;
-    tileStroke_ = {};
-    if (stroke.cellCount == 0U) {
-        return Tina::Core::success();
+    auto stroke = std::exchange(tileStroke_, {});
+    if (stroke.exceedsCapacity()) {
+        authoringFeedback_ = "Tile stroke cancelled. Limit each stroke to " +
+                             std::to_string(TileBrushStrokeCellCapacity) + " cells.";
+        return refreshAuthoringUi(tree);
+    }
+    if (stroke.rectangle) {
+        // The preview only needs the corners. Materialize the final rectangle
+        // once, after checking its full area. Each coordinate is already unique.
+        const auto [left, right] = (std::minmax)(stroke.anchorX, stroke.currentX);
+        const auto [bottom, top] = (std::minmax)(stroke.anchorY, stroke.currentY);
+        stroke.cellCount = 0;
+        for (u32 y = bottom; y <= top; ++y) {
+            for (u32 x = left; x <= right; ++x) {
+                tileStrokeCells_[stroke.cellCount++] = {
+                    .x = x, .y = y, .localTileId = stroke.localTileId};
+            }
+        }
     }
 
-    const u64 revisionBefore = tileMapDocument_.revision();
-    stageActiveDocumentHistoryLabel(
-        stroke.localTileId == Tina::AssetFormat::TileMapWire::EmptyTileId
-            ? "Erase"
-            : "Paint");
+    const bool erase = stroke.localTileId == Tina::AssetFormat::TileMapWire::EmptyTileId;
+    stageActiveDocumentHistoryLabel(erase ? "Erase" : "Paint");
     if (auto status = tileMapDocument_.setCells(
             stroke.layerId,
-            std::span{stroke.cells.data(), stroke.cellCount});
+            std::span{tileStrokeCells_.data(), stroke.cellCount});
         !status) {
-        return status;
+        tileMapDocument_.clearPendingHistoryLabel();
+        if (status.error().code != Tina::Editor::EditorErrorCode::DocumentCapacityExceeded &&
+            status.error().code != Tina::Editor::EditorErrorCode::HistoryCapacityExceeded) {
+            return status;
+        }
+        if (auto feedback = reportAuthoringFailure("Tile stroke cancelled. ", status.error());
+            !feedback) return feedback;
+        return refreshAuthoringUi(tree);
     }
-    const bool erase =
-        stroke.localTileId == Tina::AssetFormat::TileMapWire::EmptyTileId;
-    if (tileMapDocument_.revision() == revisionBefore) {
+    if (tileMapDocument_.revision() == stroke.revision) {
         // Every cell already held this value. That is a successful no-op, and it
         // must not consume an undo step or report an edit.
         authoringFeedback_ = erase
@@ -389,7 +395,8 @@ auto EditorWorkspaceState::processViewportTileStroke(
     if (erase) {
         lastPaintedTile_.reset();
     } else {
-        lastPaintedTile_ = stroke.cells[stroke.cellCount - 1U];
+        lastPaintedTile_ = Tina::Editor::TileMapAuthoringCellEdit{
+            .x = stroke.currentX, .y = stroke.currentY, .localTileId = stroke.localTileId};
     }
     // One stroke is one edit, regardless of how many cells it covered: the
     // counters track undoable revisions, and the document published exactly one.
@@ -398,24 +405,19 @@ auto EditorWorkspaceState::processViewportTileStroke(
     if (auto status = validateRuntimePreview(); !status) {
         return status;
     }
-    try {
-        authoringFeedback_ = erase ? "Viewport tile erase committed: "
-                                   : "Viewport tile paint committed: ";
-        authoringFeedback_ += std::to_string(stroke.cellCount);
-        authoringFeedback_ += stroke.cellCount == 1U ? " cell" : " cells";
-        if (stroke.rectangle) {
-            authoringFeedback_ += " (rectangle)";
-        }
-        if (stroke.truncated) {
-            authoringFeedback_ += "; stroke reached its cell limit";
-        }
-    } catch (const std::bad_alloc&) {
-        return Tina::Core::failure(
-            Tina::Core::CoreErrorCode::OutOfMemory,
-            "Editor tile brush feedback allocation failed");
+    authoringFeedback_ = erase ? "Viewport tile erase committed: "
+                               : "Viewport tile paint committed: ";
+    authoringFeedback_ += std::to_string(stroke.cellCount);
+    authoringFeedback_ += stroke.cellCount == 1U ? " cell" : " cells";
+    if (stroke.rectangle) {
+        authoringFeedback_ += " (rectangle)";
     }
     if (auto status = stageUndoableFeedback(); !status) return status;
     return refreshAuthoringUi(tree);
+} catch (const std::bad_alloc&) {
+    return Tina::Core::failure(
+        Tina::Core::CoreErrorCode::OutOfMemory,
+        "Editor tile brush commit allocation failed");
 }
 
 auto EditorWorkspaceState::editTileMapBrushCell(bool erase) -> Tina::Core::Status{
@@ -601,8 +603,9 @@ auto EditorWorkspaceState::updateViewportTileCursorVisual(
         return hideRemaining();
     }
     const bool erase = viewportToolMode_ == ViewportToolMode::TileErase;
-    const UI::UIStraightSrgba8Color edge =
-        erase ? UI::rgb(0xFF9B91, 220) : UI::rgb(0x8BE8CC, 220);
+    const UI::UIStraightSrgba8Color edge = tileStroke_.captured && tileStroke_.exceedsCapacity()
+        ? UI::rgb(0xFFB444, 255)
+        : erase ? UI::rgb(0xFF9B91, 220) : UI::rgb(0x8BE8CC, 220);
     const float cellSize = previewTileMap_ ? previewTileMap_->cellSizeMeters() : 1.0F;
     // Project all four corners. An axis-aligned screen rectangle is not the
     // outline of a logical rectangle under an isometric basis.

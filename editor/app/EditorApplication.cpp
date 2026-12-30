@@ -281,9 +281,8 @@ class EditorApplication final : public Tina::IGameApplication {
     config.primaryWindow.title = "Tina Editor - 2D / 3D";
     config.primaryWindow.initialLogicalExtent = {WindowLogicalWidth, WindowLogicalHeight};
     config.primaryWindow.initiallyVisible = true;
-    config.renderSceneCapacities.spriteCapacity = EditorViewportSpriteCapacity;
-    // Mesh arrays now grow on demand. Keep the runtime submission limits so
-    // larger projects can open without reserving their maximum at startup.
+    // Sprites and meshes grow on demand. Keep the runtime submission limits
+    // so a visible brush fill is not capped by the small initial demo map.
     // Both workspace modes are authored into one retained tree. Their fixed
     // toolbar chrome owns roughly 56 icon tooltips before form/dialog actions,
     // so the general-purpose default of 64 is too small for the Editor.
