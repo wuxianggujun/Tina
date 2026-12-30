@@ -418,7 +418,15 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
             const float caretWidth = (std::min)(CaretWidth, box.width);
             if (!state.multilineEnabled && box.width > 0.0F)
             {
-                const float inset = startX - box.x;
+                // Only center/end origins depend on the width of the composed
+                // line. Keep the published origin for start/stretch placement.
+                if (state.preeditActive && (state.alignment.horizontal == UIAxisAlignment::Center ||
+                                            state.alignment.horizontal == UIAxisAlignment::End))
+                {
+                    const UILogicalSize composedSize{lineWidth, height};
+                    lineX = resolveContentPlacement(box, {}, 0.0F, 0.0F, state.alignment, &composedSize).origin.x;
+                }
+                const float inset = lineX - box.x;
                 const float caretInBox = inset + caretX;
                 const float maxScroll = (std::max)(0.0F, inset + (std::max)(lineWidth, caretX) + caretWidth - box.width);
                 // Keep the last published offset while the caret still fits.

@@ -430,6 +430,80 @@ TEST(FreeTypeTextMeasurementTests, ShapeAndLongMultilineMeasureIgnoreImageBudget
     EXPECT_EQ(raster.error().code, UI::UIErrorCode::CapacityExceeded);
 }
 
+TEST(FreeTypeTextMeasurementTests, SingleLinePreeditKeepsAlignedGlyphsAndCaretStableOnCommit)
+{
+    const auto font = loadFontBytes(resolveOptionalFontPath());
+    if (font.empty()) { GTEST_SKIP() << "No outline font fixture"; }
+    auto windows = WindowPool::Create(1).value();
+    const auto window = windows.tryEmplace(1).value();
+    auto context = UI::UIContext::Create(window, {.applyDefaultProductChrome = false},
+        UI::createFreeTypeTextRasterizer().value()).value();
+    ASSERT_TRUE(context->text().openTextFont(font));
+    auto root = context->authoring().rootBuilder().createRoot().value();
+    auto updater = context->authoring().treeUpdater(root).value();
+    auto descriptor = UI::makeTextEditElement("AiB");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 15.5F, .lineHeightScale = 1.25F,
+                                           .pixelSnap = UI::UITextPixelSnap::RunOrigin};
+    descriptor.layout.size.width = UI::UILayoutLength::Px(180.5F);
+    descriptor.layout.size.height = UI::UILayoutLength::Px(32.0F);
+    descriptor.layout.padding.left = 4.25F;
+    const auto edit = updater.createElement(root.rootNodeId(), descriptor).value();
+    const auto publish = [&] { return context->publication().commitLayout({200, 40}); };
+    ASSERT_TRUE(publish());
+    ASSERT_TRUE(context->input().requestFocus(edit));
+    u64 sequence = 0;
+    for (const auto alignment : {UI::UIAxisAlignment::Center, UI::UIAxisAlignment::End, UI::UIAxisAlignment::Start})
+    {
+        SCOPED_TRACE(static_cast<int>(alignment));
+        ASSERT_TRUE(updater.setContentAlignment(edit, {alignment, UI::UIAxisAlignment::Center}));
+        for (const float scale : {1.25F, 1.5F, 1.75F})
+        {
+            SCOPED_TRACE(scale);
+            ASSERT_TRUE(context->text().setRasterScale({scale, scale}));
+            ASSERT_TRUE(updater.setText(edit, "AiB"));
+            ASSERT_TRUE(updater.setTextSelection(edit, {1, 2}));
+            ASSERT_TRUE(publish());
+            ++sequence;
+            const auto started = context->text().routeTextComposition(window, Platform::PlatformFrameId{sequence},
+                sequence, "中文", 2, Platform::TextCompositionStage::Started);
+            ASSERT_TRUE(started && started->applied);
+            ASSERT_TRUE(publish());
+            EXPECT_EQ(updater.text(edit).value(), "AiB");
+            const auto preview = context->publication().committedTextInputCaretRect();
+            ASSERT_TRUE(preview);
+            const auto entries = context->publication().committedPaint().entries();
+            ASSERT_FALSE(entries.empty());
+            const auto origin = entries.back().glyphRunOrigin;
+            ASSERT_TRUE(entries.back().followsGlyphRun);
+            std::vector<UI::UILogicalRect> glyphs;
+            for (const auto& entry : entries)
+            {
+                if (entry.kind != UI::UICommittedPaintKind::Glyph) { continue; }
+                EXPECT_EQ(entry.glyphRunOrigin, origin);
+                glyphs.push_back(entry.worldRect);
+            }
+            ASSERT_FALSE(glyphs.empty());
+            ++sequence;
+            const auto committed = context->text().routeTextInput(window, Platform::PlatformFrameId{sequence}, sequence, "中文");
+            ASSERT_TRUE(committed && committed->applied);
+            ASSERT_TRUE(publish());
+            EXPECT_EQ(updater.text(edit).value(), "A中文B");
+            const auto caret = context->publication().committedTextInputCaretRect();
+            ASSERT_TRUE(caret);
+            EXPECT_FLOAT_EQ(caret->x, preview->x);
+            EXPECT_EQ(caret, preview);
+            usize index = 0;
+            for (const auto& entry : context->publication().committedPaint().entries())
+            {
+                if (entry.kind != UI::UICommittedPaintKind::Glyph) { continue; }
+                ASSERT_LT(index, glyphs.size());
+                EXPECT_EQ(entry.worldRect, glyphs[index++]);
+            }
+            EXPECT_EQ(index, glyphs.size());
+        }
+    }
+}
+
 TEST(FreeTypeTextMeasurementTests, MultilinePaintBudgetFollowsViewportAndCaret)
 {
     const auto font = loadFontBytes(resolveOptionalFontPath());

@@ -788,6 +788,7 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         .preeditText = preeditActive ? imeComposition.preeditUtf8() : std::string_view{},
         .preeditCursorCodepoint = preeditActive ? imeComposition.cursorCodepoint() : 0,
         .style = style,
+        .alignment = textState != nullptr ? textState->alignment : UIContentAlignment{},
         .textColor = textColor,
         .selectionColor = premultiply(paint.selectionBackgroundColor),
         .caretColor = premultiply(paint.caretColor),

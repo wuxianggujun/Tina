@@ -26,6 +26,7 @@ struct UITextEditPaintState final {
     std::string_view preeditText{};
     u32 preeditCursorCodepoint = 0;
     UITextStyle style{};
+    UIContentAlignment alignment{};
     UIPremultipliedRgba8Color textColor{};
     UIPremultipliedRgba8Color selectionColor = premultiply(UITextEditPaint{}.selectionBackgroundColor);
     UIPremultipliedRgba8Color caretColor = premultiply(UITextEditPaint{}.caretColor);
