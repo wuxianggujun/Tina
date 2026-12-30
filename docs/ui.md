@@ -321,6 +321,15 @@ effective `Collapsed`。调用方使用 `openDialog()/dismissDialog()/isDialogOp
 `setLayoutStyle()` 维护第二份显隐状态。open/dismiss 均幂等，query 立即返回 intent；真正的 Modal barrier、Hit、
 Paint、Semantics、Focus 进入与 dismiss 后的 focus restore 只在下一次成功 `commitLayout()` 时一起发布。
 
+`UIDialogStyle::viewportMargin` 默认在弹窗四边各留 24 个逻辑像素，遮罩仍覆盖整个窗口。可用范围取遮罩内容区与视口的交集。
+`surfaceLayout.overlay.anchorToBorderBox = true` 时改用遮罩边框区，忽略遮罩 padding。
+`surfaceLayout.margin` 任一边非零时，整组值替代默认留白。百分比尺寸先按上述交集计算，再将弹窗的尺寸和偏移限制在留白以内。
+即使主题最小宽度或显式尺寸过大，留白仍优先。两侧留白之和超过可用长度时，该轴在中心收为零。
+
+例如，1366×768 窗口在 200% 缩放下的逻辑高度为 384。遮罩无 padding、`viewportMargin = 16` 时，弹窗最高为 352，
+上下各留至少 32 个物理像素。将 `style.contentOverflow` 设为 `UIDialogContentOverflow::Scroll` 并把长内容挂到
+`parts.content`，标题和操作行就能保持固定。若已用遮罩 padding 预留相同空间，设 `viewportMargin = 0` 避免叠加。
+
 一个 Window 同时最多有一个 registered Dialog 的 open intent。打开 Dialog 会在同一预检事务中关闭 Menu 并
 hard-dismiss Tooltip；第二个 Dialog 冲突、非 Dialog、stale generation 与 root-scoped updater 的跨 root 访问均明确
 失败。dirty queue 容量预检失败时，Dialog intent、active Modal、focus 与全部 committed snapshot 保持不变；

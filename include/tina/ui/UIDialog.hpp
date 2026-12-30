@@ -48,6 +48,9 @@ struct UIDialogStyle final {
     UILayoutLength minWidth{};
     UILayoutLength maxWidth{};
     UILayoutLength maxHeight{};
+    // Logical inset on all sides of the visible modal anchor. A nonzero
+    // surfaceLayout.margin replaces it. The available space caps even the
+    // theme minimum and explicit sizes. The scrim remains full size.
     float viewportMargin = 24.0F;
     UIDialogContentOverflow contentOverflow = UIDialogContentOverflow::Clip;
     // Subtle Divider between the content region and the action row. Only

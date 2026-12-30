@@ -1,5 +1,6 @@
 #include "detail/UIContextImpl.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cassert>
 
@@ -88,6 +89,26 @@ void addGridTrackList(
         builder.addEnum(tracks.tracks[index].unit);
         builder.addFloat(tracks.tracks[index].value);
     }
+}
+
+// A centered overlay uses margins for alignment only. The registered Dialog
+// surface must also fit inside them, even when its minimum exceeds the window.
+[[nodiscard]] UILogicalRect dialogSurfaceBounds(UILogicalRect anchor,
+                                               UIEdgeSpacing margin) noexcept
+{
+    const auto inset = [](float& origin, float& extent, float start, float end) noexcept {
+        if (start + end > extent)
+        {
+            origin += extent * 0.5F;
+            extent = 0.0F;
+            return;
+        }
+        origin += start;
+        extent -= start + end;
+    };
+    inset(anchor.x, anchor.width, margin.left, margin.right);
+    inset(anchor.y, anchor.height, margin.top, margin.bottom);
+    return anchor;
 }
 
 } // namespace
@@ -971,15 +992,25 @@ void UIContext::Impl::refreshMeasuredSizeForParentContent(u32 childIndex, UILogi
     }
 }
 
-void UIContext::Impl::arrangeOverlayChild(u32 childIndex, UILogicalRect parentContentRect, UILogicalRect parentWorldRect,
-                         UILogicalRect descendantClip, LayoutPassStatistics& statistics) noexcept
+void UIContext::Impl::arrangeOverlayChild(
+    u32 childIndex, UILogicalRect anchor, UILogicalRect parentWorldRect,
+    UILogicalRect descendantClip, bool isDialogSurface, LayoutPassStatistics& statistics) noexcept
 {
-    refreshMeasuredSizeForParentContent(childIndex, parentContentRect, statistics);
-    assignLayoutRect(childIndex,
-                     resolveOverlayRect(resolvedLayoutStyle(childIndex),
-                                        layoutScratchByIndex[childIndex],
-                                        parentContentRect, statistics),
-                     parentWorldRect, descendantClip);
+    refreshMeasuredSizeForParentContent(childIndex, anchor, statistics);
+    const auto& style = resolvedLayoutStyle(childIndex);
+    auto rect = resolveOverlayRect(style, layoutScratchByIndex[childIndex], anchor, statistics);
+    if (isDialogSurface)
+    {
+        // Keep percentages relative to the anchor. Bound the result before
+        // flex layout so Scroll absorbs the height reduction.
+        const auto bounds = dialogSurfaceBounds(anchor, style.margin);
+        rect.width = (std::min)(rect.width, bounds.width);
+        rect.height = (std::min)(rect.height, bounds.height);
+        rect.x = (std::clamp)(rect.x, bounds.x, bounds.x + (bounds.width - rect.width));
+        rect.y = (std::clamp)(rect.y, bounds.y, bounds.y + (bounds.height - rect.height));
+        descendantClip = intersectRects(descendantClip, bounds);
+    }
+    assignLayoutRect(childIndex, rect, parentWorldRect, descendantClip);
 }
 
 void UIContext::Impl::arrangePopupChild(u32 popupIndex, UILogicalRect anchorRect, UILogicalRect viewportRect,
@@ -2493,10 +2524,15 @@ void UIContext::Impl::collapseTreeViewItems(u32 treeViewIndex, UILogicalRect con
                 // padding is the system safe area, and the background has to reach
                 // the screen edge while controls stay inside it. parentWorldRect is
                 // the pre-padding border box; layoutContentRect is after it.
+                const auto anchor = childStyle.overlay.anchorToBorderBox
+                                        ? parentWorldRect : layoutContentRect;
+                const auto* dialog = parentRecord->kind == BuiltinElementKind::Modal
+                                         ? dialogStorage.tryState(idForIndex(parentIndex))
+                                         : nullptr;
+                const bool isSurface = dialog && dialog->parts.surface == idForIndex(currentChild);
                 arrangeOverlayChild(currentChild,
-                                    childStyle.overlay.anchorToBorderBox ? parentWorldRect
-                                                                        : layoutContentRect,
-                                    parentWorldRect, descendantClip, statistics);
+                                    isSurface ? intersectRects(anchor, viewportRect) : anchor,
+                                    parentWorldRect, descendantClip, isSurface, statistics);
             }
             continue;
         }
