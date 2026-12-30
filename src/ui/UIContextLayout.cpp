@@ -1106,17 +1106,15 @@ void UIContext::Impl::arrangePopupChild(u32 popupIndex, UILogicalRect anchorRect
 [[nodiscard]] const UICommittedLayoutEntry*
 UIContext::Impl::committedLayoutEntryFor(UINodeId node) const noexcept
 {
-    if (!node.hasValue())
+    if (!node.hasValue() || node.index() >= committedLayoutEntryIndexByNodeIndex.size())
     {
         return nullptr;
     }
     const auto& entries = committedLayoutBuffers[publishedLayoutBufferIndex];
-    const auto found = std::find_if(
-        entries.begin(), entries.end(),
-        [node](const UICommittedLayoutEntry& entry) noexcept {
-            return entry.node == node;
-        });
-    return found != entries.end() ? &*found : nullptr;
+    const u32 entryIndex = committedLayoutEntryIndexByNodeIndex[node.index()];
+    return entryIndex < entries.size() && entries[entryIndex].node == node
+               ? &entries[entryIndex]
+               : nullptr;
 }
 
 void UIContext::Impl::arrangeTooltipChild(u32 tooltipIndex, UILogicalRect parentWorldRect,

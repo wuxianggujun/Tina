@@ -878,6 +878,12 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
     }
     if (layoutNeedsCommit)
     {
+        // Unused slots can retain old offsets because lookup verifies the full
+        // node ID against the entry in the newly published buffer.
+        for (u32 index = 0; index < candidateLayoutEntries.size(); ++index)
+        {
+            committedLayoutEntryIndexByNodeIndex[candidateLayoutEntries[index].node.index()] = index;
+        }
         publishedLayoutBufferIndex = writeLayoutBufferIndex;
         ++committedLayoutRevision;
         committedLayoutStructureRevision = candidateStructureRevision;

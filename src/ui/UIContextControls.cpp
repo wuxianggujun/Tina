@@ -576,18 +576,12 @@ namespace Tina::UI {
     {
         return {};
     }
-    UICommittedContentPlacement placement{};
-    bool foundPlacement = false;
-    const UICommittedLayoutView layout = committedLayout();
-    for (const UICommittedLayoutEntry& entry : layout.entries())
+    const UICommittedLayoutEntry* entry = committedLayoutEntryFor(textEdit);
+    if (entry == nullptr)
     {
-        if (entry.node == textEdit)
-        {
-            placement = entry.contentPlacement;
-            foundPlacement = true;
-            break;
-        }
+        return {};
     }
+    const UICommittedContentPlacement& placement = entry->contentPlacement;
     if (textEdit.index() < textEditMultilineByNodeIndex.size() &&
         textEditMultilineByNodeIndex[textEdit.index()].enabled &&
         textEdit.index() < textEditVisualLayoutsByNodeIndex.size() &&
@@ -631,7 +625,7 @@ namespace Tina::UI {
     }
     const WidgetTextState& textState = textStatesByIndex[textEdit.index()];
     const u32 codepointCount = textState.metrics.codepointCount;
-    if (!foundPlacement || codepointCount == 0)
+    if (codepointCount == 0)
     {
         return {};
     }

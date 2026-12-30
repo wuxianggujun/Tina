@@ -8,6 +8,7 @@ namespace Tina::UI {
 using namespace Detail::UIContextPrivate;
 
 struct UIContext::Impl final {
+    static constexpr u32 InvalidLayoutEntryIndex = (std::numeric_limits<u32>::max)();
     static constexpr usize StyleInteractionNodeCapacity =
         2U * (7U + Detail::UIDefaultActionPressState::MaximumPressedTargetCount);
 
@@ -205,6 +206,7 @@ struct UIContext::Impl final {
     std::pmr::vector<LayoutScratchState> layoutScratchByIndex;
     std::pmr::vector<u8> layoutWorkByIndex;
     std::pmr::vector<u32> layoutOrderScratch;
+    std::pmr::vector<u32> committedLayoutEntryIndexByNodeIndex;
     std::pmr::vector<u32> hitEntryIndexByNodeIndex;
     Detail::UIRoutedPointerListenerRegistry routedPointerListenerRegistry;
     std::pmr::vector<u32> routePathScratch;
