@@ -9,7 +9,6 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 
-#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdlib>
@@ -72,6 +71,7 @@ void referenceCoverage(FT_Face face, float scale, float baseline, std::vector<do
 void compareCoverage(const Rgba8FrameCapture& frame, const std::vector<double>& reference, float scale)
 {
     double ink = 0, expected = 0, error = 0, peak = 0;
+    usize worst = 0;
     for (usize i = 0; i < reference.size(); ++i)
     {
         const auto* rgb = frame.rgba8Pixels.data() + i * 4;
@@ -81,16 +81,22 @@ void compareCoverage(const Rgba8FrameCapture& frame, const std::vector<double>& 
         expected += reference[i];
         const double delta = std::abs(actual - reference[i]);
         error += delta;
-        peak = std::max(peak, delta);
+        if (delta > peak)
+        {
+            peak = delta;
+            worst = i;
+        }
     }
     ASSERT_GT(expected, 0);
     ::testing::Test::RecordProperty(std::format("Scale{}", static_cast<i32>(scale * 100)),
-        std::format("ink={:.2f} reference={:.2f} bias={:.4f} absoluteError={:.4f} worstPixel={:.4f}",
-                    ink, expected, ink / expected - 1, error / expected, peak));
+        std::format("ink={:.2f} reference={:.2f} bias={:.4f} absoluteError={:.4f} worstPixel={:.4f} at=({}, {})",
+                    ink, expected, ink / expected - 1, error / expected, peak, worst % Width, worst / Width));
     // Normalize by ink, not frame area: empty margins must not dilute errors.
-    EXPECT_NEAR(ink / expected, 1.0, 0.08);
-    EXPECT_LT(error / expected, 0.16);
-    EXPECT_LT(peak, 0.65);
+    // A quarter-pixel horizontal shift preserves ink but costs over 14% on
+    // this fixture. Also catch a single lost stroke hidden by the other glyphs.
+    EXPECT_NEAR(ink / expected, 1.0, 0.02);
+    EXPECT_LT(error / expected, 0.05);
+    EXPECT_LT(peak, 0.45) << "pixel=(" << worst % Width << ',' << worst / Width << ')';
 }
 
 // Optional native-resolution evidence. Each row pairs the actual grayscale
@@ -212,19 +218,16 @@ TEST(BgfxUIGlyphCoverageProbe, SmallCjkTextTracksOutlinesAndReusesAtlasAcrossSca
         if (i == 0) { firstFrame = frame.rgba8Pixels; }
         std::vector<double> reference(Width * Height);
         ASSERT_NO_FATAL_FAILURE(referenceCoverage(face, scale, paint.entries().front().glyphRunOrigin.y, reference));
-        compareCoverage(frame, reference, scale);
+        ASSERT_NO_FATAL_FAILURE(compareCoverage(frame, reference, scale));
         if (output && *output)
         {
-            for (usize y = 0; y < Height; ++y)
+            const usize start = comparison.size();
+            comparison.resize(start + Width * Height * 2);
+            for (usize p = 0; p < reference.size(); ++p)
             {
-                for (usize p = y * Width; p < (y + 1) * Width; ++p)
-                {
-                    comparison.push_back(0x010101U * std::to_integer<u8>(frame.rgba8Pixels[p * 4]));
-                }
-                for (usize p = y * Width; p < (y + 1) * Width; ++p)
-                {
-                    comparison.push_back(0x010101U * static_cast<u32>(std::lround(reference[p] * 255)));
-                }
+                const usize left = start + (p / Width) * (Width * 2) + p % Width;
+                comparison[left] = 0x010101U * std::to_integer<u8>(frame.rgba8Pixels[p * 4]);
+                comparison[left + Width] = 0x010101U * static_cast<u32>(std::lround(reference[p] * 255));
             }
         }
     }
