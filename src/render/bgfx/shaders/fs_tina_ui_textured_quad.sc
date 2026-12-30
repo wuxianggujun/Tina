@@ -114,11 +114,9 @@ float circleCoverage(vec2 uv, float radius, float strokeWidth)
     return max(area, 0.0);
 }
 
-float filledEllipseCoverage(vec2 uv, vec2 radius)
+// Map a folded pixel to the unit disk. Nonuniform scaling preserves the area fraction.
+float filledEllipseCoverage(vec2 p, vec2 radius)
 {
-    // Fold the pixel at either axis before mapping the ellipse to a unit
-    // disk. The area fraction is unchanged by the nonuniform scaling.
-    vec2 p = abs(floor(uv * (2.0 * radius)) + 0.5 - radius);
     vec2 hi = (p + 0.5) / radius;
     if (dot(hi, hi) <= 1.0)
     {
@@ -135,22 +133,59 @@ float filledEllipseCoverage(vec2 uv, vec2 radius)
     return diskEdgeCoverage(swapAxes ? lo.yx : lo, swapAxes ? hi.yx : hi, 1.0);
 }
 
-float ellipseSignedDistance(vec2 localPoint, vec2 halfExtent)
+// Fraction of the folded pixel inside the hole. The parallel curve of
+// an ellipse is generally not an ellipse with two smaller radii.
+float ellipseHoleCoverage(vec2 p, vec2 radius, float stroke)
 {
-    vec2 safeHalfExtent = max(halfExtent, vec2(0.0001, 0.0001));
-    vec2 normalized = localPoint / safeHalfExtent;
-    float normalizedLength = length(normalized);
-    float gradientLength = length(
-        localPoint / (safeHalfExtent * safeHalfExtent));
-    float minimumExtent = min(safeHalfExtent.x, safeHalfExtent.y);
-    float approximateDistance = -minimumExtent;
-    if (gradientLength > 0.0001)
+    // Switch integration axes where the inward offset has a 45 degree normal.
+    vec2 turn = radius * radius / length(radius) - 0.7071067812 * stroke;
+    bool swapAxes = p.x - turn.x > p.y - turn.y;
+    vec2 r = swapAxes ? radius.yx : radius;
+    vec2 center = swapAxes ? p.yx : p;
+    vec2 lo = max(center - 0.5, vec2(0.0, 0.0));
+    vec2 hi = center + 0.5;
+    float ratio = r.y / r.x;
+    float fraction = stroke / r.y;
+    // A stroke thicker than the tip's curvature radius forms a cusp.
+    // Clip at the first meeting of the upper and lower offset curves.
+    float endX = r.x - stroke;
+    if (fraction > ratio)
     {
-        approximateDistance = normalizedLength *
-                              (normalizedLength - 1.0) /
-                              gradientLength;
+        endX = r.x * sqrt((1.0 - ratio * ratio) * (1.0 - fraction * fraction));
     }
-    return max(approximateDistance, -minimumExtent);
+    float span = min(hi.x, endX) - lo.x;
+    if (span <= 0.0 || lo.y >= r.y - stroke)
+    {
+        return 0.0;
+    }
+
+    // For outer contact (rx*u, ry*sqrt(1-u*u)), the inward normal
+    // reaches normalized x = u*(1-k/d), d = sqrt(1+e*u*u). Start on
+    // the concave side from below or the convex side from above so
+    // Newton stays on the monotone part even when a cusp forms.
+    float x = (lo.x + 0.5 * span) / r.x;
+    float k = fraction * ratio * ratio;
+    float e = ratio * ratio - 1.0;
+    float u = ratio < 1.0 ? x / (1.0 - k) : x + stroke / r.x;
+    for (int i = 0; i < 3; ++i)
+    {
+        float inv = inversesqrt(1.0 + e * u * u);
+        u += (x - u * (1.0 - k * inv)) / max(1.0 - k * inv * inv * inv, 0.000001);
+    }
+
+    // Approximate the arc by its tangent at the span midpoint, shifted
+    // by the mean quadratic sag |y''| * span^2 / 24. Clip both tails of
+    // this line against the pixel before normalizing the covered area.
+    float d = sqrt(1.0 + e * u * u);
+    float slopeScale = inversesqrt(max(1.0 - u * u, 0.0000001));
+    float slopeSpan = span * ratio * slopeScale;
+    float sag = slopeSpan * slopeSpan * slopeScale / (24.0 * r.y * max(1.0 - k / (d * d * d), 0.00001));
+    float mid = (r.y * (1.0 - x * u) - stroke * d) * slopeScale - sag;
+    float rise = max(slopeSpan * u, 0.00001);
+    vec2 delta = mid - vec2(lo.y, hi.y);
+    vec2 tail = max(0.5 * rise - abs(delta), vec2(0.0, 0.0));
+    float mean = clamp(delta.x, 0.0, hi.y - lo.y) + (tail.x * tail.x - tail.y * tail.y) / (2.0 * rise);
+    return clamp(mean * span / ((hi.x - lo.x) * (hi.y - lo.y)), 0.0, 1.0);
 }
 
 // Integral of a square pixel cut by a straight edge. The projected pixel
@@ -259,17 +294,30 @@ void main()
         {
             coverage = circleCoverage(v_texcoord0, halfExtent.x, strokeWidth);
         }
-        else if (strokeWidth == 0.0 || strokeWidth >= min(halfExtent.x, halfExtent.y))
-        {
-            coverage = filledEllipseCoverage(v_texcoord0, halfExtent);
-        }
         else
         {
-            // Keep the inward band uniform under anisotropic projection.
-            vec2 localPoint = (v_texcoord0 - vec2(0.5, 0.5)) * v_shapeParams.xy;
-            float distance = ellipseSignedDistance(localPoint, halfExtent);
-            coverage = clamp(0.5 - distance, 0.0, 1.0);
-            coverage -= clamp(0.5 - (distance + strokeWidth), 0.0, 1.0);
+            vec2 p = abs(floor(v_texcoord0 * v_shapeParams.xy) + 0.5 - halfExtent);
+            coverage = filledEllipseCoverage(p, halfExtent);
+            float minorRadius = min(halfExtent.x, halfExtent.y);
+            if (strokeWidth > 0.0 && strokeWidth < minorRadius && coverage > 0.0)
+            {
+                // Uniformly shrinking by this factor leaves at least the
+                // requested inset everywhere. Skip pixels wholly inside.
+                vec2 farCorner = (p + 0.5) / halfExtent;
+                float innerScale = 1.0 - strokeWidth / minorRadius;
+                if (dot(farCorner, farCorner) <= innerScale * innerScale)
+                {
+                    coverage = 0.0;
+                }
+                else
+                {
+                    // A convex contour inside a unit pixel is bounded by
+                    // its perimeter. Keep vanishing strokes transparent
+                    // even when the two area estimates round differently.
+                    float hole = ellipseHoleCoverage(p, halfExtent, strokeWidth);
+                    coverage = clamp(coverage - hole, 0.0, 4.0 * strokeWidth);
+                }
+            }
         }
         gl_FragColor = v_color0 * coverage;
         return;
