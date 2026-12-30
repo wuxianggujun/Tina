@@ -937,7 +937,11 @@ ListView 和 TreeView 的行由框架管理。两者都支持将 `rowTextOverflo
 修改 `indentation` 或 `disclosureExtent` 后，箭头的命中区域随布局一起更新。提交前或提交失败时，仍可点击原位置的箭头。
 大树可提供 `findVisibleIndex`，选中项移动后直接按稳定键查询。返回空值表示当前不可见，返回了错误的键或越界索引时命令失败。
 
-ListView、TreeView、VirtualGridView、DataGrid 按槽比较自有文字字节，内容相同就复用度量，仍更新键、禁用、图标和语义。
+在 ListView、TreeView、VirtualGridView、DataGrid 中按住条目时，如果滚动或刷新使同一节点改绑其他键、解绑或禁用，
+布局发布成功后会沿原捕获路径发送 `PointerCancel`，松开不会选中新条目或切换新树行的展开状态。
+DataGrid 同时核对行键和列键。仅更新同键条目的文字或图标会保留按压，提交失败也不会取消原捕获。
+
+四种集合按槽比较自有文字字节，内容相同就复用度量，仍更新键、禁用、图标和语义。
 `UIContextStatistics` 的 `lastLayoutCollectionTextMeasureCount` 与 `lastLayoutCollectionTextReuseCount`
 统计最近一次成功提交中各轮布局绑定的非空文本，空内容不计。图片池到第一次实际写入时才备份以供回滚。
 图片槽满时，ListView、TreeView 和 VirtualGridView 可接手后续将重新绑定的行所占的槽。

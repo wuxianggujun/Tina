@@ -613,6 +613,72 @@ TEST_F(UIListViewTest, OnlyRebindingCollectionsCanGiveUpAnImageSlotAndFailureRes
     EXPECT_EQ(context->statistics().activeImageContentCount, 1U);
 }
 
+TEST_F(UIListViewTest, RebindingCancelsOnlyAfterPublicationAndSameKeyRefreshKeepsPress)
+{
+    constexpr UI::UILogicalSize viewport{140.0F, 20.0F};
+    ListDataSource source{.count = 1, .label = "A"};
+    auto context = UI::UIContext::Create(window, {.nodeCapacity = 8,
+                                                  .rootCapacity = 1,
+                                                  .paintSnapshotCapacity = 1,
+                                                  .routePathCapacity = 8,
+                                                  .routedPointerListenerCapacity = 1,
+                                                  .textByteCapacity = 4096,
+                                                  .applyDefaultProductChrome = false},
+                                         *std::pmr::get_default_resource()).value();
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto list = updater.createElement(root.rootNodeId(),
+        UI::makeListViewElement({.materializedItemCapacity = 1})).value();
+    assertOk(updater.setLayoutStyle(list, fixedSize(viewport.width, viewport.height)));
+    assertOk(updater.setListViewStyle(list, {.rowHeight = 20.0F, .overscanRows = 0}));
+    assertOk(updater.setListViewDataSource(list, source.view()));
+    const auto commit = [&] { return context->publication().commitLayout(viewport); };
+    const auto initial = commit();
+    ASSERT_TRUE(initial.has_value()) << initial.error().message;
+    ASSERT_EQ(context->publication().committedPaint().entries().size(), 1U);
+    const auto* first = findVirtualItem(context->publication().committedSemantics(), 0);
+    ASSERT_NE(first, nullptr);
+    const auto slot = first->node;
+    using Kind = UI::UIRoutedPointerEventKind;
+    int cancels = 0;
+    auto listener = context->input().addRoutedPointerListener(
+        {.node = list, .kind = Kind::PointerCancel, .phases = UI::UIEventPhaseMask::Bubble},
+        UI::UIRoutedPointerCallback{[&](UI::UIRoutedPointerEvent& event) noexcept {
+            if (event.isPointerCaptureRoute() && event.targetNode() == slot) ++cancels;
+        }});
+    ASSERT_TRUE(listener.has_value());
+    const auto route = [&](Kind kind, u64 sequence) {
+        return context->input().routePointerInput(pointerInput(window, kind, sequence, {50.0F, 10.0F}));
+    };
+    const auto capture = [&] { return context->input().pointerCapture(Platform::PrimaryPointerId); };
+    ASSERT_TRUE(route(Kind::ButtonDown, 1));
+    ASSERT_EQ(capture(), slot);
+    source.keyBase = 1ULL << 34;
+    assertOk(updater.invalidateListViewItems(list));
+    // The single glyph fills the paint buffer. Reject after candidate hit testing.
+    assertOk(updater.setBoxPaint(root.rootNodeId(), {.solidFill = UI::UISolidFill{.color = UI::rgb(0x102030)}}));
+    const auto rejected = commit();
+    ASSERT_FALSE(rejected.has_value());
+    EXPECT_EQ(rejected.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(capture(), slot);
+    EXPECT_EQ(cancels, 0);
+    assertOk(updater.setBoxPaint(root.rootNodeId(), {}));
+    assertOk(commit());
+    EXPECT_FALSE(capture().hasValue());
+    EXPECT_EQ(cancels, 1);
+    ASSERT_TRUE(route(Kind::ButtonUp, 2));
+    EXPECT_FALSE(updater.listViewSelection(list)->hasValue());
+
+    ASSERT_TRUE(route(Kind::ButtonDown, 3));
+    source.label = "B";
+    assertOk(updater.invalidateListViewItems(list));
+    assertOk(commit());
+    EXPECT_EQ(capture(), slot);
+    ASSERT_TRUE(route(Kind::ButtonUp, 4));
+    EXPECT_EQ(updater.listViewSelection(list)->key, source.keyBase + 1);
+    EXPECT_EQ(cancels, 1);
+}
+
 TEST_F(UIListViewTest, PointerSelectionWheelAndScrollbarUseCommittedVirtualRows)
 {
     constexpr u32 RowCapacity = 12;

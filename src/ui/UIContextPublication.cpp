@@ -680,6 +680,46 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
         semanticsNeedsCommit = true;
     }
 
+    // A materialized node can keep its ID and hit rect while changing logical
+    // targets. Compare bindings before publishControlLayoutState replaces them.
+    const auto invalidatedBinding = [this](UINodeId node) noexcept {
+        const NodeRecord* record = nodes.tryGet(node.storageId());
+        if (record == nullptr)
+        {
+            return true;
+        }
+        const auto invalidItem = [](const auto& item) noexcept {
+            return !item.bound || !item.enabled || item.key != item.committedKey;
+        };
+        switch (record->kind)
+        {
+        case BuiltinElementKind::ListViewItem:
+            return node.index() >= listViewItemStatesByNodeIndex.size() ||
+                   invalidItem(listViewItemStatesByNodeIndex[node.index()]);
+        case BuiltinElementKind::TreeViewItem:
+            return node.index() >= treeViewItemStatesByNodeIndex.size() ||
+                   invalidItem(treeViewItemStatesByNodeIndex[node.index()]);
+        case BuiltinElementKind::VirtualGridViewItem:
+        {
+            const auto* item = virtualGridViewStorage.tryItem(node);
+            return item == nullptr || invalidItem(*item);
+        }
+        case BuiltinElementKind::DataGridCell:
+        {
+            const auto* cell = dataGridStorage.tryCell(node);
+            if (cell == nullptr || !cell->committedBound || !cell->bound)
+            {
+                return true;
+            }
+            const auto* row = dataGridStorage.tryRow(cell->row);
+            const auto* column = dataGridStorage.tryColumn(cell->column);
+            return row == nullptr || invalidItem(*row) || column == nullptr || !column->bound ||
+                   column->key != column->committedKey;
+        }
+        default:
+            return false;
+        }
+    };
     std::array<bool, Platform::PointerCapacity> clearPointerCaptureByPointer{};
     for (usize pointerIndex = 0; pointerIndex < Platform::PointerCapacity; ++pointerIndex)
     {
@@ -687,10 +727,11 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
         const bool clearTextEdit =
             pointerState.armedTextEdit.hasValue() &&
             (pointerState.armedTextEdit != desiredFocus || !isLiveTextEdit(pointerState.armedTextEdit));
-        const bool clearButton =
-            pointerState.armedPrimaryButton.hasValue() &&
-            !isPointerInteractionCandidate(pointerState.armedPrimaryButton, candidateHitEntries,
-                                            candidateActiveModalEntryIndex);
+        const UINodeId button = pointerState.armedPrimaryButton;
+        const bool buttonInvalidated = layoutNeedsCommit && button.hasValue() && invalidatedBinding(button);
+        const bool clearButton = button.hasValue() &&
+            (buttonInvalidated || !isPointerInteractionCandidate(button, candidateHitEntries,
+                                                                candidateActiveModalEntryIndex));
         const bool clearSlider =
             pointerState.armedSlider.hasValue() &&
             !isPointerInteractionCandidate(pointerState.armedSlider, candidateHitEntries,
@@ -703,10 +744,12 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
             pointerState.hoveredPrimaryControl.hasValue() &&
             !isPointerInteractionCandidate(pointerState.hoveredPrimaryControl, candidateHitEntries,
                                             candidateActiveModalEntryIndex);
-        const bool clearCapture =
-            pointerState.capturedPointerNode.hasValue() &&
-            pointerCaptureEntryIndex(pointerState.capturedPointerNode, candidateHitEntries,
-                                     candidateActiveModalEntryIndex) == InvalidUIHitEntryIndex;
+        const UINodeId capture = pointerState.capturedPointerNode;
+        const bool captureInvalidated = layoutNeedsCommit && capture.hasValue() &&
+            (capture == button ? buttonInvalidated : invalidatedBinding(capture));
+        const bool clearCapture = capture.hasValue() &&
+            (captureInvalidated || pointerCaptureEntryIndex(capture, candidateHitEntries,
+                                                            candidateActiveModalEntryIndex) == InvalidUIHitEntryIndex);
         if (clearTextEdit)
         {
             pointerState.armedTextEdit = {};

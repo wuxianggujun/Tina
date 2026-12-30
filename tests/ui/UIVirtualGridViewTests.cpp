@@ -344,6 +344,47 @@ TEST_F(UIVirtualGridViewTest,
     EXPECT_FLOAT_EQ(item->worldRect.width, 117.5F);
 }
 
+TEST_F(UIVirtualGridViewTest, RebindingByScrollCancelsPressEvenIfOriginalKeyReturns)
+{
+    constexpr UI::UILogicalSize viewport{220.0F, 120.0F};
+    VirtualGridDataSource source{.count = 100'000};
+    auto context = createContext(window, ContextNodeCapacity);
+    ASSERT_NE(context, nullptr);
+    auto root = context->authoring().rootBuilder().createRoot().value();
+    auto updater = context->authoring().treeUpdater(root).value();
+    const auto grid = updater.createElement(root.rootNodeId(),
+        UI::makeVirtualGridViewElement({.materializedItemCapacity = 12})).value();
+    assertOk(updater.setLayoutStyle(grid, fixedSize(viewport.width, viewport.height)));
+    assertOk(updater.setVirtualGridViewStyle(grid, {.minimumItemWidth = 100.0F, .itemHeight = 40.0F,
+                                                  .columnGap = 10.0F, .rowGap = 0.0F, .overscanRows = 0}));
+    assertOk(updater.setVirtualGridViewDataSource(grid, source.view()));
+    assertOk(context->publication().commitLayout(viewport));
+    const auto* first = findVirtualItem(context->publication().committedSemantics(), 0);
+    ASSERT_NE(first, nullptr);
+    const auto slot = first->node;
+    using Kind = UI::UIRoutedPointerEventKind;
+    const auto route = [&](Kind kind, u64 sequence) {
+        auto event = pointerInput(window, kind, sequence, {40.0F, 20.0F});
+        event.pointer = 1;
+        return context->input().routePointerInput(event);
+    };
+    ASSERT_TRUE(route(Kind::ButtonDown, 1));
+    ASSERT_EQ(context->input().pointerCapture(1), slot);
+    const auto allocations = context->statistics().pmrAllocationCount;
+    for (const u64 index : {50'000U, 0U})
+    {
+        assertOk(updater.scrollVirtualGridViewToIndex(grid, index, UI::UIVirtualGridViewScrollAlignment::Start));
+        assertOk(context->publication().commitLayout(viewport));
+        const auto* current = findVirtualItem(context->publication().committedSemantics(), index);
+        ASSERT_NE(current, nullptr);
+        EXPECT_EQ(current->node, slot);
+        EXPECT_FALSE(context->input().pointerCapture(1).hasValue());
+    }
+    ASSERT_TRUE(route(Kind::ButtonUp, 2));
+    EXPECT_FALSE(updater.virtualGridViewSelection(grid)->hasValue());
+    EXPECT_EQ(context->statistics().pmrAllocationCount, allocations);
+}
+
 TEST_F(UIVirtualGridViewTest,
        PointerWheelThumbAndTrackUseCommittedGridGeometry)
 {

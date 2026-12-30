@@ -297,6 +297,49 @@ TEST_F(UIDataGridTest,
     EXPECT_EQ(context->liveNodeCount(), 1U);
 }
 
+TEST_F(UIDataGridTest, RebindingEitherCellKeyOrDisablingRowCancelsPress)
+{
+    constexpr UI::UILogicalSize viewport{180.0F, 120.0F};
+    DataGridSource source{.rows = 100};
+    auto context = createContext(window, ContextNodeCapacity);
+    ASSERT_NE(context, nullptr);
+    auto root = context->authoring().rootBuilder().createRoot().value();
+    auto updater = context->authoring().treeUpdater(root).value();
+    const auto grid = updater.createElement(root.rootNodeId(),
+        UI::makeDataGridElement({.columnCapacity = 3, .materializedRowCapacity = 8})).value();
+    assertOk(updater.setLayoutStyle(grid, fixedSize(viewport.width, viewport.height)));
+    assertOk(updater.setDataGridStyle(grid, {.columnHeaderHeight = 20.0F, .rowHeight = 20.0F, .overscanRows = 1}));
+    assertOk(updater.setDataGridDataSource(grid, source.view()));
+    assertOk(context->publication().commitLayout(viewport));
+    const auto* cell = findCell(context->publication().committedSemantics(), 1, "Asset path");
+    ASSERT_NE(cell, nullptr);
+    const auto slot = cell->node;
+    const UI::UILogicalPoint point{cell->worldRect.x + 10.0F, cell->worldRect.y + 10.0F};
+    using Kind = UI::UIRoutedPointerEventKind;
+    u64 sequence = 0;
+    const auto route = [&](Kind kind) {
+        return context->input().routePointerInput(pointerInput(window, kind, ++sequence, point));
+    };
+    enum class Change { Column, Row, Disable };
+    for (const auto change : {Change::Column, Change::Row, Change::Disable})
+    {
+        SCOPED_TRACE(static_cast<int>(change));
+        ASSERT_TRUE(route(Kind::ButtonDown));
+        ASSERT_EQ(context->input().pointerCapture(Platform::PrimaryPointerId), slot);
+        switch (change)
+        {
+        case Change::Column: source.columnKeyBase += 100; break;
+        case Change::Row: source.rowKeyBase += 100; break;
+        case Change::Disable: source.disabledRows[0] = 1; break;
+        }
+        assertOk(updater.invalidateDataGridItems(grid));
+        assertOk(context->publication().commitLayout(viewport));
+        EXPECT_FALSE(context->input().pointerCapture(Platform::PrimaryPointerId).hasValue());
+        ASSERT_TRUE(route(Kind::ButtonUp));
+        EXPECT_FALSE(updater.dataGridSelection(grid)->hasValue());
+    }
+}
+
 TEST_F(UIDataGridTest,
        PointerSelectionPaintAndDualAxisScrollbarsUseCommittedCells)
 {

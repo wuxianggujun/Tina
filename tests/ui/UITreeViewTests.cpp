@@ -746,6 +746,44 @@ TEST_F(UITreeViewTest, PointerSelectsRowsAndDisclosureTogglesCommittedStableKey)
     EXPECT_FLOAT_EQ(updater.treeViewMetrics(treeView).value().scrollOffset, 24.0F);
 }
 
+TEST_F(UITreeViewTest, RebindingDisclosureDoesNotToggleReplacementFolder)
+{
+    constexpr UI::UILogicalSize viewport{240.0F, 72.0F};
+    MutableTreeDataSource source;
+    auto context = createContext(window, ContextNodeCapacity);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto tree = updater.createElement(root.rootNodeId(),
+        UI::makeTreeViewElement({.materializedItemCapacity = 4})).value();
+    assertOk(updater.setLayoutStyle(tree, fixedSize(viewport.width, viewport.height)));
+    assertOk(updater.setTreeViewStyle(tree, {.rowHeight = 24.0F, .overscanRows = 0,
+                                            .indentation = 18.0F, .disclosureExtent = 12.0F}));
+    assertOk(updater.setTreeViewDataSource(tree, source.view()));
+    assertOk(context->publication().commitLayout(viewport));
+    const auto* folder = findVirtualItem(context->publication().committedSemantics(), 1);
+    ASSERT_NE(folder, nullptr);
+    const auto slot = folder->node;
+    const UI::UILogicalPoint arrow{folder->worldRect.x + 32.0F, folder->worldRect.y + 12.0F};
+    using Kind = UI::UIRoutedPointerEventKind;
+    const auto route = [&](Kind kind, u64 sequence) {
+        return context->input().routePointerInput(pointerInput(window, kind, sequence, arrow));
+    };
+    ASSERT_TRUE(route(Kind::ButtonDown, 1));
+    ASSERT_EQ(context->input().pointerCapture(Platform::PrimaryPointerId), slot);
+    source.nodes[1].key = 42;
+    assertOk(updater.invalidateTreeViewItems(tree));
+    assertOk(context->publication().commitLayout(viewport));
+    EXPECT_FALSE(context->input().pointerCapture(Platform::PrimaryPointerId).hasValue());
+    ASSERT_TRUE(route(Kind::ButtonUp, 2));
+    EXPECT_EQ(source.expansionCallCount, 0U);
+    EXPECT_FALSE(updater.treeViewSelection(tree)->hasValue());
+    ASSERT_TRUE(route(Kind::ButtonDown, 3));
+    ASSERT_TRUE(route(Kind::ButtonUp, 4));
+    EXPECT_EQ(source.expansionCallCount, 1U);
+    EXPECT_EQ(source.lastExpansionKey, 42U);
+}
+
 TEST_F(UITreeViewTest, DisclosureFollowsPublishedIndentationAndExtentAcrossRejectedLayout)
 {
     constexpr UI::UILogicalSize viewport{.width = 240.0F, .height = 72.0F};
