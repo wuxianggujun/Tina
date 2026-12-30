@@ -5402,7 +5402,7 @@ auto EditorWorkspaceState::buildPreferencesDialogUi(
             contentRow(ui.productTheme.controls.textEditHeight), ui.bodyText); !label) {
         return Tina::Core::failure(std::move(label.error()));
     }
-    for (std::size_t index = 0; index < EditorSnapPreferences.size(); ++index) {
+    for (usize index = 0; index < EditorSnapPreferences.size(); ++index) {
         auto field = ui.tree.buildFormField(
             dialog->content,
             UI::UIFormFieldConfig{

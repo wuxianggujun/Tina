@@ -9,7 +9,6 @@
 #include <atomic>
 #include <array>
 #include <chrono>
-#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -83,7 +82,7 @@ void writeModelFixture(const std::filesystem::path& path, bool binary)
         0, 0, 1, 0, 0, 1, 0, 0, 1,
         0, 0, 1, 0, 0, 1,
     };
-    const std::array<std::uint16_t, 3> indices{0, 1, 2};
+    const std::array<Tina::u16, 3> indices{0, 1, 2};
     std::array<char, 104> geometry{};
     std::memcpy(geometry.data(), vertices.data(), sizeof(vertices));
     std::memcpy(geometry.data() + 96, indices.data(), sizeof(indices));
@@ -111,16 +110,16 @@ void writeModelFixture(const std::filesystem::path& path, bool binary)
     if (binary) {
         json += "}]}";
         while (json.size() % 4 != 0) json += ' ';
-        auto writeU32 = [&](std::uint32_t value) {
+        auto writeU32 = [&](Tina::u32 value) {
             for (unsigned shift = 0; shift < 32; shift += 8) model.put(static_cast<char>(value >> shift));
         };
         model.write("glTF", 4);
         writeU32(2);
-        writeU32(static_cast<std::uint32_t>(28 + json.size() + geometry.size()));
-        writeU32(static_cast<std::uint32_t>(json.size()));
+        writeU32(static_cast<Tina::u32>(28 + json.size() + geometry.size()));
+        writeU32(static_cast<Tina::u32>(json.size()));
         model.write("JSON", 4);
         model << json;
-        writeU32(static_cast<std::uint32_t>(geometry.size()));
+        writeU32(static_cast<Tina::u32>(geometry.size()));
         model.write("BIN\0", 4);
         model.write(geometry.data(), geometry.size());
     } else {
@@ -295,10 +294,10 @@ TEST_F(EditorSourceImportServiceTests, WatchRetriesManualScanAfterSupersededMeta
 TEST_F(EditorSourceImportServiceTests, OrdinaryAudioSelectionChoosesStorageOnlyForNewFiles)
 {
     using Storage = Tina::AssetFormat::AudioClipStorage;
-    auto writeWave = [&](const char* name, std::uint32_t frames) {
+    auto writeWave = [&](const char* name, Tina::u32 frames) {
         auto path = sourceRoot_ / name;
         std::ofstream wave{path, std::ios::binary};
-        auto number = [&](std::uint32_t value, int bytes = 4) {
+        auto number = [&](Tina::u32 value, int bytes = 4) {
             for (int i = 0; i < bytes; ++i) wave.put(static_cast<char>((value >> (8 * i)) & 255U));
         };
         wave << "RIFF"; number(36U + frames * 4U); wave << "WAVEfmt "; number(16);

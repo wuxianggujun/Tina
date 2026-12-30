@@ -3068,7 +3068,7 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
                                         std::to_string(editorSettings_.autosaveMinutes)); !changed) {
             return changed;
         }
-        for (std::size_t index = 0; index < EditorSnapPreferences.size(); ++index) {
+        for (usize index = 0; index < EditorSnapPreferences.size(); ++index) {
             const auto& field = EditorSnapPreferences[index];
             if (auto changed = tree.setText(preferencesSnapInputs_[index],
                     std::format("{}", editorSettings_.snap.*(field.step))); !changed) {
@@ -3095,7 +3095,7 @@ auto EditorWorkspaceState::executeEditorCommand(Tina::PrimaryWindowUITreeUpdater
             return tree.setText(preferencesMessage_, "Enter a whole number from 1 to 60 minutes.");
         }
         auto snap = editorSettings_.snap;
-        for (std::size_t index = 0; index < EditorSnapPreferences.size(); ++index) {
+        for (usize index = 0; index < EditorSnapPreferences.size(); ++index) {
             const auto& field = EditorSnapPreferences[index];
             const auto node = preferencesSnapInputs_[index];
             auto text = tree.text(node);

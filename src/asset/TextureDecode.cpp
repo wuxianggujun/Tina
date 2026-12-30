@@ -43,7 +43,7 @@ namespace Tina::Asset::Detail {
 Core::Result<TexturePixels> decodeTextureRgba8(
     std::span<const std::byte> encoded, int width, int height, TextureDecodeStop stop)
 {
-    if (encoded.empty() || encoded.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+    if (encoded.empty() || encoded.size() > static_cast<usize>((std::numeric_limits<int>::max)()))
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "invalid image byte count");
 
     int actualWidth = 0, actualHeight = 0, components = 0;

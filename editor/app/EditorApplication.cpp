@@ -1198,7 +1198,7 @@ Core::Status validateEditorSourceImportPaths(
                                                "Editor source path check interrupted on shutdown");
             return true;
         };
-        std::size_t remaining = 0;
+        usize remaining = 0;
         for (auto& output : outputs) {
             if (output.path.empty()) continue;
             if (interrupted()) return result;
