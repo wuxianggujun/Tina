@@ -168,6 +168,27 @@ DisplayList 到主窗口回读。黑底白线的 RGB 值应等于像素覆盖面
 允许 1 级量化偏差。GoogleTest 报告按缩放比例记录穿过线身的连续三个像素值。
 此项验证同一设备上的逻辑到物理像素投影，不覆盖系统 DPI 切换、多显示器或跨 GPU 金标。
 
+## 中文小字号读回测试
+
+Windows 的 `tina_ui_glyph_coverage_probe` 需要 D3D11 和启用 FreeType 的测试构建。默认使用仓内思源黑体，
+也可在配置阶段通过 `TINA_UI_FONT_PATH` 指定含下列等宽汉字的轮廓字体。缺少字体或缺字时跳过，
+不把占位方块计为通过。这个测试需要显式构建，默认无 GPU 测试集不依赖它。
+
+```powershell
+cmake --build --preset windows-vnext-bgfx-product-2d-debug --target tina_ui_glyph_coverage_probe --parallel 2 -- /nr:false
+out\build\windows-msvc-vnext-bgfx-product-2d\bin\Debug\tina_ui_glyph_coverage_probe.exe
+```
+
+同一个 Label 以 12 逻辑像素显示“生命魔法背包装备”。测试关闭 MSAA，从 100% 到 200% 每次增加 25%，
+同步改变 UI raster scale 和逻辑视口，覆盖 12、15、18、21、24 物理像素/em。横向起点为 8.5 逻辑像素，
+基线按默认策略吸附。参照图直接用 FreeType 在两个方向各放大 8 倍、关闭 hinting 绘制原始轮廓，
+再将每组 8×8 灰度值平均，不读取 MSDF 图集或着色器结果。
+
+GoogleTest 报告记录每档白色笔画的覆盖面积及误差。总面积偏差最多 8%，逐像素绝对误差之和必须小于
+参考总面积的 16%，单像素覆盖率差必须小于 0.65。回到 100% 后整帧必须与首帧逐字节一致，
+所有帧的图集页修订号必须相同。可将环境变量 `TINA_UI_GLYPH_CAPTURE` 设为现有目录下的 BMP 文件路径，
+逐行查看五档缩放的 GPU 读回（左）和轮廓参考（右）。此项不模拟系统切屏，也不测量 GPU 上传次数。
+
 ## 图集颜色读回测试
 
 Windows 上可单独运行 `tina_ui_image_color_probe`。它需要 D3D11 设备，用隐藏窗口读回一帧，

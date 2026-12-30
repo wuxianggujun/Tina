@@ -181,4 +181,10 @@ if(WIN32)
 
     tina_add_ui_pixel_probe(tina_ui_image_color_probe BgfxUIImageColorProbe.cpp)
     tina_add_ui_pixel_probe(tina_ui_line_coverage_probe BgfxUILineCoverageProbe.cpp)
+    if(TINA_BUILD_UI_FREETYPE)
+        tina_add_ui_pixel_probe(tina_ui_glyph_coverage_probe BgfxUIGlyphCoverageProbe.cpp)
+        tina_target_optional_ui_font(tina_ui_glyph_coverage_probe)
+        # The CPU reference rasterizes the original outlines independently of Tina's MSDF atlas.
+        target_link_libraries(tina_ui_glyph_coverage_probe PRIVATE Freetype::Freetype)
+    endif()
 endif()

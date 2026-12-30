@@ -14,6 +14,7 @@
 #include <windows.h>
 
 #include <memory>
+#include <optional>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -58,12 +59,14 @@ public:
 
     [[nodiscard]] IRenderDevice& device() const { return *m_device; }
 
-    void capture(RenderFramePacket& packet, UIDisplayListView ui, RenderSceneView world, Rgba8FrameCapture& out)
+    void capture(RenderFramePacket& packet, UIDisplayListView ui, RenderSceneView world, Rgba8FrameCapture& out,
+                 std::optional<UIGlyphAtlasPageView> atlas = {})
     {
         ASSERT_TRUE(m_device->requestPrimaryFrameCaptureOnNextPresent());
         auto submitted = m_device->submitFrame({.frameIndex = packet.frameIndex(), .primaryWindowSurface = m_surface,
                                                 .resources = packet.resourceTableView(),
-                                                .primaryWindowUIDisplayList = ui, .primaryWorldScene = world});
+                                                .primaryWindowUIDisplayList = ui, .primaryWindowUIGlyphAtlas = atlas,
+                                                .primaryWorldScene = world});
         ASSERT_TRUE(submitted) << submitted.error().message;
         ASSERT_TRUE(submitted->requiresPresent());
         ASSERT_TRUE(m_device->present());
