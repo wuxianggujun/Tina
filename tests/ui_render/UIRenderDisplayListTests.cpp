@@ -592,8 +592,9 @@ TEST_F(UIRenderDisplayListTest, GridRulesFitNarrowCellsAndDoNotChangeOrdinaryCli
     EXPECT_EQ(result->displayList.clips()[1], (Render::UIPixelRect{0, 0, 16, 19}));
 }
 
-TEST_F(UIRenderDisplayListTest, DataGridRulesCoverEachPixelOnceAcrossDpiAndFractionalScrolling)
+void checkDataGridCoverage(Platform::WindowId window, std::array<float, 3> widths, float rowHeight)
 {
+    SCOPED_TRACE(testing::Message() << "row height " << rowHeight);
     auto created = UI::UIContext::Create(window, {.nodeCapacity = 64, .rootCapacity = 1, .paintSnapshotCapacity = 64});
     ASSERT_TRUE(created) << created.error().message;
     auto& context = **created;
@@ -609,20 +610,20 @@ TEST_F(UIRenderDisplayListTest, DataGridRulesCoverEachPixelOnceAcrossDpiAndFract
     ASSERT_TRUE(updater->setLayoutStyle(*grid, style));
     // Exclude the theme's outer panel and inset fill from the cell coverage map.
     ASSERT_TRUE(updater->setBoxPaint(*grid, {}));
-    ASSERT_TRUE(updater->setDataGridStyle(*grid, {.columnHeaderHeight = 9.5F, .rowHeight = 12.5F,
+    ASSERT_TRUE(updater->setDataGridStyle(*grid, {.columnHeaderHeight = 9.5F, .rowHeight = rowHeight,
         .overscanRows = 0, .scrollBarVisibility = UI::UIScrollBarVisibility::Hidden, .wheelStep = 0.5F}));
     ASSERT_TRUE(updater->setDataGridPaint(*grid, {.columnHeaderBackgroundColor = UI::rgb(0x102030),
                                                  .gridLineColor = UI::rgb(0xFFFFFF, 128)}));
     ASSERT_TRUE(updater->setDataGridDataSource(*grid, {
-        .state = &context,
+        .state = widths.data(),
         .rowCount = [](const void*) noexcept -> u64 { return 20; },
         .columnCount = [](const void*) noexcept -> u32 { return 3; },
         .resolveRow = [](const void*, u64 row, UI::UIDataGridRowDescriptor& out) noexcept {
             out.key = row + 1;
             return true;
         },
-        .resolveColumn = [](const void*, u32 column, UI::UIDataGridColumnDescriptor& out) noexcept {
-            out = {.key = column + 1, .width = 16};
+        .resolveColumn = [](const void* state, u32 column, UI::UIDataGridColumnDescriptor& out) noexcept {
+            out = {.key = column + 1, .width = static_cast<const float*>(state)[column]};
             return true;
         },
         .resolveCell = [](const void*, u64, u32, UI::UIDataGridCellDescriptor&) noexcept { return true; },
@@ -686,15 +687,23 @@ TEST_F(UIRenderDisplayListTest, DataGridRulesCoverEachPixelOnceAcrossDpiAndFract
                     }
                 }
             }
-            const auto snap = [size](float v) { return static_cast<i32>(std::round(v * static_cast<float>(size) / 40)); };
-            const i32 header = snap(9.5F);
+            // Project each absolute cut independently of the emitted cell sizes.
+            const auto snap = [scale = size / 40.0](double v) {
+                return static_cast<i32>(std::round(static_cast<float>(v) * scale));
+            };
+            const i32 header = snap(9.5);
+            const i32 column1 = snap(static_cast<double>(widths[0]) - offset);
+            const i32 column2 = snap(static_cast<double>(widths[0]) + widths[1] - offset);
+            const i32 row1 = snap(9.5 + rowHeight - offset);
+            const i32 row2 = snap(9.5 + 2.0 * rowHeight - offset);
+            const i32 row3 = snap(9.5 + 3.0 * rowHeight - offset);
             const auto onRule = [t = snap(1)](i32 p, i32 end) { return p >= end - t && p < end; };
             for (i32 y = 0; y < static_cast<i32>(size); ++y)
             {
-                const bool horizontal = onRule(y, header) || onRule(y, snap(22 - offset)) || onRule(y, snap(34.5F - offset));
+                const bool horizontal = onRule(y, header) || onRule(y, row1) || onRule(y, row2) || onRule(y, row3);
                 for (i32 x = 0; x < static_cast<i32>(size); ++x)
                 {
-                    const bool vertical = onRule(x, snap(16 - offset)) || onRule(x, snap(32 - offset));
+                    const bool vertical = onRule(x, column1) || onRule(x, column2);
                     ASSERT_EQ(pixels[static_cast<usize>(y * 80 + x)], (y < header ? 4 : 0) + (horizontal || vertical))
                         << "at " << x << ", " << y;
                 }
@@ -702,6 +711,20 @@ TEST_F(UIRenderDisplayListTest, DataGridRulesCoverEachPixelOnceAcrossDpiAndFract
         }
     }
     EXPECT_EQ(storage.allocationCount(), allocations);
+}
+
+TEST_F(UIRenderDisplayListTest, DataGridRulesCoverEachPixelOnceAcrossDpiAndFractionalScrolling)
+{
+    checkDataGridCoverage(window, {16, 16, 16}, 12.5F);
+}
+
+TEST_F(UIRenderDisplayListTest, DataGridDecimalExtentsShareEdgesAtHalfPixelTies)
+{
+    // At 125% and a 0.5 scroll the second column and row both end at
+    // 31.6 logical px. Independent float sums used to overlap X and gap Y.
+    checkDataGridCoverage(window, {14.5F, 17.6F, 16}, 11.3F);
+    // With a 3.5 scroll the rounding error on the second row reverses.
+    checkDataGridCoverage(window, {14.5F, 17.6F, 16}, 11.2F);
 }
 
 TEST_F(UIRenderDisplayListTest, RoundedPanelSnapsOppositeBorderWidthsTogetherAcrossDpiAndOffsets)

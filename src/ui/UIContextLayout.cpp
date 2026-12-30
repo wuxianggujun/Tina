@@ -1683,9 +1683,11 @@ Core::Status UIContext::Impl::collapseDataGrid(
         intersectRects(descendantClip, plan.headerViewportRect);
     const UILogicalRect bodyClip =
         intersectRects(descendantClip, plan.bodyViewportRect);
-    // Header and body share the horizontally scrolled origin. Accumulate in
-    // double once, then use the same rounded x and width for the whole column.
+    // Compute each target edge in double to avoid accumulating float drift.
+    // Carry the actual float far edge forward: start + (end - start) need not
+    // recover end exactly, and even one ULP can cross a pixel rounding tie.
     double columnOffset = 0.0;
+    float columnLeft = plan.headerContentRect.x;
     for (u32 column = 0; column < state->columnCapacity; ++column)
     {
         const UINodeId header = dataGridPoolScratch.columns[column];
@@ -1695,13 +1697,20 @@ Core::Status UIContext::Impl::collapseDataGrid(
         UILogicalRect rect = plan.headerViewportRect;
         if (bound)
         {
-            rect.x = normalizeFloat(plan.headerContentRect.x + normalizeFloat(static_cast<float>(columnOffset)));
-            rect.width = dataGridColumnWidthScratch[column];
-            columnOffset += static_cast<double>(rect.width);
+            columnOffset += static_cast<double>(dataGridColumnWidthScratch[column]);
+            const float right = static_cast<float>(plan.headerViewportRect.x + (columnOffset - plan.scrollOffset.x));
+            rect.x = columnLeft;
+            rect.width = (std::max)(0.0F, right - columnLeft);
+            columnLeft = normalizeFloat(rect.right());
         }
         assignLayoutRect(header.index(), rect, parentWorldRect, headerClip);
     }
 
+    const auto rowBoundary = [&](u64 row) noexcept {
+        const double offset = static_cast<double>(row) * plan.rowHeight - plan.scrollOffset.y;
+        return normalizeFloat(static_cast<float>(plan.bodyViewportRect.y + offset));
+    };
+    float rowTop = rowBoundary(plan.firstMaterializedRow);
     for (u32 rowOrdinal = 0;
          rowOrdinal < state->materializedRowCapacity; ++rowOrdinal)
     {
@@ -1749,11 +1758,11 @@ Core::Status UIContext::Impl::collapseDataGrid(
         }
         const UILogicalRect rowRect{
             .x = plan.bodyContentRect.x,
-            .y = normalizeFloat(plan.bodyContentRect.y +
-                                static_cast<float>(logicalRow) * plan.rowHeight),
+            .y = rowTop,
             .width = plan.contentSize.width,
-            .height = plan.rowHeight,
+            .height = (std::max)(0.0F, rowBoundary(logicalRow + 1) - rowTop),
         };
+        rowTop = normalizeFloat(rowRect.bottom());
         layoutScratchByIndex[row.index()].effectiveVisibility = visibility;
         assignLayoutRect(row.index(), rowRect, parentWorldRect, bodyClip);
         for (u32 column = 0; column < state->columnCapacity; ++column)
