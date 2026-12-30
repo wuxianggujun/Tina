@@ -1683,7 +1683,7 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     if (projectBrowserUiRefreshPending_) {
         projectBrowserUiRefreshPending_ = false;
         projectAssetItemsDirty_ = true;
-        projectAssetClick_.reset();
+        resetProjectAssetInteraction();
         if (auto status = tree->clearVirtualGridViewSelection(projectAssetList_); !status) {
             return status;
         }
@@ -1959,7 +1959,7 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     if (saveActionsRefreshPending_) {
         if (auto status = refreshSaveActions(*tree); !status) return status;
     }
-    if (pendingAutoTransformInput_ && pendingEditorCommand_ == EditorCommand::ApplyTransform) {
+    if (pendingAutoTransformInput_ && commandPending(EditorCommand::ApplyTransform)) {
         pendingAutoTransformInput_ = false;
         const char* automaticScale =
             workspaceMode_ == WorkspaceMode::World3D ? "1.25" : "1.0";
@@ -1994,7 +1994,7 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
         }
     }
     if (pendingAutoParentStableId_.has_value() &&
-        pendingEditorCommand_ == EditorCommand::SceneReparent) {
+        commandPending(EditorCommand::SceneReparent)) {
         const u32 parentStableId = *pendingAutoParentStableId_;
         pendingAutoParentStableId_.reset();
         if (auto status = tree->setText(
@@ -2012,18 +2012,16 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
             inspectorDragInput_.reset();
             inspectorRegionInput_.reset();
         });
-        const auto command = *std::exchange(pendingEditorCommand_, std::nullopt);
-        if (auto status = executeEditorCommand(*tree, command); !status) {
+        const auto request = *std::exchange(pendingEditorCommand_, std::nullopt);
+        if (auto status = executeEditorCommand(*tree, request.command, request.assetId); !status) {
             return status;
         }
-    }
-    if (pendingCommandPaletteRun_.has_value() &&
-        !pendingEditorCommand_.has_value()) {
-        queueEditorCommand(*pendingCommandPaletteRun_);
-        pendingCommandPaletteRun_.reset();
-        const auto command = *std::exchange(pendingEditorCommand_, std::nullopt);
-        if (auto status = executeEditorCommand(*tree, command); !status) {
-            return status;
+        // Hand off focus to the chosen action after the palette has closed.
+        if (request.command == EditorCommand::CommandPaletteExecute && pendingEditorCommand_) {
+            const auto chosen = *std::exchange(pendingEditorCommand_, std::nullopt);
+            if (auto status = executeEditorCommand(*tree, chosen.command, chosen.assetId); !status) {
+                return status;
+            }
         }
     }
     if (auto status = processPendingAutosaveRestore(*tree); !status) {
@@ -2071,6 +2069,7 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
         if (auto status = refreshProjectAssetUi(*tree); !status) return status;
         projectAssetUiDirty_ = false;
     }
+    if (auto status = updateProjectAssetContextMenu(*tree); !status) return status;
     if (audioPreviewUiDirty_ || displayedAudioPreviewBlockReason_ != audioPreviewBlockReason()) {
         if (auto status = refreshAudioPreviewUi(*tree); !status) return status;
     }
@@ -2578,7 +2577,7 @@ void EditorWorkspaceState::updateSearchConfirmation(EditorCommand command, Edito
 {
     // A button callback saw the last published result. If the query or the
     // selection changed this frame, only a matching activation can confirm it.
-    if (update.changed && pendingEditorCommand_ == command) {
+    if (update.changed && commandPending(command)) {
         pendingEditorCommand_.reset();
     }
     if (update.activated) {
@@ -2586,14 +2585,21 @@ void EditorWorkspaceState::updateSearchConfirmation(EditorCommand command, Edito
     }
 }
 
-auto EditorWorkspaceState::queueEditorCommand(EditorCommand command) noexcept -> bool{
+auto EditorWorkspaceState::queueEditorCommand(
+    EditorCommand command, std::optional<Core::AssetId> assetId) noexcept -> bool
+{
     if (pendingEditorCommand_.has_value()) {
         return false;
+    }
+    QueuedEditorCommand request{.command = command};
+    if (targetsProjectAsset(command)) {
+        request.assetId = assetId ? *assetId : selectedProjectAssetTarget();
+        if (!request.assetId) return false;
     }
     if (command == EditorCommand::AudioPreviewPlay) {
         queuedAudioPreview_ = resolveAudioPreviewTarget();
     }
-    pendingEditorCommand_ = command;
+    pendingEditorCommand_ = request;
     return true;
 }
 

@@ -135,7 +135,7 @@ Rendering 区的 `Texture` resource slot 显示当前 Sprite AssetId 对应的 P
 因此绑定资源不再依赖用户先发现拖拽手势。slot 内的 `Assign selected Project Asset` 图标仍然把 Project Assets 的当前
 选择通过 `NodeAssignSprite` 赋给节点；Project Assets 中的 Sprite/Texture2D 也仍可直接拖到该 resource slot、拖到
 Hierarchy 中的目标 Sprite 节点或拖到 viewport；拖放期间 slot 使用 primary container 高亮，释放后保持节点 Inspector 上下文。
-选中场景节点后，单击 Project Assets 保留节点 Inspector。要检查资源，可用右键菜单的 `Open in Inspector`。
+选中场景节点后，单击 Project Assets 保留节点 Inspector。右键菜单的 `Select in Inspector` 只切换检查对象，保留当前文档。
 Sprite 资源是节点的必需 payload，因此不提供伪造的 Clear 操作。Play active 时全部节点属性控件
 与其它 authoring 控件一同锁定；成功编辑后 runtime preview 从新的 canonical bytes 重建。
 
@@ -610,7 +610,13 @@ refresh 互斥，隔离 PlaySession active 时列表与 authoring command 同步
 目标同名且内容相同时复用项目文件，内容不同时使用 `_2`、`_3` 等后缀，绝不覆盖；批内同一物理文件只复制一次。
 Project Assets 的 Source-backed Texture/Audio 资源显示真实文件名，而不是 metadata 中的 `#id` 或可漂移别名；右键
 `Rename Source File` 对独立导入的纹理和音频主资源开放，文件名须为 UTF-8，保持原目录和扩展名。
-右键改名作用于点击的资源，命令面板的 `Rename Selected Asset` 使用当前选中项。打开时选中最后一个扩展名前的
+右键菜单直接作用于点击的资源，无需先左键选择。菜单键、`Shift+F10` 和命令面板使用当前在列表中选中的资源。
+打开、检查、改名、复制 ID 或路径、定位来源、重新导入和移除都随命令记录 `AssetId`。筛选隐藏的历史选择不能用来执行命令。
+筛选、切换网格与列表或刷新 Catalog 后，旧菜单和已排队的资源操作失效。没有源文件、导入记录或相应平台能力时，
+对应操作禁用。命令面板会给出原因。
+`Remove from Project...` 和 `Remove Selected Asset` 都会在确认框显示所属源文件。确认后移除该导入项生成的所有资源，
+保留磁盘上的源文件。取消不会启动导入。
+`Rename Source File` 和命令面板的 `Rename Selected Asset` 打开时选中最后一个扩展名前的
 文件名，直接输入即可保留扩展名。原名确认只关闭弹窗，不触发导入。若同目录已有同名导入项，弹窗保留输入并提示换名。
 通过名称检查后仅复制一次导入单元列表，修改目标单元后交给后台预检。磁盘上的冲突仍由后台事务检查，禁止覆盖。
 冲突详情含较长的源路径和目标路径时，短通知按 UTF-8 字符边界截短，完整记录保留在 Output 中。

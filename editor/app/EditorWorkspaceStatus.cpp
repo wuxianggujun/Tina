@@ -1570,75 +1570,10 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
         return status;
     }
     if (auto status = refreshHierarchyContextMenuUi(tree); !status) return status;
-    const Tina::Editor::ProjectAssetDescriptor* contextAsset =
-        projectAssets_.inspectorSnapshot(projectAssetContextAssetId_);
-    const bool projectAssetContextAvailable =
-        contextAsset != nullptr && projectAssetContextAssetId_;
-    const bool contextSourceImportIdle = !projectCatalogOperationPending();
-    const bool mappedSourceAsset =
-        projectAssetContextAvailable &&
-        sourceImportUnitForAsset(projectAssetContextAssetId_) != nullptr;
-    const bool projectAssetMutationAvailable =
-        projectAssetContextAvailable && activeProjectWorkspace_.has_value() &&
-        contextSourceImportIdle;
-    if (auto status = tree.setEnabled(
-            projectAssetContextMenu_, projectAssetContextAvailable); !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(
-            projectAssetContextOpenItem_, projectAssetContextAvailable); !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(
-            projectAssetContextRenameItem_, projectAssetMutationAvailable &&
-                projectAssetSupportsSourceRename(projectAssetContextAssetId_)); !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(
-            projectAssetContextNewFolderItem_,
-            activeProjectWorkspace_.has_value() && contextSourceImportIdle); !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(
-            projectAssetContextReimportItem_,
-            projectAssetMutationAvailable && mappedSourceAsset); !status) {
-        return status;
-    }
-    const bool clipboardAvailable = clipboard_ != nullptr;
-    if (auto status = tree.setEnabled(
-            projectAssetContextCopyAssetIdItem_,
-            clipboardAvailable && projectAssetContextAvailable); !status) {
-        return status;
-    }
-    // Source paths are Editor metadata, so a generated asset has nothing to copy.
-    // Gate on the payload as well or the item offers to copy an empty string.
-    const bool sourcePathCopyable = [&] {
-        if (!projectAssetContextAvailable) {
-            return false;
-        }
-        const auto* asset = projectAssets_.inspectorSnapshot(projectAssetContextAssetId_);
-        return asset != nullptr && !asset->sourcePathUtf8.empty();
-    }();
-    if (auto status = tree.setEnabled(
-            projectAssetContextCopySourcePathItem_,
-            clipboardAvailable && sourcePathCopyable); !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(
-            projectAssetContextLocateSourceItem_,
-            shellReveal_ != nullptr && sourcePathCopyable); !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(
-            projectAssetContextRevealDependenciesItem_, projectAssetContextAvailable);
-        !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(
-            projectAssetContextRemoveItem_, projectAssetMutationAvailable && mappedSourceAsset);
-        !status) {
-        return status;
-    }
+    // The router checks the anchor before the press reaches our hit listener.
+    // A first right-click must work without a preceding left-click.
+    if (auto status = tree.setEnabled(projectAssetContextMenu_,
+            authoringEnabled() && projectAssets_.visibleItemCount() != 0U); !status) return status;
     const bool tileMapControlsEnabled = authoringEnabled() && tileMapEditingContext();
     const bool tilePaletteAvailable = tileMapControlsEnabled && tilePaletteTileCount_ != 0U;
     if (auto status = tree.setEnabled(paintTileButton_, tilePaletteAvailable); !status) {

@@ -261,15 +261,101 @@ struct TemporaryProjectCopy final {
 
 } // namespace
 
+Core::AssetId EditorWorkspaceState::selectedProjectAssetTarget() const noexcept
+{
+    // The model retains a hidden selection for restoring filters. Only a
+    // published, visible row can be targeted by a selection-based command.
+    if (projectBrowserUiRefreshPending_ || projectAssetSelectionSyncPending_ ||
+        !observedProjectAssetSelectionIndex_ ||
+        observedProjectAssetSelectionIndex_ != projectAssets_.selectedVisibleIndex()) return {};
+    const auto* asset = projectAssets_.selectedItem();
+    return asset ? asset->assetId : Core::AssetId{};
+}
+
+auto EditorWorkspaceState::projectAssetCommandTarget(Core::AssetId id) const noexcept
+    -> ProjectAssetCommandTarget
+{
+    if (!id) return {};
+    const auto* asset = projectAssets_.inspectorSnapshot(id);
+    if (!asset) return {};
+    const bool mapped = sourceImportUnitForAsset(id) != nullptr;
+    return {.id = id, .hasSourcePath = !asset->sourcePathUtf8.empty(),
+            .mapped = mapped, .renameable = mapped && projectAssetSupportsSourceRename(id)};
+}
+
+auto EditorWorkspaceState::projectAssetCommandAvailability(
+    EditorCommand command, const ProjectAssetCommandTarget& target) const noexcept -> CommandAvailability
+{
+    if (!target.id) return {.reason = "Select a visible Project Asset"};
+    switch (command) {
+    case EditorCommand::CopyProjectAssetId:
+    case EditorCommand::CopyProjectAssetSourcePath:
+    case EditorCommand::LocateProjectAssetSource:
+        if (command != EditorCommand::CopyProjectAssetId && !target.hasSourcePath) {
+            return {.reason = "This asset has no source file"};
+        }
+        if (command == EditorCommand::LocateProjectAssetSource) {
+            if (!shellReveal_) return {.reason = "This platform has no file-manager reveal"};
+        } else if (!clipboard_) {
+            return {.reason = "This platform has no clipboard"};
+        }
+        break;
+    case EditorCommand::RenameSelectedProjectAsset:
+    case EditorCommand::ReimportSelectedProjectAsset:
+    case EditorCommand::RemoveSelectedProjectAsset:
+        if (!activeProjectWorkspace_) return {.reason = "Open a project first"};
+        if (projectCatalogOperationPending()) return {.reason = "Finish the current import"};
+        if (!target.mapped) return {.reason = "This asset has no source import"};
+        if (command == EditorCommand::RenameSelectedProjectAsset && !target.renameable) {
+            return {.reason = "Select a source texture or audio clip"};
+        }
+        break;
+    default:
+        break;
+    }
+    return {.enabled = true};
+}
+
+Core::Status EditorWorkspaceState::updateProjectAssetContextMenu(PrimaryWindowUITreeUpdater& tree)
+{
+    auto open = tree.isMenuOpen(projectAssetContextMenu_);
+    if (!open) return Core::failure(std::move(open.error()));
+    const auto hit = std::exchange(pendingProjectAssetContextHit_, Core::AssetId{});
+    const bool dismiss = std::exchange(dismissProjectAssetMenu_, false);
+    if (!*open || dismiss) {
+        projectAssetMenuTarget_.reset();
+        return *open ? tree.setMenuOpen(projectAssetContextMenu_, false) : Core::success();
+    }
+    const bool busy = projectCatalogOperationPending();
+    if (hit || !projectAssetMenuTarget_) {
+        projectAssetMenuTarget_ = projectAssetCommandTarget(hit ? hit : selectedProjectAssetTarget());
+        if (!projectAssetMenuTarget_->id) {
+            projectAssetMenuTarget_.reset();
+            return tree.setMenuOpen(projectAssetContextMenu_, false);
+        }
+    } else if (busy == projectAssetMenuBusy_) {
+        return Core::success();
+    }
+    projectAssetMenuBusy_ = busy;
+    for (const auto& [item, command] : projectAssetContextBindings()) {
+        const auto availability = command == EditorCommand::NewProjectAssetFolder
+            ? commandPaletteAvailability(command)
+            : projectAssetCommandAvailability(command, *projectAssetMenuTarget_);
+        if (auto status = tree.setEnabled(item, availability.enabled); !status) return status;
+    }
+    return Core::success();
+}
+
 void EditorWorkspaceState::resetProjectAssetInteraction() noexcept
 {
     projectAssetClick_.reset();
-    // An ID and the command that opens it are one request. Dropping just the
-    // ID would let the command silently open the replacement selection.
-    if (pendingEditorCommand_ == EditorCommand::OpenSelectedProjectAsset) {
-        pendingEditorCommand_.reset();
-    }
-    pendingProjectAssetOpen_.reset();
+    // A replacement Catalog may contain the same ID at the same row.
+    // Invalidate its old actions before publishing the new selection.
+    if (pendingEditorCommand_ && pendingEditorCommand_->assetId) pendingEditorCommand_.reset();
+    commandPaletteAsset_ = {};
+    pendingProjectAssetContextHit_ = {};
+    projectAssetMenuTarget_.reset();
+    dismissProjectAssetMenu_ = true;
 }
 
 auto EditorWorkspaceState::refreshProjectAssetCollection(
@@ -334,9 +420,8 @@ auto EditorWorkspaceState::updateProjectAssetSearch(
     const auto index = static_cast<Tina::Core::usize>(activation->logicalIndex);
     if (selection->key == activation->key && selection->logicalIndex == activation->logicalIndex &&
         projectAssets_.visibleItemStableKey(index) == activation->key) {
-        if (const auto* asset = projectAssets_.visibleItem(index);
-            asset && queueEditorCommand(EditorCommand::OpenSelectedProjectAsset)) {
-            pendingProjectAssetOpen_ = asset->assetId;
+        if (const auto* asset = projectAssets_.visibleItem(index)) {
+            queueEditorCommand(EditorCommand::OpenSelectedProjectAsset, asset->assetId);
         }
     }
     return Tina::Core::success();
@@ -1501,7 +1586,6 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     ++inspectorTools_.catalog;
     projectAssetRevealTarget_ = {};
     resetProjectAssetInteraction();
-    projectAssetContextAssetId_ = {};
     projectAssetDragAssetId_ = {};
     projectAssetDragActive_ = false;
     projectAssetPointerDownPreservedNodeInspector_ = false;

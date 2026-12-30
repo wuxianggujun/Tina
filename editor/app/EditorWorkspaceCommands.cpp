@@ -818,15 +818,12 @@ auto EditorWorkspaceState::hideSceneDeleteConfirmation(
 }
 
 auto EditorWorkspaceState::showProjectAssetRemoveConfirmation(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+    Tina::PrimaryWindowUITreeUpdater& tree, Core::AssetId assetId) -> Tina::Core::Status
 {
     if (pendingProjectAssetRemoveConfirmation_.has_value() ||
-        !activeProjectWorkspace_.has_value() ||
-        sourceImportState() !=
-            Tina::EditorApp::Detail::EditorSourceImportServiceState::Idle) {
+        !activeProjectWorkspace_ || projectCatalogOperationPending()) {
         return Tina::Core::success();
     }
-    const Tina::Core::AssetId assetId = projectAssetContextAssetId_;
     const auto* sourceUnit = sourceImportUnitForAsset(assetId);
     if (!assetId || sourceUnit == nullptr) {
         authoringFeedback_ =
@@ -834,6 +831,14 @@ auto EditorWorkspaceState::showProjectAssetRemoveConfirmation(
         return Tina::Core::success();
     }
     try {
+        // A sprite or mesh can share its owning import with other assets.
+        // Show the source that will actually be removed, filename first.
+        const auto source = Core::Detail::pathFromUtf8Bytes(sourceUnit->sourcePathUtf8);
+        const auto root = Core::Detail::pathFromUtf8Bytes(activeProjectWorkspace_->projectRootUtf8());
+        const auto folder = source.parent_path().lexically_relative(root);
+        auto label = pathToUtf8(source.filename());
+        if (!folder.empty()) label.append("  ·  ").append(pathToUtf8(folder));
+        if (auto status = tree.setText(projectAssetRemoveSource_, label); !status) return status;
         pendingProjectAssetRemoveConfirmation_ = ProjectAssetRemoveConfirmation{
             .assetId = assetId,
             .sourcePathUtf8 = sourceUnit->sourcePathUtf8,
@@ -866,7 +871,7 @@ auto EditorWorkspaceState::hideProjectAssetRemoveConfirmation(
 }
 
 auto EditorWorkspaceState::showProjectAssetNameDialog(
-    Tina::PrimaryWindowUITreeUpdater& tree, EditorCommand command) -> Core::Status
+    Tina::PrimaryWindowUITreeUpdater& tree, Core::AssetId assetId) -> Core::Status
 {
     if (projectAssetNameEdit_) return Core::success();
     if (!activeProjectWorkspace_ || projectCatalogOperationPending()) {
@@ -875,14 +880,12 @@ auto EditorWorkspaceState::showProjectAssetNameDialog(
     }
     try {
         ProjectAssetNameEdit edit;
-        if (command == EditorCommand::NewProjectAssetFolder) {
+        if (!assetId) {
             edit.input = projectAssetFolderInput_;
             edit.sourcePathUtf8 = activeProjectWorkspace_->sourceRootUtf8();
             if (auto status = tree.setText(edit.input, {}); !status) return status;
         } else {
-            // A keyboard selection can differ from the last row used for a context menu.
-            edit.assetId = command == EditorCommand::RenameContextProjectAsset
-                ? projectAssetContextAssetId_ : projectAssets_.selectedAssetId().value_or(Core::AssetId{});
+            edit.assetId = assetId;
             const auto* unit = sourceImportUnitForAsset(edit.assetId);
             if (!unit || !projectAssets_.inspectorSnapshot(edit.assetId) ||
                 !projectAssetSupportsSourceRename(edit.assetId)) {
@@ -1159,7 +1162,8 @@ namespace {
 } // namespace
 
 auto EditorWorkspaceState::executeEditorCommand(
-    Tina::PrimaryWindowUITreeUpdater& tree, EditorCommand command) -> Tina::Core::Status
+    Tina::PrimaryWindowUITreeUpdater& tree, EditorCommand command,
+    Core::AssetId requestedAssetId) -> Tina::Core::Status
 {
     Tina::Core::Status status = Tina::Core::success();
     bool requiresPreviewValidation = false;
@@ -2787,47 +2791,28 @@ auto EditorWorkspaceState::executeEditorCommand(
         status = removeSelectedSourceImport();
         break;
     case EditorCommand::OpenSelectedProjectAsset:
-        if (pendingProjectAssetOpen_.has_value()) {
-            const Tina::Core::AssetId requestedAssetId = *pendingProjectAssetOpen_;
-            pendingProjectAssetOpen_.reset();
-            if (projectAssets_.inspectorSnapshot(requestedAssetId) == nullptr) {
-                authoringFeedback_ =
-                    "Open cancelled: the Project Assets item is no longer available";
-                break;
-            }
-            if (auto selectStatus = projectAssets_.selectAsset(requestedAssetId);
-                !selectStatus) {
-                authoringFeedback_ =
-                    "Open cancelled: the Project Assets item is no longer visible";
-                break;
-            }
-            projectAssetSelectionSyncPending_ = true;
-            assetInspectorActive_ = true;
-        }
-        status = openSelectedProjectAsset(tree);
-        break;
+    case EditorCommand::RevealProjectAssetDependencies:
     case EditorCommand::InspectSelectedProjectAsset: {
-        const Tina::Core::AssetId requestedAssetId = projectAssetContextAssetId_;
-        if (projectAssets_.inspectorSnapshot(requestedAssetId) == nullptr) {
-            authoringFeedback_ =
-                "Inspector cancelled: the Project Assets item is no longer available";
-            break;
-        }
-        if (auto selectStatus = projectAssets_.selectAsset(requestedAssetId);
-            !selectStatus) {
-            authoringFeedback_ =
-                "Inspector cancelled: the Project Assets item is no longer visible";
+        if (!projectAssets_.selectAsset(requestedAssetId)) {
+            authoringFeedback_ = "Action cancelled: the Project Asset is no longer visible";
             break;
         }
         projectAssetSelectionSyncPending_ = true;
         assetInspectorActive_ = true;
-        authoringFeedback_ = "Project Asset selected in Inspector";
+        if (command == EditorCommand::OpenSelectedProjectAsset) {
+            status = openSelectedProjectAsset(tree);
+        } else if (command == EditorCommand::RevealProjectAssetDependencies) {
+            inspectorTools_.assets.reverse = false;
+            inspectorTools_.assets.dirty = true;
+            authoringFeedback_ = "Project Asset dependencies revealed in Inspector";
+        } else {
+            authoringFeedback_ = "Project Asset selected in Inspector";
+        }
         break;
     }
     case EditorCommand::RenameSelectedProjectAsset:
-    case EditorCommand::RenameContextProjectAsset:
     case EditorCommand::NewProjectAssetFolder:
-        status = showProjectAssetNameDialog(tree, command);
+        status = showProjectAssetNameDialog(tree, requestedAssetId);
         break;
     case EditorCommand::ProjectAssetNameConfirm:
         status = confirmProjectAssetName(tree);
@@ -2836,7 +2821,7 @@ auto EditorWorkspaceState::executeEditorCommand(
         status = hideProjectAssetNameDialog(tree);
         break;
     case EditorCommand::ReimportSelectedProjectAsset:
-        status = reimportProjectAsset(projectAssetContextAssetId_, false);
+        status = reimportProjectAsset(requestedAssetId, false);
         break;
     case EditorCommand::LocateProjectAssetSource: {
         if (shellReveal_ == nullptr) {
@@ -2845,7 +2830,7 @@ auto EditorWorkspaceState::executeEditorCommand(
             break;
         }
         const auto* asset =
-            projectAssets_.inspectorSnapshot(projectAssetContextAssetId_);
+            projectAssets_.inspectorSnapshot(requestedAssetId);
         if (asset == nullptr) {
             authoringFeedback_ =
                 "Locate Source unavailable: Catalog asset no longer exists";
@@ -2871,7 +2856,7 @@ auto EditorWorkspaceState::executeEditorCommand(
         break;
     }
     case EditorCommand::CopyProjectAssetId: {
-        const auto* asset = projectAssets_.inspectorSnapshot(projectAssetContextAssetId_);
+        const auto* asset = projectAssets_.inspectorSnapshot(requestedAssetId);
         if (asset == nullptr) {
             authoringFeedback_ = "Copy AssetId unavailable: Catalog asset no longer exists";
             break;
@@ -2882,7 +2867,7 @@ auto EditorWorkspaceState::executeEditorCommand(
         break;
     }
     case EditorCommand::CopyProjectAssetSourcePath: {
-        const auto* asset = projectAssets_.inspectorSnapshot(projectAssetContextAssetId_);
+        const auto* asset = projectAssets_.inspectorSnapshot(requestedAssetId);
         if (asset == nullptr) {
             authoringFeedback_ = "Copy Source Path unavailable: Catalog asset no longer exists";
             break;
@@ -2896,27 +2881,8 @@ auto EditorWorkspaceState::executeEditorCommand(
         copyTextToClipboard(asset->sourcePathUtf8, "Source Path");
         break;
     }
-    case EditorCommand::RevealProjectAssetDependencies: {
-        inspectorTools_.assets.reverse = false;
-        inspectorTools_.assets.dirty = true;
-        const Tina::Core::AssetId requestedAssetId = projectAssetContextAssetId_;
-        const auto* asset = projectAssets_.inspectorSnapshot(requestedAssetId);
-        if (asset == nullptr) {
-            authoringFeedback_ = "Dependencies unavailable: Catalog asset no longer exists";
-            break;
-        }
-        if (auto selectStatus = projectAssets_.selectAsset(requestedAssetId);
-            !selectStatus) {
-            authoringFeedback_ = "Dependencies unavailable: Catalog asset is hidden";
-            break;
-        }
-        projectAssetSelectionSyncPending_ = true;
-        assetInspectorActive_ = true;
-        authoringFeedback_ = "Project Asset dependencies revealed in Inspector";
-        break;
-    }
     case EditorCommand::RemoveSelectedProjectAsset:
-        status = showProjectAssetRemoveConfirmation(tree);
+        status = showProjectAssetRemoveConfirmation(tree, requestedAssetId);
         break;
     case EditorCommand::ProjectAssetRemoveConfirm: {
         if (!pendingProjectAssetRemoveConfirmation_.has_value() ||
@@ -2924,29 +2890,19 @@ auto EditorWorkspaceState::executeEditorCommand(
             break;
         }
         pendingProjectAssetRemoveConfirmation_->confirming = true;
-        const ProjectAssetRemoveConfirmation confirmation =
-            *pendingProjectAssetRemoveConfirmation_;
+        const auto& confirmation = *pendingProjectAssetRemoveConfirmation_;
         const auto* sourceUnit = sourceImportUnitForAsset(confirmation.assetId);
-        if (sourceUnit == nullptr ||
+        if (!activeProjectWorkspace_ || projectCatalogOperationPending() || sourceUnit == nullptr ||
             sourceUnit->sourcePathUtf8 != confirmation.sourcePathUtf8) {
             authoringFeedback_ =
                 "Remove cancelled: the source-import mapping changed before confirmation";
             status = hideProjectAssetRemoveConfirmation(tree);
             break;
         }
-        const auto unitIndex = std::distance(
-            sourceImportUnits_.begin(),
-            std::find_if(sourceImportUnits_.begin(), sourceImportUnits_.end(),
-                         [&confirmation](const auto& unit) {
-                             return unit.sourcePathUtf8 == confirmation.sourcePathUtf8;
-                         }));
-        if (unitIndex < 0 || static_cast<Tina::Core::usize>(unitIndex) >= sourceImportUnits_.size()) {
-            authoringFeedback_ = "Remove cancelled: source-import unit is no longer present";
-            status = hideProjectAssetRemoveConfirmation(tree);
-            break;
-        }
+        // Use the exact owner checked above, including for a generated child.
+        const auto unitIndex = static_cast<Core::usize>(sourceUnit - sourceImportUnits_.data());
         auto intendedUnits = Tina::EditorApp::Detail::removeEditorSourceImportUnit(
-            sourceImportUnits_, static_cast<Tina::Core::usize>(unitIndex));
+            sourceImportUnits_, unitIndex);
         if (!intendedUnits) {
             status = reportAuthoringFailure(
                 "Project Asset removal rejected: ", intendedUnits.error());

@@ -999,11 +999,10 @@ void EditorWorkspaceState::handleProjectAssetPointerDown(
         }
         return;
     }
-    projectAssetContextAssetId_ = asset->assetId;
     if (input.button == Tina::Platform::PointerButton::Secondary) {
-        // The retained Menu opens from the anchored list through its default
-        // secondary-button behavior. Empty chrome is handled below without
-        // opening a disabled menu.
+        // Only a secondary press supplies a pointer target. Keyboard menus
+        // resolve the selection after this frame's grid navigation.
+        pendingProjectAssetContextHit_ = asset->assetId;
         return;
     }
     if (projectAssetDragAssetId_ && input.pointer != projectAssetDragPointer_) {
@@ -1135,9 +1134,8 @@ void EditorWorkspaceState::handleProjectAssetPointerUp(
             static_cast<Tina::Core::usize>(*index)) : nullptr;
         if (asset == nullptr) {
             projectAssetClick_.reset();
-        } else if (projectAssetClick_.release(event.input(), asset->assetId) &&
-                   queueEditorCommand(EditorCommand::OpenSelectedProjectAsset)) {
-            pendingProjectAssetOpen_ = asset->assetId;
+        } else if (projectAssetClick_.release(event.input(), asset->assetId)) {
+            queueEditorCommand(EditorCommand::OpenSelectedProjectAsset, asset->assetId);
         }
     }
     event.releasePointerCapture();

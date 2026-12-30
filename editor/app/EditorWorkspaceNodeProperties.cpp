@@ -352,15 +352,15 @@ auto EditorWorkspaceState::processInspectorFieldCommit(
             break;
         }
     }
-    const bool saving = pendingEditorCommand_ == EditorCommand::Save ||
-                        pendingEditorCommand_ == EditorCommand::SaveAs;
+    const bool saving = commandPending(EditorCommand::Save) ||
+                        commandPending(EditorCommand::SaveAs);
     if (stale) {
         // Another document, revision or selection now owns the same UI nodes.
         if (edit.changed) saveActionsRefreshPending_ = true;
         edit = {};
     } else if (previous) {
         // The previous group's canonical refresh must not replace the paste.
-        if (pendingEditorCommand_ == *previous) pendingEditorCommand_.reset();
+        if (commandPending(*previous)) pendingEditorCommand_.reset();
         edit.phase = Phase::Submitting;
         if (auto status = executeEditorCommand(tree, *previous); !status) return status;
         if (edit.phase == Phase::Rejected && saving) pendingEditorCommand_.reset();
@@ -395,7 +395,7 @@ auto EditorWorkspaceState::processInspectorFieldCommit(
         if (!edit.baselineTextUtf8 || *text != *edit.baselineTextUtf8) {
             const auto command = edit.command;
             // Run the group once, without taking the slot of a different command.
-            if (pendingEditorCommand_ == command) pendingEditorCommand_.reset();
+            if (commandPending(command)) pendingEditorCommand_.reset();
             // Pointer-down focuses the button before release runs its action.
             const bool confirmFocused = focused.hasValue() &&
                 (focused == saveButton_ || focused == saveAsButton_ ||

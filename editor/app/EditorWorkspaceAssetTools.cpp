@@ -386,7 +386,7 @@ Core::Status EditorWorkspaceState::processAssetTool(PrimaryWindowUITreeUpdater& 
 
 Core::Status EditorWorkspaceState::reimportProjectAsset(Core::AssetId asset, bool changeStorage) try
 {
-    if (!activeProjectWorkspace_ || sourceImportState() != Detail::EditorSourceImportServiceState::Idle) {
+    if (!activeProjectWorkspace_ || projectCatalogOperationPending()) {
         authoringFeedback_ = "Reimport unavailable while source import is busy";
         return Core::success();
     }
