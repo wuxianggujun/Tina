@@ -46,6 +46,7 @@ struct UITextEditPaintState final {
     std::span<const UITextEditVisualLine> visualLines{};
     UITextEditVisualLayout visualLayout{};
     float scrollY = 0.0F;
+    float scrollX = 0.0F;
 };
 
 // Geometry emitted for the focused TextEdit caret. UIContext publishes this
@@ -54,6 +55,7 @@ struct UITextEditPaintState final {
 struct UITextEditCaretGeometry final {
     UILogicalRect worldRect{};
     UILogicalRect effectiveClip{};
+    float scrollX = 0.0F;
 };
 
 // Scratch belongs to UIContext, never to the stack or a process-global cache.

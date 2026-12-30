@@ -330,31 +330,52 @@ Core::Result<std::optional<UITextEditCaretGeometry>> UITextEditPaintEmitter::app
         lineState.style.direction = line.rightToLeft ? UITextDirection::RightToLeft : UITextDirection::LeftToRight;
         const float y = startY + line.top - scroll;
         std::span<const UITextScalarMetrics> scalars{};
+        float lineWidth = static_cast<float>(line.endCodepoint - line.beginCodepoint) * fallback;
         if (hasRaster(state))
         {
             auto batch = shape(lineState, text);
             if (!batch) { return Core::failure(batch.error()); }
             scalars = batch->scalars;
+            lineWidth = batch->metrics.measuredSize.width;
+        }
+        float lineX = startX;
+        if (index == selectedLine)
+        {
+            const float caretX = textEditCaretHorizontalPosition(display.caret - line.beginCodepoint, fallback, scalars);
+            float scrollX = 0.0F;
+            float caretWidth = CaretWidth;
+            if (!state.multilineEnabled)
+            {
+                const UILogicalRect& box = layout.contentPlacement.contentBox;
+                caretWidth = (std::min)(caretWidth, box.width);
+                if (box.width > 0.0F)
+                {
+                    const float inset = startX - box.x;
+                    const float caretInBox = inset + caretX;
+                    const float maxScroll = (std::max)(0.0F, inset + (std::max)(lineWidth, caretX) + caretWidth - box.width);
+                    // Keep the last published offset while the caret still fits.
+                    scrollX = std::clamp(state.scrollX, 0.0F, maxScroll);
+                    scrollX = (std::max)(scrollX, caretInBox + caretWidth - box.width);
+                    scrollX = (std::min)(scrollX, caretInBox);
+                    lineX -= scrollX;
+                }
+            }
+            caret = UITextEditCaretGeometry{{lineX + caretX, y, caretWidth, height}, layout.effectiveClip, scrollX};
         }
         bool exhausted = false;
         selectionRanges(text, line, display.selection, scalars, fallback, [&](float left, float right) {
             if (output.size() == output.capacity()) { exhausted = true; return; }
             output.push_back(UICommittedPaintEntry{.node = layout.node,
-                .worldRect = {startX + left, y, right - left, height}, .effectiveClip = layout.effectiveClip,
+                .worldRect = {lineX + left, y, right - left, height}, .effectiveClip = layout.effectiveClip,
                 .paintOrdinal = ordinal++, .solidFill = state.selectionColor, .kind = UICommittedPaintKind::SolidQuad});
         });
         if (exhausted) { return Core::failure(UIErrorCode::CapacityExceeded, "Text selection paint budget exhausted"); }
-        if (index == selectedLine)
-        {
-            caret = UITextEditCaretGeometry{{startX + textEditCaretHorizontalPosition(display.caret - line.beginCodepoint, fallback, scalars),
-                                             y, CaretWidth, height}, layout.effectiveClip};
-        }
         const usize beginByte = lineCursor.lineBeginByte;
         const UITextPaintRangeTint localTint{
             display.tint.byteBegin > beginByte ? display.tint.byteBegin - beginByte : 0,
             display.tint.byteEnd > beginByte ? display.tint.byteEnd - beginByte : 0, display.tint.color};
         if (auto status = UITextPaintEmitter::append(scratch.lineLayout, output, layout, ordinal, text, lineState.style,
-            state.textColor, startX, y, state.rasterSource, nullptr, 0, UITextWrapMode::NoWrap, {}, localTint); !status)
+            state.textColor, lineX, y, state.rasterSource, nullptr, 0, UITextWrapMode::NoWrap, {}, localTint); !status)
         { return Core::failure(status.error()); }
     }
     if (caret)

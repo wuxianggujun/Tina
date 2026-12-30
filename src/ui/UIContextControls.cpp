@@ -635,7 +635,9 @@ namespace Tina::UI {
     {
         return {};
     }
-    const float relativeX = position.x - placement.origin.x;
+    const float scrollX = committedTextInputScrollX.node == textEdit
+                              ? committedTextInputScrollX.offset : 0.0F;
+    const float relativeX = position.x - placement.origin.x + scrollX;
     const float fallbackAdvance =
         textState.style.logicalSize * textState.style.advanceScale;
 

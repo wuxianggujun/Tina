@@ -255,6 +255,12 @@ struct UIContext::Impl final {
     UILogicalSize committedPaintViewportSize{};
     std::optional<UILogicalRect> committedTextInputCaretRect{};
     std::optional<UILogicalRect> candidateTextInputCaretRect{};
+    struct TextInputHorizontalScroll final {
+        UINodeId node{};
+        float offset = 0.0F;
+    };
+    TextInputHorizontalScroll committedTextInputScrollX{};
+    TextInputHorizontalScroll candidateTextInputScrollX{};
     u64 committedSemanticsRevision = 0;
     u64 committedSemanticsStructureRevision = 0;
     u64 committedSemanticsLayoutRevision = 0;

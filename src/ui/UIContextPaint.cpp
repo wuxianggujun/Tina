@@ -817,6 +817,8 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
                             : Detail::UITextEditVisualLayout{},
         .scrollY = nodeIndex < scrollYByNodeIndex.size()
                        ? scrollYByNodeIndex[nodeIndex] : 0.0F,
+        .scrollX = focused && committedTextInputScrollX.node == node
+                       ? committedTextInputScrollX.offset : 0.0F,
     };
 }
 
@@ -992,6 +994,10 @@ Core::Status UIContext::Impl::appendTextGlyphPaints(std::pmr::vector<UICommitted
             textLayoutEntry, true, useCandidateTextEditVisualState));
     if (!appended) { return Core::failure(appended.error()); }
     const auto& caretGeometry = *appended;
+    if (caretGeometry && caretGeometry->scrollX != 0.0F)
+    {
+        candidateTextInputScrollX = {layoutEntry.node, caretGeometry->scrollX};
+    }
     if (caretGeometry.has_value() && caretGeometry->effectiveClip.width > 0.0F &&
         caretGeometry->effectiveClip.height > 0.0F &&
         caretGeometry->worldRect.x < caretGeometry->effectiveClip.right() &&
@@ -1172,6 +1178,7 @@ UIContext::Impl::validatePaintCandidateCapacity(std::span<const UICommittedLayou
                                                bool useCandidateTextEditVisualState)
 {
     candidateTextInputCaretRect.reset();
+    candidateTextInputScrollX = {};
     PaintSnapshotSourceContext source{
         .impl = this,
         .useCandidateTextEditVisualState = useCandidateTextEditVisualState,

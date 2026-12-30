@@ -911,6 +911,7 @@ void UIContext::Impl::publishControlLayoutState(const std::pmr::vector<u32>& ord
         committedPaintOrderRevision = candidatePaintOrderRevision;
         committedPaintViewportSize = viewportSize;
         committedTextInputCaretRect = candidateTextInputCaretRect;
+        committedTextInputScrollX = candidateTextInputScrollX;
         committedStyleInteractionNodes = currentStyleInteractionNodes();
     }
     if (semanticsNeedsCommit)
