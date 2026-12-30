@@ -224,6 +224,15 @@ struct LayoutDebugOutlines final {
             return invalidInput(
                 "Committed UI paint ordinals must be strictly increasing");
         }
+        if (entry.gridPart != UI::UICommittedGridPart::None &&
+            (entry.gridPart > UI::UICommittedGridPart::Bottom ||
+             entry.kind != UI::UICommittedPaintKind::SolidQuad ||
+             (entry.gridPart != UI::UICommittedGridPart::Background && !entry.cornerRadii.isZero()) ||
+             entry.rotationRadians != 0.0F || entry.roundedBorderInset != 0.0F ||
+             entry.borderEdge != UI::UICommittedBorderEdge::None || entry.borderWidth != 0.0F))
+        {
+            return invalidInput("UI grid parts require unrotated quads without border metadata and square rules");
+        }
         if (entry.borderEdge != UI::UICommittedBorderEdge::None || entry.borderWidth != 0.0F)
         {
             if (entry.borderEdge < UI::UICommittedBorderEdge::Top ||
@@ -891,6 +900,19 @@ struct ProjectedBorder final {
     }
 };
 
+[[nodiscard]] Core::Result<Render::UIPixelRect> projectGridRect(
+    const UI::UILogicalRect& rect, const PixelProjection& projection, bool clampToViewport)
+{
+    return projectRect(rect, projection, UI::UILogicalPoint{rect.right(), rect.bottom()}, clampToViewport);
+}
+
+// A grid has one trailing rule per axis, so it can use the whole extent
+// of a narrow cell. Only the bottom rule paints the bottom-right corner.
+[[nodiscard]] u32 gridRulePixels(u32 extent, double scale) noexcept
+{
+    return extent == 0 ? 0 : static_cast<u32>(std::clamp(std::round(scale), 1.0, static_cast<double>(extent)));
+}
+
 void insetRoundedBox(Render::UIPixelRect& bounds, Render::UIPixelCornerRadii& radii,
                      float inset, const PixelProjection& projection) noexcept
 {
@@ -1356,11 +1378,13 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
     }
     u32 nextImageResourceOrdinal = 0;
     std::optional<UI::UILogicalRect> previousClip;
+    bool previousGridClip = false;
     Render::UIPixelRect projectedClip{};
     // Fixed cache slots stay put until this build ends. NineSlice patches can
     // reuse the last lookup (including misses) without hashing the key again.
     const UIRenderImageResolutionCacheEntry* lastImage = nullptr;
     ProjectedBorder lastBorder;
+    ProjectedBorder lastCell;
     // Only a validated border/fill pair may reuse the preceding projection.
     Render::UIPixelRect boundsValue{};
     Render::UIPixelCornerRadii cornerRadii{};
@@ -1376,6 +1400,7 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         };
         const auto worldRect = transientTransform ? translatedRect(entry.worldRect, offset) : entry.worldRect;
         const bool solidLine = entry.kind == UI::UICommittedPaintKind::SolidLine;
+        const bool grid = entry.gridPart != UI::UICommittedGridPart::None;
         std::optional<Render::UISolidQuadVertices> explicitVertices;
         if (entry.kind == UI::UICommittedPaintKind::Glyph &&
             entry.worldRect.width > 0.0F && entry.worldRect.height > 0.0F)
@@ -1417,6 +1442,27 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
             boundsValue = projected->bounds;
             explicitVertices = projected->vertices;
         }
+        else if (grid)
+        {
+            if (lastCell.box != worldRect)
+            {
+                auto cell = projectGridRect(worldRect, *projection, false);
+                if (!cell) { return Core::failure(std::move(cell.error())); }
+                lastCell = {.box = worldRect, .outer = *cell,
+                            .dx = gridRulePixels(cell->width, projection->scaleX),
+                            .dy = gridRulePixels(cell->height, projection->scaleY)};
+            }
+            if (entry.gridPart == UI::UICommittedGridPart::Background)
+            {
+                boundsValue = lastCell.outer;
+            }
+            else
+            {
+                boundsValue = lastCell.edge(entry.gridPart == UI::UICommittedGridPart::Right
+                                                ? UI::UICommittedBorderEdge::Right
+                                                : UI::UICommittedBorderEdge::Bottom);
+            }
+        }
         else if (entry.borderEdge != UI::UICommittedBorderEdge::None)
         {
             // Key on transformed geometry only. Each edge retains its own color and scissor.
@@ -1455,14 +1501,17 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
         const auto effectiveClip = moveClip ? translatedRect(entry.effectiveClip, offset) : entry.effectiveClip;
         // Glyph runs and NineSlice patches often share a clip. Only the
         // projection is shared; coverage still depends on this command's bounds.
-        if (previousClip != effectiveClip)
+        // The fixed header and scrolling body must meet at the same pixel.
+        if (previousClip != effectiveClip || previousGridClip != grid)
         {
-            auto clip = projectRect(effectiveClip, *projection);
+            auto clip = grid ? projectGridRect(effectiveClip, *projection, true)
+                             : projectRect(effectiveClip, *projection);
             if (!clip)
             {
                 return Core::failure(std::move(clip.error()));
             }
             previousClip = effectiveClip;
+            previousGridClip = grid;
             projectedClip = *clip;
         }
 

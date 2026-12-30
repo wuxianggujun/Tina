@@ -38,6 +38,15 @@ enum class UICommittedBorderEdge : u8 {
     Right,
 };
 
+// Grid quads share the full cell worldRect. The bottom rule owns the
+// intersection so translucent rules blend only once at each crossing.
+enum class UICommittedGridPart : u8 {
+    None = 0,
+    Background,
+    Right,
+    Bottom,
+};
+
 struct UICommittedPaintEntry final {
     UINodeId node{};
     UINodeId root{};
@@ -84,6 +93,7 @@ struct UICommittedPaintEntry final {
     UILogicalPoint rotationPivot{};
     Core::BlendMode blendMode = Core::BlendMode::PremultipliedAlpha;
     UICommittedBorderEdge borderEdge = UICommittedBorderEdge::None;
+    UICommittedGridPart gridPart = UICommittedGridPart::None;
     // Logical thickness of a square border edge. Zero for all other paint.
     float borderWidth = 0.0F;
     // Positive only for the inner fill immediately following its rounded

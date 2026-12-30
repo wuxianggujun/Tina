@@ -1145,6 +1145,9 @@ Solid、SolidEllipse 和 Glyph 共用一套带 UV 的 UI coverage shader。Solid
 实际内收量，限制在 0 到内框短边的一半之间。直角边框复用同一外框和边宽的投影，先画上、左两条亮边，
 再画下、右两条暗边，透明的一组跳过。裁剪在各边定位后生效，窗口边缘不会产生额外描边。
 独立矩形和裁剪区仍向外取整。
+DataGrid 表头和单元格的背景、分隔线及其裁剪区采用就近取整，固定表头和滚动区域共用交界像素边界。
+右线和底线各占 1 个逻辑像素，按各轴缩放后取整，100%、125%、150%、200% 下分别占 1、1、2、2 个物理像素。
+线宽不超过单元格的像素尺寸，交点只由底线绘制一次，半透明线不会在交点叠色。
 SolidEllipse 使用像素 extent 与 local UV 计算填充 coverage，正 stroke width 再减去内层 coverage，
 形成向内描边。Line 则在 logical 空间构造线宽法向的四个角点，
 逐点应用 framebuffer `scaleX/scaleY` 后作为 exact `UISolidQuadVertices` 提交；integer bounds 只作

@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cmath>
 
 #include <tina/core/id/GenerationPool.hpp>
@@ -557,6 +558,150 @@ TEST_F(UIRenderDisplayListTest, RejectsMalformedSquareEdgeMetadataBeforePublicat
     edge.rotationRadians = 0;
     edge.cornerRadii = UI::UILogicalCornerRadii::uniform(1);
     reject(edge);
+    edge.cornerRadii = {};
+    edge.gridPart = UI::UICommittedGridPart::Right;
+    reject(edge);
+    edge.borderEdge = UI::UICommittedBorderEdge::None;
+    edge.borderWidth = 0;
+    edge.cornerRadii = UI::UILogicalCornerRadii::uniform(1);
+    reject(edge);
+    edge.cornerRadii = {};
+    edge.gridPart = static_cast<UI::UICommittedGridPart>(255);
+    reject(edge);
+}
+
+TEST_F(UIRenderDisplayListTest, GridRulesFitNarrowCellsAndDoNotChangeOrdinaryClips)
+{
+    const UI::UILogicalRect clip{0.5F, 0.5F, 12, 12};
+    auto right = solidEntry(1, {2, 2, 0.5F, 1}, clip);
+    right.gridPart = UI::UICommittedGridPart::Right;
+    auto bottom = right;
+    bottom.paintOrdinal = 2;
+    bottom.gridPart = UI::UICommittedGridPart::Bottom;
+    auto background = solidEntry(3, {0, 0, 20, 20}, clip);
+    background.gridPart = UI::UICommittedGridPart::Background;
+    const std::array entries{right, bottom, background, solidEntry(4, background.worldRect, clip)};
+    auto builder = createBuilder({.commandCount = 4, .clipCount = 2, .batchCount = 3});
+    auto result = Integration::buildUIDisplayList(builder, paintView(entries, {100, 100}),
+                                                  {.framebufferViewport = {0, 0, 125, 150}});
+    ASSERT_TRUE(result) << result.error().message;
+    const auto commands = result->displayList.commands();
+    ASSERT_EQ(commands.size(), 2U); // Both x cuts round to 3, so both rules vanish.
+    ASSERT_EQ(result->displayList.clips().size(), 2U);
+    EXPECT_EQ(result->displayList.clips()[0], (Render::UIPixelRect{1, 1, 15, 18}));
+    EXPECT_EQ(result->displayList.clips()[1], (Render::UIPixelRect{0, 0, 16, 19}));
+}
+
+TEST_F(UIRenderDisplayListTest, DataGridRulesCoverEachPixelOnceAcrossDpiAndFractionalScrolling)
+{
+    auto created = UI::UIContext::Create(window, {.nodeCapacity = 64, .rootCapacity = 1, .paintSnapshotCapacity = 64});
+    ASSERT_TRUE(created) << created.error().message;
+    auto& context = **created;
+    auto root = createRoot(context);
+    ASSERT_TRUE(root);
+    auto updater = context.authoring().treeUpdater(root);
+    ASSERT_TRUE(updater);
+    auto grid = updater->createElement(root.rootNodeId(), UI::makeDataGridElement(
+        {.columnCapacity = 3, .materializedRowCapacity = 6}));
+    ASSERT_TRUE(grid);
+    UI::UILayoutStyle style;
+    style.size = {UI::UILayoutLength::Px(40), UI::UILayoutLength::Px(40)};
+    ASSERT_TRUE(updater->setLayoutStyle(*grid, style));
+    // Exclude the theme's outer panel and inset fill from the cell coverage map.
+    ASSERT_TRUE(updater->setBoxPaint(*grid, {}));
+    ASSERT_TRUE(updater->setDataGridStyle(*grid, {.columnHeaderHeight = 9.5F, .rowHeight = 12.5F,
+        .overscanRows = 0, .scrollBarVisibility = UI::UIScrollBarVisibility::Hidden, .wheelStep = 0.5F}));
+    ASSERT_TRUE(updater->setDataGridPaint(*grid, {.columnHeaderBackgroundColor = UI::rgb(0x102030),
+                                                 .gridLineColor = UI::rgb(0xFFFFFF, 128)}));
+    ASSERT_TRUE(updater->setDataGridDataSource(*grid, {
+        .state = &context,
+        .rowCount = [](const void*) noexcept -> u64 { return 20; },
+        .columnCount = [](const void*) noexcept -> u32 { return 3; },
+        .resolveRow = [](const void*, u64 row, UI::UIDataGridRowDescriptor& out) noexcept {
+            out.key = row + 1;
+            return true;
+        },
+        .resolveColumn = [](const void*, u32 column, UI::UIDataGridColumnDescriptor& out) noexcept {
+            out = {.key = column + 1, .width = 16};
+            return true;
+        },
+        .resolveCell = [](const void*, u64, u32, UI::UIDataGridCellDescriptor&) noexcept { return true; },
+    }));
+    TrackingMemoryResource storage;
+    auto builder = createBuilder({.commandCount = 64, .clipCount = 64, .batchCount = 64}, storage);
+    const auto allocations = storage.allocationCount();
+    u64 sequence = 0;
+    for (int step = 0; step < 8; ++step)
+    {
+        if (step != 0)
+        {
+            for (const auto delta : {UI::UILogicalPoint{-1, 0}, UI::UILogicalPoint{0, -1}})
+            {
+                ++sequence;
+                auto routed = context.input().routePointerInput({.platformFrame = Platform::PlatformFrameId{sequence},
+                    .sourceSequence = sequence, .window = window, .pointer = Platform::PrimaryPointerId,
+                    .kind = UI::UIRoutedPointerEventKind::Wheel, .position = {16, 20}, .delta = delta});
+                ASSERT_TRUE(routed && routed->consumed);
+            }
+        }
+        const auto committed = context.publication().commitLayout({40, 40});
+        ASSERT_TRUE(committed) << committed.error().message;
+        const float offset = static_cast<float>(step) * 0.5F;
+        ASSERT_EQ(updater->dataGridMetrics(*grid).value().scrollOffset, (UI::UIScrollOffset{offset, offset}));
+        const auto view = context.publication().committedPaint();
+        for (const u32 size : {40U, 50U, 60U, 80U})
+        {
+            SCOPED_TRACE(testing::Message() << size << "px offset " << offset);
+            auto result = Integration::buildUIDisplayList(builder, view, {.framebufferViewport = {0, 0, size, size}});
+            ASSERT_TRUE(result) << result.error().message;
+            // Count writes after scissoring. A background painted over a prior
+            // rule, or a rule blended twice, must also fail this check.
+            std::array<u8, 80 * 80> pixels{};
+            for (const auto& cmd : result->displayList.commands())
+            {
+                const auto* clip = result->displayList.resolveClip(cmd.clip);
+                const Render::UIPixelRect scissor = clip ? *clip : Render::UIPixelRect{0, 0, size, size};
+                const auto b = cmd.bounds;
+                const i32 endX = (std::min)(b.x + static_cast<i32>(b.width), scissor.x + static_cast<i32>(scissor.width));
+                const i32 endY = (std::min)(b.y + static_cast<i32>(b.height), scissor.y + static_cast<i32>(scissor.height));
+                ASSERT_LE(endX, static_cast<i32>(size));
+                ASSERT_LE(endY, static_cast<i32>(size));
+                ASSERT_GE(scissor.x, 0);
+                ASSERT_GE(scissor.y, 0);
+                for (i32 y = (std::max)(b.y, scissor.y); y < endY; ++y)
+                {
+                    for (i32 x = (std::max)(b.x, scissor.x); x < endX; ++x)
+                    {
+                        auto& pixel = pixels[static_cast<usize>(y * 80 + x)];
+                        if (cmd.color.alpha == 128) { ++pixel; }
+                        else
+                        {
+                            ASSERT_EQ(pixel, 0) << "at " << x << ", " << y << " ordinal " << cmd.paintOrdinal
+                                << " red " << +cmd.color.red << " alpha " << +cmd.color.alpha
+                                << " bounds " << b.x << ", " << b.y << " " << b.width << "x" << b.height;
+                            // Only header backgrounds are required. A themed
+                            // hover fill may appear in the body while scrolling.
+                            if (cmd.color.alpha == 255) { pixel = 4; }
+                        }
+                    }
+                }
+            }
+            const auto snap = [size](float v) { return static_cast<i32>(std::round(v * static_cast<float>(size) / 40)); };
+            const i32 header = snap(9.5F);
+            const auto onRule = [t = snap(1)](i32 p, i32 end) { return p >= end - t && p < end; };
+            for (i32 y = 0; y < static_cast<i32>(size); ++y)
+            {
+                const bool horizontal = onRule(y, header) || onRule(y, snap(22 - offset)) || onRule(y, snap(34.5F - offset));
+                for (i32 x = 0; x < static_cast<i32>(size); ++x)
+                {
+                    const bool vertical = onRule(x, snap(16 - offset)) || onRule(x, snap(32 - offset));
+                    ASSERT_EQ(pixels[static_cast<usize>(y * 80 + x)], (y < header ? 4 : 0) + (horizontal || vertical))
+                        << "at " << x << ", " << y;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(storage.allocationCount(), allocations);
 }
 
 TEST_F(UIRenderDisplayListTest, RoundedPanelSnapsOppositeBorderWidthsTogetherAcrossDpiAndOffsets)

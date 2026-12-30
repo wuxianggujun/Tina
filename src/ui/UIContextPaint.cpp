@@ -184,32 +184,18 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         const UIPremultipliedRgba8Color premultiplied = premultiply(color);
         return applyDisabledOpacity ? widgetPaintColor(layoutEntry.node, premultiplied) : premultiplied;
     };
-    const auto addGridLines = [&](UILogicalRect rect,
-                                  UIStraightSrgba8Color color) noexcept {
-        if (color.alpha == 0 || rect.width <= 0.0F || rect.height <= 0.0F)
+    const auto addGridCell = [&](UIPremultipliedRgba8Color background,
+                                 UIStraightSrgba8Color lineColor) noexcept {
+        const auto addPart = [&](UICommittedGridPart part, UIPremultipliedRgba8Color color) {
+            batchCapacityExceeded = !batch.add(layoutEntry.worldRect, color, {}, part) || batchCapacityExceeded;
+        };
+        addPart(UICommittedGridPart::Background, background);
+        if (lineColor.alpha != 0)
         {
-            return;
+            const auto resolved = controlColor(lineColor);
+            addPart(UICommittedGridPart::Right, resolved);
+            addPart(UICommittedGridPart::Bottom, resolved);
         }
-        constexpr float GridLineThickness = 1.0F;
-        const float verticalThickness =
-            (std::min)(GridLineThickness, rect.width);
-        const float horizontalThickness =
-            (std::min)(GridLineThickness, rect.height);
-        const UIPremultipliedRgba8Color resolved = controlColor(color);
-        add(UILogicalRect{
-                .x = normalizeFloat(rect.right() - verticalThickness),
-                .y = rect.y,
-                .width = verticalThickness,
-                .height = rect.height,
-            },
-            resolved);
-        add(UILogicalRect{
-                .x = rect.x,
-                .y = normalizeFloat(rect.bottom() - horizontalThickness),
-                .width = rect.width,
-                .height = horizontalThickness,
-            },
-            resolved);
     };
 
     const u32 nodeIndex = layoutEntry.node.index();
@@ -556,14 +542,7 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
                                          : nullptr;
         if (column != nullptr && column->bound && state != nullptr)
         {
-            if (state->paint.columnHeaderBackgroundColor.alpha != 0)
-            {
-                add(layoutEntry.worldRect,
-                    controlColor(
-                        state->paint.columnHeaderBackgroundColor));
-            }
-            addGridLines(layoutEntry.worldRect,
-                         state->paint.gridLineColor);
+            addGridCell(controlColor(state->paint.columnHeaderBackgroundColor), state->paint.gridLineColor);
         }
     } else if (record != nullptr &&
                record->kind == BuiltinElementKind::DataGridCell)
@@ -576,14 +555,7 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
                                          : nullptr;
         if (cell != nullptr && cell->bound && state != nullptr)
         {
-            const UIPremultipliedRgba8Color selection =
-                resolvedDataGridRowSelectionColor(layoutEntry.node);
-            if (!selection.isTransparent())
-            {
-                add(layoutEntry.worldRect, selection);
-            }
-            addGridLines(layoutEntry.worldRect,
-                         state->paint.gridLineColor);
+            addGridCell(resolvedDataGridRowSelectionColor(layoutEntry.node), state->paint.gridLineColor);
         }
     } else if (record != nullptr && record->kind == BuiltinElementKind::TreeViewItem &&
                nodeIndex < treeViewItemStatesByNodeIndex.size())
@@ -1039,6 +1011,14 @@ void UIContext::Impl::appendImagePaint(std::pmr::vector<UICommittedPaintEntry>& 
     appendBoxChromePaints(output, layoutEntry.node, presentation.worldRect, layoutEntry.effectiveClip,
                           nextPaintOrdinal, presentation.chrome, presentation.fill);
     const NodeRecord* record = recordByIndex(nodeIndex);
+    // The theme's hover fill precedes the control batch. Outward rounding
+    // here would cover a neighbour's rule after a fractional scroll.
+    if (record && output.size() == firstPaintEntry + 1 &&
+        (record->kind == BuiltinElementKind::DataGridCell || record->kind == BuiltinElementKind::DataGridColumnHeader) &&
+        output.back().kind == UICommittedPaintKind::SolidQuad && output.back().worldRect == layoutEntry.worldRect)
+    {
+        output.back().gridPart = UICommittedGridPart::Background;
+    }
     if (canvasCommandStorage.hasCommands(nodeIndex))
     {
         const UINodeId root = record != nullptr ? idForIndex(record->rootIndex) : UINodeId{};
