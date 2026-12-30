@@ -476,8 +476,8 @@ struct UIContext::Impl final {
                                              LayoutPassStatistics& statistics) noexcept;
 
 
-    void arrangeOverlayChild(u32 childIndex, UILogicalRect parentContentRect, UILogicalRect parentWorldRect,
-                             UILogicalRect descendantClip, LayoutPassStatistics& statistics) noexcept;
+    void arrangeOverlayChild(u32 childIndex, UILogicalRect anchor, UILogicalRect parentWorldRect,
+                             UILogicalRect descendantClip, bool isDialogSurface, LayoutPassStatistics& statistics) noexcept;
 
 
     void arrangePopupChild(u32 popupIndex, UILogicalRect anchorRect, UILogicalRect viewportRect,

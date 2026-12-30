@@ -149,6 +149,143 @@ TEST_F(UIDialogTest, PresentationIntentIsIdempotentAndPublishesAtCommit)
     EXPECT_EQ(rejected.error().code, UI::UIErrorCode::InvalidControlValue);
 }
 
+TEST_F(UIDialogTest, TallContentScrollsInsideMarginsAcrossViewportChanges)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const std::array actions{UI::UIDialogActionConfig{.text = "Return"}};
+    UI::UIDialogConfig config{.title = "Map", .actions = actions};
+    config.style.viewportMargin = 16.0F;
+    config.style.contentOverflow = UI::UIDialogContentOverflow::Scroll;
+    config.surfaceLayout.size.width = UI::UILayoutLength::Px(540.0F);
+    config.surfaceLayout.padding = UI::UIEdgeSpacing::All(16.0F);
+    config.surfaceLayout.flexContainer.gap = UI::UILayoutGap::All(10.0F);
+    const auto dialog = updater.buildDialog(root.rootNodeId(), config);
+    ASSERT_TRUE(dialog) << dialog.error().message;
+    auto mapLayout = fixedSize(400.0F, 480.0F);
+    mapLayout.flexItem.shrink = 0.0F;
+    const auto map = updater.createElement(dialog->content, UI::makePanelElement(mapLayout));
+    ASSERT_TRUE(map) << map.error().message;
+    assertOk(updater.openDialog(dialog->modal));
+
+    const auto rect = [&](UI::UINodeId node) { return updater.committedLayoutRect(node).value(); };
+    const UI::UILogicalSize large{1366.0F, 768.0F};
+    assertOk(context->publication().commitLayout(large));
+    const auto natural = rect(dialog->surface);
+    EXPECT_GT(natural.y, 16.0F);
+    EXPECT_FLOAT_EQ(natural.y, large.height - natural.bottom());
+    EXPECT_FLOAT_EQ(updater.scrollViewMetrics(dialog->content)->maxOffsetY(), 0.0F);
+
+    // 1537x865 and 1366x768 framebuffers at 200% scale, in logical units.
+    for (const auto size : {UI::UILogicalSize{768.5F, 432.5F}, UI::UILogicalSize{683.0F, 384.0F}})
+    {
+        SCOPED_TRACE(size.height);
+        assertOk(context->publication().commitLayout(size));
+        EXPECT_EQ(rect(dialog->modal), (UI::UILogicalRect{0, 0, size.width, size.height}));
+        EXPECT_EQ(rect(dialog->surface), (UI::UILogicalRect{
+            (size.width - 540.0F) * 0.5F, 16.0F, 540.0F, size.height - 32.0F}));
+        const auto header = rect(dialog->header);
+        const auto action = rect(dialog->actions[0]);
+        EXPECT_LE(header.bottom(), rect(dialog->content).y);
+        EXPECT_LE(rect(dialog->content).bottom(), action.y);
+        EXPECT_LE(action.bottom(), size.height - 32.0F);
+        const auto hit = context->input().queryPointerHit({size.width * 0.5F, 8.0F});
+        EXPECT_TRUE(hit.modalBarrierActive);
+        EXPECT_FALSE(hit.hasTarget());
+        const auto scroll = updater.scrollViewMetrics(dialog->content);
+        ASSERT_TRUE(scroll) << scroll.error().message;
+        ASSERT_GT(scroll->maxOffsetY(), 0.0F);
+        assertOk(updater.setScrollViewOffset(dialog->content, {.y = scroll->maxOffsetY()}));
+        assertOk(context->publication().commitLayout(size));
+        EXPECT_FLOAT_EQ(rect(*map).bottom(), rect(dialog->content).bottom());
+        EXPECT_EQ(rect(dialog->header), header);
+        EXPECT_EQ(rect(dialog->actions[0]), action);
+        EXPECT_EQ(context->input().defaultActionFocus(), dialog->actions[0]);
+    }
+    assertOk(context->publication().commitLayout(large));
+    EXPECT_EQ(rect(dialog->surface), natural);
+    EXPECT_FLOAT_EQ(updater.scrollViewMetrics(dialog->content)->offset.y, 0.0F);
+}
+
+TEST_F(UIDialogTest, ExplicitSurfaceMarginsPreservePercentageBasisAndSiblingOverlay)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    UI::UIDialogConfig config{.title = "Options"};
+    config.layout.padding = UI::UIEdgeSpacing::All(8.0F);
+    config.surfaceLayout = fixedSize(900.0F, 900.0F);
+    config.surfaceLayout.margin = {10.0F, 12.0F, 30.0F, 24.0F};
+    config.surfaceLayout.overlay.offset.y = UI::UILayoutLength::Px(400.0F);
+    config.style.maxHeight = UI::UILayoutLength::Percent(50.0F);
+    const auto dialog = updater.buildDialog(root.rootNodeId(), config);
+    ASSERT_TRUE(dialog) << dialog.error().message;
+    auto overlay = fixedSize(900.0F, 100.0F);
+    overlay.placement = UI::UILayoutPlacement::Overlay;
+    overlay.overlay.horizontal = UI::UIAxisAlignment::Center;
+    overlay.margin = UI::UIEdgeSpacing::All(16.0F);
+    const auto sibling = updater.createElement(dialog->modal, UI::makePanelElement(overlay));
+    ASSERT_TRUE(sibling) << sibling.error().message;
+    assertOk(updater.openDialog(dialog->modal));
+    assertOk(context->publication().commitLayout({600, 400}));
+
+    // 50% of the padded height is 192. The offset stops at the bottom margin.
+    EXPECT_EQ(updater.committedLayoutRect(dialog->surface).value(),
+              (UI::UILogicalRect{18, 176, 544, 192}));
+    EXPECT_EQ(updater.committedLayoutRect(*sibling).value(),
+              (UI::UILogicalRect{-150, 24, 900, 100}));
+}
+
+TEST_F(UIDialogTest, BorderBoxSurfaceFitsEvenWhenMinimumOrInsetsExceedViewport)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    UI::UIDialogConfig config{.title = "Details"};
+    config.layout.padding = UI::UIEdgeSpacing::All(8.0F);
+    config.style.viewportMargin = 16.0F;
+    config.style.minWidth = UI::UILayoutLength::Px(500.0F);
+    config.surfaceLayout.overlay.anchorToBorderBox = true;
+    config.surfaceLayout.size.height = UI::UILayoutLength::Px(600.0F);
+    const auto dialog = updater.buildDialog(root.rootNodeId(), config);
+    ASSERT_TRUE(dialog) << dialog.error().message;
+    assertOk(updater.openDialog(dialog->modal));
+    assertOk(context->publication().commitLayout({192, 240}, UI::UIEdgeSpacing::All(4.0F)));
+    EXPECT_EQ(updater.committedLayoutRect(dialog->surface).value(),
+              (UI::UILogicalRect{16, 16, 160, 208}));
+    assertOk(context->publication().commitLayout({20, 28}));
+    EXPECT_EQ(updater.committedLayoutRect(dialog->surface).value(),
+              (UI::UILogicalRect{10, 14, 0, 0}));
+    EXPECT_FALSE(context->input().queryPointerHit({10, 14}).hasTarget());
+}
+
+TEST_F(UIDialogTest, ZeroMarginRetainsModalPaddingAndBoundsOversizedRoots)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    UI::UIDialogConfig config{.title = "Map"};
+    config.layout.padding = UI::UIEdgeSpacing::All(16.0F);
+    config.style.viewportMargin = 0.0F;
+    config.surfaceLayout = fixedSize(540.0F, 600.0F);
+    const auto dialog = updater.buildDialog(root.rootNodeId(), config);
+    ASSERT_TRUE(dialog) << dialog.error().message;
+    assertOk(updater.openDialog(dialog->modal));
+    assertOk(context->publication().commitLayout({683, 384}));
+    EXPECT_EQ(updater.committedLayoutRect(dialog->surface).value(),
+              (UI::UILogicalRect{71.5F, 16, 540, 352}));
+
+    assertOk(updater.setLayoutStyle(root.rootNodeId(), fixedSize(900, 900)));
+    assertOk(context->publication().commitLayout({683, 384}));
+    EXPECT_EQ(updater.committedLayoutRect(dialog->surface).value(),
+              (UI::UILogicalRect{79.5F, 16, 540, 368}));
+}
+
 TEST_F(UIDialogTest, ValidationAndSingleDialogConflictPreserveIntent)
 {
     auto context = createContext(window);
