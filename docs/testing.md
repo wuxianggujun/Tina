@@ -175,6 +175,36 @@ try {
 内容区外的 RGB 保持不变。系统缩放为 200% 时应报告 `framebuffer=1366x768 marginLTRB=143,32,143,32 borderXY=2,2`。
 其他缩放按实际帧缓冲尺寸换算，不能作为 200% 的实测证据。此项不验证字形质量或跨显示器 DPI 切换。
 
+## 安装版 SDK 中文像素对齐测试
+
+Windows 上带 `UIFreetype` 的 Desktop SDK 可以单独构建 `tina_sdk_text_snap_probe`。
+该目标只链接 `Tina::GameSDK`，使用隐藏窗口、D3D11 和关闭 MSAA 的主帧缓冲。
+在仓库根目录执行下列命令。字体必须含“生命魔法背包装备”八个汉字，缺少字体或缺字会使测试失败。
+
+```powershell
+$sdk = 'D:/ProgramData/Tina'
+$build = 'out/build/sdk-text-snap'
+cmake -S tests/sdk_consumer_desktop -B $build -G 'Visual Studio 18 2026' -A x64 `
+    "-DCMAKE_PREFIX_PATH=$sdk" -DCMAKE_CONFIGURATION_TYPES=Release
+cmake --build $build --config Release --target tina_sdk_text_snap_probe -- /nr:false /p:VcpkgEnabled=false
+$savedPath, $savedFont = $env:PATH, $env:TINA_UI_FONT_PATH
+try {
+    $env:PATH = "$sdk/dependencies/bin;$savedPath"
+    $env:TINA_UI_FONT_PATH = (Resolve-Path 'resources/fonts/SourceHanSansSC-Regular.otf').Path
+    & "$build/Release/tina_sdk_text_snap_probe.exe"
+    if ($LASTEXITCODE -ne 0) { throw 'Text snap check failed' }
+} finally {
+    $env:PATH, $env:TINA_UI_FONT_PATH = $savedPath, $savedFont
+}
+```
+
+测试用 `TextShaper` 取得基线，通过实际帧缓冲尺寸换算物理像素。在同一个 Label 上连续读取 10 帧，
+用 `None` 下的整数起点和横移 ¼ 像素两帧作参照。在相同坐标只改对齐模式时，`Baseline` 应保留横向小数，
+`RunOrigin` 应对齐两轴，`None` 应恢复纵向小数。未对齐的 ¼ 像素位移必须更接近正向平移，
+灰度绝对差之和须为整像素平移差值的 ⅛ 到 ½。对齐轴移动 ¾ 像素后应与参照平移一个像素的结果一致，
+每个灰度值最多相差 1 级。复位后 RGB 要与首帧完全相同。此项检查当前显示比例下的切换和位移，
+字形与原始轮廓的误差另见[中文小字号读回测试](#中文小字号读回测试)。
+
 ## UI 细线读回测试
 
 Windows 上的 `tina_ui_line_coverage_probe` 使用隐藏窗口和 D3D11，关闭 MSAA。与图集颜色测试一样，
