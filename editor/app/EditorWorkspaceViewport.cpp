@@ -692,10 +692,9 @@ auto EditorWorkspaceState::handleViewportPointerDown(UI::UIRoutedPointerEvent& e
         event.preventDefaultAction();
         return;
     }
-    // Alt samples the tile under the cursor instead of painting. The chord was
-    // mapped before this callback ran, so unlike the stroke's Shift promotion
-    // this one is readable here and does not need to be deferred.
-    if (tileBrushAltActive_ && (viewportToolMode_ == ViewportToolMode::TilePaint ||
+    // The routed modifiers reflect this exact press, even if Alt is pressed
+    // and released in the same frame. Frame actions are mapped after routing.
+    if (input.modifiers.alt && (viewportToolMode_ == ViewportToolMode::TilePaint ||
                                 viewportToolMode_ == ViewportToolMode::TileErase) &&
         pickViewportTileUnderCursor(input.position)) {
         viewportPreselectionStableId_ = 0U;

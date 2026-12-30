@@ -3228,8 +3228,11 @@ auto EditorWorkspaceState::buildInspectorUi(
         return status;
     }
     inspectorTileMapStatusUi_.root = tileMapStatus_;
-    tilePaletteGridLayout_ = growingRegion();
-    tilePaletteGridLayout_.minMax.minHeight = UI::UILayoutLength::Px(96.0F);
+    // The Inspector scrolls vertically. Growing to its content height would
+    // expand the palette on every layout and exhaust the virtual item pool.
+    constexpr float tileStride = TilePaletteItemHeight + UI::UIVirtualGridViewStyle{}.rowGap;
+    tilePaletteGridLayout_ = fillWidth(
+        TilePaletteItemHeight + (TilePaletteVisibleRows - 1U) * tileStride);
     auto tilePalette = ui.tree.createElement(
         inspectorContent,
         UI::makeVirtualGridViewElement(
@@ -3243,9 +3246,10 @@ auto EditorWorkspaceState::buildInspectorUi(
             tilePaletteGrid_, UI::UIVirtualGridViewStyle{
                 .minimumItemWidth = TilePaletteMinimumItemWidth,
                 .itemHeight = TilePaletteItemHeight,
-                .overscanRows = 1,
+                .maximumColumnCount = TilePaletteMaxColumns,
+                .overscanRows = TilePaletteOverscanRows,
                 .scrollBarVisibility = UI::UIScrollBarVisibility::Auto,
-                .wheelStep = TilePaletteItemHeight,
+                .wheelStep = tileStride,
                 .itemTextOverflow = UI::UITextOverflow::Ellipsis,
             }); !status) {
         return status;

@@ -238,7 +238,6 @@ inline constexpr u32 InitialWorld2DAuthoringEntityCount = 17;
 inline constexpr u32 AnimationVisibleFrameSlots = 6;
 inline constexpr u32 DocumentTabSlots = 7;
 inline constexpr u32 RecentProjectCapacity = 10;
-inline constexpr u32 TilePaletteMaterializedCapacity = 64;
 // Status-bar frame metrics refresh interval. Long enough that the readout text
 // is byte-identical across most frames, short enough to stay legible as a live
 // reading.
@@ -246,6 +245,12 @@ inline constexpr double StatusFrameMetricIntervalSeconds = 0.25;
 inline constexpr float SnackbarSlideDistance = 8.0F;
 inline constexpr float TilePaletteMinimumItemWidth = 72.0F;
 inline constexpr float TilePaletteItemHeight = 64.0F;
+inline constexpr u32 TilePaletteVisibleRows = 3U;
+inline constexpr u32 TilePaletteMaxColumns = 10U;
+inline constexpr u32 TilePaletteOverscanRows = 1U;
+// Fractional scrolling can expose one extra row between the two overscan bands.
+inline constexpr u32 TilePaletteMaterializedCapacity =
+    TilePaletteMaxColumns * (TilePaletteVisibleRows + 1U + 2U * TilePaletteOverscanRows);
 inline constexpr u32 MainMenuCount = 4;
 inline constexpr u32 AutomaticColorPickerVisibleStage = 52;
 inline constexpr u32 AutomaticFinalSelectionCommitStage = 56;
@@ -4728,6 +4733,9 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] bool workspaceShortcutsBlocked() const noexcept;
     [[nodiscard]] bool playStartReady() const noexcept;
     [[nodiscard]] UI::UIVirtualGridViewDataSource tilePaletteDataSource() const noexcept;
+    [[nodiscard]] Tina::Core::Status syncTilePalette(
+        Tina::PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] std::optional<u32> tilePaletteIndex(Core::u16 localId) const noexcept;
     static u64 tilePaletteItemCount(const void* state) noexcept;
     static bool resolveTilePaletteItem(const void* state, u64 logicalIndex,
                                        UI::UIVirtualGridViewItemDescriptor& output) noexcept;
@@ -4812,8 +4820,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status updateViewportTileCursorVisual(
         Tina::PrimaryWindowUITreeUpdater& tree);
-    // Alt+click picks the tile under the cursor into the palette selection
-    // instead of painting. False when there is nothing to pick.
+    // An empty cell still consumes Alt+click, leaving the current brush intact.
     [[nodiscard]] bool pickViewportTileUnderCursor(
         UI::UILogicalPoint position) noexcept;
     [[nodiscard]] Tina::Core::u16 authoredTileAt(Tina::Core::u32 x,
@@ -6515,6 +6522,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::vector<Tina::AssetFormat::TileMapLayerId> previewTileMapLayerIds_{};
     u32 tileMapWidthCells_ = 0;
     u32 tileMapHeightCells_ = 0;
+    u32 tileMapChunkSizeCells_ = 0;
     Tina::AssetFormat::TileMapLayerId activeTileMapLayerId_ = InitialTileMapLayerId;
     u32 tileBrushX_ = 2;
     u32 tileBrushY_ = 2;
@@ -6530,22 +6538,18 @@ class EditorWorkspaceState final : public Tina::IGameState {
     Tina::Core::ContentHash observedTilePaletteTilesetHash_{};
     bool observedTilePaletteEditingContext_ = false;
     bool tilePaletteProjectionInitialized_ = false;
-    std::optional<u64> observedTilePaletteSelection_{};
+    // A pick takes effect at pointer-down. Publish its highlight and scroll once
+    // the grid has the matching layout, before observing further grid edits.
+    std::optional<u32> pendingTilePaletteReveal_{};
+    std::string_view pendingTilePickFeedback_{};
     std::optional<Tina::Editor::TileMapAuthoringCellEdit> lastPaintedTile_{};
     ViewportTileBrushStroke tileStroke_{};
     // Cell under the pointer, refreshed on move. Drives the hover cursor; absent
     // means the pointer is off the map and no cursor is drawn.
     std::optional<Tina::Editor::TileMapAuthoringCellEdit> hoveredTileCell_{};
-    // Modifier state sampled by processEditorShortcuts during updateFrame.
-    //
-    // A frame runs pointer routing, then action mapping, then updateFrame, then
-    // updateUI. So a pointer callback cannot see this frame's chord: the snapshot
-    // it would read was mapped after the callback already ran. The gesture
-    // therefore records only geometry at pointer-down and resolves its mode in
-    // processViewportTileStroke during updateUI, which is after the same frame's
-    // sampling and so reads the chord the user is actually holding.
+    // Shift can change the rectangle mode while a stroke is held. Alt belongs
+    // to the individual press and comes from the routed event.
     bool tileBrushShiftActive_ = false;
-    bool tileBrushAltActive_ = false;
     std::vector<Tina::Scene::World2DEntityBinding> previewBindings_{};
     std::vector<World3DPreviewBinding> preview3DBindings_{};
     std::vector<World3DPreviewSkinnedPose> preview3DSkinnedPoses_{};

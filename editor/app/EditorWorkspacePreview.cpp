@@ -1171,6 +1171,7 @@ auto EditorWorkspaceState::validateRuntimePreview() -> Tina::Core::Status{
     }
     tileMapWidthCells_ = tileMapRoot->widthCells;
     tileMapHeightCells_ = tileMapRoot->heightCells;
+    tileMapChunkSizeCells_ = tileMapRoot->chunkSizeCells;
     counters_.tileMapCookArtifacts = 0;
     counters_.tileMapCookPreviewBytes = 0;
     auto cookPreview = tileMapDocument_.cookPreview();

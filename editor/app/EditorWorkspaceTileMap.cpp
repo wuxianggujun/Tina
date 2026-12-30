@@ -106,43 +106,27 @@ auto EditorWorkspaceState::viewportTileCellAtPosition(
 
 auto EditorWorkspaceState::authoredTileAt(u32 x, u32 y) const noexcept
     -> Tina::Core::u16{
-    auto authored = tileMapDocument_.snapshot();
-    if (!authored || x >= authored->widthCells || y >= authored->heightCells ||
-        authored->chunkSizeCells == 0U) {
-        return Tina::AssetFormat::TileMapWire::EmptyTileId;
+    constexpr auto empty = Tina::AssetFormat::TileMapWire::EmptyTileId;
+    const u32 size = tileMapChunkSizeCells_;
+    if (size == 0U || x >= tileMapWidthCells_ || y >= tileMapHeightCells_) {
+        return empty;
     }
-    const auto layer = std::find_if(
-        authored->layers.begin(), authored->layers.end(), [this](const auto& candidate) {
-            return candidate.stableLayerId == activeTileMapLayerId_ &&
-                   candidate.kind == Tina::AssetFormat::TileMapLayerKind::Tile;
-        });
-    if (layer == authored->layers.end()) {
-        return Tina::AssetFormat::TileMapWire::EmptyTileId;
+    // Borrow just the matching chunk of the current revision. Edge chunks
+    // carry their own stride.
+    const u32 chunkX = x / size;
+    const u32 chunkY = y / size;
+    for (Core::usize i = 0; i < tileMapDocument_.chunkCount(); ++i) {
+        const auto chunk = tileMapDocument_.chunkPayloadAt(i);
+        if (!chunk || chunk->layerId != activeTileMapLayerId_ ||
+            chunk->chunkX != chunkX || chunk->chunkY != chunkY) {
+            continue;
+        }
+        auto payload = Tina::AssetFormat::parseTileMapChunkPayload(chunk->payloadBytes);
+        if (!payload) return empty;
+        return payload->cellAt(static_cast<Core::u16>(x % size),
+                               static_cast<Core::u16>(y % size)).value_or(empty);
     }
-    const u32 chunkX = x / authored->chunkSizeCells;
-    const u32 chunkY = y / authored->chunkSizeCells;
-    const auto chunk = std::find_if(
-        layer->chunks.begin(), layer->chunks.end(),
-        [chunkX, chunkY](const Tina::Editor::TileMapAuthoringChunk& candidate) {
-            return candidate.chunkX == chunkX && candidate.chunkY == chunkY;
-        });
-    if (chunk == layer->chunks.end()) {
-        // A chunk holding only empty cells is dropped by the document, so a
-        // missing chunk means empty rather than out of range.
-        return Tina::AssetFormat::TileMapWire::EmptyTileId;
-    }
-    const u32 originX = chunkX * authored->chunkSizeCells;
-    const u32 originY = chunkY * authored->chunkSizeCells;
-    const u32 width = (std::min)(static_cast<u32>(authored->chunkSizeCells),
-                                 authored->widthCells - originX);
-    if (width == 0U) {
-        return Tina::AssetFormat::TileMapWire::EmptyTileId;
-    }
-    const auto index =
-        static_cast<Tina::Core::usize>(y - originY) * width + (x - originX);
-    return index < chunk->cells.size()
-               ? chunk->cells[index]
-               : Tina::AssetFormat::TileMapWire::EmptyTileId;
+    return empty;
 }
 
 auto EditorWorkspaceState::appendViewportTileStrokeCell(u32 x, u32 y) noexcept -> bool{
@@ -209,9 +193,8 @@ auto EditorWorkspaceState::beginViewportTileStroke(
         .currentY = cell->y,
         .captured = true,
     };
-    // The chord is not readable yet this frame, so the gesture starts as a
-    // freehand stroke of one cell. processViewportTileStroke promotes it to a
-    // rectangle if Shift turns out to be held.
+    // Start with one cell. processViewportTileStroke tracks Shift throughout
+    // the gesture, including changes after this press.
     return appendViewportTileStrokeCell(cell->x, cell->y);
 }
 
@@ -238,6 +221,94 @@ auto EditorWorkspaceState::updateViewportTileStroke(
     return true;
 }
 
+auto EditorWorkspaceState::tilePaletteIndex(Core::u16 localId) const noexcept
+    -> std::optional<u32>{
+    for (u32 index = 0; index < tilePaletteTileCount_; ++index) {
+        if (tilePaletteTiles_[index].localId == localId) return index;
+    }
+    return std::nullopt;
+}
+
+auto EditorWorkspaceState::syncTilePalette(Tina::PrimaryWindowUITreeUpdater& tree)
+    -> Tina::Core::Status{
+    if (!pendingTilePickFeedback_.empty()) {
+        authoringFeedback_ = pendingTilePickFeedback_;
+        pendingTilePickFeedback_ = {};
+    }
+    const auto* file = previewTilesetAsset_ && assetResources_.system
+        ? assetResources_.system->tryGet(previewTilesetAsset_) : nullptr;
+    const auto hash = file ? file->header().contentHash : Core::ContentHash{};
+    const bool editing = tileMapEditingContext();
+    const bool changed = !tilePaletteProjectionInitialized_ ||
+        observedTilePaletteTilesetAsset_ != previewTilesetAsset_ ||
+        observedTilePaletteTilesetHash_ != hash;
+    // Changing tabs changes whether rows are enabled, but does not require
+    // decoding the tileset or formatting all its labels again.
+    if (changed) {
+        tilePaletteTileCount_ = 0U;
+        if (file) {
+            auto payload = Tina::AssetFormat::parseTilesetPayload(file->payload());
+            if (!payload) return Core::failure(std::move(payload.error()));
+            const u32 count = (std::min)(payload->tileCount,
+                                         static_cast<u32>(tilePaletteTiles_.size()));
+            for (u32 index = 0; index < count; ++index) {
+                const auto tile = payload->tile(index);
+                if (!tile) continue;
+                tilePaletteTiles_[tilePaletteTileCount_] = *tile;
+                tilePaletteLabels_[tilePaletteTileCount_] = "Tile " + std::to_string(tile->localId);
+                ++tilePaletteTileCount_;
+            }
+        }
+    }
+    if (changed || observedTilePaletteEditingContext_ != editing) {
+        pendingTilePaletteReveal_.reset();
+        if (tilePaletteTileCount_ != 0U && (editing || changed)) {
+            // A different tileset may reorder its entries or omit the last
+            // brush entirely. Preserve an available brush by local id.
+            const u32 index = tilePaletteIndex(selectedTileId_).value_or(0U);
+            selectedTileId_ = tilePaletteTiles_[index].localId;
+            if (editing) pendingTilePaletteReveal_ = index;
+        }
+        if (auto status = tree.clearVirtualGridViewSelection(tilePaletteGrid_); !status) {
+            return status;
+        }
+        if (auto status = tree.invalidateVirtualGridViewItems(tilePaletteGrid_); !status) {
+            return status;
+        }
+        observedTilePaletteTilesetAsset_ = previewTilesetAsset_;
+        observedTilePaletteTilesetHash_ = hash;
+        observedTilePaletteEditingContext_ = editing;
+        tilePaletteProjectionInitialized_ = true;
+    }
+    if (!editing || tilePaletteTileCount_ == 0U) return Core::success();
+
+    if (pendingTilePaletteReveal_) {
+        // The old grid selection is still live just after a viewport pick.
+        // Publish the brush first, waiting for layout if the grid just opened.
+        auto metrics = tree.virtualGridViewMetrics(tilePaletteGrid_);
+        if (!metrics) return Core::failure(std::move(metrics.error()));
+        if (metrics->logicalColumnCount == 0U || metrics->logicalItemCount != tilePaletteTileCount_ ||
+            metrics->viewportSize.height <= 0.0F) {
+            return Core::success();
+        }
+        const u32 index = *pendingTilePaletteReveal_;
+        if (auto status = tree.setVirtualGridViewSelectedIndex(tilePaletteGrid_, index); !status) {
+            return status;
+        }
+        if (auto status = tree.scrollVirtualGridViewToIndex(tilePaletteGrid_, index); !status) {
+            return status;
+        }
+        pendingTilePaletteReveal_.reset();
+        return Core::success();
+    }
+    auto selection = tree.virtualGridViewSelection(tilePaletteGrid_);
+    if (!selection) return Core::failure(std::move(selection.error()));
+    if (selection->hasValue() && selection->logicalIndex < tilePaletteTileCount_) {
+        selectedTileId_ = tilePaletteTiles_[selection->logicalIndex].localId;
+    }
+    return Core::success();
+}
+
 auto EditorWorkspaceState::pickViewportTileUnderCursor(
     UI::UILogicalPoint position) noexcept -> bool{
     if (!authoringEnabled() || !tileMapEditingContext()) {
@@ -251,12 +322,18 @@ auto EditorWorkspaceState::pickViewportTileUnderCursor(
     if (sampled == Tina::AssetFormat::TileMapWire::EmptyTileId) {
         // Picking empty would set an unpaintable brush: id 0 is the erase value,
         // so adopting it would silently turn Paint into Erase.
-        authoringFeedback_ = "Tile pick found an empty cell; brush unchanged";
+        pendingTilePickFeedback_ = "Tile pick found an empty cell; brush unchanged";
         return true;
     }
-    selectedTileId_ = sampled;
-    // Let the palette re-derive its highlight from the new brush id.
-    observedTilePaletteSelection_.reset();
+    // The palette can be scrolled away or still show the previous selection.
+    // Resolve by local id, including sparse ids, before changing the brush.
+    if (const auto index = tilePaletteIndex(sampled)) {
+        selectedTileId_ = sampled;
+        pendingTilePaletteReveal_ = index;
+        pendingTilePickFeedback_ = {};
+        return true;
+    }
+    pendingTilePickFeedback_ = "Picked tile is unavailable in the palette; brush unchanged";
     return true;
 }
 
