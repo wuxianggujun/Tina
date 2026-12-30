@@ -229,11 +229,11 @@ class RejectingFrameResourceSink final : public Render::FrameResourceSink {
 };
 
 [[nodiscard]] std::unique_ptr<UI::UIContext> createContext(
-    Platform::WindowId window)
+    Platform::WindowId window, usize paintCapacity = 0)
 {
     auto result = UI::UIContext::Create(
         window,
-        {.nodeCapacity = 3, .rootCapacity = 1});
+        {.nodeCapacity = 3, .rootCapacity = 1, .paintSnapshotCapacity = paintCapacity});
     EXPECT_TRUE(result.has_value()) << (result ? "" : result.error().message);
     return result ? std::move(*result) : nullptr;
 }
@@ -404,6 +404,159 @@ TEST_F(UIRenderDisplayListTest, UsesOutwardFractionalRoundingAndRetainsBoundsOut
     const Render::UIPixelRect* clip = result->displayList.resolveClip(clipId);
     ASSERT_NE(clip, nullptr);
     EXPECT_EQ(*clip, (Render::UIPixelRect{10, 20, 7, 5}));
+}
+
+TEST_F(UIRenderDisplayListTest, SquarePanelKeepsBevelWidthsAndCornersAcrossDpiAndOffsets)
+{
+    auto context = createContext(window, 5);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto updater = context->authoring().treeUpdater(root);
+    ASSERT_TRUE(updater);
+    auto panel = updater->createElement(root.rootNodeId(), UI::makePanelElement());
+    ASSERT_TRUE(panel);
+    UI::UIBoxPaint paint;
+    paint.solidFill = UI::UISolidFill{.color = UI::rgb(0x204060)};
+    paint.borderLight = UI::rgb(0xFFFFFF, 128);
+    paint.borderDark = UI::rgb(0x101010);
+    paint.borderWidth = 1.0F;
+    ASSERT_TRUE(updater->setBoxPaint(*panel, paint));
+    TrackingMemoryResource storage;
+    auto builder = createBuilder({.commandCount = 5, .clipCount = 0, .batchCount = 1}, storage);
+    const auto allocations = storage.allocationCount();
+    for (int i = 0; i < 8; ++i)
+    {
+        const float offset = static_cast<float>(i) * 0.5F;
+        UI::UILayoutStyle style;
+        style.size = {UI::UILayoutLength::Px(20.0F), UI::UILayoutLength::Px(16.0F)};
+        style.margin = UI::UIEdgeSpacing::All(offset);
+        ASSERT_TRUE(updater->setLayoutStyle(*panel, style));
+        const auto committed = context->publication().commitLayout({100, 100});
+        ASSERT_TRUE(committed) << committed.error().message;
+        const auto view = context->publication().committedPaint();
+        ASSERT_EQ(view.size(), 5U);
+        ASSERT_EQ(view.entries()[0].worldRect, (UI::UILogicalRect{offset, offset, 20, 16}));
+        for (const auto& edge : view.entries().subspan(1))
+        {
+            EXPECT_EQ(edge.worldRect, view.entries()[0].worldRect);
+            EXPECT_EQ(edge.borderWidth, 1.0F);
+        }
+        for (const u32 dpi : {100U, 125U, 150U, 200U})
+        {
+            SCOPED_TRACE(testing::Message() << dpi << "% offset " << offset);
+            auto result = Integration::buildUIDisplayList(builder, view, {.framebufferViewport = {7, 9, dpi, dpi}});
+            ASSERT_TRUE(result.has_value()) << result.error().message;
+            const auto commands = result->displayList.commands();
+            ASSERT_EQ(commands.size(), 5U);
+            EXPECT_EQ(result->displayList.batches().size(), 1U);
+            const auto box = commands[0].bounds;
+            const u32 t = dpi < 150 ? 1U : 2U;
+            const i32 right = box.x + static_cast<i32>(box.width - t);
+            const i32 bottom = box.y + static_cast<i32>(box.height - t);
+            EXPECT_EQ(commands[1].bounds, (Render::UIPixelRect{box.x, box.y, box.width, t}));
+            EXPECT_EQ(commands[2].bounds, (Render::UIPixelRect{box.x, box.y + static_cast<i32>(t), t, box.height - t}));
+            EXPECT_EQ(commands[3].bounds, (Render::UIPixelRect{box.x, bottom, box.width, t}));
+            EXPECT_EQ(commands[4].bounds, (Render::UIPixelRect{right, box.y, t, box.height - t}));
+            EXPECT_EQ(commands[1].color.alpha, 128U);
+            EXPECT_EQ(commands[2].color, commands[1].color);
+            EXPECT_EQ(commands[3].color.red, 16U);
+            EXPECT_EQ(commands[4].color, commands[3].color);
+        }
+    }
+    EXPECT_EQ(storage.allocationCount(), allocations);
+}
+
+TEST_F(UIRenderDisplayListTest, UnfilledPanelCanDrawEitherBorderPairAtDifferentAxisScales)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root);
+    auto updater = context->authoring().treeUpdater(root);
+    ASSERT_TRUE(updater);
+    auto panel = updater->createElement(root.rootNodeId(), UI::makePanelElement());
+    ASSERT_TRUE(panel);
+    UI::UILayoutStyle style;
+    style.size = {UI::UILayoutLength::Px(20), UI::UILayoutLength::Px(16)};
+    ASSERT_TRUE(updater->setLayoutStyle(*panel, style));
+    auto builder = createBuilder({.commandCount = 2, .clipCount = 0, .batchCount = 1});
+    for (bool light : {true, false})
+    {
+        UI::UIBoxPaint paint;
+        (light ? paint.borderLight : paint.borderDark) = UI::rgb(0x204060);
+        paint.borderWidth = 1.0F;
+        ASSERT_TRUE(updater->setBoxPaint(*panel, paint));
+        ASSERT_TRUE(context->publication().commitLayout({100, 100}));
+        const auto view = context->publication().committedPaint();
+        ASSERT_EQ(view.size(), 2U);
+        auto result = Integration::buildUIDisplayList(builder, view, {.framebufferViewport = {0, 0, 125, 150}});
+        ASSERT_TRUE(result.has_value()) << result.error().message;
+        const auto commands = result->displayList.commands();
+        ASSERT_EQ(commands.size(), 2U);
+        EXPECT_EQ(commands[0].bounds, (Render::UIPixelRect{0, light ? 0 : 22, 25, 2}));
+        EXPECT_EQ(commands[1].bounds, (Render::UIPixelRect{light ? 0 : 24, light ? 2 : 0, 1, 22}));
+    }
+}
+
+TEST_F(UIRenderDisplayListTest, SquareBorderProjectsBeforeClippingAndRespectsNarrowInteriors)
+{
+    using Edge = UI::UICommittedBorderEdge;
+    auto edge = solidEntry(1, {-2, 0, 12, 10}, {0, 0, 100, 100});
+    edge.borderEdge = Edge::Left;
+    edge.borderWidth = 1;
+    auto top = edge;
+    top.paintOrdinal = 2;
+    top.borderEdge = Edge::Top;
+    auto thicker = top;
+    thicker.paintOrdinal = 3;
+    thicker.borderWidth = 2;
+    auto narrow = edge;
+    narrow.paintOrdinal = 4;
+    narrow.worldRect = {0, 0, 2.5F, 10};
+    auto ordinary = solidEntry(5, {0, 0, 1, 10}, edge.effectiveClip);
+    const std::array entries{edge, top, thicker, narrow, ordinary};
+    auto builder = createBuilder({.commandCount = 4, .clipCount = 1, .batchCount = 2});
+    auto result = Integration::buildUIDisplayList(builder, paintView(entries, {100, 100}),
+                                                  {.framebufferViewport = {0, 0, 150, 150}});
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    const auto commands = result->displayList.commands();
+    ASSERT_EQ(commands.size(), 4U);
+    EXPECT_EQ(commands[0].bounds, (Render::UIPixelRect{-3, 0, 18, 2}));
+    EXPECT_TRUE(commands[0].clip.hasClip());
+    EXPECT_EQ(commands[1].bounds, (Render::UIPixelRect{-3, 0, 18, 3}));
+    EXPECT_EQ(commands[2].bounds, (Render::UIPixelRect{0, 2, 1, 13}));
+    EXPECT_EQ(commands[3].bounds, (Render::UIPixelRect{0, 0, 2, 15}));
+}
+
+TEST_F(UIRenderDisplayListTest, RejectsMalformedSquareEdgeMetadataBeforePublication)
+{
+    auto builder = createBuilder({.commandCount = 1, .clipCount = 0, .batchCount = 1});
+    const auto reject = [&](UI::UICommittedPaintEntry entry) {
+        const std::array entries{entry};
+        auto result = Integration::buildUIDisplayList(builder, paintView(entries, {100, 100}),
+                                                      {.framebufferViewport = {0, 0, 125, 125}});
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error().code, Core::CoreErrorCode::InvalidArgument);
+        EXPECT_TRUE(builder.publishedView().empty());
+    };
+    auto edge = solidEntry(1, {0, 0, 20, 16}, {0, 0, 100, 100});
+    edge.borderWidth = 1;
+    reject(edge);
+    edge.borderEdge = static_cast<UI::UICommittedBorderEdge>(255);
+    reject(edge);
+    edge.borderEdge = UI::UICommittedBorderEdge::Right;
+    for (float width : {0.0F, -1.0F, 8.0F, (std::numeric_limits<float>::quiet_NaN)()})
+    {
+        edge.borderWidth = width;
+        reject(edge);
+    }
+    edge.borderWidth = 1;
+    edge.rotationRadians = 1;
+    reject(edge);
+    edge.rotationRadians = 0;
+    edge.cornerRadii = UI::UILogicalCornerRadii::uniform(1);
+    reject(edge);
 }
 
 TEST_F(UIRenderDisplayListTest, RoundedPanelSnapsOppositeBorderWidthsTogetherAcrossDpiAndOffsets)

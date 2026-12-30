@@ -224,6 +224,18 @@ struct LayoutDebugOutlines final {
             return invalidInput(
                 "Committed UI paint ordinals must be strictly increasing");
         }
+        if (entry.borderEdge != UI::UICommittedBorderEdge::None || entry.borderWidth != 0.0F)
+        {
+            if (entry.borderEdge < UI::UICommittedBorderEdge::Top ||
+                entry.borderEdge > UI::UICommittedBorderEdge::Right ||
+                entry.kind != UI::UICommittedPaintKind::SolidQuad || !entry.cornerRadii.isZero() ||
+                entry.rotationRadians != 0.0F || entry.roundedBorderInset != 0.0F ||
+                !(entry.borderWidth > 0.0F) || entry.worldRect.width <= 2.0F * entry.borderWidth ||
+                entry.worldRect.height <= 2.0F * entry.borderWidth)
+            {
+                return invalidInput("A UI border edge requires an unrotated square-cornered box with room for its inset");
+            }
+        }
         if (entry.roundedBorderInset != 0.0F && !validRoundedInset(entry, previous))
         {
             return invalidInput("A rounded UI fill must match the immediately preceding border");
@@ -841,16 +853,49 @@ struct ProjectedQuad final {
 
 // The outer box has already been projected, including any transient offset.
 // Snap the thickness once per axis, keeping at least one interior pixel.
+[[nodiscard]] u32 borderPixels(float inset, u32 extent, double scale) noexcept
+{
+    if (extent < 3) { return 0; }
+    return static_cast<u32>(std::clamp(std::round(inset * scale), 1.0,
+                                       static_cast<double>((extent - 1) / 2)));
+}
+
+struct ProjectedBorder final {
+    UI::UILogicalRect box{};
+    float width = 0.0F;
+    Render::UIPixelRect outer{};
+    u32 dx = 0;
+    u32 dy = 0;
+
+    [[nodiscard]] Render::UIPixelRect edge(UI::UICommittedBorderEdge side) const noexcept
+    {
+        // Preserve the authored bevel: top/left first, then bottom/right.
+        // The half-open far edge may be INT32_MAX + 1. Offset in i64.
+        const auto offset = [](i32 start, u32 distance) {
+            return static_cast<i32>(static_cast<i64>(start) + distance);
+        };
+        using enum UI::UICommittedBorderEdge;
+        switch (side)
+        {
+        case Top: return {outer.x, outer.y, outer.width, dy};
+        case Left: return {outer.x, offset(outer.y, dy), dx, outer.height - dy};
+        case Bottom:
+            if (dy == 0) { return {}; }
+            return {outer.x, offset(outer.y, outer.height - dy), outer.width, dy};
+        case Right:
+            if (dx == 0) { return {}; }
+            return {offset(outer.x, outer.width - dx), outer.y, dx, outer.height - dy};
+        case None: return {};
+        }
+        return {};
+    }
+};
+
 void insetRoundedBox(Render::UIPixelRect& bounds, Render::UIPixelCornerRadii& radii,
                      float inset, const PixelProjection& projection) noexcept
 {
-    const auto pixels = [inset](u32 extent, double scale) -> u32 {
-        if (extent < 3) { return 0; }
-        return static_cast<u32>(std::clamp(std::round(inset * scale), 1.0,
-                                           static_cast<double>((extent - 1) / 2)));
-    };
-    const u32 dx = pixels(bounds.width, projection.scaleX);
-    const u32 dy = pixels(bounds.height, projection.scaleY);
+    const u32 dx = borderPixels(inset, bounds.width, projection.scaleX);
+    const u32 dy = borderPixels(inset, bounds.height, projection.scaleY);
     bounds.x += static_cast<i32>(dx);
     bounds.y += static_cast<i32>(dy);
     bounds.width -= 2 * dx;
@@ -1315,6 +1360,7 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
     // Fixed cache slots stay put until this build ends. NineSlice patches can
     // reuse the last lookup (including misses) without hashing the key again.
     const UIRenderImageResolutionCacheEntry* lastImage = nullptr;
+    ProjectedBorder lastBorder;
     // Only a validated border/fill pair may reuse the preceding projection.
     Render::UIPixelRect boundsValue{};
     Render::UIPixelCornerRadii cornerRadii{};
@@ -1370,6 +1416,19 @@ Core::Result<UIRenderDisplayListBuild> buildUIDisplayList(
             }
             boundsValue = projected->bounds;
             explicitVertices = projected->vertices;
+        }
+        else if (entry.borderEdge != UI::UICommittedBorderEdge::None)
+        {
+            // Key on transformed geometry only. Each edge retains its own color and scissor.
+            if (lastBorder.width != entry.borderWidth || lastBorder.box != worldRect)
+            {
+                auto outer = projectRect(worldRect, *projection, std::nullopt, false);
+                if (!outer) { return Core::failure(std::move(outer.error())); }
+                lastBorder = {worldRect, entry.borderWidth, *outer,
+                              borderPixels(entry.borderWidth, outer->width, projection->scaleX),
+                              borderPixels(entry.borderWidth, outer->height, projection->scaleY)};
+            }
+            boundsValue = lastBorder.edge(entry.borderEdge);
         }
         else if (entry.roundedBorderInset > 0.0F)
         {

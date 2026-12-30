@@ -359,72 +359,29 @@ void appendBoxChromePaints(std::pmr::vector<UICommittedPaintEntry>& output,
     {
         return;
     }
-    const float borderWidth = paint.borderWidth;
+    const auto appendEdge = [&](UICommittedBorderEdge edge, UIPremultipliedRgba8Color color) {
+        output.push_back(UICommittedPaintEntry{
+            .node = node,
+            .worldRect = worldRect,
+            .effectiveClip = effectiveClip,
+            .paintOrdinal = nextPaintOrdinal,
+            .solidFill = color,
+            .borderEdge = edge,
+            .borderWidth = paint.borderWidth,
+        });
+        ++nextPaintOrdinal;
+    };
     if (paint.borderLight.alpha != 0)
     {
-        const UIPremultipliedRgba8Color light = premultiply(paint.borderLight);
-        output.push_back(UICommittedPaintEntry{
-            .node = node,
-            .worldRect =
-                UILogicalRect{
-                    .x = worldRect.x,
-                    .y = worldRect.y,
-                    .width = worldRect.width,
-                    .height = normalizeFloat(borderWidth),
-                },
-            .effectiveClip = effectiveClip,
-            .paintOrdinal = nextPaintOrdinal,
-            .solidFill = light,
-        });
-        ++nextPaintOrdinal;
-        output.push_back(UICommittedPaintEntry{
-            .node = node,
-            .worldRect =
-                UILogicalRect{
-                    .x = worldRect.x,
-                    .y = normalizeFloat(worldRect.y + borderWidth),
-                    .width = normalizeFloat(borderWidth),
-                    .height = normalizeFloat(worldRect.height - borderWidth),
-                },
-            .effectiveClip = effectiveClip,
-            .paintOrdinal = nextPaintOrdinal,
-            .solidFill = light,
-        });
-        ++nextPaintOrdinal;
+        const auto light = premultiply(paint.borderLight);
+        appendEdge(UICommittedBorderEdge::Top, light);
+        appendEdge(UICommittedBorderEdge::Left, light);
     }
     if (paint.borderDark.alpha != 0)
     {
-        const UIPremultipliedRgba8Color dark = premultiply(paint.borderDark);
-        output.push_back(UICommittedPaintEntry{
-            .node = node,
-            .worldRect =
-                UILogicalRect{
-                    .x = worldRect.x,
-                    .y = normalizeFloat(worldRect.y + worldRect.height -
-                                        borderWidth),
-                    .width = worldRect.width,
-                    .height = normalizeFloat(borderWidth),
-                },
-            .effectiveClip = effectiveClip,
-            .paintOrdinal = nextPaintOrdinal,
-            .solidFill = dark,
-        });
-        ++nextPaintOrdinal;
-        output.push_back(UICommittedPaintEntry{
-            .node = node,
-            .worldRect =
-                UILogicalRect{
-                    .x = normalizeFloat(worldRect.x + worldRect.width -
-                                        borderWidth),
-                    .y = worldRect.y,
-                    .width = normalizeFloat(borderWidth),
-                    .height = normalizeFloat(worldRect.height - borderWidth),
-                },
-            .effectiveClip = effectiveClip,
-            .paintOrdinal = nextPaintOrdinal,
-            .solidFill = dark,
-        });
-        ++nextPaintOrdinal;
+        const auto dark = premultiply(paint.borderDark);
+        appendEdge(UICommittedBorderEdge::Bottom, dark);
+        appendEdge(UICommittedBorderEdge::Right, dark);
     }
 }
 

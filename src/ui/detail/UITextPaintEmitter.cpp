@@ -74,10 +74,10 @@ Core::Status appendBatch(std::pmr::vector<UICommittedPaintEntry>& output,
             .kind = UICommittedPaintKind::Glyph,
             .atlasX = placed->atlasX, .atlasY = placed->atlasY,
             .atlasWidth = placed->width, .atlasHeight = placed->height, .atlasPage = 0,
-            .glyphImageKind = glyph.imageKind, .glyphDistanceRange = glyph.distanceRange,
+            .glyphImageKind = glyph.imageKind, .glyphPixelSnap = style.pixelSnap,
+            .glyphDistanceRange = glyph.distanceRange,
             .glyphRunOrigin = {startX, startY + static_cast<float>(glyph.line) * style.logicalSize *
                                                style.lineHeightScale + batch.baselineFromLineTop},
-            .glyphPixelSnap = style.pixelSnap,
         });
     }
     return Core::success();

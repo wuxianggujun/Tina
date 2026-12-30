@@ -2,6 +2,10 @@
 
 ## 本次接口迁移
 
+- 直角边框的 `UICommittedPaintEntry` 用 `borderEdge` 标识上、左、下、右边，`borderWidth` 保存逻辑边宽。
+  此时 `worldRect` 记录完整外框，单条边的实际像素范围见 DisplayList 的 `bounds`。仅无旋转、无圆角的
+  SolidQuad 支持该标记，外框宽高都必须大于两倍边宽。其余条目保持 `None` 和 0。读取快照的程序需与 SDK 一起重编。
+  手工指定初始化字形条目时，`glyphPixelSnap` 现在紧随 `glyphImageKind`，位于 `glyphDistanceRange` 之前。
 - `UICommittedPaintEntry::roundedBorderInset` 仅用于圆角边框紧随其后的内层填充，单位是逻辑像素。
   手工构造快照时，其余条目保持默认值 0。内层必须与前一条外框的节点、布局序号、裁剪和内收矩形匹配，
   配对无效会返回 `InvalidArgument`。正常使用 `UIBoxPaint` 的调用方无需改动。
