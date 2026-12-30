@@ -2025,7 +2025,8 @@ namespace Tina::UI {
     }
     const bool layoutChanged = state.thickness != normalized->thickness ||
                                state.minThumbExtent != normalized->minThumbExtent;
-    Core::Status dirty = layoutChanged ? markLayoutStyleDirty(scrollView) : markPaintDirty(scrollView);
+    Core::Status dirty = layoutChanged ? markLayoutStyleDirty(scrollView)
+                                       : markPaintDirtyBatch({scrollView}, PaintInvalidation::VisualOnly);
     if (!dirty)
     {
         return dirty;
