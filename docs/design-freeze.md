@@ -34,7 +34,7 @@
 | Asset 稳定借用 | Lease 保活 Store/payload；长期 facade 指针由 `AssetSystemBorrow` 固定地址，活跃 borrow 下拒绝 move | [0058](adr/0058-asset-system-stable-borrow.md) | 稳定 Store、borrow 与 move/release 边界已落地；不等于 Lease 消费者可以跳过自己的终态确认 |
 | Audio 关闭 | realtime callback 纳入 Host 剩余 deadline；超时保留 `Stopping` owner 并由原 owner 重试，不 detach/强杀/提前释放 | [0057](adr/0057-retryable-audio-shutdown.md) | `AudioEngine::shutdownFor`、Host deadline 接线与 timeout/retry 回归已落地 |
 | 消费边界 | GPU 实例 retirement 不隐式卸载共享 CPU Asset；State/Frame/Render/UI 消费同一已提交窗口事实 | [0056](adr/0056-resource-residency-and-window-snapshots.md) | 源码迁移、同 Asset 多 registry 与 resize/suspend/replacement 回归已写入，等待集中门禁 |
-| SDK 归档 | 核心与已启用 Tina adapter 统一 `Tina::GameSDK` 实体静态库；内部 OBJECT 分组不导出，能力/配置/build-id 单轨发布 | [0055](adr/0055-single-runtime-archive.md) | 决策实施时版本为 0.1.0，当前源码 epoch 为 0.5.0；已发布 0.3.0 证据不覆盖新 API/ABI；发布证据按具体 build-id 记录 |
+| SDK 归档 | 核心与已启用 Tina adapter 统一 `Tina::GameSDK` 实体静态库；内部 OBJECT 分组不导出，能力/配置/build-id 单轨发布 | [0055](adr/0055-single-runtime-archive.md) | 当前源码 epoch 为 0.6.0。发布证据按具体 build-id 记录，升级时须重编消费者。 |
 | 3D gameplay owner | 产品持有单 Prefab 实例的 animation/physics/resource 生命周期；Editor Play 运行态与 authoring document 隔离 | [0054](adr/0054-gameplay3d-scene-runtime.md) | `Scene3DRuntime`、Prefab v5、AnimationClip v2 与可选 Scene3D physics bridge 已落地；真实 Play/Stop 与发布 consumer 另验 |
 | Host 关闭 | 所有 State scope 先取消，共享 deadline join；超时保留 Stopping owner，owner thread 可重试 | [0053](adr/0053-retryable-host-shutdown.md) | Host/startup/transition 关闭路径已落地；Audio deadline 由 0057 扩充，不能在 timeout 后继续释放被引用 owner |
 | 内存/容量 | 按需增长、热路径复用、缓存字节预算；固定容量不再是全引擎约束 | [0052](adr/0052-demand-driven-memory-policy.md) | 策略 Accepted，现有 owner 按模块迁移；见 [内存策略](memory-policy.md)，不等于全引擎已动态化 |

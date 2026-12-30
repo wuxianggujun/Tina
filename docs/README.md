@@ -14,7 +14,7 @@ Tina 文档按用途分为四类，避免把设计目标、当前事实和一次
 冲突时优先级为：当前源码/CMake/实际运行结果 > Accepted ADR 与设计冻结清单 > 主题文档 >
 历史证据。测试数量属于易变证据，不应用来定义架构完成度。
 
-当前 SDK 源码 epoch 为 **0.5.0**（尚未重新安装/发布）：
+当前 SDK 版本为 **0.6.0**。从旧版本升级时请先阅读[公开接口迁移说明](public-api.md)。
 
 - 实体单库 `Tina::GameSDK`：[ADR 0055](adr/0055-single-runtime-archive.md)
 - AudioClip v2 MemoryPcm / EncodedStream（stream cook 为 Ogg Opus，专用解码线程）：[ADR 0069](adr/0069-audio-clip-residency.md)、[ADR 0070](adr/0070-encoded-stream-opus-thread.md)

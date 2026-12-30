@@ -77,7 +77,7 @@ function(tina_verify_version_request requested_version requested_range
     endif()
 endfunction()
 
-tina_verify_version_request("0.5.0" "" TRUE TRUE)
+tina_verify_version_request("0.6.0" "" TRUE TRUE)
 tina_verify_version_request("0.0.1" "" FALSE FALSE)
 tina_verify_version_request("0.1.0" "" FALSE FALSE)
 tina_verify_version_request("0.2.0" "" FALSE FALSE)
@@ -85,9 +85,11 @@ tina_verify_version_request("0.3.0" "" FALSE FALSE)
 tina_verify_version_request("0.3.1" "" FALSE FALSE)
 tina_verify_version_request("0.4.0" "" FALSE FALSE)
 tina_verify_version_request("0.4.1" "" FALSE FALSE)
+tina_verify_version_request("0.5.0" "" FALSE FALSE)
 tina_verify_version_request("0.5.1" "" FALSE FALSE)
-tina_verify_version_request("0.5.0.0" "" FALSE FALSE)
-tina_verify_version_request("0.5.0" "0.5.0...<0.5.1" FALSE FALSE)
+tina_verify_version_request("0.6.1" "" FALSE FALSE)
+tina_verify_version_request("0.6.0.0" "" FALSE FALSE)
+tina_verify_version_request("0.6.0" "0.6.0...<0.6.1" FALSE FALSE)
 
 message(STATUS
-    "Verified Tina SDK strict exact-version policy: 0.5.0 exact; old, adjacent, tweak, and range requests rejected")
+    "Verified Tina SDK strict exact-version policy: 0.6.0 exact; old, adjacent, tweak, and range requests rejected")

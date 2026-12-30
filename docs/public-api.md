@@ -1,6 +1,11 @@
 # Public API
 
-## 本次接口迁移
+## SDK 0.6.0 接口迁移
+
+将游戏的 `find_package` 请求改为 `0.6.0 EXACT`，重新配置并重编所有使用 Tina 头文件的目标。
+菜单可调用 [`hasCommittedLayout(node)`](ui.md) 判断新控件是否已发布，再设置默认焦点。
+TextEdit 的选区和光标通过 `followsGlyphRun` 共用字形基线与吸附策略。手工构造装饰条目时，
+该标记只能用于无旋转、无圆角的普通 SolidQuad，不能同时标记为边框或网格。
 
 - DataGrid 的表头和单元格使用 `UICommittedPaintEntry::gridPart` 区分背景、右线和底线。`worldRect` 保存
   完整单元格，圆角内层填充保留内收矩形。分隔线的像素范围见 DisplayList 的 `bounds`。网格条目只允许无旋转的
@@ -81,14 +86,14 @@ SaveStore 删除 slot 数量配置，Editor World2D/World3D document 删除重�
 当前 SDK 通过安装前缀中的版本化 `TinaConfig.cmake` 使用，唯一公开链接目标是实体静态库：
 
 ```cmake
-find_package(Tina 0.5.0 EXACT CONFIG REQUIRED)
+find_package(Tina 0.6.0 EXACT CONFIG REQUIRED)
 target_link_libraries(game PRIVATE Tina::GameSDK)
 ```
 
 桌面游戏可以要求包具备 Desktop 能力，但仍链接同一个库：
 
 ```cmake
-find_package(Tina 0.5.0 EXACT CONFIG REQUIRED COMPONENTS Desktop)
+find_package(Tina 0.6.0 EXACT CONFIG REQUIRED COMPONENTS Desktop)
 target_link_libraries(game PRIVATE Tina::GameSDK)
 ```
 
@@ -234,7 +239,7 @@ minidump、CrashContext、POSIX fatal-signal 栈回溯、恢复执行或损坏�
 ### Android installed SDK
 
 启用 Android + RenderBgfx 的 SDK 具有 `Android` capability。产品使用
-`find_package(Tina 0.5.0 EXACT CONFIG REQUIRED COMPONENTS Android UIFreetype)`，仍只链接
+`find_package(Tina 0.6.0 EXACT CONFIG REQUIRED COMPONENTS Android UIFreetype)`，仍只链接
 `Tina::GameSDK`。`<tina/android/AndroidEngine.hpp>` 的 `Android::CreateEngine(config, options)`
 组合 Android 窗口、bgfx、bounded task 与可选字体，不再要求消费端包含 `src/render/bgfx` 私有头。
 `EngineInstance::host` 是 owner；`platform` 是同一 backend 的借用 lifecycle facet，host 停止/销毁后不可使用。

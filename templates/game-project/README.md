@@ -1,6 +1,6 @@
 # MyGame
 
-Tina 0.5.0 桌面游戏模板。游戏只链接 **`Tina::GameSDK`**，对应一个 `Tina.lib` / `libTina.a`；Editor 不在 Game SDK 内。
+Tina 0.6.0 桌面游戏模板。游戏只链接 **`Tina::GameSDK`**，对应一个 `Tina.lib` / `libTina.a`；Editor 不在 Game SDK 内。
 
 ## 目录与职责
 
@@ -32,7 +32,7 @@ cmake --build --preset default
 ## 单库与能力
 
 ```cmake
-find_package(Tina 0.5.0 EXACT CONFIG REQUIRED COMPONENTS Desktop)
+find_package(Tina 0.6.0 EXACT CONFIG REQUIRED COMPONENTS Desktop)
 tina_add_game_content(mygame_content SOURCES GameApplication.cpp)
 tina_add_desktop_frontend(mygame SOURCES main.cpp CONTENT mygame_content INSTALL)
 ```
@@ -72,7 +72,7 @@ SDK 需包含 `tina_assetc`（生产时开启 `TINA_BUILD_TOOLS`），或设置 
 
 ## 像素精灵图集
 
-以一张 64×32 的 PNG 为例，横向切成两个 32×32 的 Sprite。0.5.0 的自定义构建期 cooker 可以用
+以一张 64×32 的 PNG 为例，横向切成两个 32×32 的 Sprite。0.6.0 的自定义构建期 cooker 可以用
 `<tina/asset/MediaCook.hpp>` 中的公开接口配置采样。下面的函数接收源文件和资源根目录的 UTF-8 绝对路径。
 
 ```cpp

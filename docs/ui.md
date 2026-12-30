@@ -140,7 +140,7 @@ Runtime 私有持有主窗口 UIContext；普通游戏不取得裸 `UIContext*`�
 不要用 `committedLayoutRect(button)` 试探。即使回调处理了 `InvalidNode` 并返回成功，
 `finishPhase()` 仍会返回该错误。此时直接请求焦点也可能触发 `InvalidFocusTarget`。
 
-开发分支的两个 updater 都支持 `hasCommittedLayout(node)`。它按完整节点 ID 查询上次成功发布的布局，
+SDK 0.6.0 的两个 updater 都支持 `hasCommittedLayout(node)`。它按完整节点 ID 查询上次成功发布的布局，
 无需扫描语义列表或猜测等待帧数。存活且属于当前根的节点尚未发布时返回成功值 `false`。
 必须先检查 Result 是否成功，再读布尔值。跨根或已销毁的节点仍会导致阶段失败。
 节点即使 Hidden、Collapsed 或刚修改布局也可能返回 `true`，调用方仍需确认按钮可见、已启用且在当前焦点范围内。
@@ -161,33 +161,8 @@ Tina::Core::Status focusPublishedButton(Tina::PrimaryWindowUITreeUpdater& tree,
 }
 ```
 
-已安装的 Desktop 0.5.0 没有该方法。普通可见的 `makeButtonElement()` 按钮可改用上次发布的语义快照。
-在 `onEnter()` 保存新按钮的完整 ID 并设置 `pendingFocus = true`。以下辅助函数从 `updateUI()` 调用，
-只在菜单拥有输入权、目标可聚焦且未被模态层遮挡时执行。用户主动选择其他控件时取消等待。
-
-```cpp
-#include <tina/runtime/PhaseContexts.hpp>
-
-Tina::Core::Status focusMenuButton(Tina::UIUpdateContext& ctx,
-    Tina::UI::UIRootOwner& root, Tina::UI::UINodeId button, bool& pendingFocus)
-{
-    if (!pendingFocus || !ctx.hasPrimaryWindowUI()) return Tina::Core::success();
-    auto view = ctx.committedSemantics();
-    if (!view) return Tina::Core::failure(view.error());
-    for (const auto& entry : view->entries()) {
-        if (entry.node != button || !entry.enabled) continue;
-        auto tree = ctx.primaryWindowUITreeUpdater(root);
-        if (!tree) return Tina::Core::failure(tree.error());
-        auto status = tree->requestFocus(button);
-        if (status) pendingFocus = false;
-        return status;
-    }
-    return Tina::Core::success(); // 下次 updateUI 再查，继续处理本帧其他 UI 工作。
-}
-```
-
-等待期间每次调用最多扫描一遍语义条目。未找到 ID 不会触发节点查询错误。隐藏、合并到父语义或未发布独立语义的
-节点可能始终没有条目。0.5.0 没有通用的逐节点布局就绪查询或发布回调，`layoutRevision()` 也只反映全局变化。
+在 `onEnter()` 保存新按钮的完整 ID 并设置 `pendingFocus = true`。只在菜单拥有输入权、目标可聚焦且未被
+模态层遮挡时从 `updateUI()` 调用该函数。用户主动选择其他控件时取消等待。
 
 `PrimaryWindowUITreeUpdater` 通过统一 `createElement()` 创建 ListView/TreeView/VirtualGridView/DataGrid，并暴露其 DataSource、
 style/paint、metrics、selection、scroll，以及 Tree expansion 操作；这些 facade 与其他 mutation 一样受 phase epoch 和
