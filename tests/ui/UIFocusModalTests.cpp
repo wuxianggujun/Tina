@@ -289,6 +289,55 @@ TEST_F(UIFocusModalTest, NestedModalTraversalRestoresEachFocusLayer)
     EXPECT_EQ(context->input().defaultActionFocus(), background);
 }
 
+TEST_F(UIFocusModalTest, ModalTextFocusSurvivesRepaintAndReturnsAfterNestedButton)
+{
+    auto context = createContext(window);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto publish = [&] { expectOk(context->publication().commitLayout({200.0F, 200.0F})); };
+    const auto modal = createModal(updater, root.rootNodeId());
+    expectOk(updater.setLayoutStyle(modal, overlay(0.0F, 0.0F, 180.0F, 180.0F)));
+    const auto disabled = createButton(updater, modal);
+    expectOk(updater.setLayoutStyle(disabled, fixedSize(80.0F, 24.0F)));
+    expectOk(updater.setEnabled(disabled, false));
+    const auto field = updater.createElement(modal, UI::makeTextEditElement());
+    ASSERT_TRUE(field.has_value());
+    expectOk(updater.setLayoutStyle(*field, fixedSize(100.0F, 24.0F)));
+    publish();
+    ASSERT_EQ(context->input().defaultActionFocus(), *field);
+    const auto caret = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(caret.has_value());
+
+    const auto revision = context->publication().committedHit().hitRevision();
+    const auto paint = context->publication().committedPaint().paintRevision();
+    expectOk(updater.setBoxPaint(modal, solidFill()));
+    publish();
+    EXPECT_GT(context->publication().committedPaint().paintRevision(), paint);
+    EXPECT_EQ(context->publication().committedHit().hitRevision(), revision);
+    EXPECT_EQ(context->publication().committedTextInputCaretRect(), caret);
+
+    const auto nested = createModal(updater, modal);
+    expectOk(updater.setLayoutStyle(nested, overlay(0.0F, 0.0F, 120.0F, 60.0F)));
+    const auto button = createButton(updater, nested);
+    expectOk(updater.setLayoutStyle(button, fixedSize(80.0F, 24.0F)));
+    publish();
+    EXPECT_EQ(context->input().defaultActionFocus(), button);
+    EXPECT_FALSE(context->publication().committedTextInputCaretRect());
+
+    // An earlier eligible button would win a fresh search. Restore the saved field instead.
+    expectOk(updater.setEnabled(disabled, true));
+    expectOk(updater.destroy(nested));
+    publish();
+    EXPECT_EQ(context->input().defaultActionFocus(), *field);
+    EXPECT_EQ(context->publication().committedTextInputCaretRect(), caret);
+
+    expectOk(updater.destroy(modal));
+    publish();
+    EXPECT_FALSE(context->input().defaultActionFocus().hasValue());
+    EXPECT_FALSE(context->publication().committedTextInputCaretRect());
+}
+
 TEST_F(UIFocusModalTest, ReleasingModalRootRestoresFocusToAnotherRoot)
 {
     auto context = createContext(window);

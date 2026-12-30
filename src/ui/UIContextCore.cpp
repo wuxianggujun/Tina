@@ -751,16 +751,17 @@ void UIContext::Impl::clearImeFocus() noexcept
                : InvalidUIHitEntryIndex;
 }
 
-[[nodiscard]] bool UIContext::Impl::isKeyboardFocusCandidate(UINodeId node, std::span<const UICommittedHitEntry> entries,
-                                            u32 activeModalEntryIndex) const noexcept
+[[nodiscard]] u32 UIContext::Impl::keyboardFocusEntryIndex(
+    UINodeId node, std::span<const UICommittedHitEntry> entries, u32 activeModalEntryIndex) const noexcept
 {
     if (!node.hasValue() || !isNodeEnabled(node))
     {
-        return false;
+        return InvalidUIHitEntryIndex;
     }
     const u32 entryIndex = findHitEntryIndex(node, entries, hitEntryIndexByNodeIndex);
-    return Detail::hitEntryAllowsKeyboardFocus(
-        entryIndex, entries, activeModalEntryIndex);
+    return Detail::hitEntryAllowsKeyboardFocus(entryIndex, entries, activeModalEntryIndex)
+               ? entryIndex
+               : InvalidUIHitEntryIndex;
 }
 
 [[nodiscard]] bool UIContext::Impl::isCommittedKeyboardFocusCandidate(UINodeId node) const noexcept
@@ -776,7 +777,7 @@ void UIContext::Impl::clearImeFocus() noexcept
         return false;
     }
     const auto& hitEntries = committedHitBuffers[publishedHitBufferIndex];
-    return isKeyboardFocusCandidate(node, hitEntries, committedActiveModalEntryIndex);
+    return keyboardFocusEntryIndex(node, hitEntries, committedActiveModalEntryIndex) != InvalidUIHitEntryIndex;
 }
 
 [[nodiscard]] bool UIContext::Impl::isCommittedTextEditFocusCandidate(UINodeId node) const noexcept

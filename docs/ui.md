@@ -748,8 +748,11 @@ Down/Up 之间变化不会泄漏半个 transition。read-only 或边界值目标
 `activeFocusScope()` 返回当前焦点最近的已发布范围。没有有效焦点或范围时返回活动 Modal，若无 Modal 则返回空节点。
 显式调用 `requestFocus()` 时，未提交、隐藏、禁用、不可命中、不可聚焦或处于活动模态框外的节点会被拒绝。
 最后绘制的 committed visible Modal 是 active Modal，屏蔽下层 hit/Tab 并消费 backdrop 输入；嵌套 Modal
-逐层保存/恢复 focus，跨 root Modal 释放后也恢复原 root 的有效焦点。commit 的 Modal/focus/capture
-变化与 paint/semantics 一起事务发布，失败提交不发送 `PointerCancel`、不释放旧 capture。空间方向导航
+逐层保存和恢复焦点，跨 root Modal 释放后也恢复原 root 的有效焦点。提交时用同一条已校验的命中记录
+确定键盘焦点和文本输入目标。打开 Modal 时若原焦点不可用，按命中顺序选取范围内首个可聚焦控件。
+关闭内层 Modal 后，外层原先聚焦的 TextEdit 若仍可用，会恢复焦点和可见区域内的插入光标。
+即使打开外层 Modal 前没有焦点，这条规则也适用。Modal、焦点和指针捕获的变化与绘制和语义快照一起发布。
+提交失败时不发送 `PointerCancel`，也不释放旧捕获。空间方向导航
 沿用已发布的 Modal 和 Contain 范围，优先选择与当前控件沿移动方向对齐的目标，几何评分相同时按绘制顺序选择。
 只有评分可能胜出的目标才检查焦点范围和实时状态。禁用、不可命中及 Dropdown/List/Tree 的内部项不会成为
 通用候选。Dropdown、ListView、TreeView 与 TextEdit 始终优先执行各自的方向命令。

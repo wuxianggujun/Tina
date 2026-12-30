@@ -583,19 +583,17 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
         }
     });
 
-    const auto firstFocusCandidateWithin = [&](u32 scopeEntryIndex) noexcept {
+    const auto firstFocusEntryWithin = [&](u32 scopeEntryIndex) noexcept {
         for (u32 entryIndex = 0; entryIndex < candidateHitEntries.size(); ++entryIndex)
         {
-            const UICommittedHitEntry& entry = candidateHitEntries[entryIndex];
-            if (entry.policy == UIPointerHitPolicy::Targetable && contains(entry.node) &&
-                isNodeEnabled(entry.node) && hasBehavior(entry.behaviors, UIElementBehavior::Focusable) &&
-                hitEntryAllowedByModal(entry, candidateActiveModalEntryIndex) &&
+            if (Detail::hitEntryAllowsKeyboardFocus(entryIndex, candidateHitEntries, scopeEntryIndex) &&
+                isNodeEnabled(candidateHitEntries[entryIndex].node) &&
                 hitEntryIsWithinScope(entryIndex, scopeEntryIndex, candidateHitEntries))
             {
-                return entry.node;
+                return entryIndex;
             }
         }
-        return UINodeId{};
+        return InvalidUIHitEntryIndex;
     };
 
     UINodeId desiredFocus = defaultActionFocusButton;
@@ -614,11 +612,30 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
             }
         }
 
-        const u32 previousModalCandidateEntry = findHitEntryIndex(activeModalNode, candidateHitEntries);
+        // Follow enclosing Modals only. Each parent precedes its children in the hit snapshot.
+        const auto hasModalAncestor = [](std::span<const UICommittedHitEntry> entries, u32 modalIndex,
+                                         UINodeId ancestor) noexcept {
+            while (ancestor.hasValue() && modalIndex < entries.size())
+            {
+                const u32 parent = entries[modalIndex].parentEntryIndex;
+                if (parent >= modalIndex)
+                {
+                    break;
+                }
+                modalIndex = entries[parent].modalScopeEntryIndex;
+                if (modalIndex > parent)
+                {
+                    break;
+                }
+                if (entries[modalIndex].node == ancestor)
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
         const bool openingNestedModal =
-            candidateActiveModalEntryIndex < candidateHitEntries.size() &&
-            previousModalCandidateEntry < candidateHitEntries.size() &&
-            hitEntryIsWithinScope(candidateActiveModalEntryIndex, previousModalCandidateEntry, candidateHitEntries);
+            hasModalAncestor(candidateHitEntries, candidateActiveModalEntryIndex, activeModalNode);
         if (openingNestedModal)
         {
             restoreFocus = defaultActionFocusButton;
@@ -631,9 +648,13 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
 
         if (candidateActiveModalNode.hasValue())
         {
-            const bool returningToExistingModal =
-                candidateActiveModalNode.index() < focusRestoreByNodeIndex.size() &&
-                focusRestoreByNodeIndex[candidateActiveModalNode.index()].hasValue() && !openingNestedModal;
+            // An outer Modal opened without prior focus has an empty restore slot.
+            // Its published ancestry survives even if the inner Modal was destroyed.
+            const bool returningToExistingModal = !openingNestedModal &&
+                ((candidateActiveModalNode.index() < focusRestoreByNodeIndex.size() &&
+                  focusRestoreByNodeIndex[candidateActiveModalNode.index()].hasValue()) ||
+                 hasModalAncestor(committedHitBuffers[previousPublishedHitBufferIndex],
+                                  committedActiveModalEntryIndex, candidateActiveModalNode));
             if (!returningToExistingModal)
             {
                 setFocusRestore(candidateActiveModalNode.index(), restoreFocus);
@@ -645,18 +666,20 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
         }
     }
 
-    if (!isKeyboardFocusCandidate(desiredFocus, candidateHitEntries, candidateActiveModalEntryIndex))
+    // Reuse the validated entry for text input, including a Modal's first eligible control.
+    u32 desiredFocusEntryIndex =
+        keyboardFocusEntryIndex(desiredFocus, candidateHitEntries, candidateActiveModalEntryIndex);
+    if (desiredFocusEntryIndex == InvalidUIHitEntryIndex && candidateActiveModalNode.hasValue())
     {
-        desiredFocus = candidateActiveModalNode.hasValue()
-                           ? firstFocusCandidateWithin(candidateActiveModalEntryIndex)
-                           : UINodeId{};
+        desiredFocusEntryIndex = firstFocusEntryWithin(candidateActiveModalEntryIndex);
     }
-
-    const u32 desiredFocusEntryIndex = findHitEntryIndex(desiredFocus, candidateHitEntries);
-    const bool desiredFocusIsTextEdit = desiredFocusEntryIndex < candidateHitEntries.size() &&
-                                        hasBehavior(candidateHitEntries[desiredFocusEntryIndex].behaviors,
-                                                    UIElementBehavior::TextInput);
-    const UINodeId desiredTextFocus = desiredFocusIsTextEdit ? desiredFocus : UINodeId{};
+    const auto* focusEntry = desiredFocusEntryIndex < candidateHitEntries.size()
+                                 ? &candidateHitEntries[desiredFocusEntryIndex]
+                                 : nullptr;
+    desiredFocus = focusEntry ? focusEntry->node : UINodeId{};
+    const UINodeId desiredTextFocus = focusEntry && hasBehavior(focusEntry->behaviors, UIElementBehavior::TextInput)
+                                          ? desiredFocus
+                                          : UINodeId{};
     const bool focusChanged = desiredFocus != defaultActionFocusButton || desiredTextFocus != textInputFocus;
     if (focusChanged)
     {
@@ -679,10 +702,7 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
         PointerInteractionState& pointerState = pointerInteractionStates[pointerIndex];
         const bool clearTextEdit =
             pointerState.armedTextEdit.hasValue() &&
-            (!isLiveTextEdit(pointerState.armedTextEdit) ||
-             !isKeyboardFocusCandidate(pointerState.armedTextEdit, candidateHitEntries,
-                                       candidateActiveModalEntryIndex) ||
-             pointerState.armedTextEdit != desiredFocus);
+            (pointerState.armedTextEdit != desiredFocus || !isLiveTextEdit(pointerState.armedTextEdit));
         const bool clearButton =
             pointerState.armedPrimaryButton.hasValue() &&
             !isPointerInteractionCandidate(pointerState.armedPrimaryButton, candidateHitEntries,
@@ -740,9 +760,7 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
 
     const bool clearTextEditArm =
         armedTextEdit.hasValue() &&
-        (!isLiveTextEdit(armedTextEdit) ||
-         !isKeyboardFocusCandidate(armedTextEdit, candidateHitEntries, candidateActiveModalEntryIndex) ||
-         armedTextEdit != desiredFocus);
+        (armedTextEdit != desiredFocus || !isLiveTextEdit(armedTextEdit));
     const bool clearPrimaryButtonArm =
         armedPrimaryButton.hasValue() &&
         !isPointerInteractionCandidate(armedPrimaryButton, candidateHitEntries, candidateActiveModalEntryIndex);
