@@ -262,7 +262,9 @@ Image content slot 并复用 ImageQuad/resolver/pin/Texture2D/DisplayList/GPU sh
 图片发布 Image role，并要求调用方显式给出 name，不能从 AssetId 或资源文件名推导可访问名称。
 `UITreeUpdater::setImage()` / `clearImage()` 在节点创建后替换或释放同一份 bounded Image slot：失败保留旧
 payload，相同 payload 是 no-op；首次分配消耗一个 slot。intrinsic size / fit / alignment 变化 dirty Measure，
-仅 texture/source-rect/sampling/tint 变化是 paint-only。普通节点的 intrinsic text 与图片互斥。虚拟列表、树和网格行的图由
+仅 texture/source-rect/sampling/tint 变化时，`setImage()` 和 `setImageTint()` 只更新绘制，复用已发布的布局、命中和语义快照。
+tint 的 alpha 为零时省略图片绘制，节点的可访问名称仍保留。同批控件状态变化仍按需更新语义。
+普通节点的 intrinsic text 与图片互斥。虚拟列表、树和网格行的图由
 DataSource 拥有，setter 拒绝。Runtime phase facade 提供同一组方法。
 
 `commitLayout(viewport, safeInsets)` 把系统安全区作为 **root content padding**。root border box 仍铺满

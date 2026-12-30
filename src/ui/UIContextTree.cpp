@@ -3222,7 +3222,8 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
     {
         return Core::success();
     }
-    return markPaintDirty(node);
+    // Accessible names come from the node, never from the texture or atlas region.
+    return markPaintDirtyBatch({node}, PaintInvalidation::VisualOnly);
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::clearImageFromUpdater(UINodeId updaterRoot, UINodeId node)
@@ -3430,10 +3431,8 @@ void UIContext::Impl::destroyRootImmediately(UINodeId root) noexcept
         }
         return Core::success();
     }
-    // Dirty metadata: ImageTint → ColorOrOpacity (Paint only, no Measure).
-    // Local setter detaches stylesheet image tint (override wins).
-    if (Core::Status dirtyStatus =
-            markStylePropertyDirty(node, UIStylePropertyKind::ColorOrOpacity);
+    // Zero alpha suppresses the image quad, not the node's semantics.
+    if (Core::Status dirtyStatus = markPaintDirtyBatch({node}, PaintInvalidation::VisualOnly);
         !dirtyStatus)
     {
         return dirtyStatus;
