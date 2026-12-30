@@ -128,20 +128,33 @@ try {
     return Tina::Core::writePackageFile(path, entries, {.createParents = false});
 }
 
-[[nodiscard]] bool fileIsNewer(const std::filesystem::path& candidate,
-                               const std::filesystem::path& baseline) noexcept
-{
-    std::error_code candidateError;
-    std::error_code baselineError;
-    const auto candidateTime = std::filesystem::last_write_time(candidate, candidateError);
-    if (candidateError) {
-        return false;
+enum class AutosaveFreshness { Eligible, Stale, Unavailable };
+
+[[nodiscard]] AutosaveFreshness checkAutosaveFreshness(
+    const std::filesystem::path& backupPath, const WorkspaceSessionState& session) noexcept
+try {
+    if (!session.hasDocumentPath()) return AutosaveFreshness::Eligible;
+
+    auto savedPath = Tina::Core::Detail::pathFromUtf8Bytes(session.documentPathUtf8);
+    if (session.key.kind == Tina::Editor::EditorDocumentKind::TileMap2D) {
+        // TileMap Save As selects a directory, with the root artifact written last.
+        auto root = Tina::AssetFormat::makeCookedArtifactPath(
+            Tina::AssetFormat::AssetKind::TileMap, session.key.assetId);
+        if (!root) return AutosaveFreshness::Unavailable;
+        savedPath /= root->view();
     }
-    const auto baselineTime = std::filesystem::last_write_time(baseline, baselineError);
-    if (baselineError) {
-        return true;
-    }
-    return candidateTime > baselineTime;
+
+    std::error_code error;
+    const auto backupTime = std::filesystem::last_write_time(backupPath, error);
+    if (error) return AutosaveFreshness::Unavailable;
+    const auto savedTime = std::filesystem::last_write_time(savedPath, error);
+    if (error == std::errc::no_such_file_or_directory) return AutosaveFreshness::Eligible;
+    if (error) return AutosaveFreshness::Unavailable;
+    return backupTime > savedTime ? AutosaveFreshness::Eligible : AutosaveFreshness::Stale;
+} catch (const std::bad_alloc&) {
+    return AutosaveFreshness::Unavailable;
+} catch (const std::filesystem::filesystem_error&) {
+    return AutosaveFreshness::Unavailable;
 }
 
 [[nodiscard]] Tina::Core::Status writeTileMapAutosave(
@@ -576,22 +589,14 @@ auto EditorWorkspaceState::queueAutosaveRestoreScan() noexcept -> void
             }
             return false;
         }
-        if (session->hasDocumentPath()) {
-            auto documentPath = std::filesystem::u8path(
-                session->documentPathUtf8.begin(), session->documentPathUtf8.end());
-            if (key.kind == Tina::Editor::EditorDocumentKind::TileMap2D) {
-                // TileMap Save As selects a directory, with the root artifact written last.
-                auto root = Tina::AssetFormat::makeCookedArtifactPath(
-                    Tina::AssetFormat::AssetKind::TileMap, key.assetId);
-                if (!root) return false;
-                documentPath /= root->view();
-            }
-            if (!fileIsNewer(autosavePath, documentPath)) {
-                session->autosaveRestoreChecked = true;
-                return false;
-            }
+        const auto freshness = checkAutosaveFreshness(autosavePath, *session);
+        if (freshness == AutosaveFreshness::Unavailable) {
+            setAutosaveFailureFeedback(
+                authoringFeedback_, "Autosave scan skipped: could not compare backup and saved file times");
+            return false;
         }
         session->autosaveRestoreChecked = true;
+        if (freshness == AutosaveFreshness::Stale) return false;
         pendingAutosaveRestoreKey_ = key;
         return true;
     };
@@ -726,6 +731,13 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
     const auto path = directory / stem;
     if (!autosaveFileExists(path, pathError)) {
         authoringFeedback_ = "Autosave restore failed: backup is missing or is not an accessible regular file";
+        return finishRestore();
+    }
+    const auto freshness = checkAutosaveFreshness(path, *session);
+    if (freshness != AutosaveFreshness::Eligible) {
+        authoringFeedback_ = freshness == AutosaveFreshness::Stale
+            ? "Autosave kept because the saved file is at least as recent"
+            : "Autosave kept because the backup and saved file times could not be compared";
         return finishRestore();
     }
     using Tina::Editor::EditorDocumentKind;
