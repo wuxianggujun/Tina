@@ -311,6 +311,62 @@ TEST_F(UITextEditTest, SoftWrapPointerHitKeepsSharedBoundaryOnClickedRow)
     EXPECT_GT(downstreamCaret->y, upstreamCaret->y);
 }
 
+TEST_F(UITextEditTest, MultilinePaintAndPointerKeepTheSameRowsAcrossFocusAndScroll)
+{
+    auto descriptor = UI::makeTextEditElement("A中CD\nEF");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .advanceScale = 0.5F, .lineHeightScale = 1.5F};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    descriptor.textEditMultiline = {
+        .enabled = true,
+        .wrapMode = UI::UITextEditWrapMode::SoftWrap,
+        .maximumVisualLines = 4,
+        .verticalScrollEnabled = true,
+        .wheelStep = 15.0F,
+    };
+    const auto edit = updater.createElement(root.rootNodeId(), descriptor);
+    ASSERT_TRUE(edit.has_value());
+    assertOk(updater.setLayoutStyle(*edit, fixedSize(12.0F, 15.0F)));
+    focusWithTab(*edit);
+    assertOk(updater.setTextSelection(*edit, {.anchorCodepoint = 0, .caretCodepoint = 2}));
+    publishLayout();
+
+    // The placeholder font emits one quad per scalar except LF. No selection
+    // or caret should remain when the edit loses focus.
+    const auto expectUnfocusedRows = [&](float scrollY) {
+        EXPECT_FALSE(context->publication().committedTextInputCaretRect().has_value());
+        usize count = 0;
+        for (const auto& entry : context->publication().committedPaint().entries()) {
+            if (entry.node != *edit) { continue; }
+            EXPECT_FLOAT_EQ(entry.worldRect.x, static_cast<float>(count % 2) * 5.0F);
+            EXPECT_FLOAT_EQ(entry.worldRect.y, static_cast<float>(count / 2) * 15.0F - scrollY);
+            ++count;
+        }
+        EXPECT_EQ(count, 6U);
+    };
+    assertOk(context->input().clearFocus());
+    publishLayout();
+    expectUnfocusedRows(0.0F);
+
+    auto wheel = makePrimaryPointerInput(window, UI::UIRoutedPointerEventKind::Wheel, 1, 1.0F, 2.0F);
+    wheel.delta.y = -1.0F;
+    auto scrolled = context->input().routePointerInput(wheel);
+    ASSERT_TRUE(scrolled && scrolled->consumed);
+    publishLayout();
+    expectUnfocusedRows(15.0F);
+
+    // C is now the first visible character, after two Unicode scalars.
+    auto clicked = context->input().routePointerInput(makePrimaryPointerDown(window, 2, 1.0F, 2.0F));
+    ASSERT_TRUE(clicked && clicked->consumed);
+    publishLayout();
+    const auto selection = updater.textSelection(*edit);
+    ASSERT_TRUE(selection.has_value());
+    EXPECT_EQ(*selection, (UI::UITextSelection{.anchorCodepoint = 2, .caretCodepoint = 2}));
+    const auto caret = context->publication().committedTextInputCaretRect();
+    ASSERT_TRUE(caret.has_value());
+    EXPECT_FLOAT_EQ(caret->x, 0.0F);
+    EXPECT_FLOAT_EQ(caret->y, 0.0F);
+}
+
 TEST_F(UITextEditTest, SoftWrapHorizontalNavigationPublishesBothBoundarySides)
 {
     UI::UIElementDescriptor descriptor = UI::makeTextEditElement("ABCD");

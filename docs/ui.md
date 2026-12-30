@@ -622,6 +622,9 @@ hit-test、Up/Down/Home/End、垂直滚动与边界 wheel 透传。CR 仍拒绝�
 维护，不把 UTF-8 byte offset 暴露给游戏；编辑、删除、导航和替换位置会对齐无第三方依赖的 UAX #29
 grapheme 子集。真实字体路径现用 HarfBuzz/FriBidi，字形与 scalar caret map 分离；能力与验证边界见 [MSDF 报告](ui-text-msdf-report.md)。
 
+多行 TextEdit 在失焦后保留自动换行和垂直滚动位置，隐藏选区和光标。未聚焦时也可以用滚轮浏览，
+绘制和点击定位共用已发布的视觉行和垂直偏移。
+
 单行 TextEdit 聚焦时会在内容框内水平滚动，使当前光标保持可见，包括输入法组合期间的光标。
 字形、选区和光标使用同一水平偏移。偏移随 Paint 快照一起发布，鼠标点击和拖选使用已发布的偏移。
 失焦后恢复原有的文本对齐及裁剪或省略规则。
