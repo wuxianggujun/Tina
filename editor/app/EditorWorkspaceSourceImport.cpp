@@ -868,7 +868,7 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
     }
     // Publishing a new Catalog can replace the documents being offered for recovery.
     // Leave the staged import ready until the user resolves the recovery prompt.
-    if (pendingAutosaveRestoreKey_ || autosaveRestoreDialogVisible_) return false;
+    if (autosaveRecoveryPending()) return false;
     if (ready.stageRootUtf8.size() > 4096U) {
         return recoverReadyFailure("Source import rejected: ", Tina::Core::Error{
             Tina::Core::CoreErrorCode::CapacityExceeded, "Catalog path exceeds the project reopen limit"});
@@ -1143,7 +1143,7 @@ Core::Status EditorWorkspaceState::updateSourceWatch() try
     // other operations own the project so an update cannot steal the gesture.
     const auto now = std::chrono::steady_clock::now();
     if (!activeProjectWorkspace_ || options_.targetFrameCount != 0 || now < nextSourceWatchPoll_ ||
-        pendingAutosaveRestoreKey_ || autosaveRestoreDialogVisible_ ||
+        autosaveRecoveryPending() ||
         (sourceImportLastFailed_ && !sourceImportRetry_.files.fromWatch) ||
         !authoringEnabled() || projectCatalogOperationPending() || projectBrowserUiRefreshPending_ ||
         previewAssetBindingsRefreshPending_ || pendingEditorCommand_ || inspectorTools_.gesture ||

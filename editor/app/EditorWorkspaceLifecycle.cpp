@@ -524,7 +524,7 @@ auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tin
         return status;
     }
     if (pendingProjectSwitch_.has_value() && !projectSwitchBlockedByDirty_ &&
-        !autosaveRestoreDialogVisible_) {
+        !autosaveRecoveryPending()) {
         auto switched = switchLiveProjectCatalog(*pendingProjectSwitch_);
         if (!switched) {
             return Tina::Core::failure(std::move(switched.error()));
@@ -543,7 +543,7 @@ auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tin
         auto timer = measureFrameWork(options_.profileUi, work.sourceWatchSeconds);
         if (auto status = updateSourceWatch(); !status) return status;
     }
-    if (catalogRefreshPending_ && !pendingProjectSwitch_ && !autosaveRestoreDialogVisible_) {
+    if (catalogRefreshPending_ && !pendingProjectSwitch_ && !autosaveRecoveryPending()) {
         catalogRefreshPending_ = false;
         if (auto status = refreshProjectCatalog(); !status) {
             return status;

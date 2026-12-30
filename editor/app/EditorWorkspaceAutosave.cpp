@@ -232,6 +232,12 @@ try {
 
 } // namespace
 
+auto EditorWorkspaceState::autosaveRecoveryPending() const noexcept -> bool
+{
+    // A queued prompt can wait behind another dialog while the target tab is still clean.
+    return pendingAutosaveRestoreKey_.has_value() || autosaveRestoreDialogVisible_;
+}
+
 auto EditorWorkspaceState::autosaveIdleFrameAvailable() const noexcept -> bool
 {
     if (options_.autoDemo || playSessionActive() || !activeProjectWorkspace_.has_value() ||
@@ -243,7 +249,7 @@ auto EditorWorkspaceState::autosaveIdleFrameAvailable() const noexcept -> bool
         pendingSceneDeleteConfirmation_.has_value() ||
         pendingProjectAssetRemoveConfirmation_.has_value() ||
         spriteAssetPickerVisible_ || preferencesOpen_ ||
-        pendingAutosaveRestoreKey_ || autosaveRestoreDialogVisible_) {
+        autosaveRecoveryPending()) {
         return false;
     }
     return sourceImportState() ==

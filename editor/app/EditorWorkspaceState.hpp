@@ -5178,6 +5178,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Status cancelDirtyClose(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] bool autosaveIdleFrameAvailable() const noexcept;
+    [[nodiscard]] bool autosaveRecoveryPending() const noexcept;
     void tickDocumentAutosave() noexcept;
     [[nodiscard]] std::error_code clearDocumentAutosave(Tina::Editor::EditorDocumentKey key) noexcept;
     [[nodiscard]] bool tryCleanupDocumentAutosave(Tina::Editor::EditorDocumentKey key) noexcept;
