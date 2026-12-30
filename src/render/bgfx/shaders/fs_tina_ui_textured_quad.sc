@@ -52,7 +52,7 @@ float msdfCoverage(vec2 uv, vec2 unitRange, vec4 limits)
 // Integrate a boundary pixel folded into one quadrant, along the shallower axis.
 float diskEdgeCoverage(vec2 lo, vec2 hi, float radius)
 {
-    if (hi.y == hi.x && lo.x == 0.0 && radius <= hi.x)
+    if (lo.x == 0.0 && lo.y == 0.0 && radius <= min(hi.x, hi.y))
     {
         // The whole quadrant fits in this pixel, including subpixel holes.
         return 0.7853981634 * radius * radius / (hi.x * hi.y);
@@ -112,6 +112,27 @@ float circleCoverage(vec2 uv, float radius, float strokeWidth)
         area -= diskEdgeCoverage(lo, hi, inner);
     }
     return max(area, 0.0);
+}
+
+float filledEllipseCoverage(vec2 uv, vec2 radius)
+{
+    // Fold the pixel at either axis before mapping the ellipse to a unit
+    // disk. The area fraction is unchanged by the nonuniform scaling.
+    vec2 p = abs(floor(uv * (2.0 * radius)) + 0.5 - radius);
+    vec2 hi = (p + 0.5) / radius;
+    if (dot(hi, hi) <= 1.0)
+    {
+        return 1.0;
+    }
+    vec2 lo = max(p - 0.5, vec2(0.0, 0.0)) / radius;
+    if (dot(lo, lo) >= 1.0)
+    {
+        return 0.0;
+    }
+    // Choose the integration axis at the near corner. The far corner
+    // can touch both axes' limits even for a very narrow ellipse.
+    bool swapAxes = lo.x > lo.y || (lo.x == lo.y && hi.x > hi.y);
+    return diskEdgeCoverage(swapAxes ? lo.yx : lo, swapAxes ? hi.yx : hi, 1.0);
 }
 
 float ellipseSignedDistance(vec2 localPoint, vec2 halfExtent)
@@ -238,16 +259,17 @@ void main()
         {
             coverage = circleCoverage(v_texcoord0, halfExtent.x, strokeWidth);
         }
+        else if (strokeWidth == 0.0 || strokeWidth >= min(halfExtent.x, halfExtent.y))
+        {
+            coverage = filledEllipseCoverage(v_texcoord0, halfExtent);
+        }
         else
         {
             // Keep the inward band uniform under anisotropic projection.
             vec2 localPoint = (v_texcoord0 - vec2(0.5, 0.5)) * v_shapeParams.xy;
             float distance = ellipseSignedDistance(localPoint, halfExtent);
             coverage = clamp(0.5 - distance, 0.0, 1.0);
-            if (strokeWidth > 0.0 && strokeWidth < min(halfExtent.x, halfExtent.y))
-            {
-                coverage -= clamp(0.5 - (distance + strokeWidth), 0.0, 1.0);
-            }
+            coverage -= clamp(0.5 - (distance + strokeWidth), 0.0, 1.0);
         }
         gl_FragColor = v_color0 * coverage;
         return;
