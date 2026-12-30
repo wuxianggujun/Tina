@@ -5329,6 +5329,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
         InspectorTarget target{};
         Phase phase = Phase::Editing;
         bool changed = false;
+        bool cancelRequested = false;
+        bool composing = false;
     };
     [[nodiscard]] InspectorTarget inspectorFieldTarget(EditorCommand command) const noexcept;
     void noteInspectorFieldChange(const UI::UITextChangedEvent& event, EditorCommand command) noexcept;
@@ -5343,7 +5345,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     // overwrite it, or a gizmo drag/selection sync would silently discard typing.
     [[nodiscard]] bool inspectorFieldIsBeingEdited(UI::UINodeId field) const noexcept;
     [[nodiscard]] Tina::Core::Status processInspectorFieldCommit(
-        Tina::PrimaryWindowUITreeUpdater& tree);
+        Tina::PrimaryWindowUITreeUpdater& tree, const Tina::UIUpdateContext& context);
     // Runs one Inspector property edit against nodes of the matching kind.
     // Rejections (invalid selection, kind mismatch, invalid values) are
     // reported through authoringFeedback_ and return success; `published` is

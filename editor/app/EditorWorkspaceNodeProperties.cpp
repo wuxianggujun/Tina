@@ -303,7 +303,7 @@ void EditorWorkspaceState::recordInspectorRejection() noexcept
 }
 
 auto EditorWorkspaceState::processInspectorFieldCommit(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
+    Tina::PrimaryWindowUITreeUpdater& tree, const Tina::UIUpdateContext& context) -> Tina::Core::Status
 {
     using Phase = InspectorFieldCommitState::Phase;
     const auto submitted = std::exchange(pendingInspectorFieldSubmit_, UI::UINodeId{});
@@ -320,10 +320,22 @@ auto EditorWorkspaceState::processInspectorFieldCommit(
     }
     const UI::UINodeId focused = *focus;
     const bool stale = edit.field.hasValue() && !inspectorFieldIsBeingEdited(edit.field);
+    const bool fieldFocused = focused.hasValue() && focused != lastNonInspectorFocus_;
+    bool composing = false;
+    if (fieldFocused) {
+        auto active = context.imeCompositionActive();
+        if (!active) return Tina::Core::failure(std::move(active.error()));
+        composing = *active;
+    }
+    // The platform can end preedit in the same input batch as Escape. In that
+    // case Escape belongs to the IME even though no preedit remains on screen.
+    const bool cancel = std::exchange(edit.cancelRequested, false) && !stale &&
+                        focused == edit.field && !edit.composing && !composing && !workspaceShortcutsBlocked();
+    edit.composing = composing;
     // TextEdit consumes the physical keys before action mapping. Resolve its
     // shortcut against the same live draft as the toolbar, before committing
     // either group. Do not use last frame's enabled bit for the first edit.
-    if (!stale && !pendingEditorCommand_ && focused.hasValue() && focused != lastNonInspectorFocus_ &&
+    if (!cancel && !stale && !pendingEditorCommand_ && fieldFocused &&
         !workspaceShortcutsBlocked()) {
         for (const bool shift : {false, true}) {
             auto pressed = tree.focusedTextShortcutPressed(
@@ -355,6 +367,24 @@ auto EditorWorkspaceState::processInspectorFieldCommit(
         edit.phase = Phase::Editing;
         edit.target = inspectorFieldTarget(edit.command);
         saveActionsRefreshPending_ = true;
+    }
+    if (cancel) {
+        // A different group's blur above still owns its transaction. Drop this
+        // draft before restoring text so no later blur can submit it again.
+        auto discarded = std::exchange(edit, {});
+        if (auto status = tree.clearFocus(); !status) return status;
+        if (discarded.changed) saveActionsRefreshPending_ = true;
+        if (discarded.command == EditorCommand::ApplyTransform && !inspectorTransformErrorUtf8_.empty()) {
+            inspectorTransformErrorUtf8_.clear();
+            inspectorTransformErrorStableId_ = 0U;
+            return refreshAuthoringUi(tree);
+        }
+        if (!discarded.changed) return Tina::Core::success();
+        if (discarded.baselineTextUtf8) return tree.setText(discarded.field, *discarded.baselineTextUtf8);
+        // Focus and the first paste can arrive together, before a baseline
+        // exists. Re-read the owning group, including multi-selection "Mixed".
+        return discarded.command == EditorCommand::ApplyTransform || discarded.command == EditorCommand::SceneReparent
+            ? publishInspector(tree, selectionKey_) : refreshNodePropertySectionsUi(tree);
     }
     if (edit.field.hasValue()) {
         const bool blurred = focused != edit.field;
@@ -424,6 +454,7 @@ auto EditorWorkspaceState::processInspectorFieldCommit(
     edit.field = focused;
     edit.command = *command;
     edit.target = inspectorFieldTarget(*command);
+    edit.composing = composing;
     return Tina::Core::success();
 }
 

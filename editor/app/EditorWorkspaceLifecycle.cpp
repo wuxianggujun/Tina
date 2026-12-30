@@ -1950,7 +1950,7 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     }
     // Resolve the document, hierarchy and viewport selection before checking
     // the draft's owner. A Save from the same click must see the submitted edit.
-    if (auto status = processInspectorFieldCommit(*tree); !status) {
+    if (auto status = processInspectorFieldCommit(*tree, context); !status) {
         return status;
     }
     if (saveActionsRefreshPending_) {
@@ -2538,6 +2538,11 @@ auto EditorWorkspaceState::processEditorShortcuts(
     } else if (editorShortcutStarted(actions, EditorShortcutActions::Escape)) {
         if (playSessionActive()) {
             queue(EditorCommand::PlayStop);
+        } else if (inspectorFieldEdit_.field.hasValue() && !workspaceShortcutsBlocked() &&
+                   !viewportGizmo_.captured && !viewportMarquee_.captured &&
+                   !viewportNavigationDrag_.captured && !tileStroke_.captured) {
+            // updateUI checks the live owner, keyboard focus and IME before discarding text.
+            inspectorFieldEdit_.cancelRequested = true;
         } else {
             if (viewportGizmo_.captured) {
                 if (viewportTransformGizmo_.snapshot().dragging()) {
