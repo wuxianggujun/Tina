@@ -363,6 +363,64 @@ TEST_F(UITextEditTest, PaintOnlyCommitsReuseMultilineRowsUntilLayoutChanges)
     EXPECT_FLOAT_EQ(local->publication().committedTextInputCaretRect()->x, 12.0F);
 }
 
+TEST_F(UITextEditTest, MultilinePreeditShapesTheCompositionOncePerPaintAttempt)
+{
+    auto rasterizer = std::make_unique<VariableAdvanceTextRasterizer>();
+    auto* probe = rasterizer.get();
+    auto local = UI::UIContext::Create(window,
+        {.textEditVisualLineCapacity = 64, .applyDefaultProductChrome = false},
+        std::move(rasterizer)).value();
+    auto localRoot = createRoot(*local);
+    auto tree = createUpdater(*local, localRoot);
+    const std::string value(64, 'W');
+    auto descriptor = UI::makeTextEditElement(value);
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .lineHeightScale = 1.5F};
+    descriptor.contentAlignment = {UI::UIAxisAlignment::Start, UI::UIAxisAlignment::Start};
+    descriptor.textEditMultiline = {
+        .enabled = true, .wrapMode = UI::UITextEditWrapMode::SoftWrap, .maximumVisualLines = 64};
+    const auto edit = tree.createElement(localRoot.rootNodeId(), descriptor).value();
+    assertOk(tree.setLayoutStyle(edit, fixedSize(24.0F, 15.0F)));
+    // Other text uses the shared rasterizer between the two passes.
+    auto sibling = UI::makeLabelElement("label");
+    sibling.textWrapMode = UI::UITextWrapMode::NoWrap;
+    const auto label = tree.createElement(localRoot.rootNodeId(), sibling).value();
+    assertOk(tree.setLayoutStyle(label, fixedSize(48.0F, 15.0F)));
+    constexpr UI::UILogicalSize viewport{120.0F, 60.0F};
+    assertOk(local->publication().commitLayout(viewport));
+    assertOk(local->input().requestFocus(edit));
+    assertOk(tree.setTextSelection(edit, {64, 63}));
+    const auto compose = [&](u64 sequence, std::string_view text, u32 cursor, Platform::TextCompositionStage stage) {
+        const auto result = local->text().routeTextComposition(
+            window, Platform::PlatformFrameId{sequence}, sequence, text, cursor, stage);
+        ASSERT_TRUE(result && result->applied);
+        probe->shapeCalls = probe->shapedBytes = 0;
+    };
+    const auto publish = [&](usize bytes, float x) {
+        assertOk(local->publication().commitLayout(viewport));
+        EXPECT_EQ(probe->shapeCalls, 2U); // Whole composition plus the caret row.
+        EXPECT_EQ(probe->shapedBytes, bytes);
+        const auto caret = local->publication().committedTextInputCaretRect();
+        ASSERT_TRUE(caret);
+        EXPECT_FLOAT_EQ(caret->x, x);
+        EXPECT_FLOAT_EQ(caret->y, 0.0F);
+        EXPECT_EQ(tree.text(edit).value(), value);
+    };
+    compose(1, "ni", 1, Platform::TextCompositionStage::Started);
+    publish(65 + 2, 4.0F);
+    const auto revision = local->statistics().paintRevision;
+    compose(2, "nin", 3, Platform::TextCompositionStage::Updated);
+    probe->failRasterAfterShape = "label";
+    EXPECT_FALSE(local->publication().commitLayout(viewport));
+    EXPECT_EQ(local->statistics().paintRevision, revision);
+    probe->failRasterAfterShape.reset();
+    compose(3, "hao", 2, Platform::TextCompositionStage::Updated);
+    publish(66 + 3, 8.0F);
+    compose(4, "", 0, Platform::TextCompositionStage::Cancelled);
+    assertOk(local->publication().commitLayout(viewport));
+    EXPECT_EQ(tree.text(edit).value(), value);
+    EXPECT_EQ(tree.textSelection(edit).value(), (UI::UITextSelection{64, 63}));
+}
+
 TEST_F(UITextEditTest, FailedPaintOnlyCommitKeepsPublishedMultilinePointerRow)
 {
     auto rasterizer = std::make_unique<VariableAdvanceTextRasterizer>();

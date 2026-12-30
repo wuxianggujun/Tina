@@ -992,7 +992,7 @@ Core::Status UIContext::Impl::appendTextGlyphPaints(std::pmr::vector<UICommitted
     textLayoutEntry.contentPlacement = virtualGridTextPlacement(layoutEntry);
     const auto state = resolveTextEditPaintStateFor(textLayoutEntry, true, useCandidateTextEditVisualState);
     const auto appended = Detail::UITextEditPaintEmitter::append(
-        textPaintScratch, output, textLayoutEntry, nextPaintOrdinal, state);
+        textPaintScratch, output, textLayoutEntry, nextPaintOrdinal, state, /*reuseCountedPreedit=*/true);
     if (!appended) { return Core::failure(appended.error()); }
     const auto& caretGeometry = appended->caret;
     // Preedit rows only exist in paint scratch. Keep their temporary offset
@@ -1172,6 +1172,8 @@ void UIContext::Impl::appendImagePaint(std::pmr::vector<UICommittedPaintEntry>& 
 UIContext::Impl::validatePaintCandidateCapacity(std::span<const UICommittedLayoutEntry> layoutEntries,
                                bool useCandidateTextEditVisualState)
 {
+    // Never reuse a composition across paint attempts, including failed counts.
+    textPaintScratch.countedPreedit.reset();
     PaintSnapshotSourceContext source{
         .impl = this,
         .useCandidateTextEditVisualState = useCandidateTextEditVisualState,

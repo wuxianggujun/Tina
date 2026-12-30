@@ -68,6 +68,15 @@ struct UITextEditPaintResult final {
 // Scratch belongs to UIContext, never to the stack or a process-global cache.
 // Capacity grows with actual text and is reused by measurement/count/paint.
 struct UITextEditPaintScratch final {
+    // One focused edit per UIContext. The two paint passes may share the
+    // composition and visualLines below, never rasterizer-owned scalar views.
+    struct CountedPreedit final {
+        UINodeId node{};
+        UITextPaintRangeTint tint{};
+        u32 caret = 0;
+        usize lineCount = 0;
+    };
+
     explicit UITextEditPaintScratch(std::pmr::memory_resource& resource)
         : lineLayout(resource), truncation(resource), composition(&resource), visualLines(&resource) {}
 
@@ -75,6 +84,7 @@ struct UITextEditPaintScratch final {
     UITextTruncationScratch truncation;
     std::pmr::vector<char> composition;
     std::pmr::vector<UITextEditVisualLine> visualLines;
+    std::optional<CountedPreedit> countedPreedit;
 };
 
 class UITextEditPaintEmitter final {
@@ -86,7 +96,7 @@ class UITextEditPaintEmitter final {
     [[nodiscard]] static Core::Result<UITextEditPaintResult>
     append(UITextEditPaintScratch& scratch, std::pmr::vector<UICommittedPaintEntry>& output,
            const UICommittedLayoutEntry& layoutEntry, u32& nextPaintOrdinal,
-           const UITextEditPaintState& state) noexcept;
+           const UITextEditPaintState& state, bool reuseCountedPreedit = false) noexcept;
 };
 
 } // namespace Tina::UI::Detail

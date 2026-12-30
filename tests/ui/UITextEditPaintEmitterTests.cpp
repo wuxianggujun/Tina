@@ -571,6 +571,44 @@ TEST_F(UITextEditPaintEmitterTests, ClippedPreeditKeepsAbsoluteTintOffsetsAndBot
     EXPECT_EQ(result->caret->effectiveClip, layout.effectiveClip);
 }
 
+TEST_F(UITextEditPaintEmitterTests, CountedPreeditReplacesUtf8SelectionAndSurvivesScratchReuse)
+{
+    const UI::Detail::UITextEditPaintState state{
+        .focused = true, .preeditActive = true, .committedText = "中A原文B",
+        .selection = {4, 2}, .preeditText = "你好", .preeditCursorCodepoint = 1,
+        .style = testStyle(), .textColor = textColor(), .availableWidth = 10.0F,
+        .multilineEnabled = true, .wrapMode = UI::UITextEditWrapMode::SoftWrap,
+    };
+    auto layout = testLayout();
+    layout.contentPlacement.contentBox = {10, 12, 10, 45};
+    for (const bool overwriteRows : {false, true})
+    {
+        const auto count = UI::Detail::UITextEditPaintEmitter::countEntries(scratch, layout, state);
+        ASSERT_EQ(count, 6U);
+        if (overwriteRows)
+        {
+            // An edit without committed rows must invalidate the shared row storage.
+            const UI::Detail::UITextEditPaintState other{
+                .committedText = "X", .style = testStyle(), .textColor = textColor(), .multilineEnabled = true};
+            ASSERT_TRUE(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, layout, other));
+        }
+        std::pmr::vector<UI::UICommittedPaintEntry> output;
+        output.reserve(*count);
+        u32 ordinal = 0;
+        const auto result = UI::Detail::UITextEditPaintEmitter::append(
+            scratch, output, layout, ordinal, state, /*reuseCountedPreedit=*/true);
+        ASSERT_TRUE(result && result->caret);
+        ASSERT_EQ(output.size(), *count);
+        EXPECT_EQ(std::string_view(scratch.composition.data(), scratch.composition.size()), "中A你好B");
+        EXPECT_EQ(output[1].solidFill, textColor());
+        EXPECT_NE(output[2].solidFill, textColor());
+        EXPECT_EQ(output[3].solidFill, output[2].solidFill);
+        EXPECT_EQ(output[4].solidFill, textColor());
+        EXPECT_FLOAT_EQ(result->caret->worldRect.x, output[3].worldRect.x);
+        EXPECT_FLOAT_EQ(result->caret->worldRect.y, output[3].worldRect.y);
+    }
+}
+
 TEST_F(UITextEditPaintEmitterTests, TransparentCommittedTextOnlyBudgetsVisiblePreeditAndCaret)
 {
     const UI::Detail::UITextEditPaintState state{
