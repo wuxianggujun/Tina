@@ -210,21 +210,12 @@ namespace Tina::UI {
                     "UI Checkbox paint inset or indicator presentation is invalid");
     }
     UICheckboxPaint& currentPaint = checkboxPaintsByNodeIndex[checkbox.index()];
-    if (currentPaint == paint)
+    if (currentPaint == paint &&
+        (styleOverridesByNodeIndex[checkbox.index()] & static_cast<u16>(UIStyleOverride::CheckboxPaint)) != 0)
     {
-        if ((styleOverridesByNodeIndex[checkbox.index()] &
-             static_cast<u16>(UIStyleOverride::CheckboxPaint)) != 0)
-        {
-            return Core::success();
-        }
-        if (Core::Status dirty = markPaintDirty(checkbox); !dirty)
-        {
-            return dirty;
-        }
-        detachThemeBinding(checkbox.index(), ThemeBindingCheckboxPaint);
         return Core::success();
     }
-    if (Core::Status dirty = markPaintDirty(checkbox); !dirty)
+    if (Core::Status dirty = markPaintDirtyBatch({checkbox}, PaintInvalidation::VisualOnly); !dirty)
     {
         return dirty;
     }

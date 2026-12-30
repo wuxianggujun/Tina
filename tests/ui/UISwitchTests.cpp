@@ -263,6 +263,19 @@ TEST(UISwitchTests, ThemeAndInvalidChromeUpdatesRemainTransactional)
     EXPECT_EQ(rejected.error().code, UI::UIErrorCode::InvalidControlValue);
     EXPECT_EQ(updater->checkboxPaint(*switchElement).value(), before);
 
+    ASSERT_TRUE(context->publication().commitLayout({100.0F, 60.0F}));
+    const auto initial = context->statistics();
+    ASSERT_TRUE(updater->setCheckboxPaint(*switchElement, before));
+    ASSERT_TRUE(context->publication().commitLayout({100.0F, 60.0F}));
+    EXPECT_EQ(context->statistics().paintRevision, initial.paintRevision + 1U);
+    EXPECT_EQ(context->statistics().semanticsRevision, initial.semanticsRevision);
+    ASSERT_TRUE(updater->setCheckboxPaint(*switchElement, before));
+    EXPECT_EQ(context->statistics().dirtyQueuePendingCount, 0U);
+    const auto dark = UI::makeModernDesktopTheme();
+    ASSERT_NE(UI::makeSwitchChrome(dark).indicator, before);
+    ASSERT_TRUE(context->style().setProductTheme(dark));
+    EXPECT_EQ(updater->checkboxPaint(*switchElement).value(), before);
+
     const auto invalidRecipe = context->authoring().rootBuilder().createElement(
         root->rootNodeId(), UI::makeSwitchElement({
                                 .accessibleName = "Invalid",

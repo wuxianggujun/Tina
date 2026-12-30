@@ -364,6 +364,67 @@ TEST(UICheckboxTest, PrimaryClickTogglesAndFiresAction)
     EXPECT_FALSE(*checked);
 }
 
+TEST(UICheckboxTest, IndicatorUpdatesReuseSemanticsAndPreservePendingCheckedChanges)
+{
+    auto windows = WindowPool::Create(1);
+    ASSERT_TRUE(windows.has_value());
+    auto context = createContext(*windows->tryEmplace(1));
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto checkbox = createCheckbox(*context, root.rootNodeId());
+    assertOk(updater.setLayoutStyle(checkbox, fixedSize(40.0F, 24.0F)));
+    publishLayout(*context);
+    const auto initial = context->statistics();
+
+    UI::UICheckboxPaint paint{
+        .checkedIndicatorColor = UI::rgb(0x22AA55),
+        .checkedIndicatorInset = 4.0F,
+        .uncheckedIndicatorColor = UI::rgb(0x999999),
+    };
+    assertOk(updater.setCheckboxPaint(checkbox, paint));
+    assertOk(updater.setChecked(checkbox, true));
+    publishLayout(*context);
+    const auto checked = context->statistics();
+    EXPECT_EQ(checked.semanticsRevision, initial.semanticsRevision + 1U);
+    const auto* entry = findSemanticsEntry(context->publication().committedSemantics(), checkbox);
+    ASSERT_NE(entry, nullptr);
+    EXPECT_TRUE(entry->checked);
+    const auto indicator = context->publication().committedPaint().entries();
+    ASSERT_EQ(indicator.size(), 1U);
+    EXPECT_EQ(indicator.front().worldRect, (UI::UILogicalRect{4.0F, 4.0F, 16.0F, 16.0F}));
+
+    paint.presentation = UI::UIToggleIndicatorPresentation::Switch;
+    paint.checkedIndicatorInset = 3.0F;
+    paint.checkedIndicatorColor = UI::rgb(0x1155BB);
+    assertOk(updater.setCheckboxPaint(checkbox, paint));
+    publishLayout(*context);
+    const auto restyled = context->statistics();
+    EXPECT_EQ(restyled.paintRevision, checked.paintRevision + 1U);
+    EXPECT_EQ(restyled.layoutRevision, checked.layoutRevision);
+    EXPECT_EQ(restyled.hitRevision, checked.hitRevision);
+    EXPECT_EQ(restyled.semanticsRevision, checked.semanticsRevision);
+    EXPECT_EQ(restyled.pmrAllocationCount, checked.pmrAllocationCount);
+    const auto thumb = context->publication().committedPaint().entries();
+    ASSERT_EQ(thumb.size(), 1U);
+    EXPECT_EQ(thumb.front().worldRect, (UI::UILogicalRect{19.0F, 3.0F, 18.0F, 18.0F}));
+    EXPECT_EQ(thumb.front().solidFill, UI::premultiply(paint.checkedIndicatorColor));
+
+    assertOk(updater.setChecked(checkbox, false));
+    paint.uncheckedIndicatorColor = UI::rgb(0xBB6611);
+    assertOk(updater.setCheckboxPaint(checkbox, paint));
+    publishLayout(*context);
+    EXPECT_EQ(context->statistics().semanticsRevision, restyled.semanticsRevision + 1U);
+    entry = findSemanticsEntry(context->publication().committedSemantics(), checkbox);
+    ASSERT_NE(entry, nullptr);
+    EXPECT_EQ(entry->role, UI::UISemanticsRole::Checkbox);
+    EXPECT_FALSE(entry->checked);
+    const auto unchecked = context->publication().committedPaint().entries();
+    ASSERT_EQ(unchecked.size(), 1U);
+    EXPECT_EQ(unchecked.front().worldRect.x, 3.0F);
+    EXPECT_EQ(unchecked.front().solidFill, UI::premultiply(paint.uncheckedIndicatorColor));
+}
+
 TEST(UICheckboxTest, CheckedIndicatorFollowsPointerStateAndSemantics)
 {
     auto windows = WindowPool::Create(1);
@@ -892,6 +953,12 @@ TEST(UICheckboxTest, SetCheckedDirtyQueueFailurePreservesState)
     publishLayout(*context);
     assertOk(updater.setChecked(blocker, true));
     ASSERT_EQ(context->statistics().dirtyQueuePendingCount, 1U);
+
+    const auto originalPaint = updater.checkboxPaint(checkbox).value();
+    const auto rejectedPaint = updater.setCheckboxPaint(checkbox, {.checkedIndicatorInset = 1.0F});
+    ASSERT_FALSE(rejectedPaint.has_value());
+    EXPECT_EQ(rejectedPaint.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(updater.checkboxPaint(checkbox).value(), originalPaint);
 
     const Core::Status rejected = updater.setChecked(checkbox, true);
     ASSERT_FALSE(rejected.has_value());
