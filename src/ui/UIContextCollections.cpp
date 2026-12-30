@@ -391,10 +391,9 @@ namespace Tina::UI {
     return parentRecord != nullptr && parentRecord->kind == BuiltinElementKind::TreeView ? parent : UINodeId{};
 }
 
-[[nodiscard]] bool UIContext::Impl::pointWithinCommittedTreeDisclosure(UINodeId item, UILogicalPoint point,
-                                                      std::span<const UICommittedHitEntry> entries) const noexcept
+[[nodiscard]] bool UIContext::Impl::pointWithinCommittedTreeDisclosure(
+    UINodeId treeView, UINodeId item, UILogicalPoint point, std::span<const UICommittedHitEntry> entries) const noexcept
 {
-    const UINodeId treeView = treeViewForItem(item);
     if (!treeView.hasValue() || item.index() >= treeViewItemStatesByNodeIndex.size() ||
         treeView.index() >= treeViewStatesByNodeIndex.size())
     {
@@ -405,14 +404,14 @@ namespace Tina::UI {
     {
         return false;
     }
-    const u32 entryIndex = findHitEntryIndex(item, entries);
+    const u32 entryIndex = findHitEntryIndex(item, entries, hitEntryIndexByNodeIndex);
     if (entryIndex >= entries.size())
     {
         return false;
     }
     const UICommittedHitEntry& entry = entries[entryIndex];
     const UILogicalRect disclosure = makeTreeViewDisclosureRect(
-        entry.worldRect, treeViewStatesByNodeIndex[treeView.index()].style, itemState.committedLevel);
+        entry.worldRect, treeViewStatesByNodeIndex[treeView.index()].committedDisclosure, itemState.committedLevel);
     return containsPointHalfOpen(entry.worldRect, point) && containsPointHalfOpen(disclosure, point) &&
            containsPointHalfOpen(entry.effectiveClip, point);
 }

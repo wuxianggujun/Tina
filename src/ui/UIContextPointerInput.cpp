@@ -452,8 +452,8 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
                 nearestButtonRecord->kind == BuiltinElementKind::DataGridCell
             ? dataGridForCell(nearestButton)
             : UINodeId{};
-    const bool nearestTreeDisclosureAtRouteStart =
-        nearestTreeView.hasValue() && pointWithinCommittedTreeDisclosure(nearestButton, input.position, entries);
+    const bool nearestTreeDisclosureAtRouteStart = primaryButtonDown && nearestTreeView.hasValue() &&
+        pointWithinCommittedTreeDisclosure(nearestTreeView, nearestButton, input.position, entries);
 
     const UINodeId targetNode = result.routedTarget.node;
     const bool targetNodeEnabledAtRouteStart = isNodeEnabled(targetNode);
@@ -529,9 +529,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
     const bool hadArmedSlider = armedSliderAtRouteStart.hasValue();
     const bool hadArmedScrollView = armedScrollViewAtRouteStart.hasValue();
     const bool hadArmedTextEdit = armedTextEditAtRouteStart.hasValue();
-    const bool pointWithinArmedTreeDisclosure =
-        armedTreeDisclosureAtRouteStart &&
-        pointWithinCommittedTreeDisclosure(armedButtonAtRouteStart, input.position, entries);
+    bool pointWithinArmedTreeDisclosure = false;
     releaseRouteDirtyQueueReservations();
     if (dismissActivePopupOnPrimaryDown)
     {
@@ -675,6 +673,8 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
                 addRouteDirtyReservationCandidate(
                     dataGridForCell(armedButtonAtRouteStart));
                 const UINodeId armedTreeView = treeViewForItem(armedButtonAtRouteStart);
+                pointWithinArmedTreeDisclosure = armedTreeDisclosureAtRouteStart &&
+                    pointWithinCommittedTreeDisclosure(armedTreeView, armedButtonAtRouteStart, input.position, entries);
                 if (pointWithinArmedTreeDisclosure)
                 {
                     addRouteLayoutDirtyReservationCandidates(armedTreeView);

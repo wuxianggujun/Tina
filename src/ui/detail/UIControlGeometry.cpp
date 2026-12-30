@@ -116,7 +116,7 @@ ScrollBarGeometry makeTreeViewScrollBarGeometry(
 }
 
 UILogicalRect makeTreeViewDisclosureRect(UILogicalRect rowRect,
-                                         const UITreeViewStyle& style,
+                                         TreeViewDisclosureStyle style,
                                          u32 level) noexcept
 {
     const double logicalX = static_cast<double>(rowRect.x) + 8.0 +

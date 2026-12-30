@@ -227,6 +227,7 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
                 state.requestedScrollOffset = layout.metrics.scrollOffset;
                 state.committedMetrics = layout.metrics;
                 state.committedViewportRect = layout.viewportRect;
+                state.committedDisclosure = Detail::TreeViewDisclosureStyle{state.style};
             }
             break;
         case BuiltinElementKind::TreeViewItem:

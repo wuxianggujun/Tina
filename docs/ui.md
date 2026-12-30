@@ -928,6 +928,7 @@ capability 校验。
 ListView 和 TreeView 的行由框架管理。两者都支持将 `rowTextOverflow` 设为 `UITextOverflow::Ellipsis`，
 绘制时省略超长标题，Semantics/UIA 保留完整名称。行描述符的 `icon` 只在有图时占用一个图片槽和行首空间。
 默认图标边长 16、间距 6 逻辑像素。树图标位于缩进和展开箭头之后，单击图标选中该行，箭头独立控制展开。
+修改 `indentation` 或 `disclosureExtent` 后，箭头的命中区域随布局一起更新。提交前或提交失败时，仍可点击原位置的箭头。
 大树可提供 `findVisibleIndex`，选中项移动后直接按稳定键查询。返回空值表示当前不可见，返回了错误的键或越界索引时命令失败。
 
 ListView、TreeView、VirtualGridView、DataGrid 按槽比较自有文字字节，内容相同就复用度量，仍更新键、禁用、图标和语义。

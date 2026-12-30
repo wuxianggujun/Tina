@@ -36,6 +36,14 @@ struct SliderPaintGeometry final {
     float fraction = 0.0F;
 };
 
+struct TreeViewDisclosureStyle final {
+    float indentation;
+    float disclosureExtent;
+
+    explicit constexpr TreeViewDisclosureStyle(const UITreeViewStyle& style) noexcept
+        : indentation(style.indentation), disclosureExtent(style.disclosureExtent) {}
+};
+
 [[nodiscard]] ScrollBarGeometry makeScrollBarGeometry(
     const UIScrollViewMetrics& metrics, UILogicalRect viewportRect,
     const UIScrollViewPaint& paint, UIScrollAxes axis) noexcept;
@@ -46,7 +54,7 @@ struct SliderPaintGeometry final {
     const UITreeViewMetrics& metrics, UILogicalRect viewportRect,
     const UIScrollViewPaint& paint) noexcept;
 [[nodiscard]] UILogicalRect makeTreeViewDisclosureRect(
-    UILogicalRect rowRect, const UITreeViewStyle& style, u32 level) noexcept;
+    UILogicalRect rowRect, TreeViewDisclosureStyle style, u32 level) noexcept;
 
 [[nodiscard]] float normalizedRangeFraction(float value, float minValue,
                                             float maxValue) noexcept;

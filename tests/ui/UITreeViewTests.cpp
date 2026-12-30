@@ -746,6 +746,64 @@ TEST_F(UITreeViewTest, PointerSelectsRowsAndDisclosureTogglesCommittedStableKey)
     EXPECT_FLOAT_EQ(updater.treeViewMetrics(treeView).value().scrollOffset, 24.0F);
 }
 
+TEST_F(UITreeViewTest, DisclosureFollowsPublishedIndentationAndExtentAcrossRejectedLayout)
+{
+    constexpr UI::UILogicalSize viewport{.width = 240.0F, .height = 72.0F};
+    MutableTreeDataSource source;
+    auto context = createContext(window, ContextNodeCapacity);
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    auto updater = createUpdater(*context, root);
+    const auto tree = *updater.createElement(root.rootNodeId(), UI::makeTreeViewElement({.materializedItemCapacity = 4}));
+    assertOk(updater.setLayoutStyle(tree, fixedSize(viewport.width, viewport.height)));
+    UI::UITreeViewStyle style{.rowHeight = 24.0F, .overscanRows = 0, .indentation = 18.0F, .disclosureExtent = 12.0F};
+    assertOk(updater.setTreeViewStyle(tree, style));
+    assertOk(updater.setTreeViewDataSource(tree, source.view()));
+    assertOk(updater.setTreeViewSelectedIndex(tree, 0));
+    assertOk(context->publication().commitLayout(viewport));
+
+    const auto* folder = findVirtualItem(context->publication().committedSemantics(), 1);
+    ASSERT_NE(folder, nullptr);
+    const auto row = folder->worldRect;
+    const UI::UILogicalPoint oldArrow{.x = row.x + 32.0F, .y = row.y + 12.0F};
+    const UI::UILogicalPoint newArrow{.x = row.x + 72.0F, .y = row.y + 12.0F};
+    using Kind = UI::UIRoutedPointerEventKind;
+    const auto route = [&](Kind kind, u64 sequence, UI::UILogicalPoint point) {
+        auto result = context->input().routePointerInput(pointerInput(window, kind, sequence, point));
+        ASSERT_TRUE(result.has_value()) << result.error().message;
+        EXPECT_TRUE(result->consumed);
+    };
+
+    // Three visible rows plus two overscan rows exceed the four-slot pool.
+    style.overscanRows = 2;
+    style.indentation = 48.0F;
+    style.disclosureExtent = 20.0F;
+    assertOk(updater.setTreeViewStyle(tree, style));
+    route(Kind::ButtonDown, 1, oldArrow);
+    const auto failed = context->publication().commitLayout(viewport);
+    ASSERT_FALSE(failed.has_value());
+    EXPECT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
+    route(Kind::ButtonUp, 2, oldArrow);
+    EXPECT_EQ(source.expansionCallCount, 1U);
+    EXPECT_EQ(source.lastExpansionKey, 2U);
+    EXPECT_FALSE(source.nodes[1].expanded);
+    EXPECT_EQ(updater.treeViewSelection(tree).value().key, 1U);
+
+    style.overscanRows = 0;
+    assertOk(updater.setTreeViewStyle(tree, style));
+    assertOk(context->publication().commitLayout(viewport));
+    route(Kind::ButtonDown, 3, oldArrow);
+    route(Kind::ButtonUp, 4, oldArrow);
+    EXPECT_EQ(source.expansionCallCount, 1U);
+    EXPECT_EQ(updater.treeViewSelection(tree).value().key, 2U);
+    // The outer part of the enlarged arrow lies beyond its former 12 px extent.
+    route(Kind::ButtonDown, 5, newArrow);
+    route(Kind::ButtonUp, 6, newArrow);
+    EXPECT_EQ(source.expansionCallCount, 2U);
+    EXPECT_EQ(source.lastExpansionKey, 2U);
+    EXPECT_TRUE(source.nodes[1].expanded);
+}
+
 TEST_F(UITreeViewTest, KeyboardCommandsNavigateHierarchySkipDisabledRowsAndDebounce)
 {
     constexpr u32 RowCapacity = 10;

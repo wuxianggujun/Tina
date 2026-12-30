@@ -2435,8 +2435,8 @@ struct UIContext::Impl final {
     [[nodiscard]] UINodeId treeViewForItem(UINodeId item) const noexcept;
 
 
-    [[nodiscard]] bool pointWithinCommittedTreeDisclosure(UINodeId item, UILogicalPoint point,
-                                                          std::span<const UICommittedHitEntry> entries) const noexcept;
+    [[nodiscard]] bool pointWithinCommittedTreeDisclosure(
+        UINodeId treeView, UINodeId item, UILogicalPoint point, std::span<const UICommittedHitEntry> entries) const noexcept;
 
 
     [[nodiscard]] bool isSelectedTreeViewItem(UINodeId item) const noexcept;

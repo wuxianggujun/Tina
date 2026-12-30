@@ -11,6 +11,7 @@
 #include <tina/ui/UIText.hpp>
 #include <tina/ui/UITreeView.hpp>
 
+#include "UIControlGeometry.hpp"
 #include "UITextStorage.hpp"
 
 namespace Tina::UI::Detail {
@@ -97,6 +98,7 @@ struct TreeViewState final {
     UITreeViewSelection pendingActivation{};
     UITreeViewMetrics committedMetrics{};
     UILogicalRect committedViewportRect{};
+    TreeViewDisclosureStyle committedDisclosure{style};
     float requestedScrollOffset = 0.0F;
     u32 materializedItemCapacity = 0;
 };

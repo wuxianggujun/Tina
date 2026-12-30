@@ -596,7 +596,7 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         {
             const UITreeViewStyle& style = treeViewStatesByNodeIndex[treeView.index()].style;
             const UILogicalRect disclosureRect =
-                makeTreeViewDisclosureRect(layoutEntry.worldRect, style, item.level);
+                makeTreeViewDisclosureRect(layoutEntry.worldRect, Detail::TreeViewDisclosureStyle{style}, item.level);
             const float stroke = normalizeFloat((std::max)(1.0F, disclosureRect.height / 6.0F));
             add(
                 UILogicalRect{
