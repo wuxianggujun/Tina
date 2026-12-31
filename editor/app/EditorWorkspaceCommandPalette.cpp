@@ -54,6 +54,7 @@ inline constexpr std::array kCommandPaletteCatalog{
     CommandPaletteCatalogEntry{EditorCommand::PlayStep, "Step", "F7"},
     CommandPaletteCatalogEntry{EditorCommand::PlayStop, "Stop", "F8"},
     CommandPaletteCatalogEntry{EditorCommand::BindTileset, "Bind Tileset from Selected Texture or Tileset", {}},
+    CommandPaletteCatalogEntry{EditorCommand::EditTileSolids, "Edit Solid Tiles in Bound Tileset", {}},
     CommandPaletteCatalogEntry{EditorCommand::PaintTile, "Paint Tile", {}},
     CommandPaletteCatalogEntry{EditorCommand::EraseTile, "Erase Tile", {}},
     CommandPaletteCatalogEntry{EditorCommand::ToggleTileLayer, "Show / Hide TileMap Layer", {}},
@@ -282,6 +283,8 @@ auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) con
             : CommandAvailability{.reason = "Select a visible object layer"};
     case EditorCommand::BakeNavigation2D:
         return navigationBakeAvailability();
+    case EditorCommand::EditTileSolids:
+        return tileSolidsAvailability();
     case EditorCommand::CookTileMapPreview:
         return tileMapEditingContext()
                    ? CommandAvailability{.enabled = true}
@@ -350,7 +353,7 @@ auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) con
 
 bool EditorWorkspaceState::workspaceShortcutsBlocked() const noexcept
 {
-    return commandPaletteOpen_ || preferencesOpen_ || pendingSceneAddRequest_ ||
+    return commandPaletteOpen_ || preferencesOpen_ || tileSolids_ || pendingSceneAddRequest_ ||
            spriteAssetPickerVisible_ || pendingSceneDeleteConfirmation_ ||
            pendingProjectAssetRemoveConfirmation_ || projectAssetNameEdit_ || pendingDirtyCloseKey_ ||
            autosaveRecoveryPending() || hierarchyRename_;

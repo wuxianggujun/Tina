@@ -1499,6 +1499,8 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
             return status;
         }
         spriteAssetPickerFocusPending_ = false;
+    } else if (tileSolids_) {
+        if (auto status = updateTileSolids(*tree); !status) return status;
     } else if (pendingSceneDeleteDialogFocus_) {
         if (auto status = tree->requestFocus(
                 sceneDeleteDialog_.actions[SceneDeleteConfirmActionIndex]);
@@ -2352,6 +2354,13 @@ auto EditorWorkspaceState::processEditorShortcuts(
 
     // Enter belongs to the focused result, linked search edit or dialog button.
     // A global confirm would also run on IME submission or a focused Cancel.
+    if (tileSolids_) {
+        if (editorShortcutStarted(actions, EditorShortcutActions::Escape)) {
+            pendingEditorCommand_.reset();
+            queue(EditorCommand::CancelTileSolids);
+        }
+        return Core::success();
+    }
     if (projectAssetNameEdit_) {
         if (editorShortcutStarted(actions, EditorShortcutActions::Escape)) {
             projectAssetNameEdit_->keyboardCommand = EditorCommand::ProjectAssetNameCancel;
@@ -2989,7 +2998,7 @@ void EditorWorkspaceState::enqueueFileDrop(const Tina::Platform::FileDropEvent& 
 auto EditorWorkspaceState::hasOpenWorkspaceDialog(
     const Tina::PrimaryWindowUITreeUpdater& tree) const -> Tina::Core::Result<bool>
 {
-    for (const auto dialog : {sceneAddDialog_.modal, spriteAssetPickerDialog_.modal, dirtyCloseDialog_.modal,
+    for (const auto dialog : {sceneAddDialog_.modal, spriteAssetPickerDialog_.modal, tileSolidsDialog_.modal, dirtyCloseDialog_.modal,
              sceneDeleteDialog_.modal, projectAssetRemoveDialog_.modal, projectAssetRenameDialog_.modal,
              projectAssetFolderDialog_.modal, aboutDialog_.modal, commandPaletteDialog_.modal,
              autosaveRestoreDialog_.modal, preferencesDialog_.modal}) {

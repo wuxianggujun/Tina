@@ -2326,6 +2326,17 @@ auto EditorWorkspaceState::executeEditorCommand(
         }
         break;
     }
+    case EditorCommand::EditTileSolids:
+        status = showTileSolids(tree);
+        if (!status && !isFatalSourceImportError(status.error()))
+            status = reportAuthoringFailure("Cannot edit solid tiles. ", status.error());
+        break;
+    case EditorCommand::ToggleTileSolid:
+        return toggleTileSolid(tree);
+    case EditorCommand::ApplyTileSolids:
+    case EditorCommand::CancelTileSolids:
+        status = closeTileSolids(tree, command == EditorCommand::ApplyTileSolids);
+        break;
     case EditorCommand::BindTileset: {
         const auto before = tileMapDocument_.revision();
         status = bindTileset(tree, requestedAssetId);

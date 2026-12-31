@@ -172,7 +172,8 @@ auto EditorWorkspaceState::processTileLayerInput(Tina::PrimaryWindowUITreeUpdate
     }
     // Catalog work and preview rebinds can finish without a document edit.
     if (observedTilesetSource_ != selectedProjectAssetTarget() ||
-        tilesetBindingAvailability().reason != tilesetUnavailableReason_) {
+        tilesetBindingAvailability().reason != tilesetUnavailableReason_ ||
+        tileSolidsAvailability().reason != tileSolidsUnavailableReason_) {
         if (auto status = refreshTilesetUi(tree); !status) return status;
     }
     if (navigationBakeAvailability().reason != navigationUnavailableReason_) {
@@ -316,6 +317,7 @@ auto EditorWorkspaceState::bakeAndPublishNavigation2D() -> Tina::Core::Status{
     }
     navigationDocument_.markCatalogPublished();
     publishedNavigation_ = layers;
+    publishedNavigationTileset_ = tileMapDocument_.tilesetId();
     tileLayers_.navigationPublication = navigationDocument_.revision();
     ++counters_.navigationCatalogPublishes;
     authoringFeedback_ = layers.blockers
@@ -590,6 +592,9 @@ auto EditorWorkspaceState::syncTilePalette(Tina::PrimaryWindowUITreeUpdater& tre
                 break;
             }
         }
+        // Source ownership lookups can traverse import rows. Keep them out
+        // of the per-frame availability checks and virtual item callbacks.
+        tilePaletteLocalGrid_ = file && projectAssetCommandTarget(file->header().assetId).localTileset;
         tilePaletteAtlasCatalog_ = inspectorTools_.catalog;
     }
     // Changing tabs changes whether rows are enabled, but does not require
@@ -613,7 +618,8 @@ auto EditorWorkspaceState::syncTilePalette(Tina::PrimaryWindowUITreeUpdater& tre
                 const auto tile = payload->tile(index);
                 if (!tile) continue;
                 tilePaletteTiles_[tilePaletteTileCount_] = *tile;
-                tilePaletteLabels_[tilePaletteTileCount_] = "Tile " + std::to_string(tile->localId);
+                const bool solid = (tile->materialFlags & AssetFormat::TilesetWire::MaterialSolid) != 0U;
+                tilePaletteLabels_[tilePaletteTileCount_] = std::format("{} {}", solid ? "Solid" : "Tile", tile->localId);
                 ++tilePaletteTileCount_;
             }
         }

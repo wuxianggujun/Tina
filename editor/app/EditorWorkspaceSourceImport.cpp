@@ -1150,7 +1150,7 @@ Core::Status EditorWorkspaceState::updateSourceWatch() try
         !authoringEnabled() || projectCatalogOperationPending() || projectBrowserUiRefreshPending_ ||
         previewAssetBindingsRefreshPending_ || pendingEditorCommand_ || inspectorTools_.gesture ||
         !pendingFileDrops_.empty() || committedPlacement_ || pendingDocumentTabActivation_ ||
-        pendingProjectAssetRemoveConfirmation_ || projectAssetNameEdit_ ||
+        pendingProjectAssetRemoveConfirmation_ || projectAssetNameEdit_ || tileSolids_ ||
         pendingDirtyCloseKey_ || pendingSceneDeleteConfirmation_) {
         return Core::success();
     }

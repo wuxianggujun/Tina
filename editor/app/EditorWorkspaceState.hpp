@@ -244,8 +244,10 @@ inline constexpr u32 RecentProjectCapacity = 10;
 // reading.
 inline constexpr double StatusFrameMetricIntervalSeconds = 0.25;
 inline constexpr float SnackbarSlideDistance = 8.0F;
-inline constexpr float TilePaletteMinimumItemWidth = 72.0F;
-inline constexpr float TilePaletteItemHeight = 64.0F;
+// Above the compact list threshold, the caption gets the full card width
+// below the thumbnail, including four-digit tile numbers.
+inline constexpr float TilePaletteMinimumItemWidth = 96.0F;
+inline constexpr float TilePaletteItemHeight = 88.0F;
 inline constexpr u32 TilePaletteVisibleRows = 3U;
 inline constexpr u32 TilePaletteMaxColumns = 10U;
 inline constexpr u32 TilePaletteOverscanRows = 1U;
@@ -2663,6 +2665,10 @@ enum class EditorCommand : u32 {
     PaintTile,
     EraseTile,
     BindTileset,
+    EditTileSolids,
+    ToggleTileSolid,
+    ApplyTileSolids,
+    CancelTileSolids,
     ToggleTileLayer,
     ToggleTileLayerLock,
     RenameTileLayer,
@@ -3402,6 +3408,18 @@ struct ProjectAssetDropRequest final {
 inline constexpr std::string_view RemoveImportTitle = "Remove this import?";
 inline constexpr std::string_view RemoveImportBody =
     "All assets from this import will leave the project.\nThe source file will stay on disk.";
+
+struct TileSolidsDraft final {
+    Core::AssetId tileset{};
+    Core::ContentHash hash{};
+    u64 catalog = 0;
+    u32 selected = 0;
+    bool focusPending = true;
+    std::bitset<AssetFormat::TilesetWire::MaxTiles> changes{};
+    // Grid labels are borrowed until the data source is detached. Keep the
+    // alternate caption even when a second toggle restores the original.
+    std::map<u32, std::string> alternateLabels{};
+};
 
 struct ProjectAssetRemoveConfirmation final {
     // The grid can also remove an intended unit with no Catalog output.
@@ -4708,6 +4726,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
         UiBuildContext& ui, UI::UINodeId parent);
     [[nodiscard]] Tina::Core::Status buildProjectAssetRemoveDialogUi(
         UiBuildContext& ui, UI::UINodeId parent);
+    [[nodiscard]] Core::Status buildTileSolidsDialogUi(UiBuildContext& ui, UI::UINodeId parent);
     [[nodiscard]] Tina::Core::Status buildProjectAssetRenameDialogUi(
         UiBuildContext& ui, UI::UINodeId parent);
     [[nodiscard]] Tina::Core::Status buildProjectAssetFolderDialogUi(
@@ -4839,6 +4858,14 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] bool tilePaletteReady() const noexcept;
     [[nodiscard]] Core::Status refreshTilesetUi(PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Core::Status bindTileset(PrimaryWindowUITreeUpdater& tree, Core::AssetId source);
+    [[nodiscard]] Core::Status checkLocalTileset(Core::AssetId id) const;
+    [[nodiscard]] Core::Status showTileSolids(PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Core::Status updateTileSolids(PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Core::Status toggleTileSolid(PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Core::Status refreshTileSolids(PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Core::Status closeTileSolids(PrimaryWindowUITreeUpdater& tree, bool apply);
+    [[nodiscard]] Core::Status publishTileSolids();
+    [[nodiscard]] bool tileSolidsCurrent() const noexcept;
     [[nodiscard]] std::string_view tilesetRemovalBlocker(Core::AssetId id) const noexcept;
     [[nodiscard]] Core::Status removeSlicedTileset(Core::AssetId id, u64 catalog);
     [[nodiscard]] bool playSessionActive() const noexcept;
@@ -5425,6 +5452,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
         EditorCommand command) const noexcept;
     [[nodiscard]] CommandAvailability tileLayerCommandAvailability(EditorCommand command) const noexcept;
     [[nodiscard]] CommandAvailability tilesetBindingAvailability() const noexcept;
+    [[nodiscard]] CommandAvailability tileSolidsAvailability() const noexcept;
     [[nodiscard]] CommandAvailability navigationBakeAvailability() const noexcept;
     [[nodiscard]] auto tileLayerControls() const noexcept {
         return std::array{
@@ -6152,6 +6180,11 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId tilesetWidth_{};
     UI::UINodeId tilesetHeight_{};
     UI::UINodeId bindTilesetButton_{};
+    UI::UINodeId editTileSolidsButton_{}, tileSolidsGrid_{}, tileSolidsStatus_{};
+    UI::UIDialogParts tileSolidsDialog_{};
+    std::optional<TileSolidsDraft> tileSolids_{};
+    bool tilePaletteLocalGrid_ = false;
+    std::string_view tileSolidsUnavailableReason_{};
     Core::AssetId observedTilesetSource_{};
     std::string_view tilesetUnavailableReason_{};
     UI::UINodeId tileMapStatus_{};
@@ -6731,6 +6764,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     u32 tileMapChunkSizeCells_ = 0;
     TileLayerSession tileLayers_{};
     TileNavigationLayers publishedNavigation_{};
+    Core::AssetId publishedNavigationTileset_{};
     std::string_view navigationUnavailableReason_{};
     bool multipleBlockerLayers_ = false;
     float tileMapCellSize_ = 1.0F;
