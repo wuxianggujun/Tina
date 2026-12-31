@@ -28,6 +28,14 @@ struct DisplayText final {
         if (line.beginByte > line.endByte || line.endByte > text.size()) { return std::nullopt; }
         return text.substr(line.beginByte, line.endByte - line.beginByte);
     }
+
+    [[nodiscard]] UITextPaintRangeTint rowTint(const UITextEditVisualLine& line) const noexcept
+    {
+        const usize begin = (std::max<usize>)(line.beginByte, tint.byteBegin);
+        const usize end = (std::min<usize>)(line.endByte, tint.byteEnd);
+        if (begin >= end) { return {}; }
+        return {begin - line.beginByte, end - line.beginByte, tint.color};
+    }
 };
 
 Core::Result<UITextShapeView> shape(const UITextPaintRasterSource& source, std::string_view text, UITextStyle style)
@@ -38,6 +46,23 @@ Core::Result<UITextShapeView> shape(const UITextPaintRasterSource& source, std::
 bool hasRaster(const UITextEditPaintState& state) noexcept
 {
     return state.rasterSource.rasterizer != nullptr && state.rasterSource.face.hasValue();
+}
+
+// Raster already positions the entire row, including zero-ink glyphs. Only
+// request a geometry-only run when no glyph images are needed for this row.
+Core::Result<UITextRasterBatch> prepareRasterRow(const UITextEditPaintState& state,
+    std::string_view text, UITextStyle style, UITextPaintRangeTint tint, bool needsGeometry)
+{
+    const auto& source = state.rasterSource;
+    if (!text.empty() && (!state.textColor.isTransparent() || tint.byteEnd != 0))
+    {
+        return source.rasterizer->raster(source.face, text, style, source.scale);
+    }
+    if (!needsGeometry) { return UITextRasterBatch{}; }
+    auto run = shape(source, text, style);
+    if (!run) { return Core::failure(run.error()); }
+    return UITextRasterBatch{.metrics = run->metrics, .baselineFromLineTop = run->baselineFromLineTop,
+                             .scalars = run->scalars};
 }
 
 Core::Result<UITextTruncationPlan> textPlan(
@@ -319,46 +344,25 @@ Core::Result<usize> UITextEditPaintEmitter::countEntries(
         const auto row = display.rowText(line);
         if (!row) { return Core::failure(UIErrorCode::InvalidText, "Invalid TextEdit paint row range"); }
         const auto text = *row;
-        const auto lineStyle = styleForLine(state, line);
-        if (!state.textColor.isTransparent())
-        {
-            auto glyphCount = UITextPaintEmitter::countEntries(scratch.lineLayout, text, lineStyle, state.rasterSource,
-                                                               0, UITextWrapMode::NoWrap, {});
-            if (!glyphCount) { return Core::failure(glyphCount.error()); }
-            count += *glyphCount;
-        }
-        else if (state.preeditActive)
-        {
-            // Composition collapses the display selection, but its tint can
-            // still produce visible glyphs over transparent committed text.
-            const usize beginByte = line.beginByte;
-            if (hasRaster(state))
-            {
-                const auto& source = state.rasterSource;
-                auto batch = source.rasterizer->raster(source.face, text, lineStyle, source.scale);
-                if (!batch) { return Core::failure(batch.error()); }
-                for (const auto& glyph : batch->glyphs)
-                {
-                    if (glyph.width != 0 && glyph.height != 0 &&
-                        beginByte + glyph.clusterByteBegin < display.tint.byteEnd &&
-                        beginByte + glyph.clusterByteEnd > display.tint.byteBegin) { ++count; }
-                }
-            }
-            else
-            {
-                const usize tintBegin = (std::max)(beginByte, display.tint.byteBegin);
-                const usize tintEnd = (std::min)(beginByte + text.size(), display.tint.byteEnd);
-                if (tintBegin < tintEnd) { count += countDrawableTextCodepoints(display.text.substr(tintBegin, tintEnd - tintBegin)); }
-            }
-        }
-        if (!selectionIntersects(line, display.selection)) { continue; }
+        const auto tint = display.rowTint(line);
+        const bool selected = selectionIntersects(line, display.selection);
         std::span<const UITextScalarMetrics> scalars{};
         if (hasRaster(state))
         {
-            auto run = shape(state.rasterSource, text, lineStyle);
-            if (!run) { return Core::failure(run.error()); }
-            scalars = run->scalars;
+            auto batch = prepareRasterRow(state, text, styleForLine(state, line), tint, selected);
+            if (!batch) { return Core::failure(batch.error()); }
+            scalars = batch->scalars;
+            count += UITextPaintEmitter::countRasterBatch(*batch, state.textColor, tint);
         }
+        else if (!state.textColor.isTransparent())
+        {
+            count += countDrawableTextCodepoints(text);
+        }
+        else if (tint.byteEnd != 0)
+        {
+            count += countDrawableTextCodepoints(text.substr(tint.byteBegin, tint.byteEnd - tint.byteBegin));
+        }
+        if (!selected) { continue; }
         selectionRanges(text, line, display.selection, scalars, state.style.logicalSize * state.style.advanceScale,
                         [&](float, float) { ++count; });
     }
@@ -430,21 +434,16 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
         const auto lineStyle = styleForLine(state, line);
         const float y = startY + line.top - rows.scroll;
         const bool hasSelection = selectionIntersects(line, display.selection);
-        std::span<const UITextScalarMetrics> scalars{};
-        float lineWidth = static_cast<float>(line.endCodepoint - line.beginCodepoint) * fallback;
-        float baselineY = y;
-        if (followsGlyphRun && (index == selectedLine || hasSelection))
-        {
-            auto batch = shape(state.rasterSource, text, lineStyle);
-            if (!batch) { return Core::failure(batch.error()); }
-            scalars = batch->scalars;
-            lineWidth = batch->metrics.measuredSize.width;
-            baselineY += batch->baselineFromLineTop;
-        }
+        const auto tint = display.rowTint(line);
+        const auto batch = followsGlyphRun
+            ? prepareRasterRow(state, text, lineStyle, tint, index == selectedLine || hasSelection)
+            : Core::Result<UITextRasterBatch>{UITextRasterBatch{}};
+        if (!batch) { return Core::failure(batch.error()); }
+        const float baselineY = y + batch->baselineFromLineTop;
         float lineX = startX - scrollX;
         if (index == selectedLine)
         {
-            const float caretX = textEditCaretHorizontalPosition(display.caret - line.beginCodepoint, fallback, scalars);
+            const float caretX = textEditCaretHorizontalPosition(display.caret - line.beginCodepoint, fallback, batch->scalars);
             const float caretWidth = (std::min)(TextEditCaretWidth, box.width);
             if (scrollRows)
             {
@@ -465,6 +464,8 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
             }
             else if (!state.multilineEnabled && box.width > 0.0F)
             {
+                const float lineWidth = followsGlyphRun ? batch->metrics.measuredSize.width
+                    : static_cast<float>(line.endCodepoint - line.beginCodepoint) * fallback;
                 // Only center/end origins depend on the width of the composed
                 // line. Keep the published origin for start/stretch placement.
                 if (state.preeditActive && (state.alignment.horizontal == UIAxisAlignment::Center ||
@@ -497,7 +498,7 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
         if (hasSelection)
         {
             bool exhausted = false;
-            selectionRanges(text, line, display.selection, scalars, fallback, [&](float left, float right) {
+            selectionRanges(text, line, display.selection, batch->scalars, fallback, [&](float left, float right) {
                 if (output.size() == output.capacity()) { exhausted = true; return; }
                 output.push_back(UICommittedPaintEntry{.node = layout.node,
                     .worldRect = {lineX + left, y, right - left, height}, .effectiveClip = layout.effectiveClip,
@@ -506,12 +507,14 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
             });
             if (exhausted) { return Core::failure(UIErrorCode::CapacityExceeded, "Text selection paint budget exhausted"); }
         }
-        const usize beginByte = line.beginByte;
-        const UITextPaintRangeTint localTint{
-            display.tint.byteBegin > beginByte ? display.tint.byteBegin - beginByte : 0,
-            display.tint.byteEnd > beginByte ? display.tint.byteEnd - beginByte : 0, display.tint.color};
-        if (auto status = UITextPaintEmitter::append(scratch.lineLayout, output, layout, ordinal, text, lineStyle,
-            state.textColor, lineX, y, state.rasterSource, nullptr, 0, UITextWrapMode::NoWrap, {}, localTint); !status)
+        if (followsGlyphRun)
+        {
+            if (batch->glyphs.empty()) { continue; }
+            if (auto status = UITextPaintEmitter::appendRasterBatch(output, layout, ordinal, *batch, lineStyle,
+                state.textColor, lineX, y, state.rasterSource, tint); !status) { return Core::failure(status.error()); }
+        }
+        else if (auto status = UITextPaintEmitter::append(scratch.lineLayout, output, layout, ordinal, text, lineStyle,
+            state.textColor, lineX, y, state.rasterSource, nullptr, 0, UITextWrapMode::NoWrap, {}, tint); !status)
         { return Core::failure(status.error()); }
     }
     if (caret)
