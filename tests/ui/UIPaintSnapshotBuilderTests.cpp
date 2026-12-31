@@ -180,6 +180,111 @@ TEST(UIPaintSnapshotBuilderTests, LocalRangeStaysPrivateUntilPublicationAndFalls
     EXPECT_EQ(published.back().worldRect.x, 224.0F);
 }
 
+TEST(UIPaintSnapshotBuilderTests, DistantChangesStageOnlyTheirOwnEntriesAndPublishTogether)
+{
+    std::array<UI::UICommittedLayoutEntry, 257> layout{};
+    for (usize i = 0; i < layout.size(); ++i) { layout[i].worldRect = {.x = static_cast<float>(i), .width = 1.0F}; }
+    UI::Detail::UIPaintSnapshotBuilder builder(layout.size(), layout.size(), *std::pmr::get_default_resource());
+    PaintSnapshotSource source{};
+    std::pmr::vector<UI::UICommittedPaintEntry> published, candidate;
+    published.reserve(layout.size());
+    candidate.reserve(layout.size());
+    const auto build = [&] { return builder.build(candidate, layout, published, &source, PaintSourceAdapter); };
+    ASSERT_TRUE(build());
+    builder.publish(published, candidate);
+    const auto* original = published.data();
+
+    for (const u32 i : {0U, 129U, 256U})
+    {
+        layout[i].worldRect.x += 1000.0F;
+        builder.invalidateEntry(i);
+    }
+    source = {};
+    ASSERT_TRUE(build());
+    EXPECT_EQ(source.countCallCount, 65U);
+    EXPECT_EQ(source.appendCallCount, 65U);
+    ASSERT_EQ(candidate.size(), 65U);
+    EXPECT_EQ(candidate[32].paintOrdinal, 129U);
+    EXPECT_EQ(candidate.back().paintOrdinal, 257U);
+    EXPECT_EQ(published.front().worldRect.x, 0.0F);
+    EXPECT_EQ(published[129].worldRect.x, 129.0F);
+    EXPECT_EQ(published.back().worldRect.x, 256.0F);
+    builder.publish(published, candidate);
+    EXPECT_EQ(published.data(), original);
+    for (usize i = 0; i < layout.size(); ++i)
+    {
+        EXPECT_EQ(published[i].worldRect.x, layout[i].worldRect.x);
+        EXPECT_EQ(published[i].paintOrdinal, i + 1);
+    }
+
+    // Reject a sparse candidate at the next stage. No partial edits escape,
+    // and a retry cannot use the rejected offsets or the old staging flags.
+    layout[0].worldRect.x = 42.0F;
+    layout[256].worldRect.x = 43.0F;
+    builder.invalidateEntry(0);
+    builder.invalidateEntry(256);
+    ASSERT_TRUE(build());
+    ASSERT_EQ(candidate.size(), 33U);
+    EXPECT_EQ(published.front().worldRect.x, 1000.0F);
+    EXPECT_EQ(published.back().worldRect.x, 1256.0F);
+    layout[256].worldRect.x = 44.0F;
+    source = {};
+    ASSERT_TRUE(build());
+    EXPECT_EQ(source.countCallCount, layout.size());
+    builder.publish(published, candidate);
+    EXPECT_EQ(published.front().worldRect.x, 42.0F);
+    EXPECT_EQ(published.back().worldRect.x, 44.0F);
+}
+
+TEST(UIPaintSnapshotBuilderTests, DisjointUpdatesRestoreGapsWhenClippingChangesTheActualLength)
+{
+    std::array<UI::UICommittedLayoutEntry, 385> layout{};
+    for (usize i = 0; i < layout.size(); i += 32) { layout[i].worldRect = {.x = static_cast<float>(i), .width = 1.0F}; }
+    // The preflight bound stays fixed while actual glyph counts grow and shrink.
+    auto adapter = PaintSourceAdapter;
+    adapter.countEntries = [](const void* context, const UI::UICommittedLayoutEntry& entry) -> Core::Result<usize> {
+        if (entry.worldRect.x != 0.0F) { return usize{3}; }
+        return countEntries(context, entry);
+    };
+    UI::Detail::UIPaintSnapshotBuilder builder(37, layout.size(), *std::pmr::get_default_resource());
+    PaintSnapshotSource source{};
+    std::pmr::vector<UI::UICommittedPaintEntry> published, candidate;
+    published.reserve(37);
+    candidate.reserve(37);
+    const auto build = [&] { return builder.build(candidate, layout, published, &source, adapter); };
+    const auto check = [&] {
+        usize pos = 0;
+        for (const auto& entry : layout)
+        {
+            for (usize j = 0; j < static_cast<usize>(entry.worldRect.width); ++j)
+            {
+                ASSERT_LT(pos, published.size());
+                EXPECT_EQ(published[pos].worldRect.x, entry.worldRect.x);
+                EXPECT_EQ(published[pos].paintOrdinal, pos + 1);
+                ++pos;
+            }
+        }
+        EXPECT_EQ(pos, published.size());
+    };
+    ASSERT_TRUE(build());
+    builder.publish(published, candidate);
+    // A shifted block between the first two edits, then two untouched gaps.
+    for (const float width : {1.0F, 3.0F, 0.0F, 1.0F})
+    {
+        layout[32].worldRect.width = 2.0F;
+        layout[96].worldRect.width = 0.0F;
+        layout[224].worldRect.x += 1.0F;
+        layout[320].worldRect.width = width;
+        for (const u32 i : {32U, 96U, 224U, 320U}) { builder.invalidateEntry(i); }
+        source = {};
+        ASSERT_TRUE(build());
+        EXPECT_EQ(source.appendCallCount, 4U);
+        EXPECT_EQ(candidate.size(), width == 1.0F && published.size() == 13U ? 5U : 12U + static_cast<usize>(width));
+        builder.publish(published, candidate);
+        check();
+    }
+}
+
 TEST(UIPaintSnapshotBuilderTests, DynamicBlockUsesActualOffsetsAndCleanBlocksReserveTheirUpperBound)
 {
     std::array<UI::UICommittedLayoutEntry, 65> layout{};

@@ -32,7 +32,7 @@ class UIPaintSnapshotBuilder final {
     void invalidate() noexcept { reusable_ = false; }
     void invalidateEntry(u32 paintOrdinal) noexcept;
     // Both buffers share the context's allocator. Only publish after Semantics
-    // succeeds: the candidate may contain just a replacement range.
+    // succeeds: the candidate can hold several disjoint replacement ranges.
     void publish(std::pmr::vector<UICommittedPaintEntry>& published,
                  std::pmr::vector<UICommittedPaintEntry>& candidate) noexcept;
 
@@ -51,11 +51,14 @@ class UIPaintSnapshotBuilder final {
         u32 emitted = 0;
         bool dirty = false;
         bool dynamic = false;
+        bool staged = false;
     };
     usize entryCapacity_ = 0;
     usize layoutCount_ = 0;
     usize emittedCount_ = 0;
     usize patchOffset_ = 0;
+    usize patchBegin_ = 0;
+    usize patchEnd_ = 0;
     bool patch_ = false;
     bool reusable_ = false;
     std::pmr::vector<Block> blocks_;

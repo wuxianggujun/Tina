@@ -28,7 +28,18 @@ void UIPaintSnapshotBuilder::publish(std::pmr::vector<UICommittedPaintEntry>& pu
 {
     if (patch_)
     {
-        if (!candidate.empty()) { std::copy(candidate.begin(), candidate.end(), published.data() + patchOffset_); }
+        usize read = 0;
+        usize write = patchOffset_;
+        for (usize i = patchBegin_; i < patchEnd_; ++i)
+        {
+            const Block& block = blocks_[i];
+            if (block.staged && block.emitted != 0)
+            {
+                std::copy_n(candidate.data() + read, block.emitted, published.data() + write);
+                read += block.emitted;
+            }
+            write += block.emitted;
+        }
     }
     else
     {
@@ -60,12 +71,14 @@ Core::Status UIPaintSnapshotBuilder::build(std::pmr::vector<UICommittedPaintEntr
     usize dirtyEnd = 0;
     usize prefix = 0;
     usize suffix = 0;
+    usize cleanEntries = 0;
     for (usize i = 0; i < blockCount; ++i)
     {
         Block& block = blocks_[i];
         block.dirty = !reuse || block.dirty || block.dynamic;
         if (!block.dirty)
         {
+            cleanEntries += block.emitted;
             if (firstDirty == blockCount) { prefix += block.emitted; }
             else { suffix += block.emitted; }
             if (block.bound > remaining) { exhausted = true; }
@@ -113,36 +126,41 @@ Core::Status UIPaintSnapshotBuilder::build(std::pmr::vector<UICommittedPaintEntr
     }
 
     output.clear();
-    // Only stage a local range when copying it back costs less than copying
-    // the untouched ends. The middle may include clean blocks between edits.
-    const usize oldRange = previous.size() - prefix - suffix;
-    patch_ = reuse && oldRange < prefix + suffix;
+    // Distant edits need not copy the clean entries between them. Estimate
+    // the writeback cost from actual previous lengths, never preflight bounds.
+    patch_ = reuse && previous.size() - cleanEntries < cleanEntries;
     patchOffset_ = patch_ ? prefix : 0;
+    patchBegin_ = patch_ ? firstDirty : 0;
+    patchEnd_ = patch_ ? dirtyEnd : blockCount;
     usize previousOffset = patchOffset_;
-    u32 nextPaintOrdinal = static_cast<u32>(patchOffset_ + 1);
-    const usize endBlock = patch_ ? dirtyEnd : blockCount;
-    for (usize i = patch_ ? firstDirty : 0; i < endBlock; ++i)
+    usize nextOffset = patchOffset_;
+    for (usize i = patchBegin_; i < patchEnd_; ++i)
     {
         Block& block = blocks_[i];
-        const usize start = output.size();
+        // A length change shifts even clean blocks until the offsets meet
+        // again. Stage those blocks with their new ordinals as part of the edit.
+        block.staged = !patch_ || block.dirty || nextOffset != previousOffset;
+        u32 nextPaintOrdinal = static_cast<u32>(nextOffset + 1);
         if (!block.dirty)
         {
-            if (block.emitted != 0)
+            if (block.staged && block.emitted != 0)
             {
+                const usize start = output.size();
                 const auto entries = previous.subspan(previousOffset, block.emitted);
                 output.insert(output.end(), entries.begin(), entries.end());
-                if (patchOffset_ + start != previousOffset)
+                if (nextOffset != previousOffset)
                 {
                     for (usize pos = start; pos < output.size(); ++pos)
                     {
-                        output[pos].paintOrdinal = static_cast<u32>(patchOffset_ + pos + 1);
+                        output[pos].paintOrdinal = nextPaintOrdinal++;
                     }
                 }
-                nextPaintOrdinal += block.emitted;
             }
+            previousOffset += block.emitted;
         }
         else
         {
+            const usize start = output.size();
             for (u32 bits = block.mask; bits != 0; bits &= bits - 1U)
             {
                 const usize index = i * BlockSize + static_cast<usize>(std::countr_zero(bits));
@@ -153,18 +171,46 @@ Core::Status UIPaintSnapshotBuilder::build(std::pmr::vector<UICommittedPaintEntr
                 }
             }
             block.dirty = false;
+            previousOffset += block.emitted;
+            block.emitted = static_cast<u32>(output.size() - start);
         }
-        previousOffset += block.emitted;
-        block.emitted = static_cast<u32>(output.size() - start);
+        nextOffset += block.emitted;
     }
-    if (patch_ && output.size() != oldRange)
+    if (patch_ && nextOffset != previousOffset)
     {
-        // Only assembly knows the actual number of unclipped entries. Restore
-        // both ends without calling the source (including caret effects) twice.
+        // Expand the compact candidate only when the final length changed.
+        // Work backwards so restoring a gap never overwrites unread entries.
+        // Appending a source twice would also repeat its caret side effects.
         patch_ = false;
         const auto head = previous.first(prefix);
         const auto tail = previous.last(suffix);
-        output.insert(output.begin(), head.begin(), head.end());
+        if (nextOffset == prefix + output.size())
+        {
+            output.insert(output.begin(), head.begin(), head.end());
+        }
+        else
+        {
+            usize read = output.size();
+            usize write = nextOffset;
+            output.resize(write);
+            for (usize i = patchEnd_; i > patchBegin_ && read != write; --i)
+            {
+                const Block& block = blocks_[i - 1];
+                if (block.emitted == 0) { continue; }
+                write -= block.emitted;
+                if (block.staged)
+                {
+                    read -= block.emitted;
+                    std::move_backward(output.data() + read, output.data() + read + block.emitted,
+                                       output.data() + write + block.emitted);
+                }
+                else
+                {
+                    std::copy_n(previous.data() + write, block.emitted, output.data() + write);
+                }
+            }
+            std::copy(head.begin(), head.end(), output.begin());
+        }
         const usize tailStart = output.size();
         output.insert(output.end(), tail.begin(), tail.end());
         for (usize pos = tailStart; pos < output.size(); ++pos)
