@@ -673,6 +673,7 @@ void UIContext::Impl::clearDefaultActionFocus() noexcept
 void UIContext::Impl::resetImeCompositionState() noexcept
 {
     imeComposition.reset();
+    textPaintScratch.preeditLayout.reset();
 }
 
 [[nodiscard]] Core::Status UIContext::Impl::clearImeComposition()

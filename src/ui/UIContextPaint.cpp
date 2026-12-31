@@ -710,6 +710,7 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
                              : Detail::UITextEditCaretAffinity::Downstream,
         .preeditText = preeditActive ? imeComposition.preeditUtf8() : std::string_view{},
         .preeditCursorCodepoint = preeditActive ? imeComposition.cursorCodepoint() : 0,
+        .layoutRevision = committedLayoutRevision + (useCandidateVisualState ? 1u : 0u),
         .style = style,
         .alignment = textState != nullptr ? textState->alignment : UIContentAlignment{},
         .textColor = textColor,
@@ -910,7 +911,7 @@ Core::Status UIContext::Impl::appendTextGlyphPaints(
         textLayoutEntry, presentation, true, useCandidateTextEditVisualState);
     if (!state) { return Core::success(); }
     const auto appended = Detail::UITextEditPaintEmitter::append(
-        textPaintScratch, output, textLayoutEntry, nextPaintOrdinal, *state, /*reuseCountedPreedit=*/true);
+        textPaintScratch, output, textLayoutEntry, nextPaintOrdinal, *state);
     if (!appended) { return Core::failure(appended.error()); }
     const auto& caretGeometry = appended->caret;
     // Preedit only exists in paint scratch. Keep its temporary offsets out of
@@ -1127,8 +1128,6 @@ UIContext::Impl::PaintSnapshotSourceContext UIContext::Impl::paintSnapshotSource
     candidateTextInputCaretRect.reset();
     candidateTextInputScrollX = {};
     candidateTextInputScrollY = {};
-    // Preedit reuse is scoped to this paint attempt, including failed counts.
-    textPaintScratch.countedPreedit.reset();
     if (useCandidateTextEditVisualState || motionTrackStorage.lastSampledCount() != 0 ||
         timelineStorage.lastSampledTimelineCount() != 0 || motionTrackStorage.activeCount() != 0 ||
         timelineStorage.activeCount() != 0)
