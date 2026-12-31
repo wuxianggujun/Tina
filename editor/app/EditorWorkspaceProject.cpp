@@ -288,6 +288,8 @@ auto EditorWorkspaceState::projectAssetCommandAvailability(
 {
     if (!target.id) return {.reason = "Select a visible Project Asset"};
     switch (command) {
+    case EditorCommand::BindTileset:
+        return tilesetBindingAvailability();
     case EditorCommand::CopyProjectAssetId:
     case EditorCommand::CopyProjectAssetSourcePath:
     case EditorCommand::LocateProjectAssetSource:
@@ -383,7 +385,7 @@ auto EditorWorkspaceState::refreshProjectAssetCollection(
         const bool nodeSelected =
             sceneDocumentActive() &&
             stableEntityIdForHierarchyItem(selectionKey_) != 0U;
-        assetInspectorActive_ = assetInspectorActive_ || !nodeSelected;
+        assetInspectorActive_ = !tileMapEditingContext() && (assetInspectorActive_ || !nodeSelected);
         preserveNodeInspectorOnProjectAssetSelection_ = !assetInspectorActive_;
     } else {
         projectAssetSelectionSyncPending_ = false;
@@ -1126,7 +1128,7 @@ auto EditorWorkspaceState::refreshPinnedCatalogAuthoringDocuments(
         update.candidateSession = std::move(*next);
         return Tina::Core::success();
     };
-    PinnedDocumentUpdate map{tileMapDocument_, tileMapUsesPlaceholderTileset_, *mapSession};
+    PinnedDocumentUpdate map{tileMapDocument_, tileMapFromBlank_, *mapSession};
     PinnedDocumentUpdate clip{spriteAnimationDocument_, animationUsesPlaceholderSprite_, *clipSession};
     if (auto status = stage(map, createInitialTileMap); !status) return status;
     if (auto status = stage(clip, createInitialSpriteAnimation); !status) return status;

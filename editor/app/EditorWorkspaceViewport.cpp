@@ -981,9 +981,9 @@ auto EditorWorkspaceState::refreshViewportToolUi(Tina::PrimaryWindowUITreeUpdate
         viewportToolMode_ = ViewportToolMode::Select;
         viewportViewModeRefreshPending_ = true;
     }
-    if (!tileToolsAvailable &&
-        (viewportToolMode_ == ViewportToolMode::TilePaint ||
-         viewportToolMode_ == ViewportToolMode::TileErase)) {
+    const bool paintAvailable = tileToolsAvailable && tilePaletteReady();
+    if ((!paintAvailable && viewportToolMode_ == ViewportToolMode::TilePaint) ||
+        (!tileToolsAvailable && viewportToolMode_ == ViewportToolMode::TileErase)) {
         viewportToolMode_ = ViewportToolMode::Select;
         viewportViewModeRefreshPending_ = true;
     }
@@ -1022,7 +1022,7 @@ auto EditorWorkspaceState::refreshViewportToolUi(Tina::PrimaryWindowUITreeUpdate
             tilePaintToolButton_, viewportToolMode_ == ViewportToolMode::TilePaint); !status) {
         return status;
     }
-    if (auto status = tree.setEnabled(tilePaintToolButton_, tileToolsAvailable); !status) {
+    if (auto status = tree.setEnabled(tilePaintToolButton_, paintAvailable); !status) {
         return status;
     }
     if (auto status = tree.setRadioButtonSelected(

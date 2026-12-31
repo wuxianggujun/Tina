@@ -816,13 +816,11 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
             loaded = missingDocument();
             break;
         }
-        const auto previousTileset = target->tilesetId();
         loaded = loadTileMapAutosave(path, key.assetId, *target);
         if (!loaded) break;
         session->autosaveProcessedRevision = target->revision();
         dirty = !savedBaselineMatches(session->savedBaseline, *target);
         if (target == &tileMapDocument_) {
-            if (target->tilesetId() != previousTileset) tileMapUsesPlaceholderTileset_ = false;
             tileLayers_ = {};
             tileLayerRowsRevision_ = 0;
             pendingTilePickFeedback_ = {};
@@ -834,7 +832,6 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
             if (!refreshPreview) previewAssetBindingsRefreshPending_ = true;
         } else if (auto* suspended = findSuspendedAuthoringDocument(key)) {
             suspended->tileLayers = {};
-            if (target->tilesetId() != previousTileset) suspended->usesPlaceholderBinding = false;
         }
         break;
     }

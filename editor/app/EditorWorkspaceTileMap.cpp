@@ -1,5 +1,7 @@
 ﻿#include "EditorWorkspaceState.hpp"
 
+#include <tina/asset/AssetTypedViews.hpp>
+
 namespace Tina::EditorApp::WorkspaceInternal {
 
 auto EditorWorkspaceState::activeTileLayer() const noexcept -> const TileLayerRow* {
@@ -169,6 +171,10 @@ auto EditorWorkspaceState::processTileLayerInput(Tina::PrimaryWindowUITreeUpdate
         if (auto status = refreshAuthoringUi(tree); !status) return status;
     }
     // Catalog work and preview rebinds can finish without a document edit.
+    if (observedTilesetSource_ != selectedProjectAssetTarget() ||
+        tilesetBindingAvailability().reason != tilesetUnavailableReason_) {
+        if (auto status = refreshTilesetUi(tree); !status) return status;
+    }
     if (navigationBakeAvailability().reason != navigationUnavailableReason_) {
         if (auto status = refreshNavigationUi(tree); !status) return status;
     }
@@ -233,7 +239,7 @@ auto EditorWorkspaceState::navigationBakeAvailability() const noexcept -> Comman
     if (!tileLayers_.navigation.solid) return {.reason = "Select a visible tile layer"};
     if (multipleBlockerLayers_ && !tileLayers_.navigation.blockers)
         return {.reason = "Select a visible object layer"};
-    if (tileMapUsesPlaceholderTileset_) return {.reason = "Open a map with a Tileset"};
+    if (tilesetUnassigned()) return {.reason = "Bind a Tileset first"};
     if (projectCatalogOperationPending() || publishedProjectCatalog_ || catalogRefreshPublished_)
         return {.reason = "Waiting for Catalog update"};
     if (previewAssetBindingsRefreshPending_ || !counters_.runtimePreviewValid || !previewTileMap_ ||
@@ -401,6 +407,7 @@ auto EditorWorkspaceState::beginViewportTileStroke(
     Tina::Platform::PointerId pointer,
     UI::UILogicalPoint position, bool forceSelection) noexcept -> bool{
     if (objectLayerActive()) return beginTileObjectStroke(pointer, position);
+    if (viewportToolMode_ == ViewportToolMode::TilePaint && !tilePaletteReady()) return false;
     if (!authoringEnabled() || !tileMapEditingContext() ||
         !canReadActiveTiles() || (viewportToolMode_ != ViewportToolMode::Select && !canWriteActiveTiles()) ||
         (viewportToolMode_ != ViewportToolMode::Select &&
@@ -565,6 +572,26 @@ auto EditorWorkspaceState::syncTilePalette(Tina::PrimaryWindowUITreeUpdater& tre
     const bool changed = !tilePaletteProjectionInitialized_ ||
         observedTilePaletteTilesetAsset_ != previewTilesetAsset_ ||
         observedTilePaletteTilesetHash_ != hash;
+    // A texture reimport may resize the atlas without changing the Tileset.
+    const auto previousAtlas = tilePaletteAtlas_;
+    if (changed || tilePaletteAtlasCatalog_ != inspectorTools_.catalog) {
+        tilePaletteAtlas_ = {};
+        if (file) {
+            for (u32 i = 0; i < file->header().dependencyCount; ++i) {
+                const auto dep = file->dependency(i);
+                if (!dep || dep->expectedKind != AssetFormat::AssetKind::Texture2D) continue;
+                const auto handle = loadedAsset(dep->assetId, dep->expectedKind);
+                if (const auto* atlas = handle ? assetResources_.system->tryGet(handle) : nullptr) {
+                    if (const auto texture = Asset::parseTexture2DFromCooked(*atlas)) {
+                        tilePaletteAtlas_.texture = dep->assetId;
+                        tilePaletteAtlas_.texturePixelExtent = {texture->width, texture->height};
+                    }
+                }
+                break;
+            }
+        }
+        tilePaletteAtlasCatalog_ = inspectorTools_.catalog;
+    }
     // Changing tabs changes whether rows are enabled, but does not require
     // decoding the tileset or formatting all its labels again.
     if (changed) {
@@ -610,6 +637,13 @@ auto EditorWorkspaceState::syncTilePalette(Tina::PrimaryWindowUITreeUpdater& tre
         observedTilePaletteTilesetHash_ = hash;
         observedTilePaletteEditingContext_ = editing;
         tilePaletteProjectionInitialized_ = true;
+        // The preview can arrive a frame after the map command. Republish the
+        // grid and both paint entry points even if no selection event follows.
+        if (editing && changed) {
+            if (auto status = refreshAuthoringUi(tree); !status) return status;
+        }
+    } else if (previousAtlas != tilePaletteAtlas_) {
+        if (auto status = tree.invalidateVirtualGridViewItems(tilePaletteGrid_); !status) return status;
     }
     if (!editing || tilePaletteTileCount_ == 0U) return Core::success();
 
@@ -986,7 +1020,7 @@ auto EditorWorkspaceState::tileLayerCommandAvailability(EditorCommand command) c
         return {.reason = "Already at the bottom"};
     if (command == EditorCommand::PaintTile || command == EditorCommand::EraseTile) {
         if (!canWriteActiveTiles()) return {.reason = "Select a visible tile layer"};
-        if (command == EditorCommand::PaintTile && !tilePaletteTileCount_)
+        if (command == EditorCommand::PaintTile && !tilePaletteReady())
             return {.reason = "No tiles available"};
     }
     return {.enabled = true};

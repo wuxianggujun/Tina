@@ -189,6 +189,22 @@ bool EditorWorkspaceState::resolveTilePaletteItem(
     output.key = static_cast<UI::UIVirtualGridViewItemKey>(tile.localId) + 1U;
     output.enabled = self->tileMapEditingContext();
     output.label = self->tilePaletteLabels_[logicalIndex];
+    auto image = self->tilePaletteAtlas_;
+    if (image.texture) {
+        const auto pixel = [](float uv, u32 extent) noexcept {
+            return static_cast<u32>(std::lround(static_cast<double>(uv) * extent));
+        };
+        const u32 x = pixel(tile.u0, image.texturePixelExtent.width);
+        const u32 y = pixel(tile.v0, image.texturePixelExtent.height);
+        const u32 right = pixel(tile.u1, image.texturePixelExtent.width);
+        const u32 bottom = pixel(tile.v1, image.texturePixelExtent.height);
+        if (right > x && bottom > y) {
+            image.sourcePixels = {.x = x, .y = y, .width = right - x, .height = bottom - y};
+            image.intrinsicLogicalSize = {static_cast<float>(right - x), static_cast<float>(bottom - y)};
+            output.presentation.preview = image;
+            output.presentation.sampling = UI::UIImageSampling::Nearest;
+        }
+    }
     output.presentation.secondaryLabel =
         (tile.materialFlags & Tina::AssetFormat::TilesetWire::MaterialSolid) != 0U
             ? "Solid" : "Tile";
@@ -1419,7 +1435,8 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     const u32 selectedStableId = stableEntityIdForHierarchyItem(selectionKey_);
     const bool tileMapContextVisible = tileMapEditingContext();
     const bool objectContext = objectLayerActive();
-    tilePaletteGridLayout_.visibility = tileMapContextVisible && !objectContext
+    if (auto status = refreshTilesetUi(tree); !status) return status;
+    tilePaletteGridLayout_.visibility = tileMapContextVisible && !objectContext && tilePaletteReady()
         ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
     if (auto status = tree.setLayoutStyle(tilePaletteGrid_, tilePaletteGridLayout_); !status) {
         return status;

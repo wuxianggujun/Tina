@@ -3318,6 +3318,22 @@ auto EditorWorkspaceState::buildInspectorUi(
     if (auto status = storeNode(ui.createButton(blockerRow.root, "Select a rectangle", control),
             tileObjectBlockerButton_); !status) return status;
 
+    if (auto status = createTileMapActionRow(tilesetSourceRow_); !status) return status;
+    if (auto status = storeNode(ui.createLabel(tilesetSourceRow_.root, {}, control, ui.secondaryText),
+            tilesetSourceLabel_); !status) return status;
+    if (auto status = storeNode(ui.createButton(tilesetSourceRow_.root, "Bind Tileset", fixedSize(108.0F, height)),
+            bindTilesetButton_); !status) return status;
+    if (auto status = createTileMapActionRow(tilesetSizeRow_); !status) return status;
+    UI::UINodeId sizeLabel{}, separator{};
+    if (auto status = storeNode(ui.createLabel(tilesetSizeRow_.root, "Tile size (px)", fixedSize(90.0F, height),
+            ui.secondaryText), sizeLabel); !status) return status;
+    if (auto status = storeNode(ui.createTextEdit(tilesetSizeRow_.root, "16", control, true),
+            tilesetWidth_); !status) return status;
+    if (auto status = storeNode(ui.createLabel(tilesetSizeRow_.root, "×", fixedSize(12.0F, height),
+            ui.secondaryText), separator); !status) return status;
+    if (auto status = storeNode(ui.createTextEdit(tilesetSizeRow_.root, "16", control, true),
+            tilesetHeight_); !status) return status;
+
     // The Inspector scrolls vertically. Growing to its content height would
     // expand the palette on every layout and exhaust the virtual item pool.
     constexpr float tileStride = TilePaletteItemHeight + UI::UIVirtualGridViewStyle{}.rowGap;
@@ -3337,6 +3353,7 @@ auto EditorWorkspaceState::buildInspectorUi(
                 .minimumItemWidth = TilePaletteMinimumItemWidth,
                 .itemHeight = TilePaletteItemHeight,
                 .maximumColumnCount = TilePaletteMaxColumns,
+                .stretchLastRow = false,
                 .overscanRows = TilePaletteOverscanRows,
                 .scrollBarVisibility = UI::UIScrollBarVisibility::Auto,
                 .wheelStep = tileStride,
@@ -6186,6 +6203,7 @@ auto EditorWorkspaceState::registerUiCallbacks(
         if (inspectorFieldCommitCommand(button)) continue; // Bound as an Inspector text field.
         if (auto status = bindEditorCommand(button, command); !status) return status;
     }
+    if (auto status = bindEditorCommand(bindTilesetButton_, EditorCommand::BindTileset); !status) return status;
     if (auto status = bindEditorCommand(cookTileMapButton_, EditorCommand::CookTileMapPreview); !status) {
         return status;
     }

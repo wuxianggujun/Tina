@@ -73,37 +73,31 @@ auto EditorWorkspaceState::publishPrefab2DToCatalog(
     if (!dependencies) {
         return Tina::Core::failure(std::move(dependencies.error()));
     }
-
-    const Tina::Asset::CatalogSnapshot& baseline = *assetResources_.system->catalog();
-    std::vector<Tina::Core::AssetId> cleanAssetIds;
-    try {
-        cleanAssetIds.reserve(baseline.entryCount());
-        for (u32 index = 0; index < baseline.entryCount(); ++index) {
-            const auto entry = baseline.entry(index);
-            if (!entry) {
-                return Tina::Core::failure(
-                    Tina::Core::CoreErrorCode::Internal,
-                    "Prefab2D Catalog baseline entry disappeared");
-            }
-            if (entry->assetId != assetId) {
-                cleanAssetIds.push_back(entry->assetId);
-            }
-        }
-    } catch (const std::bad_alloc&) {
-        return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
-                                   "Prefab2D Catalog baseline allocation failed");
-    }
-
-    Tina::Asset::CatalogCookRequest dirtyRequest{
-        .targetPlatform = editorTargetPlatform(),
-    };
-    dirtyRequest.assets.push_back(Tina::Asset::CatalogCookAssetSpec{
+    return publishAuthoringAsset({
         .assetKind = Tina::AssetFormat::AssetKind::Prefab2D,
         .assetId = assetId,
         .assetTypeVersion = Tina::AssetFormat::Prefab2DWire::SchemaVersion,
         .payload = std::move(*payload),
         .dependencies = std::move(*dependencies),
     });
+}
+
+// Publish a single authoring output without recooking the imported source files.
+Core::Status EditorWorkspaceState::publishAuthoringAsset(Asset::CatalogCookAssetSpec asset) try
+{
+    const Tina::Asset::CatalogSnapshot& baseline = *assetResources_.system->catalog();
+    std::vector<Tina::Core::AssetId> cleanAssetIds;
+    cleanAssetIds.reserve(baseline.entryCount());
+    for (u32 index = 0; index < baseline.entryCount(); ++index) {
+        const auto entry = baseline.entry(index);
+        if (!entry) return Core::failure(Core::CoreErrorCode::Internal, "Catalog baseline entry disappeared");
+        if (entry->assetId != asset.assetId) cleanAssetIds.push_back(entry->assetId);
+    }
+
+    Tina::Asset::CatalogCookRequest dirtyRequest{
+        .targetPlatform = editorTargetPlatform(),
+    };
+    dirtyRequest.assets.push_back(std::move(asset));
 
     auto stageParent = activeProjectWorkspace_.has_value()
         ? createAuthoringStageRoot(*activeProjectWorkspace_)
@@ -128,6 +122,8 @@ auto EditorWorkspaceState::publishPrefab2DToCatalog(
 
     cleanupStage.release();
     return commitAuthoringCatalog(*stageParent, std::move(catalogRootUtf8), std::move(*staged));
+} catch (const std::bad_alloc&) {
+    return Core::failure(Core::CoreErrorCode::OutOfMemory, "Authoring Catalog allocation failed");
 }
 
 } // namespace Tina::EditorApp::WorkspaceInternal

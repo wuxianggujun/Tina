@@ -357,12 +357,14 @@ inline constexpr Tina::InputActionId RenameSelection{26};
 }
 // namespace EditorShortcutActions
 inline 
-[[nodiscard]] Tina::Core::AssetId editorAssetId(u8 marker)
+[[nodiscard]] constexpr Tina::Core::AssetId editorAssetId(u8 marker)
 {
     Tina::Core::AssetId::Bytes bytes{};
     bytes[0] = static_cast<std::byte>(marker);
     return *Tina::Core::AssetId::fromBytes(bytes);
 }
+// Empty roots still require a nonzero dependency. Keep the demo atlas assignable.
+inline constexpr Core::AssetId UnassignedTilesetId = editorAssetId(0xF9U);
 inline void appendGameplayU32(std::vector<std::byte>& bytes, u32 value)
 {
     for (u32 shift = 0; shift < 32U; shift += 8U) {
@@ -2660,6 +2662,7 @@ enum class EditorCommand : u32 {
     PlayStop,
     PaintTile,
     EraseTile,
+    BindTileset,
     ToggleTileLayer,
     ToggleTileLayerLock,
     RenameTileLayer,
@@ -2753,6 +2756,7 @@ enum class EditorCommand : u32 {
 [[nodiscard]] constexpr bool targetsProjectAsset(EditorCommand command) noexcept
 {
     switch (command) {
+    case EditorCommand::BindTileset:
     case EditorCommand::OpenSelectedProjectAsset:
     case EditorCommand::InspectSelectedProjectAsset:
     case EditorCommand::ReimportSelectedProjectAsset:
@@ -4251,7 +4255,7 @@ try {
     return Tina::Editor::TileMapAuthoringDocument::Create(
         Tina::Editor::TileMapAuthoringDesc{
             .tileMapId = editorAssetId(0x42U),
-            .tilesetId = editorAssetId(0x41U),
+            .tilesetId = useAutoDemoFixtures ? editorAssetId(0x41U) : UnassignedTilesetId,
             .widthCells = InitialTileMapWidthCells,
             .heightCells = InitialTileMapHeightCells,
             .cellSizeMeters = 1.0F,
@@ -4805,6 +4809,12 @@ class EditorWorkspaceState final : public Tina::IGameState {
     void updateSearchConfirmation(EditorCommand command, EditorPickerUpdate update) noexcept;
     void queueViewportToolMode(ViewportToolMode mode) noexcept;
     [[nodiscard]] bool tileMapEditingContext() const noexcept;
+    [[nodiscard]] bool tilesetUnassigned() const noexcept {
+        return tileMapFromBlank_ && tileMapDocument_.tilesetId() == UnassignedTilesetId;
+    }
+    [[nodiscard]] bool tilePaletteReady() const noexcept;
+    [[nodiscard]] Core::Status refreshTilesetUi(PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Core::Status bindTileset(PrimaryWindowUITreeUpdater& tree, Core::AssetId source);
     [[nodiscard]] bool playSessionActive() const noexcept;
     [[nodiscard]] bool authoringEnabled() const noexcept;
     [[nodiscard]] bool workspaceShortcutsBlocked() const noexcept;
@@ -5386,6 +5396,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] CommandAvailability commandPaletteAvailability(
         EditorCommand command) const noexcept;
     [[nodiscard]] CommandAvailability tileLayerCommandAvailability(EditorCommand command) const noexcept;
+    [[nodiscard]] CommandAvailability tilesetBindingAvailability() const noexcept;
     [[nodiscard]] CommandAvailability navigationBakeAvailability() const noexcept;
     [[nodiscard]] auto tileLayerControls() const noexcept {
         return std::array{
@@ -5540,6 +5551,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Result<std::optional<std::string>>
     requestSubtreeTemplateOpenPath();
     [[nodiscard]] bool prefab2DEditingContext() const noexcept;
+    [[nodiscard]] Core::Status publishAuthoringAsset(Asset::CatalogCookAssetSpec asset);
     [[nodiscard]] Tina::Core::Status publishPrefab2DToCatalog(
         Tina::Core::AssetId assetId,
         std::span<const Tina::AssetFormat::World2DEntityDesc> entities);
@@ -5803,7 +5815,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     Tina::Editor::SpriteAnimationAuthoringDocument spriteAnimationDocument_;
     // Both schemas require nonzero IDs even for the initial blank documents.
     // Track their origin with the document, since any ID can be a real asset.
-    bool tileMapUsesPlaceholderTileset_ = !options_.autoDemo;
+    // This is the origin of the history, not the binding of its current revision.
+    bool tileMapFromBlank_ = !options_.autoDemo;
     bool animationUsesPlaceholderSprite_ = !options_.autoDemo;
     Tina::Editor::Fx2DAuthoringDocument fx2DDocument_;
     std::optional<Tina::Editor::EditorPlaySession> playSession_{};
@@ -6103,6 +6116,14 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId tileObjectName_{}, tileObjectArchetype_{}, toggleTileObjectButton_{};
     UI::UINodeId tileObjectOverlay_{};
     std::array<InspectorLayoutNodeUi, 6> inspectorTileMapActionRows_{};
+    InspectorLayoutNodeUi tilesetSourceRow_{};
+    InspectorLayoutNodeUi tilesetSizeRow_{};
+    UI::UINodeId tilesetSourceLabel_{};
+    UI::UINodeId tilesetWidth_{};
+    UI::UINodeId tilesetHeight_{};
+    UI::UINodeId bindTilesetButton_{};
+    Core::AssetId observedTilesetSource_{};
+    std::string_view tilesetUnavailableReason_{};
     UI::UINodeId tileMapStatus_{};
     UI::UINodeId leftDockSplitView_{};
     UI::UINodeId leftDock_{};
@@ -6699,6 +6720,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
         tilePaletteTiles_{};
     std::array<std::string, Tina::AssetFormat::TilesetWire::MaxTiles> tilePaletteLabels_{};
     u32 tilePaletteTileCount_ = 0;
+    UI::UIImageSource tilePaletteAtlas_{};
+    u64 tilePaletteAtlasCatalog_ = 0;
     // The palette projection is rebuilt only when its inputs change. The
     // VirtualGridView invalidate path dirties Style unconditionally, which
     // would otherwise re-resolve every materialized row on every idle frame.
