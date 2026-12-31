@@ -884,35 +884,6 @@ try {
     return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory, "Performance panel allocation failed");
 }
 
-auto EditorWorkspaceState::refreshInspectorGridLayout(
-    Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
-{
-    if (inspectorTransformGridWorkspace_ == workspaceMode_) {
-        return Tina::Core::success();
-    }
-    for (Tina::Core::usize index = 0;
-         index < inspectorTransformValueGrids_.size(); ++index) {
-        auto& grid = inspectorTransformValueGrids_[index];
-        if (workspaceMode_ == WorkspaceMode::World3D) {
-            grid.layout.gridContainer.columns = UI::UIGridTrackList::Of({
-                UI::UIGridTrack::Fr(), UI::UIGridTrack::Fr(),
-                UI::UIGridTrack::Fr(),
-            });
-        } else if (index == 1U) {
-            grid.layout.gridContainer.columns =
-                UI::UIGridTrackList::Of({UI::UIGridTrack::Fr()});
-        } else {
-            grid.layout.gridContainer.columns = UI::UIGridTrackList::Of(
-                {UI::UIGridTrack::Fr(), UI::UIGridTrack::Fr()});
-        }
-        if (auto status = tree.setLayoutStyle(grid.root, grid.layout); !status) {
-            return status;
-        }
-    }
-    inspectorTransformGridWorkspace_ = workspaceMode_;
-    return Tina::Core::success();
-}
-
 auto EditorWorkspaceState::refreshWorkspacePanelsUi(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
@@ -1117,9 +1088,6 @@ auto EditorWorkspaceState::refreshWorkspacePanelsUi(
         pendingLayoutDebuggerToggle_ = false;
     }
 
-    if (auto status = refreshInspectorGridLayout(tree); !status) {
-        return status;
-    }
     return Tina::Core::success();
 }
 

@@ -52,7 +52,6 @@ struct EditorPropertyRowParts final {
     UI::UINodeId label{};
     UI::UINodeId value{};
     UI::UILayoutStyle rootLayout{};
-    UI::UILayoutStyle valueLayout{};
 };
 
 inline constexpr float EditorPropertyLabelWidth = 68.0F;
@@ -145,9 +144,7 @@ class EditorPropertyRow final {
     Build(PrimaryWindowUITreeUpdater& tree, UI::UINodeId parent,
           const UI::UITheme& theme, std::string_view label,
           const UI::UITextStyle& labelStyle, UI::UILayoutStyle layout = {},
-          float labelWidth = EditorPropertyLabelWidth,
-          UI::UIGridTrackList valueColumns = UI::UIGridTrackList::Of(
-              {UI::UIGridTrack::Fr()}));
+          float labelWidth = EditorPropertyLabelWidth);
 };
 
 class EditorEmptyState final {

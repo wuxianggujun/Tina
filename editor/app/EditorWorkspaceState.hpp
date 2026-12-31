@@ -5596,8 +5596,6 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Status
     refreshWorkspaceChrome(Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status
-    refreshInspectorGridLayout(Tina::PrimaryWindowUITreeUpdater& tree);
-    [[nodiscard]] Tina::Core::Status
     refreshWorkspacePanelsUi(Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Result<SavedDocumentBaseline>
     captureActiveDocumentSavedBaseline() const;
@@ -6169,8 +6167,6 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UILayoutStyle inspectorTransformErrorLayout_{};
     std::string inspectorTransformErrorUtf8_{};
     u32 inspectorTransformErrorStableId_ = 0U;
-    std::array<InspectorLayoutNodeUi, 3> inspectorTransformValueGrids_{};
-    WorkspaceMode inspectorTransformGridWorkspace_ = WorkspaceMode::World2D;
     std::array<InspectorLayoutNodeUi, 9> inspectorTransformAxisFields_{};
     InspectorLayoutNodeUi inspectorHierarchyHeaderUi_{};
     InspectorLayoutNodeUi inspectorHierarchyParentRowUi_{};

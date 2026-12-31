@@ -376,7 +376,7 @@ Core::Result<EditorPropertyRowParts> EditorPropertyRow::Build(
     PrimaryWindowUITreeUpdater& tree, UI::UINodeId parent,
     const UI::UITheme& theme, std::string_view label,
     const UI::UITextStyle& labelStyle, UI::UILayoutStyle layout,
-    float labelWidth, UI::UIGridTrackList valueColumns)
+    float labelWidth)
 {
     layout.containerLayout = UI::UIContainerLayout::Grid;
     layout.gridContainer.columns = UI::UIGridTrackList::Of({
@@ -429,19 +429,17 @@ Core::Result<EditorPropertyRowParts> EditorPropertyRow::Build(
     valueLayout.gridItem.row = 0U;
     valueLayout.gridItem.column = 1U;
     valueLayout.gridItem.alignSelf = UI::UIAlignSelf::Stretch;
-    valueLayout.containerLayout = UI::UIContainerLayout::Grid;
-    valueLayout.gridContainer.columns = valueColumns;
-    valueLayout.gridContainer.rows =
-        UI::UIGridTrackList::Of({UI::UIGridTrack::Fr()});
-    valueLayout.gridContainer.alignItems = UI::UIAxisAlignment::Center;
-    valueLayout.gridContainer.gap.column = theme.spacing.space2;
+    // A fractional grid distributes only the space left after measuring text.
+    // Zero-basis flex children keep adjacent values aligned as digits change.
+    valueLayout.flexContainer.direction = UI::UIFlexDirection::Row;
+    valueLayout.flexContainer.alignItems = UI::UIAxisAlignment::Center;
+    valueLayout.flexContainer.gap.column = theme.spacing.space2;
     auto value = transaction.createElement(
         parts.root, UI::makePanelElement(valueLayout));
     if (!value) {
         return Core::failure(value.error());
     }
     parts.value = *value;
-    parts.valueLayout = valueLayout;
     auto committed = transaction.commit();
     if (!committed) {
         return Core::failure(committed.error());

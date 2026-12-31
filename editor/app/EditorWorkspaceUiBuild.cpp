@@ -15,8 +15,8 @@ inline constexpr float InspectorTransformAxisLabelWidth = 18.0F;
 
 struct InspectorNodePropertyFieldRow final {
     std::string_view caption{};
-    std::array<std::string_view, 2> axisLabels{};
-    std::array<std::string_view, 2> accessibleNames{};
+    std::array<std::string_view, 3> axisLabels{};
+    std::array<std::string_view, 3> accessibleNames{};
     Tina::Core::usize valueCount = 1U;
     float axisLabelWidth = InspectorTransformAxisLabelWidth;
 };
@@ -2295,7 +2295,12 @@ auto EditorWorkspaceState::buildInspectorUi(
         !status) {
         return status;
     }
-    auto hint = ui.createLabel(inspectorTransformHeader_, "Drag axes", {}, ui.secondaryText);
+    auto hintLabel = UI::makeLabelElement("Drag axes", fixedSize(64.0F, ui.productTheme.controls.iconButtonExtent));
+    hintLabel.textStyle = ui.secondaryText;
+    hintLabel.textWrapMode = UI::UITextWrapMode::NoWrap;
+    hintLabel.contentAlignment.vertical = UI::UIAxisAlignment::Center;
+    hintLabel.contentAlignment.horizontal = UI::UIAxisAlignment::Center;
+    auto hint = ui.tree.createElement(inspectorTransformHeader_, hintLabel);
     if (!hint) return Core::failure(std::move(hint.error()));
     // Reset stays: it is its own authoring intent (write identity), not a commit
     // affordance. Transform fields commit on focus loss or Enter, so there is no
@@ -2320,8 +2325,18 @@ auto EditorWorkspaceState::buildInspectorUi(
         !status) {
         return status;
     }
+    const auto axisGroupLayout = [&]() noexcept {
+        UI::UILayoutStyle layout{};
+        layout.size.height = UI::UILayoutLength::Px(ui.productTheme.controls.textEditHeight);
+        layout.minMax.minWidth = UI::UILayoutLength::Px(0.0F);
+        layout.flexItem.basis = UI::UILayoutLength::Px(0.0F);
+        layout.flexItem.grow = 1.0F;
+        layout.flexContainer.direction = UI::UIFlexDirection::Row;
+        layout.flexContainer.gap.column = ui.productTheme.spacing.space1;
+        return layout;
+    };
     const auto createTransformVector =
-        [&](Tina::Core::usize rowIndex, std::string_view caption,
+        [&](std::string_view caption,
             const std::array<InspectorTransformField, 3>& fields,
             const std::array<std::string_view, 3>& values,
             const std::array<std::string_view, 3>& accessibleNames,
@@ -2334,52 +2349,19 @@ auto EditorWorkspaceState::buildInspectorUi(
         constexpr std::array<std::string_view, 3> AxisLabels{"X", "Y", "Z"};
         const std::array axisColors{ui.productTheme.colors.error, ui.productTheme.colors.success,
                                     ui.productTheme.colors.primary};
-        const Tina::Core::usize visibleValueCount =
-            workspaceMode_ == WorkspaceMode::World3D
-                ? 3U
-                : rowIndex == 1U ? 1U : 2U;
-        UI::UIGridTrackList valueColumns{};
-        if (visibleValueCount == 1U) {
-            valueColumns = UI::UIGridTrackList::Of({UI::UIGridTrack::Fr()});
-        } else if (visibleValueCount == 2U) {
-            valueColumns = UI::UIGridTrackList::Of(
-                {UI::UIGridTrack::Fr(), UI::UIGridTrack::Fr()});
-        } else {
-            valueColumns = UI::UIGridTrackList::Of({
-                UI::UIGridTrack::Fr(), UI::UIGridTrack::Fr(),
-                UI::UIGridTrack::Fr(),
-            });
-        }
         auto row = EditorPropertyRow::Build(
             ui.tree, inspectorTransformFields_, ui.productTheme, caption,
-            ui.secondaryText, rowLayout, EditorPropertyLabelWidth,
-            valueColumns);
+            ui.secondaryText, rowLayout);
         if (!row) {
             return Tina::Core::failure(std::move(row.error()));
         }
-        inspectorTransformValueGrids_[rowIndex] = {
-            .root = row->value,
-            .layout = row->valueLayout,
-        };
 
         for (Tina::Core::usize axisIndex = 0;
              axisIndex < fields.size(); ++axisIndex) {
             const InspectorTransformField field = fields[axisIndex];
             const bool visible = workspaceMode_ == WorkspaceMode::World3D ||
                 !inspectorTransformFieldRequires3D(field);
-            UI::UILayoutStyle groupLayout{};
-            groupLayout.size.height = UI::UILayoutLength::Px(
-                ui.productTheme.controls.textEditHeight);
-            groupLayout.minMax.minWidth = UI::UILayoutLength::Px(0.0F);
-            groupLayout.containerLayout = UI::UIContainerLayout::Grid;
-            groupLayout.gridContainer.columns = UI::UIGridTrackList::Of({
-                UI::UIGridTrack::Px(InspectorTransformAxisLabelWidth),
-                UI::UIGridTrack::Fr(),
-            });
-            groupLayout.gridContainer.rows = UI::UIGridTrackList::Of(
-                {UI::UIGridTrack::Fr()});
-            groupLayout.gridContainer.alignItems = UI::UIAxisAlignment::Center;
-            groupLayout.gridContainer.gap.column = ui.productTheme.spacing.space1;
+            auto groupLayout = axisGroupLayout();
             groupLayout.visibility = visible ? UI::UIVisibility::Visible
                                              : UI::UIVisibility::Collapsed;
             auto group = ui.tree.createElement(
@@ -2393,10 +2375,8 @@ auto EditorWorkspaceState::buildInspectorUi(
                     .layout = groupLayout,
                 };
 
-            UI::UILayoutStyle axisLabelLayout{};
-            axisLabelLayout.gridItem.row = 0U;
-            axisLabelLayout.gridItem.column = 0U;
-            axisLabelLayout.gridItem.alignSelf = UI::UIAlignSelf::Stretch;
+            const auto axisLabelLayout = fixedSize(InspectorTransformAxisLabelWidth,
+                                                   ui.productTheme.controls.textEditHeight);
             UI::UIElementDescriptor axisLabel = UI::makeLabelElement(
                 AxisLabels[axisIndex], axisLabelLayout);
             axisLabel.textStyle = ui.compactText;
@@ -2412,9 +2392,6 @@ auto EditorWorkspaceState::buildInspectorUi(
             }
 
             auto inputLayout = inspectorValueInputLayout(ui.productTheme);
-            inputLayout.gridItem.row = 0U;
-            inputLayout.gridItem.column = 1U;
-            inputLayout.gridItem.alignSelf = UI::UIAlignSelf::Stretch;
             UI::UIElementDescriptor input = UI::makeTextEditElement(
                 values[axisIndex], inputLayout);
             input.textStyle = ui.compactText;
@@ -2433,7 +2410,7 @@ auto EditorWorkspaceState::buildInspectorUi(
         return Tina::Core::success();
     };
     if (auto status = createTransformVector(
-            0U, "Position",
+            "Position",
             {InspectorTransformField::PositionX,
              InspectorTransformField::PositionY,
              InspectorTransformField::PositionZ},
@@ -2445,7 +2422,7 @@ auto EditorWorkspaceState::buildInspectorUi(
         return status;
     }
     if (auto status = createTransformVector(
-            1U, "Rotation",
+            "Rotation",
             {InspectorTransformField::RotationX,
              InspectorTransformField::RotationY,
              InspectorTransformField::RotationZ},
@@ -2457,7 +2434,7 @@ auto EditorWorkspaceState::buildInspectorUi(
         return status;
     }
     if (auto status = createTransformVector(
-            2U, "Scale",
+            "Scale",
             {InspectorTransformField::ScaleX,
              InspectorTransformField::ScaleY,
              InspectorTransformField::ScaleZ},
@@ -2625,9 +2602,7 @@ auto EditorWorkspaceState::buildInspectorUi(
             resourceRowLayout.flexItem.shrink = 0.0F;
             auto resourceRow = EditorPropertyRow::Build(
                 ui.tree, section.collapsible.content, ui.productTheme,
-                animation3DResource ? "Clip" : "Texture", ui.secondaryText, resourceRowLayout,
-                EditorPropertyLabelWidth,
-                UI::UIGridTrackList::Of({UI::UIGridTrack::Fr()}));
+                animation3DResource ? "Clip" : "Texture", ui.secondaryText, resourceRowLayout);
             if (!resourceRow) {
                 return Tina::Core::failure(std::move(resourceRow.error()));
             }
@@ -2757,15 +2732,9 @@ auto EditorWorkspaceState::buildInspectorUi(
         section.fieldCount = 0U;
         for (const InspectorNodePropertyFieldRow& fieldRow : fieldRows) {
             UI::UILayoutStyle rowStyle = fillWidth(ui.productTheme.controls.textEditHeight);
-            const UI::UIGridTrackList valueColumns =
-                fieldRow.valueCount == 1U
-                    ? UI::UIGridTrackList::Of({UI::UIGridTrack::Fr()})
-                    : UI::UIGridTrackList::Of(
-                          {UI::UIGridTrack::Fr(), UI::UIGridTrack::Fr()});
             auto row = EditorPropertyRow::Build(
                 ui.tree, section.collapsible.content, ui.productTheme,
-                fieldRow.caption, ui.secondaryText, rowStyle,
-                EditorPropertyLabelWidth, valueColumns);
+                fieldRow.caption, ui.secondaryText, rowStyle);
             if (!row) {
                 return Tina::Core::failure(std::move(row.error()));
             }
@@ -2773,32 +2742,15 @@ auto EditorWorkspaceState::buildInspectorUi(
                  valueIndex < fieldRow.valueCount; ++valueIndex) {
                 UI::UINodeId valueParent = row->value;
                 if (fieldRow.valueCount > 1U) {
-                    UI::UILayoutStyle groupLayout{};
-                    groupLayout.size.height = UI::UILayoutLength::Px(
-                        ui.productTheme.controls.textEditHeight);
-                    groupLayout.containerLayout = UI::UIContainerLayout::Grid;
-                    groupLayout.gridContainer.columns =
-                        UI::UIGridTrackList::Of({
-                            UI::UIGridTrack::Px(fieldRow.axisLabelWidth),
-                            UI::UIGridTrack::Fr(),
-                        });
-                    groupLayout.gridContainer.rows =
-                        UI::UIGridTrackList::Of({UI::UIGridTrack::Fr()});
-                    groupLayout.gridContainer.alignItems =
-                        UI::UIAxisAlignment::Center;
-                    groupLayout.gridContainer.gap.column =
-                        ui.productTheme.spacing.space1;
                     auto group = ui.tree.createElement(
-                        row->value, UI::makePanelElement(groupLayout));
+                        row->value, UI::makePanelElement(axisGroupLayout()));
                     if (!group) {
                         return Tina::Core::failure(std::move(group.error()));
                     }
                     valueParent = *group;
 
-                    UI::UILayoutStyle axisLayout{};
-                    axisLayout.gridItem.row = 0U;
-                    axisLayout.gridItem.column = 0U;
-                    axisLayout.gridItem.alignSelf = UI::UIAlignSelf::Stretch;
+                    const auto axisLayout = fixedSize(fieldRow.axisLabelWidth,
+                                                      ui.productTheme.controls.textEditHeight);
                     UI::UIElementDescriptor axis = UI::makeLabelElement(
                         fieldRow.axisLabels[valueIndex], axisLayout);
                     axis.textStyle = ui.compactText;
@@ -2815,11 +2767,6 @@ auto EditorWorkspaceState::buildInspectorUi(
 
                 UI::UILayoutStyle valueStyle =
                     inspectorValueInputLayout(ui.productTheme);
-                if (fieldRow.valueCount > 1U) {
-                    valueStyle.gridItem.row = 0U;
-                    valueStyle.gridItem.column = 1U;
-                    valueStyle.gridItem.alignSelf = UI::UIAlignSelf::Stretch;
-                }
                 UI::UIElementDescriptor input = UI::makeTextEditElement(
                     "n/a", valueStyle);
                 input.textStyle = ui.compactText;
@@ -3039,10 +2986,10 @@ auto EditorWorkspaceState::buildInspectorUi(
             !status) {
             return status;
         }
-        const std::array<InspectorNodePropertyFieldRow, 13> physics3DFields{{
-            {.caption = "Half Extent X", .accessibleNames = {"3D half extent X"}},
-            {.caption = "Half Extent Y", .accessibleNames = {"3D half extent Y"}},
-            {.caption = "Half Extent Z", .accessibleNames = {"3D half extent Z"}},
+        const std::array<InspectorNodePropertyFieldRow, 11> physics3DFields{{
+            {.caption = "Half size", .axisLabels = {"X", "Y", "Z"},
+             .accessibleNames = {"3D half extent X", "3D half extent Y", "3D half extent Z"},
+             .valueCount = 3U},
             {.caption = "Radius m", .accessibleNames = {"3D collider radius"}},
             {.caption = "Half Height m", .accessibleNames = {"3D capsule half height"}},
             {.caption = "Mass kg", .accessibleNames = {"3D body mass"}},

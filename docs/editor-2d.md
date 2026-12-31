@@ -419,7 +419,7 @@ Viewport 的 World/Local orientation 与 Snap 状态使用 `World`/`Snap` icon t
 Inspector 顶部用 44 个逻辑像素高的摘要显示类型图标、名称和类型，名称及类型各占一行并独立省略。图标复用
 Hierarchy 与 Assets 的图集，路径导航在摘要下单独占一行。Transform 的重置按钮与标题同高，拖动提示独立于标题。
 X、Y、Z 拖动区依次为红、绿、蓝，输入框按可用列宽分配，2D 旋转占满数值区。Sprite 的 Multiply 和 Add
-每个数值前单独标明 R、G、B、A 通道。
+每个数值前单独标明 R、G、B、A 通道。3D 碰撞体的半尺寸按 X、Y、Z 同行排列。向量各轴等分可用空间，输入负号或更多数字时不改变相邻字段的位置。
 Scene selection 折叠 Asset 专属 metadata/dependency 区域，Asset Inspector 激活时再显式展开，避免空区域挤压字段。
 可见 Node 属性中的布尔状态使用 Compact `UISwitch`，继续复用既有 Toggle storage、`setChecked()`、
 `setCheckboxAction()` 以及 Focus/Keyboard/Gamepad/UIA action；Status Bar 的选择摘要使用 Accent `UIBadge`，仍由
