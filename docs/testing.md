@@ -67,6 +67,17 @@ CTest 测试。测试进程任一返回非0即失败。
 本轮 profile 为同一 Windows Release warm-cache workload 的前后比较，另列 view/copy 与显式 PMR 计数，
 不从微基准推导 FPS，也不把 global-new hook 当作全部 heap 分配。
 
+`tina_assetc` 多纹理导入可直接用同一 SDK 的两款命令行工具做专项检查。脚本需要 Python 3.10+，
+自动生成两张 PNG，按实际载入的 payload 大小检查带 mip 的 BC3 地表纹理与单层 RGBA8 像素纹理，
+并验证同批命令的干净复用。只改变地表纹理压缩选项后，确认候选包只重烘焙该纹理，保留两个 AssetId，
+候选包可再次复用，原包及导入状态不变。生成内容均在专用临时目录，退出时回收。
+
+```powershell
+py -3 -B tools/validation/check_assetc_texture_batch.py `
+  --assetc D:/ProgramData/Tina/bin/tina_assetc.exe `
+  --validator D:/ProgramData/Tina/bin/tina_catalog_validate.exe
+```
+
 1. 先区分用户请求：只要求编译/构建/生成版本时属于所有平台通用的 `compile-only`，不得执行 GoogleTest、
    CTest、sample、smoke、产品/视觉 gate，也不得启动编译产物；用户明确要求测试后才适用下列测试范围规则。
 2. 开发中的小功能或单一切片只构建最小受影响 target，并优先用 `--gtest_filter` 运行新增用例及其直接
