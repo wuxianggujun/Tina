@@ -523,7 +523,10 @@ TEST_P(MultilineFailedPaintTest, KeepsPublishedPointerRowAndColumn)
         .enabled = true, .wrapMode = GetParam(), .maximumVisualLines = 4};
     const auto edit = tree.createElement(localRoot.rootNodeId(), descriptor).value();
     assertOk(tree.setLayoutStyle(edit, fixedSize(24.0F, 15.0F)));
-    const auto label = tree.createElement(localRoot.rootNodeId(), UI::makeLabelElement("i")).value();
+    // Keep the failure trigger's word wrapping out of the shared shape counter.
+    auto sibling = UI::makeLabelElement("i");
+    sibling.textWrapMode = UI::UITextWrapMode::NoWrap;
+    const auto label = tree.createElement(localRoot.rootNodeId(), sibling).value();
     assertOk(tree.setBoxPaint(label, UI::makeSolidBox(UI::rgb(0x102030))));
     assertOk(tree.setLayoutStyle(label, fixedSize(24.0F, 15.0F)));
     constexpr UI::UILogicalSize viewport{120.0F, 60.0F};
