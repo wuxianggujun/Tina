@@ -8,6 +8,7 @@
 #include <msdfgen/core/ShapeDistanceFinder.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -166,6 +167,7 @@ class FreeTypeTextRasterizer final : public IUITextRasterizer {
             return Core::failure(UIErrorCode::CapacityExceeded, "Cooked glyph seed exceeds the dynamic cache budget");
         }
         // Validation and capacity checks above are complete before any mutation.
+        if (additionalGlyphs != 0) { clearRasterRuns(); }
         for (u32 index = 0; index < seed->glyphCount; ++index)
         {
             UIBakedGlyph glyph = seed->glyph(index);
@@ -205,17 +207,42 @@ class FreeTypeTextRasterizer final : public IUITextRasterizer {
         if (auto status = validateUITextRasterScale(scale); !status) { return Core::failure(status.error()); }
         auto run = m_shaper->shape(face, text, style);
         if (!run) { return Core::failure(run.error()); }
+        const usize count = run->glyphs.size();
+        if (count > m_capacity.maxGlyphsPerRaster)
+        {
+            return Core::failure(UIErrorCode::CapacityExceeded, "Raster glyph budget exhausted");
+        }
+
+        // Preflight and paint often request the same runs. The shaper has already
+        // checked the face, style and full UTF-8 bytes. Color strikes also need DPI.
+        const auto& shaper = *m_shaper->m_impl;
+        if (m_internGeneration != shaper.internGeneration)
+        {
+            clearRasterRuns();
+            m_internGeneration = shaper.internGeneration;
+        }
+        auto* slice = shaper.lastInternedSlot < m_runs.size() ? &m_runs[shaper.lastInternedSlot] : nullptr;
+        const auto batchAt = [&](usize offset) {
+            return UITextRasterBatch{run->metrics, run->baselineFromLineTop,
+                std::span<const UITextGlyphRaster>(m_glyphs).subspan(offset, count),
+                run->scalars, {m_pixels.data(), m_pixelBytes}, run->missingGlyphCount};
+        };
+        if (slice != nullptr && slice->scale == scale) { return batchAt(slice->offset); }
+
+        // Recycle only the existing per-call scratch. Never retain borrowed
+        // shaping spans, grow the glyph budget, or publish a partially built run.
+        if (count > m_capacity.maxGlyphsPerRaster - m_glyphs.size()) { clearRasterRuns(); }
+        const usize first = m_glyphs.size();
         try
         {
-            if (run->glyphs.size() > m_capacity.maxGlyphsPerRaster)
-            {
-                return Core::failure(UIErrorCode::CapacityExceeded, "Raster glyph budget exhausted");
-            }
-            m_glyphs.clear();
             for (const ShapedGlyph& shaped : run->glyphs)
             {
                 auto image = ensureImage(shaped.face, shaped.glyphIndex, style, scale);
-                if (!image) { return Core::failure(image.error()); }
+                if (!image)
+                {
+                    m_glyphs.resize(first);
+                    return Core::failure(image.error());
+                }
                 CachedImage& entry = **image;
                 const UIBakedGlyph& cached = entry.glyph;
                 // Resolve even seeded images on first use. Zero is a valid glyph advance,
@@ -242,11 +269,12 @@ class FreeTypeTextRasterizer final : public IUITextRasterizer {
                     .nominalAdvance = entry.nominalAdvanceUnits * style.logicalSize / entry.unitsPerEm,
                 });
             }
-            return UITextRasterBatch{run->metrics, run->baselineFromLineTop, m_glyphs,
-                                      run->scalars, {m_pixels.data(), m_pixelBytes}, run->missingGlyphCount};
+            if (slice != nullptr) { *slice = {scale, static_cast<u32>(first)}; }
+            return batchAt(first);
         }
         catch (const std::bad_alloc&)
         {
+            m_glyphs.resize(first);
             return Core::failure(Core::CoreErrorCode::OutOfMemory, "MSDF glyph generation allocation failed");
         }
     }
@@ -254,6 +282,17 @@ class FreeTypeTextRasterizer final : public IUITextRasterizer {
     UITextRasterizerCapacity capacity() const noexcept override { return m_capacity; }
 
   private:
+    struct RasterSlice final {
+        UITextRasterScale scale{0.0F, 0.0F}; // Validated scales are strictly positive.
+        u32 offset = 0;
+    };
+
+    void clearRasterRuns() noexcept
+    {
+        m_runs.fill({});
+        m_glyphs.clear();
+    }
+
     struct CachedImage final {
         UIFontFaceId face{};
         UIBakedGlyph glyph{};
@@ -463,6 +502,8 @@ class FreeTypeTextRasterizer final : public IUITextRasterizer {
     std::pmr::vector<u32> m_lookup;
     std::pmr::vector<u8> m_pixels;
     std::pmr::vector<UITextGlyphRaster> m_glyphs;
+    std::array<RasterSlice, TextShaper::Impl::MaxInternedRuns> m_runs{};
+    u64 m_internGeneration = 0;
     std::pmr::vector<float> m_distanceScratch;
     std::pmr::vector<u8> m_errorScratch;
     u32 m_pixelBytes = 0;

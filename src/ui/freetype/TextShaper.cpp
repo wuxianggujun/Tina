@@ -77,7 +77,7 @@ TextShaper::Impl::Impl(UITextRasterizerCapacity config, std::pmr::memory_resourc
     clusterBoundaries.reserve(count + 1U);
     glyphs.reserve(count);
     scalars.reserve(count);
-    interned.reserve(128);
+    interned.reserve(MaxInternedRuns);
     internedText.reserve(capacity.maxTextBytes);
     const usize cachedRecords = (std::min)(count * 4U, usize{32768});
     internedGlyphs.reserve(cachedRecords);
@@ -102,6 +102,8 @@ TextShaper::Impl::Face* TextShaper::Impl::face(UIFontFaceId id) noexcept
 
 void TextShaper::Impl::invalidateCache() noexcept
 {
+    ++internGeneration;
+    lastInternedSlot = MaxInternedRuns;
     interned.clear();
     internedText.clear();
     internedGlyphs.clear();
@@ -397,11 +399,13 @@ Core::Result<GlyphRun> TextShaper::Impl::shape(
     {
         return Core::failure(UIErrorCode::CapacityExceeded, "Text shaping UTF-8 byte capacity exhausted");
     }
-    for (const InternedRun& cached : interned)
+    for (usize slot = 0; slot < interned.size(); ++slot)
     {
+        const InternedRun& cached = interned[slot];
         if (cached.primary == primary && shapingStyleEqual(cached.style, style) &&
             std::string_view(internedText.data() + cached.textBegin, cached.textLength) == utf8)
         {
+            lastInternedSlot = slot;
             return GlyphRun{cached.metrics, cached.baseline,
                 std::span<const ShapedGlyph>(internedGlyphs).subspan(cached.glyphBegin, cached.glyphCount),
                 std::span<const UITextScalarMetrics>(internedScalars).subspan(cached.scalarBegin, cached.scalarCount),
@@ -443,7 +447,7 @@ Core::Result<GlyphRun> TextShaper::Impl::shape(
     {
         return Core::failure(UIErrorCode::InvalidText, "Shaped line height overflowed");
     }
-    if (interned.size() == interned.capacity() || utf8.size() > internedText.capacity() - internedText.size() ||
+    if (interned.size() == MaxInternedRuns || utf8.size() > internedText.capacity() - internedText.size() ||
         glyphs.size() > internedGlyphs.capacity() - internedGlyphs.size() ||
         scalars.size() > internedScalars.capacity() - internedScalars.size()) { invalidateCache(); }
     const InternedRun cached{primary, style,
@@ -456,6 +460,7 @@ Core::Result<GlyphRun> TextShaper::Impl::shape(
         internedGlyphs.insert(internedGlyphs.end(), glyphs.begin(), glyphs.end());
         internedScalars.insert(internedScalars.end(), scalars.begin(), scalars.end());
         interned.push_back(cached);
+        lastInternedSlot = interned.size() - 1U;
     }
     return GlyphRun{metrics, baseline, glyphs, scalars, missing};
 }
