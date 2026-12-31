@@ -50,7 +50,9 @@ struct EditorStatusBarLayout final {
 
     [[nodiscard]] UI::UILayoutStyle selection() const noexcept
     {
-        return field(220.0F, hasTask ? 1260.0F : 1064.0F);
+        // At 1280 px the two 12 px insets leave exactly 1256 px for
+        // document, selection, task, preview, metrics, controls and five gaps.
+        return field(220.0F, hasTask ? 1256.0F : 1064.0F);
     }
 
     [[nodiscard]] UI::UILayoutStyle catalog() const noexcept

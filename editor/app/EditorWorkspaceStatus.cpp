@@ -658,6 +658,7 @@ auto EditorWorkspaceState::refreshStatusBar(
     using ImportState = Tina::EditorApp::Detail::EditorSourceImportServiceState;
     using ImportPhase = Tina::EditorApp::Detail::EditorSourceImportPhase;
     const auto importState = sourceImportState();
+    constexpr std::string_view importFailed = "Import: failed";
     std::string_view taskText{};
     if (temporaryProjectCopy_.valid()) {
         taskText = "Project: saving";
@@ -690,7 +691,7 @@ auto EditorWorkspaceState::refreshStatusBar(
     } else if (importState == ImportState::Ready) {
         taskText = sourceImportDirtyGateReported_ ? "Import waiting for unsaved edits" : "Import: ready to commit";
     } else if (sourceImportLastFailed_) {
-        taskText = "Import: failed";
+        taskText = importFailed;
     } else if (sourceImportStartPending_ || retrySourceImportPending_ ||
                !pendingSourceImportFiles_.pathsUtf8.empty()) {
         taskText = "Import: queued";
@@ -731,6 +732,13 @@ auto EditorWorkspaceState::refreshStatusBar(
         if (auto status = tree.setLayoutStyle(statusCatalog_, layout.catalog()); !status) return status;
     }
     if (taskText != publishedTaskText_) {
+        if ((taskText == importFailed) != (publishedTaskText_ == importFailed)) {
+            const auto theme = tree.productTheme();
+            if (!theme) return Tina::Core::failure(theme.error());
+            auto style = UI::makeCaptionTextStyle(*theme);
+            style.color = taskText == importFailed ? theme->colors.error : theme->colors.primary;
+            if (auto status = tree.setTextStyle(statusTask_, style); !status) return status;
+        }
         if (auto status = tree.setText(statusTask_, taskText); !status) return status;
         publishedTaskText_ = taskText;
     }
