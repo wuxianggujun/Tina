@@ -1225,7 +1225,6 @@ auto EditorWorkspaceState::refreshMainMenuUi(
         std::pair{undoButton_, editUndoMenuItem_},
         std::pair{redoButton_, editRedoMenuItem_},
         std::pair{duplicateEntityButton_, editDuplicateMenuItem_},
-        std::pair{deleteEntityButton_, editDeleteMenuItem_},
         std::pair{frameAllButton_, viewFrameAllMenuItem_},
         std::pair{focusEntityButton_, viewFocusSelectionMenuItem_},
     };
@@ -1233,6 +1232,14 @@ auto EditorWorkspaceState::refreshMainMenuUi(
         if (auto status = mirrorEnabled(source, target); !status) {
             return status;
         }
+    }
+    if (tileMapContext) {
+        const std::array items{editCopyMenuItem_, editPasteMenuItem_, editDeleteMenuItem_};
+        for (Core::usize i = 0; i < items.size(); ++i) {
+            if (auto status = mirrorEnabled(tileRegionButtons_[i], items[i]); !status) return status;
+        }
+    } else if (auto status = mirrorEnabled(deleteEntityButton_, editDeleteMenuItem_); !status) {
+        return status;
     }
     return tree.setEnabled(helpAboutMenuItem_, true);
 }
@@ -1565,15 +1572,11 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
          sceneClipboardKind_ == SceneClipboardKind::World2D) ||
         (workspaceMode_ == WorkspaceMode::World3D &&
          sceneClipboardKind_ == SceneClipboardKind::World3D);
-    if (auto status = tree.setEnabled(
-            editCopyMenuItem_, sceneEditable && sceneItemSelected);
-        !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(
-            editPasteMenuItem_, sceneEditable && sceneClipboardMatchesWorkspace);
-        !status) {
-        return status;
+    if (!tileMapContextVisible) {
+        if (auto status = tree.setEnabled(editCopyMenuItem_, sceneEditable && sceneItemSelected);
+            !status) return status;
+        if (auto status = tree.setEnabled(editPasteMenuItem_, sceneEditable && sceneClipboardMatchesWorkspace);
+            !status) return status;
     }
     if (auto status = tree.setEnabled(
             editSaveSubtreeTemplateMenuItem_, sceneEditable && sceneItemSelected);

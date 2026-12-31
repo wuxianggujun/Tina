@@ -1734,7 +1734,7 @@ auto EditorWorkspaceState::refreshViewportViewModeUi(Tina::PrimaryWindowUITreeUp
     }
     if (tileMapEditingContext() && viewportToolMode_ == ViewportToolMode::Select) {
         if (tileRegion_.placing) {
-            return tree.setText(viewportStatusText_, std::format("Paste {} x {}  |  Click to place  |  Esc cancel",
+            return tree.setText(viewportStatusText_, std::format("Paste {} x {} incl. blanks  |  Click / Esc",
                                                                tileRegion_.clipboardWidth, tileRegion_.clipboardHeight));
         }
         if (tileRegion_.selection) {

@@ -6053,14 +6053,11 @@ auto EditorWorkspaceState::registerUiCallbacks(
         std::pair{fileCloseDocumentMenuItem_, EditorCommand::CloseActiveDocument},
         std::pair{editUndoMenuItem_, EditorCommand::Undo},
         std::pair{editRedoMenuItem_, EditorCommand::Redo},
-        std::pair{editCopyMenuItem_, EditorCommand::SceneCopy},
-        std::pair{editPasteMenuItem_, EditorCommand::ScenePaste},
         std::pair{editSaveSubtreeTemplateMenuItem_,
                   EditorCommand::SceneSaveSubtreeTemplate},
         std::pair{editPasteSubtreeTemplateMenuItem_,
                   EditorCommand::ScenePasteSubtreeTemplate},
         std::pair{editDuplicateMenuItem_, EditorCommand::SceneDuplicate},
-        std::pair{editDeleteMenuItem_, EditorCommand::SceneDelete},
         std::pair{editPreferencesMenuItem_, EditorCommand::ShowPreferences},
         std::pair{viewFrameAllMenuItem_, EditorCommand::ViewportResetView},
         std::pair{viewFocusSelectionMenuItem_, EditorCommand::SceneFocus},
@@ -6531,13 +6528,24 @@ auto EditorWorkspaceState::registerUiCallbacks(
         Tina::Editor::EditorMarqueeSelectionMode::Toggle,
     };
     constexpr std::array regionActions{TileRegionAction::Copy, TileRegionAction::Paste, TileRegionAction::Clear};
-    for (u32 index = 0; index < marqueeModeButtons_.size(); ++index) {
+    const std::array editItems{editCopyMenuItem_, editPasteMenuItem_, editDeleteMenuItem_};
+    constexpr std::array sceneActions{EditorCommand::SceneCopy, EditorCommand::ScenePaste, EditorCommand::SceneDelete};
+    for (u32 index = 0; index < tileRegionButtons_.size(); ++index) {
+        if (auto status = ui.tree.setButtonAction(
+                editItems[index], UI::UIButtonActionCallback{
+                    [this, action = regionActions[index], scene = sceneActions[index]](
+                        const UI::UIButtonActionEvent&) noexcept {
+                        if (tileMapEditingContext()) tileRegion_.pending = action;
+                        else queueEditorCommand(scene);
+                    }}); !status) return status;
         if (auto status = ui.tree.setButtonAction(
                 tileRegionButtons_[index],
                 UI::UIButtonActionCallback{[this, action = regionActions[index]](
                     const UI::UIButtonActionEvent&) noexcept {
                     tileRegion_.pending = action;
                 }}); !status) return status;
+    }
+    for (u32 index = 0; index < marqueeModeButtons_.size(); ++index) {
         if (auto status = ui.tree.setButtonAction(
                 marqueeModeButtons_[index],
                 UI::UIButtonActionCallback{

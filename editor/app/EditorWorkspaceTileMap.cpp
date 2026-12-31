@@ -424,10 +424,8 @@ auto EditorWorkspaceState::processTileRegionAction(Tina::PrimaryWindowUITreeUpda
     if (*action == TileRegionAction::Cancel) {
         if (tileRegion_.placing) {
             tileRegion_.placing = false;
-            authoringFeedback_ = "Tile paste cancelled. Map unchanged.";
         } else {
             tileRegion_.selection.reset();
-            authoringFeedback_ = "Tile selection dismissed";
         }
     } else if (tileRegion_.placing) {
         return Core::success();
@@ -435,7 +433,8 @@ auto EditorWorkspaceState::processTileRegionAction(Tina::PrimaryWindowUITreeUpda
         if (tileRegion_.clipboard.empty()) return Core::success();
         tileRegion_.revision = tileMapDocument_.revision();
         tileRegion_.placing = true;
-        authoringFeedback_ = "Click to paste tiles, including empty cells. Esc cancels.";
+        // Placement instructions belong to the live viewport. Queuing them in
+        // Output or the Snackbar can display them after a tab switch or cancel.
     } else if (tileRegion_.selection) {
         const auto region = *tileRegion_.selection;
         if (*action == TileRegionAction::Clear) return commitTileRegion(tree, region, {});
@@ -447,7 +446,7 @@ auto EditorWorkspaceState::processTileRegionAction(Tina::PrimaryWindowUITreeUpda
             tileRegion_.clipboard = std::move(*cells);
             tileRegion_.clipboardWidth = region.width;
             tileRegion_.clipboardHeight = region.height;
-            authoringFeedback_ = std::format("Copied {} x {} tiles. Ctrl+V to place.", region.width, region.height);
+            authoringFeedback_ = std::format("Copied {} x {} tiles", region.width, region.height);
         }
     } else {
         return Core::success();
@@ -539,8 +538,6 @@ auto EditorWorkspaceState::processViewportTileStroke(
         } else if (gesture == TileGesture::Select) {
             tileRegion_.revision = tileMapDocument_.revision();
             tileRegion_.selection = target;
-            authoringFeedback_ = std::format("{} x {} tiles selected. Drag to move or Ctrl+C to copy.",
-                                             target->width, target->height);
         } else if (gesture == TileGesture::Paste) {
             if (tileRegion_.clipboard.empty()) return refreshAuthoringUi(tree);
             return commitTileRegion(tree, *target, tileRegion_.clipboard);
