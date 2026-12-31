@@ -26,6 +26,12 @@ usize drawableGlyphs(const UITextRasterBatch& batch) noexcept
         [](const UITextGlyphRaster& glyph) { return glyph.width != 0 && glyph.height != 0; }));
 }
 
+UIPremultipliedRgba8Color glyphColorFor(const UITextGlyphRaster& glyph,
+    UIPremultipliedRgba8Color color, UITextPaintRangeTint tint) noexcept
+{
+    return glyph.clusterByteBegin < tint.byteEnd && glyph.clusterByteEnd > tint.byteBegin ? tint.color : color;
+}
+
 Core::Status appendBatch(std::pmr::vector<UICommittedPaintEntry>& output,
     const UICommittedLayoutEntry& layout, u32& ordinal,
     const UITextRasterBatch& batch, UITextStyle style, UIPremultipliedRgba8Color color,
@@ -38,22 +44,14 @@ Core::Status appendBatch(std::pmr::vector<UICommittedPaintEntry>& output,
     }
     // Each glyph emits at most one entry. Only a tight buffer needs an exact check before atlas writes.
     const usize remaining = output.capacity() - output.size();
-    if (batch.glyphs.size() > remaining)
+    if (batch.glyphs.size() > remaining && UITextPaintEmitter::countRasterBatch(batch, color, tint) > remaining)
     {
-        const usize visibleCount = static_cast<usize>(std::count_if(batch.glyphs.begin(), batch.glyphs.end(),
-            [&](const UITextGlyphRaster& glyph) {
-                const auto glyphColor = glyph.clusterByteBegin < tint.byteEnd && glyph.clusterByteEnd > tint.byteBegin ? tint.color : color;
-                return glyph.width != 0 && glyph.height != 0 && !glyphColor.isTransparent();
-            }));
-        if (visibleCount > remaining)
-        {
-            return Core::failure(UIErrorCode::CapacityExceeded, "Shaped glyph paint capacity exhausted");
-        }
+        return Core::failure(UIErrorCode::CapacityExceeded, "Shaped glyph paint capacity exhausted");
     }
     for (const UITextGlyphRaster& glyph : batch.glyphs)
     {
         if (glyph.width == 0 || glyph.height == 0) { continue; }
-        const auto glyphColor = glyph.clusterByteBegin < tint.byteEnd && glyph.clusterByteEnd > tint.byteBegin ? tint.color : color;
+        const auto glyphColor = glyphColorFor(glyph, color, tint);
         if (glyphColor.isTransparent()) { continue; }
         const u64 bytes = static_cast<u64>(glyph.width) * glyph.height * 4U;
         if (glyph.coverageOffset > batch.coverage.size() || bytes > batch.coverage.size() - glyph.coverageOffset)
@@ -141,6 +139,32 @@ Core::Status appendLine(std::pmr::vector<UICommittedPaintEntry>& output,
     cursor.x = startX + lastWidth;
     return Core::success();
 }
+}
+
+usize UITextPaintEmitter::countRasterBatch(const UITextRasterBatch& batch,
+    UIPremultipliedRgba8Color color, UITextPaintRangeTint tint) noexcept
+{
+    if (!color.isTransparent() && (tint.byteEnd == 0 || !tint.color.isTransparent())) { return drawableGlyphs(batch); }
+    return static_cast<usize>(std::count_if(batch.glyphs.begin(), batch.glyphs.end(),
+        [&](const UITextGlyphRaster& glyph) {
+            return glyph.width != 0 && glyph.height != 0 && !glyphColorFor(glyph, color, tint).isTransparent();
+        }));
+}
+
+Core::Status UITextPaintEmitter::appendRasterBatch(std::pmr::vector<UICommittedPaintEntry>& output,
+    const UICommittedLayoutEntry& layout, u32& ordinal, const UITextRasterBatch& batch,
+    UITextStyle style, UIPremultipliedRgba8Color color, float startX, float startY,
+    const UITextPaintRasterSource& source, UITextPaintRangeTint tint) noexcept
+{
+    const usize outputBase = output.size();
+    const u32 ordinalBase = ordinal;
+    auto status = appendBatch(output, layout, ordinal, batch, style, color, startX, startY, source, tint);
+    if (!status)
+    {
+        output.resize(outputBase);
+        ordinal = ordinalBase;
+    }
+    return status;
 }
 
 Core::Result<usize> UITextPaintEmitter::countEntries(

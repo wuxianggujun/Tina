@@ -20,7 +20,10 @@ class VariableAdvanceTextRasterizer final : public UI::IUITextRasterizer {
 public:
     usize shapeCalls = 0;
     usize shapedBytes = 0;
-    std::optional<std::string_view> failRasterAfterShape{};
+    // Match a row unique to the target. Let preflight succeed and fail in
+    // assembly, independently of whether geometry needed a shape() call.
+    std::optional<std::string_view> failSecondRasterOf{};
+    usize matchedRasterCalls = 0;
     usize longestShapedTextBytes = 0;
 
     [[nodiscard]] Core::Result<UI::UIFontFaceId> openFace(
@@ -96,7 +99,7 @@ public:
     [[nodiscard]] Core::Result<UI::UITextRasterBatch> raster(
         UI::UIFontFaceId face, std::string_view utf8, UI::UITextStyle style, UI::UITextRasterScale = {}) override
     {
-        if (shapeCalls != 0 && failRasterAfterShape == utf8) {
+        if (failSecondRasterOf == utf8 && ++matchedRasterCalls == 2) {
             return Core::failure(UI::UIErrorCode::CapacityExceeded, "Injected raster failure");
         }
         return prepareGeometry(face, utf8, style);

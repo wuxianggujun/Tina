@@ -38,6 +38,16 @@ struct UITextPaintRangeTint final {
 
 class UITextPaintEmitter final {
   public:
+    // A TextEdit row can use the same borrowed batch for selection, caret
+    // placement and glyphs. Consume it before the next rasterizer call.
+    [[nodiscard]] static usize countRasterBatch(const UITextRasterBatch& batch,
+        UIPremultipliedRgba8Color color, UITextPaintRangeTint tint) noexcept;
+
+    [[nodiscard]] static Core::Status appendRasterBatch(std::pmr::vector<UICommittedPaintEntry>& output,
+        const UICommittedLayoutEntry& layout, u32& ordinal, const UITextRasterBatch& batch,
+        UITextStyle style, UIPremultipliedRgba8Color color, float startX, float startY,
+        const UITextPaintRasterSource& source, UITextPaintRangeTint tint) noexcept;
+
     [[nodiscard]] static Core::Result<usize> countEntries(
         UITextLineLayout& lineLayout, std::string_view utf8, const UITextStyle& style,
         const UITextPaintRasterSource& rasterSource, float maximumWidth,

@@ -397,7 +397,7 @@ TEST_F(UITextEditTest, PaintOnlyCommitsReuseMultilineRowsUntilLayoutChanges)
     commit(1, 64);
     assertOk(local->input().requestFocus(edit));
     assertOk(tree.setTextSelection(edit, {63, 63}));
-    commit(1, 1); // Only the caret row needs its scalar positions.
+    commit(0, 0); // The caret uses the row's existing raster positions.
     ASSERT_TRUE(local->publication().committedTextInputCaretRect());
     EXPECT_FLOAT_EQ(local->publication().committedTextInputCaretRect()->y, 0.0F);
 
@@ -412,21 +412,21 @@ TEST_F(UITextEditTest, PaintOnlyCommitsReuseMultilineRowsUntilLayoutChanges)
     const auto clicked = local->input().routePointerInput(makePrimaryPointerDown(window, 2, 1.0F, 2.0F));
     ASSERT_TRUE(clicked && clicked->consumed);
     EXPECT_EQ(tree.textSelection(edit).value(), (UI::UITextSelection{60, 60}));
-    commit(1, 1);
+    commit(0, 0);
 
     assertOk(tree.setLayoutStyle(edit, fixedSize(48.0F, 15.0F)));
-    commit(2, 66); // Rewrap the document, then shape the new two-glyph caret row.
+    commit(1, 64); // Rewrap the document once.
     assertOk(tree.setTextSelection(edit, {61, 61}));
-    commit(1, 2);
+    commit(0, 0);
     ASSERT_TRUE(local->publication().committedTextInputCaretRect());
     EXPECT_FLOAT_EQ(local->publication().committedTextInputCaretRect()->x, 24.0F);
     assertOk(tree.setText(edit, "iii"));
-    commit(2, 6);
+    commit(1, 3);
     ASSERT_TRUE(local->publication().committedTextInputCaretRect());
     EXPECT_FLOAT_EQ(local->publication().committedTextInputCaretRect()->x, 12.0F);
 }
 
-TEST_F(UITextEditTest, MultilinePreeditShapesOnlyTheCaretRowWhileMovingAcrossWraps)
+TEST_F(UITextEditTest, MultilinePreeditReusesRasterPositionsWhileMovingAcrossWraps)
 {
     auto rasterizer = std::make_unique<VariableAdvanceTextRasterizer>();
     auto* probe = rasterizer.get();
@@ -447,6 +447,7 @@ TEST_F(UITextEditTest, MultilinePreeditShapesOnlyTheCaretRowWhileMovingAcrossWra
     auto sibling = UI::makeLabelElement("label");
     sibling.textWrapMode = UI::UITextWrapMode::NoWrap;
     const auto label = tree.createElement(localRoot.rootNodeId(), sibling).value();
+    assertOk(tree.setBoxPaint(label, UI::makeSolidBox(UI::rgb(0x102030))));
     assertOk(tree.setLayoutStyle(label, fixedSize(48.0F, 15.0F)));
     constexpr UI::UILogicalSize viewport{120.0F, 60.0F};
     assertOk(local->publication().commitLayout(viewport));
@@ -458,10 +459,10 @@ TEST_F(UITextEditTest, MultilinePreeditShapesOnlyTheCaretRowWhileMovingAcrossWra
         ASSERT_TRUE(result && result->applied);
         probe->shapeCalls = probe->shapedBytes = 0;
     };
-    const auto publish = [&](usize compositionBytes, usize rowBytes, float x) {
+    const auto publish = [&](usize compositionBytes, float x) {
         assertOk(local->publication().commitLayout(viewport));
-        EXPECT_EQ(probe->shapeCalls, compositionBytes == 0 ? 1U : 2U);
-        EXPECT_EQ(probe->shapedBytes, compositionBytes + rowBytes);
+        EXPECT_EQ(probe->shapeCalls, compositionBytes == 0 ? 0U : 1U);
+        EXPECT_EQ(probe->shapedBytes, compositionBytes);
         const auto caret = local->publication().committedTextInputCaretRect();
         ASSERT_TRUE(caret);
         EXPECT_FLOAT_EQ(caret->x, x);
@@ -471,32 +472,33 @@ TEST_F(UITextEditTest, MultilinePreeditShapesOnlyTheCaretRowWhileMovingAcrossWra
     using Stage = Platform::TextCompositionStage;
     // The first 63 rows each contain a W. The preedit wraps after six letters.
     compose(1, "abcdefgh", 1, Stage::Started);
-    publish(71, 6, 4.0F);
+    publish(71, 4.0F);
     compose(2, "abcdefgh", 6, Stage::Updated);
-    publish(0, 2, 0.0F);
+    publish(0, 0.0F);
     compose(3, "abcdefgh", 8, Stage::Updated);
-    publish(0, 2, 8.0F);
+    publish(0, 8.0F);
     compose(4, "abcdefgh", 5, Stage::Updated);
-    publish(0, 6, 20.0F);
+    publish(0, 20.0F);
     // Identical byte count, different advances and wrap boundary.
     compose(5, "Wbcdefgh", 6, Stage::Updated);
-    publish(71, 6, 20.0F);
+    publish(71, 20.0F);
     assertOk(local->text().setRasterScale({2.0F, 2.0F}));
     compose(6, "Wbcdefgh", 7, Stage::Updated);
-    publish(71, 1, 0.0F);
+    publish(71, 0.0F);
     const auto revision = local->statistics().paintRevision;
     compose(7, "nin", 3, Stage::Updated);
-    probe->failRasterAfterShape = "label";
+    probe->failSecondRasterOf = "label";
     EXPECT_FALSE(local->publication().commitLayout(viewport));
+    EXPECT_EQ(probe->matchedRasterCalls, 2U);
     EXPECT_EQ(local->statistics().paintRevision, revision);
     ASSERT_TRUE(local->publication().committedTextInputCaretRect());
     EXPECT_FLOAT_EQ(local->publication().committedTextInputCaretRect()->x, 0.0F);
-    probe->failRasterAfterShape.reset();
+    probe->failSecondRasterOf.reset();
     compose(8, "nin", 2, Stage::Updated);
-    publish(66, 3, 8.0F);
+    publish(66, 8.0F);
     compose(9, "", 0, Stage::Cancelled);
     compose(10, "nin", 1, Stage::Started);
-    publish(66, 3, 4.0F);
+    publish(66, 4.0F);
     compose(11, "", 0, Stage::Cancelled);
     assertOk(local->publication().commitLayout(viewport));
     EXPECT_EQ(tree.text(edit).value(), value);
@@ -522,6 +524,7 @@ TEST_P(MultilineFailedPaintTest, KeepsPublishedPointerRowAndColumn)
     const auto edit = tree.createElement(localRoot.rootNodeId(), descriptor).value();
     assertOk(tree.setLayoutStyle(edit, fixedSize(24.0F, 15.0F)));
     const auto label = tree.createElement(localRoot.rootNodeId(), UI::makeLabelElement("i")).value();
+    assertOk(tree.setBoxPaint(label, UI::makeSolidBox(UI::rgb(0x102030))));
     assertOk(tree.setLayoutStyle(label, fixedSize(24.0F, 15.0F)));
     constexpr UI::UILogicalSize viewport{120.0F, 60.0F};
     assertOk(local->publication().commitLayout(viewport));
@@ -530,17 +533,17 @@ TEST_P(MultilineFailedPaintTest, KeepsPublishedPointerRowAndColumn)
     assertOk(local->publication().commitLayout(viewport));
     const auto revision = local->statistics().paintRevision;
 
-    // The collapsed caret only needs shaping during append. Fail on the
-    // following label after the edit has staged a vertical or horizontal scroll.
+    // Fail on the label after the edit has staged a vertical or horizontal scroll.
     assertOk(tree.setTextSelection(edit, {3, 3}));
     probe->shapeCalls = 0;
-    probe->failRasterAfterShape = "i";
+    probe->failSecondRasterOf = "i";
     const auto failed = local->publication().commitLayout(viewport);
     ASSERT_FALSE(failed);
-    EXPECT_EQ(probe->shapeCalls, 1U);
+    EXPECT_EQ(probe->shapeCalls, 0U);
+    EXPECT_EQ(probe->matchedRasterCalls, 2U);
     EXPECT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
     EXPECT_EQ(local->statistics().paintRevision, revision);
-    probe->failRasterAfterShape.reset();
+    probe->failSecondRasterOf.reset();
     const auto clicked = local->input().routePointerInput(makePrimaryPointerDown(window, 1, 1.0F, 2.0F));
     ASSERT_TRUE(clicked && clicked->consumed);
     EXPECT_EQ(tree.textSelection(edit).value(), (UI::UITextSelection{0, 0}));
@@ -816,7 +819,7 @@ TEST_F(UITextEditTest, SingleLineDragRetriesAWideGlyphAfterFailedPaint)
     EXPECT_FLOAT_EQ(caret->x, 8.0F);
 
     clock.time += 50ms;
-    probe->failRasterAfterShape = "iiWiii";
+    probe->failSecondRasterOf = "iiWiii";
     const auto failed = local->publication().commitLayout(Viewport);
     ASSERT_FALSE(failed);
     EXPECT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
@@ -824,7 +827,7 @@ TEST_F(UITextEditTest, SingleLineDragRetriesAWideGlyphAfterFailedPaint)
     EXPECT_EQ(local->publication().committedTextInputCaretRect(), caret);
     EXPECT_EQ(tree.textSelection(edit).value(), (UI::UITextSelection{1, 2}));
 
-    probe->failRasterAfterShape.reset();
+    probe->failSecondRasterOf.reset();
     assertOk(local->publication().commitLayout(Viewport));
     EXPECT_EQ(tree.textSelection(edit).value(), (UI::UITextSelection{1, 3}));
     EXPECT_FLOAT_EQ(local->publication().committedTextInputCaretRect().value().x, 12.0F);
@@ -917,6 +920,7 @@ TEST_F(UITextEditTest, FailedDragScrollPaintKeepsPublishedCaretAndCanRetryImmedi
     const auto edit = tree.createElement(localRoot.rootNodeId(), multilineDragDescriptor()).value();
     assertOk(tree.setLayoutStyle(edit, fixedSize(40.0F, 30.0F)));
     const auto label = tree.createElement(localRoot.rootNodeId(), UI::makeLabelElement("i")).value();
+    assertOk(tree.setBoxPaint(label, UI::makeSolidBox(UI::rgb(0x102030))));
     assertOk(tree.setLayoutStyle(label, fixedSize(40.0F, 15.0F)));
     constexpr UI::UILogicalSize Viewport{120.0F, 60.0F};
     assertOk(local->publication().commitLayout(Viewport));
@@ -935,7 +939,7 @@ TEST_F(UITextEditTest, FailedDragScrollPaintKeepsPublishedCaretAndCanRetryImmedi
     EXPECT_EQ(tree.textSelection(edit).value(), (UI::UITextSelection{0, 2}));
 
     clock.time += 50ms;
-    probe->failRasterAfterShape = "i";
+    probe->failSecondRasterOf = "i";
     const auto failed = local->publication().commitLayout(Viewport);
     ASSERT_FALSE(failed);
     EXPECT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
@@ -945,7 +949,7 @@ TEST_F(UITextEditTest, FailedDragScrollPaintKeepsPublishedCaretAndCanRetryImmedi
     EXPECT_TRUE(local->text().imeCompositionActive());
     EXPECT_EQ(local->text().imePreeditUtf8(), "Z");
 
-    probe->failRasterAfterShape.reset();
+    probe->failSecondRasterOf.reset();
     assertOk(local->publication().commitLayout(Viewport));
     EXPECT_EQ(tree.textSelection(edit).value(), (UI::UITextSelection{0, 4}));
     EXPECT_FALSE(local->text().imeCompositionActive());
