@@ -393,6 +393,52 @@ struct EditorSourceImportCompletion final {
     return error;
 }
 
+[[nodiscard]] Core::Error dependencyConflict(Core::AssetId id, Core::AssetId dependency, std::string_view message)
+{
+    auto error = editConflict(id, message);
+    const auto text = dependency.canonicalText();
+    error.addContext("dependency", std::string_view{text.data(), text.size()});
+    return error;
+}
+
+// A grid stores normalized UVs and stable local ids. Resizing the atlas would
+// silently change what painted cells show, even if the tile count still fits.
+[[nodiscard]] Core::Status checkReimportedAtlas(
+    Core::AssetId tileset, Core::AssetId atlas, const Asset::CatalogSnapshot& edited,
+    const EditorSourceImportWorkResult& incoming, const Asset::CookedAssetFileLoadConfig& config,
+    std::stop_token stop)
+{
+    // Read one cooked texture at a time, never the mutable Source file.
+    struct Size { Core::u32 width, height; };
+    const auto size = [&](const Asset::CatalogSnapshot& catalog) -> Core::Result<Size> {
+        auto file = Asset::loadCookedAssetFromCatalog(catalog, atlas, config);
+        if (!file) return Core::failure(std::move(file.error()));
+        auto texture = Asset::parseTexture2DFromCooked(*file);
+        if (!texture) return Core::failure(std::move(texture.error()));
+        return Size{texture->width, texture->height};
+    };
+    auto before = size(edited);
+    if (!before) return Core::failure(std::move(before.error()));
+    if (auto status = checkStopped(stop); !status) return status;
+    auto after = size(incoming.catalog);
+    if (!after) return Core::failure(std::move(after.error()));
+    if (before->width == after->width && before->height == after->height) return Core::success();
+
+    std::string_view name = "Atlas";
+    for (const auto& unit : incoming.unitOutputs)
+    {
+        if (std::ranges::find(unit.outputs, atlas, &Asset::SourceImportPipelineOutput::assetId) == unit.outputs.end())
+            continue;
+        name = unit.sourceUtf8Path;
+        if (const auto slash = name.find_last_of("/\\"); slash != std::string_view::npos)
+            name.remove_prefix(slash + 1U);
+        break;
+    }
+    return Core::failure(dependencyConflict(tileset, atlas, std::format(
+        "{} is {}x{}. Restore {}x{} for the Tileset or import a separate image",
+        name, after->width, after->height, before->width, before->height)));
+}
+
 // Each authored package is a complete snapshot. Only its differences from the
 // preceding source package belong to the editor. A fresh import must never
 // carry unchanged source objects forward from the previous editing snapshot.
@@ -431,8 +477,18 @@ struct EditorSourceImportCompletion final {
                 return Core::failure(editConflict(id, "Editing snapshot changed the asset kind"));
             }
         }
-        if (entry->assetKind != AssetFormat::AssetKind::Prefab2D &&
-            entry->assetKind != AssetFormat::AssetKind::NavigationGrid2D)
+        // Slice & Bind creates a new grid, never an override of a source
+        // Tileset. Its single required atlas remains owned by the importer.
+        if (entry->assetKind == AssetFormat::AssetKind::Tileset)
+        {
+            const auto atlas = edited->dependency(i, 0);
+            if (old || entry->dependencyCount != 1U || !atlas ||
+                atlas->expectedKind != AssetFormat::AssetKind::Texture2D ||
+                atlas->flags != AssetFormat::DependencyFlags::Required)
+                return Core::failure(editConflict(id, "Invalid local Tileset or atlas dependency"));
+        }
+        else if (entry->assetKind != AssetFormat::AssetKind::Prefab2D &&
+                 entry->assetKind != AssetFormat::AssetKind::NavigationGrid2D)
         {
             return Core::failure(editConflict(id, "Unexpected modification in the editing snapshot"));
         }
@@ -483,6 +539,7 @@ struct EditorSourceImportCompletion final {
 
     // The cooker checks the complete graph. Check the carried edges here so a
     // removed or retyped source dependency identifies both assets to the user.
+    std::vector<bool> checkedAtlases;
     for (const auto& spec : changes.assets)
     {
         if (auto status = checkStopped(stop); !status) return status;
@@ -494,13 +551,21 @@ struct EditorSourceImportCompletion final {
                 : local && carried[*local] ? edited->entry(*local) : std::nullopt;
             if (!target || target->assetKind != ref.expectedKind)
             {
-                auto error = editConflict(spec.assetId, target
-                    ? "Import changes the kind of an asset required by a local edit"
-                    : "Import removes an asset required by a local edit");
-                const auto text = ref.assetId.canonicalText();
-                error.addContext("dependency", std::string_view{text.data(), text.size()});
-                return Core::failure(std::move(error));
+                auto message = target ? "Import changes the kind of an asset required by a local edit"
+                                      : "Import removes an asset required by a local edit";
+                if (spec.assetKind == AssetFormat::AssetKind::Tileset)
+                    message = "Import would remove a texture used by a sliced Tileset";
+                return Core::failure(dependencyConflict(spec.assetId, ref.assetId, message));
             }
+            // Unrelated imports read no extra texture data. Multiple grids
+            // cut from the same changed atlas share a single size check.
+            if (spec.assetKind != AssetFormat::AssetKind::Tileset || !local || !next ||
+                sameCatalogObject(*edited, *local, incoming, *next)) continue;
+            if (checkedAtlases.empty()) checkedAtlases.resize(incoming.entryCount());
+            if (checkedAtlases[*next]) continue;
+            if (auto status = checkReimportedAtlas(spec.assetId, ref.assetId, *edited, result,
+                                                   open.validation.file, stop); !status) return status;
+            checkedAtlases[*next] = true;
         }
     }
 

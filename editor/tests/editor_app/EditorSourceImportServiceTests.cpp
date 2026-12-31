@@ -1,6 +1,8 @@
 #include "EditorSourceImportService.hpp"
 #include "EditorSourceWatch.hpp"
+#include <tina/asset/CatalogCook.hpp>
 #include <tina/asset/SourceImportCapture.hpp>
+#include <tina/asset_format/TilesetPayload.hpp>
 #include <tina/core/base/Types.hpp>
 
 #include <gtest/gtest.h>
@@ -12,8 +14,10 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory_resource>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -451,6 +455,77 @@ TEST_F(EditorSourceImportServiceTests, SelectedSourceMissingWhileCleanReuseWaits
     EXPECT_EQ(checked.error().code, Tina::Core::CoreErrorCode::Io);
     ASSERT_TRUE(service.discardReady());
     EXPECT_TRUE(std::filesystem::is_regular_file(root_ / "stage" / "import-state.tmeta"));
+}
+
+TEST_F(EditorSourceImportServiceTests, ReimportKeepsLocalTilesetButRejectsReshapingItsAtlas)
+{
+    namespace Asset = Tina::Asset;
+    namespace Format = Tina::AssetFormat;
+    const auto writeAtlas = [&](std::string_view pixels) {
+        std::ofstream recipe{recipePath_, std::ios::binary | std::ios::trunc};
+        recipe << "platform WindowsX64\ntexture2d 11111111111111111111111111111111 " << pixels << '\n';
+        ASSERT_TRUE(recipe.good());
+    };
+    auto request = makeRequest();
+    auto worker = Detail::makeEditorSourceImportPipelineWorker();
+    writeAtlas("2 1 ff0000ff 00ff00ff");
+    auto source = worker(request, {});
+    ASSERT_TRUE(source) << source.error().message;
+    ASSERT_EQ(source->catalog.entryCount(), 1U);
+    const auto texture = source->catalog.entry(0)->assetId;
+
+    // Publish an editor-only grid next to the source-only import state.
+    Tina::Core::AssetId::Bytes bytes{};
+    bytes[0] = std::byte{0x42};
+    const auto grid = *Tina::Core::AssetId::fromBytes(bytes);
+    const std::array tiles{Format::TilesetTileDesc{.localId = 1}};
+    auto payload = Format::writeTilesetPayloadBytes({
+        .tilePixelWidth = 2, .tilePixelHeight = 1, .tiles = tiles, .textureId = texture});
+    ASSERT_TRUE(payload);
+    Asset::CatalogCookRequest edits{.targetPlatform = request.targetPlatform};
+    edits.assets.push_back({.assetKind = Format::AssetKind::Tileset, .assetId = grid,
+        .assetTypeVersion = Format::TilesetWire::SchemaVersion, .payload = std::move(*payload),
+        .dependencies = {{.assetId = texture, .expectedKind = Format::AssetKind::Texture2D,
+                          .flags = Format::DependencyFlags::Required}}});
+    request.previousAuthoringRootUtf8 = pathToUtf8(root_ / "edited");
+    auto edited = Asset::cookAndStageIncrementalCatalogPackage(
+        request.previousAuthoringRootUtf8, request.freshStageRootUtf8, source->catalog,
+        std::array{texture}, edits, Detail::makeEditorSourceImportStageConfig(*std::pmr::new_delete_resource()));
+    ASSERT_TRUE(edited) << edited.error().message;
+    ASSERT_TRUE(edited->find(grid));
+    const auto editedGrid = edited->entry(*edited->find(grid));
+
+    const auto advance = [&](const std::filesystem::path& stage) {
+        ASSERT_TRUE(std::filesystem::create_directory(stage));
+        request.baselineCatalogRootUtf8 = request.freshStageRootUtf8;
+        request.baselineStatePathUtf8 = request.freshStageStatePathUtf8;
+        request.freshStageRootUtf8 = pathToUtf8(stage / "Catalog");
+        request.freshStageStatePathUtf8 = pathToUtf8(stage / "import-state.tmeta");
+        request.freshAuthoringRootUtf8 = pathToUtf8(stage / "edited");
+    };
+    advance(root_ / "next");
+    writeAtlas("2 1 0000ffff ffffffff");
+    auto updated = worker(request, {});
+    ASSERT_TRUE(updated) << updated.error().message;
+    EXPECT_EQ(updated->statistics.authoredObjectsPreserved, 1U);
+    ASSERT_TRUE(updated->catalog.find(grid));
+    const auto index = *updated->catalog.find(grid);
+    EXPECT_EQ(updated->catalog.entry(index)->contentHash, editedGrid->contentHash);
+    ASSERT_TRUE(updated->catalog.dependency(index, 0));
+    EXPECT_EQ(updated->catalog.dependency(index, 0)->assetId, texture);
+    ASSERT_TRUE(updated->catalog.find(texture));
+    EXPECT_NE(updated->catalog.entry(*updated->catalog.find(texture))->contentHash,
+              source->catalog.entry(0)->contentHash);
+
+    // Same pixel count and the same texture id are insufficient for UV stability.
+    request.previousAuthoringRootUtf8 = request.freshAuthoringRootUtf8;
+    advance(root_ / "resized");
+    writeAtlas("1 2 0000ffff ffffffff");
+    auto resized = worker(request, {});
+    ASSERT_FALSE(resized);
+    EXPECT_NE(resized.error().message.find("1x2"), std::string::npos);
+    EXPECT_NE(resized.error().message.find("2x1"), std::string::npos);
+    EXPECT_FALSE(std::filesystem::exists(request.freshAuthoringRootUtf8));
 }
 
 TEST_F(EditorSourceImportServiceTests, RealPngIngressCooksValidatedReadyCatalog)
