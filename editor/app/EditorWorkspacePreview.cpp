@@ -1723,31 +1723,15 @@ catch (const std::bad_alloc&) {
 auto EditorWorkspaceState::publishRuntimePreviewStatus(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status{
     std::string statusPreview;
-    if (playSessionActive()) {
+    if (!counters_.runtimePreviewValid) {
+        statusPreview = "Preview invalid";
+    } else if (playSessionActive()) {
         const auto& play = playSession_->snapshot();
-        statusPreview += play.state == Tina::Editor::EditorPlayState::Paused
-                             ? "Paused"
-                             : "Playing";
-        statusPreview += "  |  Tick ";
-        statusPreview += std::to_string(play.simulationTickCount);
+        statusPreview = std::format("{}  |  Tick {}",
+            play.state == Tina::Editor::EditorPlayState::Paused ? "Paused" : "Playing",
+            play.simulationTickCount);
     } else {
-        statusPreview += "Editing";
-    }
-    statusPreview += counters_.runtimePreviewValid ? "  |  Preview valid" : "  |  Preview invalid";
-    statusPreview += "  |  Cook ";
-    statusPreview += std::to_string(activeDocumentCanonicalByteCount());
-    statusPreview += " B  |  Catalog ";
-    statusPreview += assetResources_.projectCatalogConfigured
-                         ? "project"
-                         : (assetResources_.testFixtureCatalog ? "test fixture" : "empty");
-    statusPreview += "  |  Resolved ";
-    statusPreview += std::to_string(workspaceMode_ == WorkspaceMode::World2D
-                                        ? previewResolvedSpriteCount_
-                                        : previewResolvedMeshCount_);
-    if (workspaceMode_ == WorkspaceMode::World2D) {
-        statusPreview += " + ";
-        statusPreview += std::to_string(counters_.tileMapEmittedSprites);
-        statusPreview += " tiles";
+        statusPreview = "Preview ready";
     }
     return tree.setText(statusPreview_, statusPreview);
 }

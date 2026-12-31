@@ -3,9 +3,9 @@
 namespace Tina::EditorApp::WorkspaceInternal {
 namespace {
 
-inline constexpr float LeftDockMinWidth = 200.0F;
+inline constexpr float LeftDockMinWidth = 260.0F;
 inline constexpr float ViewportMinWidth = 480.0F;
-inline constexpr float InspectorMinWidth = 360.0F;
+inline constexpr float InspectorMinWidth = 348.0F;
 inline constexpr float ViewportMinHeight = 320.0F;
 inline constexpr float TimelineMinHeight = 160.0F;
 inline constexpr float AnimationModeButtonWidth = 120.0F;
@@ -14,7 +14,7 @@ inline constexpr float InspectorValueInputMaxWidth = 132.0F;
 inline constexpr float InspectorTransformLabelWidth = 52.0F;
 inline constexpr float InspectorTransformAxisMinWidth = 52.0F;
 inline constexpr float InspectorTransformAxisMaxWidth = 96.0F;
-inline constexpr float InspectorTransformAxisLabelWidth = 12.0F;
+inline constexpr float InspectorTransformAxisLabelWidth = 16.0F;
 
 struct InspectorNodePropertyFieldRow final {
     std::string_view caption{};
@@ -34,28 +34,28 @@ struct InspectorNodePropertyToggleRow final {
     UI::UITheme theme = UI::makeModernDesktopTheme(
         UI::UIColorScheme::Dark, UI::UIDensity::Compact);
 
-    // Neutral graphite surfaces keep dense authoring chrome quiet; teal is
-    // reserved for selection/focus and coral for destructive actions.
-    theme.colors.background = UI::rgb(0x0D1012);
-    theme.colors.surface = UI::rgb(0x15191C);
-    theme.colors.surfaceContainerLow = UI::rgb(0x1C2125);
-    theme.colors.surfaceContainer = UI::rgb(0x252C31);
-    theme.colors.surfaceContainerHigh = UI::rgb(0x30383E);
-    theme.colors.onSurface = UI::rgb(0xF0F4F5);
-    theme.colors.onSurfaceVariant = UI::rgb(0xA7B2B8);
-    theme.colors.outline = UI::rgb(0x59666C);
-    theme.colors.outlineVariant = UI::rgb(0x30383D);
-    theme.colors.primary = UI::rgb(0x64D8B4);
-    theme.colors.onPrimary = UI::rgb(0x06241B);
-    theme.colors.primaryContainer = UI::rgb(0x173D34);
-    theme.colors.onPrimaryContainer = UI::rgb(0xC6F7E8);
+    // Chosen tools and focus share a blue accent. Keep the surrounding
+    // surfaces close in value so authored colours stand out on the canvas.
+    theme.colors.background = UI::rgb(0x101318);
+    theme.colors.surface = UI::rgb(0x191D24);
+    theme.colors.surfaceContainerLow = UI::rgb(0x1F242D);
+    theme.colors.surfaceContainer = UI::rgb(0x282F3A);
+    theme.colors.surfaceContainerHigh = UI::rgb(0x343D4B);
+    theme.colors.onSurface = UI::rgb(0xEBEFF6);
+    theme.colors.onSurfaceVariant = UI::rgb(0xACB7C8);
+    theme.colors.outline = UI::rgb(0x536176);
+    theme.colors.outlineVariant = UI::rgb(0x333B48);
+    theme.colors.primary = UI::rgb(0x86BCFF);
+    theme.colors.onPrimary = UI::rgb(0x0B2242);
+    theme.colors.primaryContainer = UI::rgb(0x244772);
+    theme.colors.onPrimaryContainer = UI::rgb(0xE0EFFF);
     theme.colors.error = UI::rgb(0xFF9B91);
     theme.colors.onError = UI::rgb(0x3B0707);
     theme.colors.errorContainer = UI::rgb(0x5A2423);
     theme.colors.onErrorContainer = UI::rgb(0xFFDAD5);
     theme.colors.success = UI::rgb(0x72D39D);
     theme.colors.warning = UI::rgb(0xF1C75B);
-    theme.colors.focusRing = UI::rgb(0x8BE8CC);
+    theme.colors.focusRing = UI::rgb(0x9CCAFF);
     theme.colors.scrim = UI::rgb(0x000000, 122);
     theme.colors.shadow = UI::rgb(0x000000, 112);
 
@@ -69,8 +69,11 @@ struct InspectorNodePropertyToggleRow final {
     theme.controls.dialogMinWidth = 560.0F;
     theme.controls.panelCornerRadius = 6.0F;
     theme.controls.controlCornerRadius = 4.0F;
-    theme.controls.splitterHitExtent = 10.0F;
-    theme.controls.splitterLineThickness = theme.controls.splitterHitExtent;
+    theme.controls.commandBarHeight = 40.0F;
+    theme.controls.contextToolbarHeight = 42.0F;
+    theme.controls.statusBarHeight = 28.0F;
+    theme.controls.splitterHitExtent = 8.0F;
+    theme.controls.splitterLineThickness = 1.0F;
     theme.controls.panelShadowOffsetX = 0.0F;
     theme.controls.panelShadowOffsetY = 2.0F;
     theme.elevations.raisedOffsetY = 1.0F;
@@ -347,9 +350,12 @@ auto EditorWorkspaceState::buildCommandBarUi(UiBuildContext& ui, UI::UINodeId pa
         !status) {
         return status;
     }
+    if (auto status = appendVerticalDivider(ui.tree, leftRegion, 18.0F); !status) {
+        return status;
+    }
     UI::UINodeId historyGroup{};
     if (auto status = storeNode(EditorToolbarGroup::Build(
-                                    ui.tree, rightRegion, ui.productTheme),
+                                    ui.tree, leftRegion, ui.productTheme),
                                 historyGroup);
         !status) {
         return status;
@@ -488,9 +494,9 @@ auto EditorWorkspaceState::buildWorkspaceUi(UiBuildContext& ui, UI::UINodeId par
 
     const UI::UISplitViewConfig splitAConfig{
         .orientation = UI::UISplitViewOrientation::Horizontal,
-        .initialFraction = LeftDockInitialFraction,
+        .initialFraction = leftDockVisibleFraction_,
         .minPrimarySize = LeftDockMinWidth,
-        .minSecondarySize = ViewportMinWidth + InspectorMinWidth,
+        .minSecondarySize = ViewportMinWidth + splitterExtent + InspectorMinWidth,
         .splitterExtent = splitterExtent,
     };
     if (auto status = storeNode(
@@ -506,6 +512,8 @@ auto EditorWorkspaceState::buildWorkspaceUi(UiBuildContext& ui, UI::UINodeId par
     UI::UIElementDescriptor leftDockSplitterDescriptor =
         makeEditorSplitter("Resize left dock");
     leftDockSplitterLayout_ = leftDockSplitterDescriptor.layout;
+    leftDockSplitterLayout_.visibility = leftDockLayout_.visibility;
+    leftDockSplitterDescriptor.layout = leftDockSplitterLayout_;
     if (auto status = storeNode(
             ui.tree.createElement(
                 leftDockSplitView_, leftDockSplitterDescriptor), leftDockSplitter_);
@@ -526,7 +534,7 @@ auto EditorWorkspaceState::buildWorkspaceUi(UiBuildContext& ui, UI::UINodeId par
 
     const UI::UISplitViewConfig splitBConfig{
         .orientation = UI::UISplitViewOrientation::Horizontal,
-        .initialFraction = MainCenterInitialFraction,
+        .initialFraction = inspectorVisibleFraction_,
         .minPrimarySize = ViewportMinWidth,
         .minSecondarySize = InspectorMinWidth,
         .splitterExtent = splitterExtent,
@@ -546,6 +554,8 @@ auto EditorWorkspaceState::buildWorkspaceUi(UiBuildContext& ui, UI::UINodeId par
     }
     UI::UIElementDescriptor inspectorSplitterDescriptor =
         makeEditorSplitter("Resize Inspector");
+    inspectorSplitterDescriptor.layout.visibility = inspectorVisible_
+        ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
     inspectorSplitterLayout_ = inspectorSplitterDescriptor.layout;
     if (auto status = storeNode(
             ui.tree.createElement(
@@ -618,9 +628,11 @@ auto EditorWorkspaceState::buildLeftDockUi(
     UiBuildContext& ui, UI::UINodeId parent, UI::UINodeId& left) -> Tina::Core::Status
 {
     leftDockLayout_ = growingRegion();
+    leftDockLayout_.visibility = leftDockVisible_ ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
     leftDockLayout_.flexContainer.direction = UI::UIFlexDirection::Column;
     leftDockLayout_.flexContainer.gap.row = ui.productTheme.spacing.space3;
-    leftDockLayout_.padding = UI::UIEdgeSpacing::All(ui.productTheme.spacing.space4);
+    leftDockLayout_.padding = UI::UIEdgeSpacing::HorizontalVertical(
+        ui.productTheme.spacing.space4, ui.productTheme.spacing.space3);
     if (auto status = storeNode(
             ui.createSurface(parent, leftDockLayout_, UI::UISurfaceVariant::Filled), left);
         !status) {
@@ -643,30 +655,29 @@ auto EditorWorkspaceState::buildLeftDockUi(
         return status;
     }
 
-    auto hierarchySearch = ui.tree.buildSearchField(
-        left, editorSearchFieldConfig("Search hierarchy", fillWidth(ui.productTheme.controls.textEditHeight)));
-    if (!hierarchySearch) {
-        return Tina::Core::failure(std::move(hierarchySearch.error()));
-    }
-    hierarchySearchInput_ = hierarchySearch->textEdit;
-    searchFields_[HierarchySearchField] = *hierarchySearch;
+    if (auto status = storeNode(ui.createIconButton(
+                                    hierarchyHeader->actions, EditorIcon::Add, "Add entity"),
+                                addEntityButton_); !status) return status;
     UI::UINodeId hierarchyActions{};
-    UI::UILayoutStyle hierarchyActionsStyle = fillWidth(ui.productTheme.controls.buttonHeight);
+    UI::UILayoutStyle hierarchyActionsStyle = fillWidth(ui.productTheme.controls.textEditHeight);
+    hierarchyActionsStyle.flexItem.shrink = 0.0F;
     hierarchyActionsStyle.flexContainer.direction = UI::UIFlexDirection::Row;
-    hierarchyActionsStyle.flexContainer.gap.column = ui.productTheme.spacing.space3;
+    hierarchyActionsStyle.flexContainer.alignItems = UI::UIAxisAlignment::Center;
+    hierarchyActionsStyle.flexContainer.gap.column = ui.productTheme.spacing.space1;
     if (auto status = storeNode(ui.createPanel(left, hierarchyActionsStyle),
                                 hierarchyActions);
         !status) {
         return status;
     }
-    if (auto status = storeNode(ui.createIconButton(
-                                    hierarchyActions, EditorIcon::Add,
-                                    "Add entity", {}, true,
-                                    UI::UIButtonVariant::Primary),
-                                addEntityButton_);
-        !status) {
-        return status;
+    UI::UILayoutStyle hierarchySearchLayout = growingRegion();
+    hierarchySearchLayout.size.height = UI::UILayoutLength::Px(ui.productTheme.controls.textEditHeight);
+    auto hierarchySearch = ui.tree.buildSearchField(
+        hierarchyActions, editorSearchFieldConfig("Search hierarchy", hierarchySearchLayout));
+    if (!hierarchySearch) {
+        return Tina::Core::failure(std::move(hierarchySearch.error()));
     }
+    hierarchySearchInput_ = hierarchySearch->textEdit;
+    searchFields_[HierarchySearchField] = *hierarchySearch;
     if (auto status = storeNode(ui.createIconButton(
                                     hierarchyActions, EditorIcon::Duplicate,
                                     "Duplicate entity", {}, false),
@@ -676,8 +687,7 @@ auto EditorWorkspaceState::buildLeftDockUi(
     }
     if (auto status = storeNode(ui.createIconButton(
                                     hierarchyActions, EditorIcon::Delete,
-                                    "Delete entity", {}, false,
-                                    UI::UIButtonVariant::Danger),
+                                    "Delete entity", {}, false),
                                 deleteEntityButton_);
         !status) {
         return status;
@@ -779,7 +789,7 @@ auto EditorWorkspaceState::buildLeftDockUi(
 
     UI::UILayoutStyle projectHeaderStyle = fillWidth(ui.productTheme.controls.buttonHeight);
     auto projectHeader = EditorPanelHeader::Build(
-        ui.tree, left, ui.productTheme, "Project Assets", ui.sectionText,
+        ui.tree, left, ui.productTheme, "Assets", ui.sectionText,
         projectHeaderStyle);
     if (!projectHeader) {
         return Tina::Core::failure(std::move(projectHeader.error()));
@@ -801,8 +811,15 @@ auto EditorWorkspaceState::buildLeftDockUi(
         !status) {
         return status;
     }
-    UI::UILayoutStyle projectBreadcrumbStyle = fillWidth(20.0F);
-    projectBreadcrumbStyle.flexItem.shrink = 0.0F;
+    projectCatalogRowLayout_ = fillWidth(ui.productTheme.controls.iconButtonExtent);
+    projectCatalogRowLayout_.flexItem.shrink = 0.0F;
+    projectCatalogRowLayout_.flexContainer.direction = UI::UIFlexDirection::Row;
+    projectCatalogRowLayout_.flexContainer.alignItems = UI::UIAxisAlignment::Center;
+    projectCatalogRowLayout_.flexContainer.gap.column = ui.productTheme.spacing.space1;
+    if (auto status = storeNode(ui.createPanel(left, projectCatalogRowLayout_), projectCatalogRow_);
+        !status) return status;
+    UI::UILayoutStyle projectBreadcrumbStyle = growingRegion();
+    projectBreadcrumbStyle.size.height = UI::UILayoutLength::Px(20.0F);
     const std::string_view initialProjectBreadcrumb =
         temporaryProjectActive()
             ? "Temporary Project / Assets"
@@ -811,7 +828,7 @@ auto EditorWorkspaceState::buildLeftDockUi(
                   : assetResources_.testFixtureCatalog ? "Test Data / Assets"
                                                        : "Project / Assets";
     if (auto status = storeNode(
-            ui.createLabel(left, initialProjectBreadcrumb,
+            ui.createLabel(projectCatalogRow_, initialProjectBreadcrumb,
                            projectBreadcrumbStyle, ui.secondaryText),
             projectAssetBreadcrumb_);
         !status) {
@@ -821,6 +838,12 @@ auto EditorWorkspaceState::buildLeftDockUi(
         !status) {
         return status;
     }
+    if (auto status = storeNode(ui.createIconButton(projectCatalogRow_, EditorIcon::MoveRight,
+                                    "Open asset", {}, projectAssets_.visibleItemCount() != 0U),
+                                openProjectAssetButton_); !status) return status;
+    if (auto status = storeNode(ui.createIconButton(projectCatalogRow_, EditorIcon::Refresh,
+                                    "Refresh catalog", {}, assetResources_.projectCatalogConfigured),
+                                refreshProjectCatalogButton_); !status) return status;
     const float searchHeight = ui.productTheme.controls.textEditHeight;
     const float filterHeight = (std::max)(searchHeight, ui.productTheme.controls.buttonHeight);
     const float toolGap = ui.productTheme.spacing.space2;
@@ -847,7 +870,8 @@ auto EditorWorkspaceState::buildLeftDockUi(
                  .minHeight = UI::UILayoutLength::Px(searchHeight + filterHeight + toolGap)},
          }},
     });
-    UI::UINodeId projectAssetTools{};
+    auto& projectAssetTools = projectAssetTools_;
+    projectAssetToolsLayout_ = projectAssetToolsStyle;
     if (auto status = storeNode(
             ui.createPanel(left, projectAssetToolsStyle), projectAssetTools);
         !status) {
@@ -987,9 +1011,8 @@ auto EditorWorkspaceState::buildLeftDockUi(
         }
     }
 
-    projectAssetStartCenterLayout_ = fillWidth(0.0F);
-    projectAssetStartCenterLayout_.size.height = UI::UILayoutLength::Auto();
-    projectAssetStartCenterLayout_.flexItem.shrink = 0.0F;
+    projectAssetStartCenterLayout_ = growingRegion();
+    projectAssetStartCenterLayout_.minMax.minHeight = UI::UILayoutLength::Px(152.0F);
     projectAssetStartCenterLayout_.flexContainer.direction =
         UI::UIFlexDirection::Column;
     projectAssetStartCenterLayout_.flexContainer.gap.row =
@@ -1006,16 +1029,16 @@ auto EditorWorkspaceState::buildLeftDockUi(
     startCenterDescriptor.semantics.description =
         "Create or open a project before using Project Assets";
     if (auto status = storeNode(
-            ui.tree.createElement(left, startCenterDescriptor),
+        ui.tree.createElement(left, startCenterDescriptor),
             projectAssetStartCenter_);
         !status) {
         return status;
     }
     UI::UILayoutStyle startCenterTitleLayout = fillWidth(24.0F);
     UI::UIElementDescriptor startCenterTitle = UI::makeLabelElement(
-        "Tina Studio", startCenterTitleLayout);
+        "Projects", startCenterTitleLayout);
     startCenterTitle.textStyle = ui.titleText;
-    startCenterTitle.semantics.name = "Tina Studio";
+    startCenterTitle.semantics.name = "Projects";
     if (auto status = storeNode(
             ui.tree.createElement(projectAssetStartCenter_, startCenterTitle),
             projectAssetStartCenterTitle_);
@@ -1023,8 +1046,7 @@ auto EditorWorkspaceState::buildLeftDockUi(
         return status;
     }
     UI::UIElementDescriptor startCenterSubtitle = UI::makeLabelElement(
-        "Create a project, open an existing project, or import files to begin.",
-        fillWidth(40.0F));
+        "Open a project or import files.", fillWidth(20.0F));
     startCenterSubtitle.textStyle = ui.secondaryText;
     startCenterSubtitle.semantics.description =
         "Project authoring is unavailable until a project is opened or created";
@@ -1044,6 +1066,9 @@ auto EditorWorkspaceState::buildLeftDockUi(
     startCenterActionsLayout.flexContainer.direction = UI::UIFlexDirection::Row;
     startCenterActionsLayout.flexContainer.gap.column =
         ui.productTheme.spacing.space2;
+    startCenterActionsLayout.flexItem.shrink = 0.0F;
+    auto startAction = growingRegion();
+    startAction.size.height = UI::UILayoutLength::Px(ui.productTheme.controls.buttonHeight);
     if (auto status = storeNode(
             ui.createPanel(projectAssetStartCenter_, startCenterActionsLayout),
             projectAssetStartCenterActions_);
@@ -1051,32 +1076,37 @@ auto EditorWorkspaceState::buildLeftDockUi(
         return status;
     }
     if (auto status = storeNode(
-            ui.createButton(projectAssetStartCenterActions_, "New Project",
-                            fixedSize(112.0F, ui.productTheme.controls.buttonHeight),
+            ui.createButton(projectAssetStartCenterActions_, "New", startAction,
                             true, UI::UIStyleRoleId::ButtonPrimary),
             projectAssetStartCenterNewButton_);
         !status) {
         return status;
     }
     if (auto status = storeNode(
-            ui.createButton(projectAssetStartCenterActions_, "Open Project",
-                            fixedSize(112.0F, ui.productTheme.controls.buttonHeight)),
+            ui.createButton(projectAssetStartCenterActions_, "Open", startAction),
             projectAssetStartCenterOpenButton_);
         !status) {
         return status;
     }
     if (auto status = storeNode(
-            ui.createButton(projectAssetStartCenterActions_, "Import Files",
-                            fixedSize(104.0F, ui.productTheme.controls.buttonHeight)),
+            ui.createButton(projectAssetStartCenterActions_, "Import", startAction),
             projectAssetStartCenterImportButton_);
         !status) {
         return status;
     }
-    UI::UILayoutStyle recentProjectsLayout = growingRegion();
+    UI::UINodeId recentScroll{};
+    if (auto status = storeNode(ui.tree.createElement(projectAssetStartCenter_,
+            UI::makeScrollViewElement(growingRegion())), recentScroll); !status) return status;
+    if (auto status = ui.tree.setScrollViewStyle(recentScroll,
+            {.axes = UI::UIScrollAxes::Vertical, .scrollBarVisibility = UI::UIScrollBarVisibility::Auto,
+             .wheelStep = ui.productTheme.controls.buttonHeight}); !status) return status;
+    UI::UILayoutStyle recentProjectsLayout{};
+    recentProjectsLayout.size.width = UI::UILayoutLength::Percent(100.0F);
+    recentProjectsLayout.flexItem.shrink = 0.0F;
     recentProjectsLayout.flexContainer.direction = UI::UIFlexDirection::Column;
     recentProjectsLayout.flexContainer.gap.row = ui.productTheme.spacing.space1;
     if (auto status = storeNode(
-            ui.createPanel(projectAssetStartCenter_, recentProjectsLayout),
+            ui.createPanel(recentScroll, recentProjectsLayout),
             projectAssetStartCenterRecent_);
         !status) {
         return status;
@@ -1087,6 +1117,7 @@ auto EditorWorkspaceState::buildLeftDockUi(
                 recentProjectButtons_[index]); !status) {
             return status;
         }
+        if (auto status = setSingleLineEllipsis(ui.tree, recentProjectButtons_[index]); !status) return status;
     }
 
     UI::UILayoutStyle projectListStyle = growingRegion();
@@ -1449,46 +1480,6 @@ auto EditorWorkspaceState::buildLeftDockUi(
         return status;
     }
 
-    UI::UINodeId projectCatalogActions{};
-    UI::UILayoutStyle projectCatalogActionsStyle = fillWidth(
-        ui.productTheme.controls.buttonHeight);
-    projectCatalogActionsStyle.flexContainer.direction = UI::UIFlexDirection::Row;
-    projectCatalogActionsStyle.flexContainer.alignItems = UI::UIAxisAlignment::Center;
-    projectCatalogActionsStyle.flexContainer.gap.column = ui.productTheme.spacing.space3;
-    if (auto status = storeNode(ui.createPanel(left, projectCatalogActionsStyle),
-                                projectCatalogActions);
-        !status) {
-        return status;
-    }
-    if (auto status = appendVerticalDivider(
-            ui.tree, projectCatalogActions,
-            ui.productTheme.controls.iconButtonExtent);
-        !status) {
-        return status;
-    }
-    if (auto status = storeNode(ui.createIconButton(
-                                    projectCatalogActions, EditorIcon::MoveRight,
-                                    "Open asset", {},
-                                             projectAssets_.visibleItemCount() != 0U),
-                                openProjectAssetButton_);
-        !status) {
-        return status;
-    }
-    if (auto status = storeNode(ui.createIconButton(
-                                    projectCatalogActions, EditorIcon::Refresh,
-                                    "Refresh catalog", {},
-                                    assetResources_.projectCatalogConfigured),
-                                refreshProjectCatalogButton_);
-        !status) {
-        return status;
-    }
-    if (auto status = storeNode(ui.createLabel(projectCatalogActions, "Catalog",
-                                            fixedSize(52.0F, 20.0F), ui.accentText),
-                                projectAssetSource_);
-        !status) {
-        return status;
-    }
-
     return Tina::Core::success();
 }
 
@@ -1497,8 +1488,6 @@ auto EditorWorkspaceState::buildViewportUi(
 {
     UI::UILayoutStyle centerStyle = growingRegion();
     centerStyle.flexContainer.direction = UI::UIFlexDirection::Column;
-    centerStyle.flexContainer.gap.row = ui.productTheme.spacing.space2;
-    centerStyle.padding = UI::UIEdgeSpacing::All(ui.productTheme.spacing.space3);
     if (auto status = storeNode(ui.createPanel(parent, centerStyle), center);
         !status) {
         return status;
@@ -1507,11 +1496,25 @@ auto EditorWorkspaceState::buildViewportUi(
     UI::UINodeId viewportToolbar{};
     UI::UILayoutStyle viewportToolbarStyle = fillWidth(
         ui.productTheme.controls.contextToolbarHeight);
+    viewportToolbarStyle.flexItem.shrink = 0.0F;
     viewportToolbarStyle.flexContainer.direction = UI::UIFlexDirection::Row;
     viewportToolbarStyle.flexContainer.alignItems = UI::UIAxisAlignment::Center;
-    viewportToolbarStyle.flexContainer.gap.column = ui.productTheme.spacing.space2;
+    viewportToolbarStyle.flexContainer.gap.column = ui.productTheme.spacing.space4;
     viewportToolbarStyle.padding = UI::UIEdgeSpacing::HorizontalVertical(
-        ui.productTheme.spacing.space2, ui.productTheme.spacing.space0);
+        ui.productTheme.spacing.space3, ui.productTheme.spacing.space0);
+    // Keep the primary tools on the first row when both docks are squeezed.
+    // Options get a whole second row, including the longest selection labels.
+    viewportToolbarStyle.gridContainer.alignItems = UI::UIAxisAlignment::Center;
+    viewportToolbarStyle.responsiveRules = UI::UIResponsiveLayoutRuleList::Of({
+        {.maxParentWidth = 492.0F, .overrides = {
+            .containerLayout = UI::UIContainerLayout::Grid,
+            .gridColumns = UI::UIGridTrackList::Of({UI::UIGridTrack::Px(134.0F),
+                UI::UIGridTrack::Fr(), UI::UIGridTrack::Px(ui.productTheme.controls.iconButtonExtent)}),
+            .gridRows = UI::UIGridTrackList::Of({UI::UIGridTrack::Px(34.0F), UI::UIGridTrack::Px(34.0F)}),
+            .gap = UI::UILayoutGap::All(ui.productTheme.spacing.space1),
+            .minMax = UI::UILayoutMinMaxSpec{.minHeight = UI::UILayoutLength::Px(70.0F)},
+        }},
+    });
     if (auto status = storeNode(
             ui.createSurface(center, viewportToolbarStyle,
                              UI::UISurfaceVariant::Filled),
@@ -1519,6 +1522,24 @@ auto EditorWorkspaceState::buildViewportUi(
         !status) {
         return status;
     }
+    const auto toolbarRow = [&ui]() {
+        UI::UILayoutStyle layout{};
+        layout.size.height = UI::UILayoutLength::Px(ui.productTheme.controls.buttonHeight);
+        layout.flexItem.shrink = 0.0F;
+        layout.flexContainer.direction = UI::UIFlexDirection::Row;
+        layout.flexContainer.alignItems = UI::UIAxisAlignment::Center;
+        layout.flexContainer.gap.column = ui.productTheme.spacing.space1;
+        return layout;
+    };
+    const auto addGroup = [&](ViewportToolGroup& group, UI::UINodeId host, bool visible) {
+        group.layout = toolbarRow();
+        group.layout.visibility = visible ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
+        return storeNode(ui.createPanel(host, group.layout), group.root);
+    };
+    UI::UINodeId contextRow{}, toolsRow{}, optionsRow{};
+    auto contextLayout = toolbarRow();
+    contextLayout.gridItem = {.row = 0U, .column = 0U};
+    if (auto s = storeNode(ui.createPanel(viewportToolbar, contextLayout), contextRow); !s) return s;
     viewportContextButtonLayouts_[0] = fixedSize(
         58.0F, ui.productTheme.controls.buttonHeight);
     viewportContextButtonLayouts_[1] = fixedSize(
@@ -1530,14 +1551,14 @@ auto EditorWorkspaceState::buildViewportUi(
     }
     if (auto status = storeNode(
             ui.createSegmentedButton(
-                viewportToolbar, "Scene", viewportContextButtonLayouts_[0]),
+                contextRow, "Scene", viewportContextButtonLayouts_[0]),
             viewportContextButtons_[0]);
         !status) {
         return status;
     }
     if (auto status = storeNode(
             ui.createSegmentedButton(
-                viewportToolbar, "TileMap", viewportContextButtonLayouts_[1]),
+                contextRow, "TileMap", viewportContextButtonLayouts_[1]),
             viewportContextButtons_[1]);
         !status) {
         return status;
@@ -1552,64 +1573,71 @@ auto EditorWorkspaceState::buildViewportUi(
         !status) {
         return status;
     }
-    if (auto status = appendVerticalDivider(
-            ui.tree, viewportToolbar,
-            ui.productTheme.controls.iconButtonExtent);
-        !status) {
-        return status;
-    }
+    viewportModeLayout_ = fixedSize(132.0F, ui.productTheme.controls.buttonHeight);
+    viewportModeLayout_.visibility = workspaceMode_ == WorkspaceMode::World3D
+                                         ? UI::UIVisibility::Visible
+                                         : UI::UIVisibility::Collapsed;
+    if (auto s = storeNode(ui.createButton(contextRow, "View: Custom", viewportModeLayout_,
+            workspaceMode_ == WorkspaceMode::World3D), viewportMode_); !s) return s;
+
+    auto toolsLayout = toolbarRow();
+    toolsLayout.gridItem = {.row = 0U, .column = 1U};
+    if (auto s = storeNode(ui.createPanel(viewportToolbar, toolsLayout), toolsRow); !s) return s;
+    if (auto s = appendVerticalDivider(ui.tree, toolsRow, 18.0F); !s) return s;
     if (auto status = storeNode(ui.createIconToggleButton(
-                                    viewportToolbar, EditorIcon::Select, "Select tool"),
+                                    toolsRow, EditorIcon::Select, "Select tool"),
                                 selectToolButtons_[0]);
         !status) {
         return status;
     }
+    if (auto s = addGroup(transformTools_, toolsRow, true); !s) return s;
     if (auto status = storeNode(ui.createIconToggleButton(
-                                    viewportToolbar, EditorIcon::Move, "Move tool"),
+                                    transformTools_.root, EditorIcon::Move, "Move tool"),
                                 translateToolButtons_[0]);
         !status) {
         return status;
     }
     if (auto status = storeNode(ui.createIconToggleButton(
-                                    viewportToolbar, EditorIcon::Rotate, "Rotate tool"),
+                                    transformTools_.root, EditorIcon::Rotate, "Rotate tool"),
                                 rotateToolButtons_[0]);
         !status) {
         return status;
     }
     if (auto status = storeNode(ui.createIconToggleButton(
-                                    viewportToolbar, EditorIcon::Scale, "Scale tool"),
+                                    transformTools_.root, EditorIcon::Scale, "Scale tool"),
                                 scaleToolButtons_[0]);
         !status) {
         return status;
     }
+    if (auto s = addGroup(tileTools_, toolsRow, false); !s) return s;
     if (auto status = storeNode(ui.createIconToggleButton(
-                                    viewportToolbar, EditorIcon::Paint,
+                                    tileTools_.root, EditorIcon::Paint,
                                     "Paint tiles", {}, false),
                                 tilePaintToolButton_);
         !status) {
         return status;
     }
     if (auto status = storeNode(ui.createIconToggleButton(
-                                    viewportToolbar, EditorIcon::Erase,
+                                    tileTools_.root, EditorIcon::Erase,
                                     "Erase tiles", {}, false),
                                 tileEraseToolButton_);
         !status) {
         return status;
     }
-    if (auto status = appendVerticalDivider(
-            ui.tree, viewportToolbar, ui.productTheme.controls.iconButtonExtent);
-        !status) {
-        return status;
-    }
+    auto optionsLayout = toolbarRow();
+    optionsLayout.gridItem = {.row = 1U, .column = 0U, .columnSpan = 3U};
+    optionsLayout.flexItem.grow = 1.0F;
+    if (auto s = storeNode(ui.createPanel(viewportToolbar, optionsLayout), optionsRow); !s) return s;
+    if (auto s = addGroup(transformOptions_, optionsRow, false); !s) return s;
     if (auto status = storeNode(ui.createIconToggleButton(
-                                    viewportToolbar, EditorIcon::World,
+                                    transformOptions_.root, EditorIcon::World,
                                     "World or local transform orientation"),
                                 orientationButton_);
         !status) {
         return status;
     }
     auto snap = EditorIconToggleButton::Build(
-        ui.tree, viewportToolbar, ui.productTheme, EditorIcon::Snap,
+        ui.tree, transformOptions_.root, ui.productTheme, EditorIcon::Snap,
         "Transform snapping");
     if (!snap) {
         return Tina::Core::failure(std::move(snap.error()));
@@ -1619,67 +1647,34 @@ auto EditorWorkspaceState::buildViewportUi(
     if (auto status = refreshViewportSnapTooltip(ui.tree); !status) {
         return status;
     }
-    if (auto status = appendVerticalDivider(
-            ui.tree, viewportToolbar, ui.productTheme.controls.iconButtonExtent);
-        !status) {
-        return status;
-    }
+    if (auto s = addGroup(marqueeOptions_, optionsRow, true); !s) return s;
+    if (auto s = addGroup(tileRegionOptions_, optionsRow, false); !s) return s;
     // The two contexts share the same toolbar space. Keep the region actions
     // as push buttons so keyboard activation never changes scene radio state.
     constexpr std::array marqueeLabels{"Replace", "Add", "Toggle"};
-    constexpr std::array marqueeWidths{58.0F, 40.0F, 52.0F};
+    constexpr std::array marqueeWidths{68.0F, 44.0F, 58.0F};
     constexpr std::array regionLabels{"Copy", "Paste", "Clear"};
     for (Core::usize i = 0; i < marqueeModeButtons_.size(); ++i) {
-        marqueeModeLayouts_[i] = fixedSize(marqueeWidths[i], ui.productTheme.controls.buttonHeight);
-        if (auto status = storeNode(ui.createSegmentedButton(viewportToolbar, marqueeLabels[i],
-                                                             marqueeModeLayouts_[i]),
+        const auto modeLayout = fixedSize(marqueeWidths[i], ui.productTheme.controls.buttonHeight);
+        if (auto status = storeNode(ui.createSegmentedButton(marqueeOptions_.root, marqueeLabels[i], modeLayout),
                                     marqueeModeButtons_[i]); !status) return status;
-        tileRegionLayouts_[i] = fixedSize(50.0F, ui.productTheme.controls.buttonHeight);
-        tileRegionLayouts_[i].visibility = UI::UIVisibility::Collapsed;
-        if (auto status = storeNode(ui.createButton(viewportToolbar, regionLabels[i],
-                                                    tileRegionLayouts_[i], false, UI::UIStyleRoleId::ButtonText),
+        const auto regionLayout = fixedSize(54.0F, ui.productTheme.controls.buttonHeight);
+        if (auto status = storeNode(ui.createButton(tileRegionOptions_.root, regionLabels[i],
+                                                    regionLayout, false, UI::UIStyleRoleId::ButtonText),
                                     tileRegionButtons_[i]); !status) return status;
     }
-    if (auto status = appendVerticalDivider(
-            ui.tree, viewportToolbar, ui.productTheme.controls.iconButtonExtent);
-        !status) {
-        return status;
-    }
+    auto frameLayout = fixedSize(ui.productTheme.controls.iconButtonExtent, ui.productTheme.controls.iconButtonExtent);
+    frameLayout.gridItem = {.row = 0U, .column = 2U};
     if (auto status = storeNode(ui.createIconButton(
                                     viewportToolbar, EditorIcon::FrameAll,
-                                    "Frame all"),
+                                    "Frame all", frameLayout),
                                 frameAllButton_);
-        !status) {
-        return status;
-    }
-    UI::UILayoutStyle viewportToolbarSpacerStyle{};
-    viewportToolbarSpacerStyle.flexItem.grow = 1.0F;
-    viewportToolbarSpacerStyle.flexItem.shrink = 1.0F;
-    viewportToolbarSpacerStyle.flexItem.basis = UI::UILayoutLength::Px(0.0F);
-    UI::UINodeId viewportToolbarSpacer{};
-    if (auto status = storeNode(
-            ui.createPanel(viewportToolbar, viewportToolbarSpacerStyle),
-            viewportToolbarSpacer);
-        !status) {
-        return status;
-    }
-    viewportModeLayout_ = fixedSize(
-        136.0F, ui.productTheme.controls.buttonHeight);
-    viewportModeLayout_.visibility = workspaceMode_ == WorkspaceMode::World3D
-                                         ? UI::UIVisibility::Visible
-                                         : UI::UIVisibility::Collapsed;
-    if (auto status = storeNode(
-            ui.createButton(viewportToolbar, "View: Custom",
-                            viewportModeLayout_,
-                            workspaceMode_ == WorkspaceMode::World3D),
-            viewportMode_);
         !status) {
         return status;
     }
     UI::UINodeId viewportCanvas{};
     UI::UILayoutStyle viewportCanvasStyle = growingRegion();
-    viewportCanvasStyle.minMax.minHeight = UI::UILayoutLength::Px(220.0F);
-    viewportCanvasStyle.padding = UI::UIEdgeSpacing::All(ui.productTheme.spacing.space2);
+    viewportCanvasStyle.minMax.minHeight = UI::UILayoutLength::Px(144.0F);
     if (auto status = storeNode(ui.createPanel(center, viewportCanvasStyle),
                                 viewportCanvas);
         !status) {
@@ -1696,7 +1691,6 @@ auto EditorWorkspaceState::buildViewportUi(
     }
     UI::UINodeId previewFrame{};
     UI::UILayoutStyle previewFrameStyle = growingRegion();
-    previewFrameStyle.minMax.minHeight = UI::UILayoutLength::Px(180.0F);
     previewFrameStyle.flexContainer.direction = UI::UIFlexDirection::Column;
     previewFrameStyle.flexContainer.justifyContent = UI::UIJustifyContent::Start;
     previewFrameStyle.flexContainer.alignItems = UI::UIAxisAlignment::Stretch;
@@ -1706,7 +1700,6 @@ auto EditorWorkspaceState::buildViewportUi(
         return status;
     }
     UI::UILayoutStyle previewWorldLayerStyle = growingRegion();
-    previewWorldLayerStyle.minMax.minHeight = UI::UILayoutLength::Px(180.0F);
     previewWorldLayerStyle.placement = UI::UILayoutPlacement::Flow;
     previewWorldLayerStyle.clipDescendants = true;
     if (auto status = storeNode(ui.createPanel(previewFrame, previewWorldLayerStyle),
@@ -1971,39 +1964,19 @@ auto EditorWorkspaceState::buildViewportUi(
         }
     }
 
-    viewportStatusOverlayLayout_ = fixedSize(276.0F, 24.0F);
-    viewportStatusOverlayLayout_.placement = UI::UILayoutPlacement::Overlay;
-    viewportStatusOverlayLayout_.overlay.horizontal = UI::UIAxisAlignment::End;
-    viewportStatusOverlayLayout_.overlay.vertical = UI::UIAxisAlignment::Start;
-    viewportStatusOverlayLayout_.overlay.offset.x =
-        UI::UILayoutLength::Px(ui.productTheme.spacing.space3);
-    viewportStatusOverlayLayout_.overlay.offset.y =
-        UI::UILayoutLength::Px(ui.productTheme.spacing.space3);
-    UI::UIElementDescriptor viewportStatusDescriptor =
-        UI::makePanelElement(viewportStatusOverlayLayout_);
-    viewportStatusDescriptor.visual.boxPaint =
-        UI::makeSolidBox(UI::scaleColorAlpha(
-            ui.productTheme.colors.surfaceContainer, 220));
-    viewportStatusDescriptor.pointerHitPolicy = UI::UIPointerHitPolicy::Ignore;
-    viewportStatusDescriptor.semantics.mode = UI::UISemanticsMode::Publish;
-    viewportStatusDescriptor.semantics.name = "Viewport status";
-    if (auto status = storeNode(
-            ui.tree.createElement(viewportPreviewLayer_, viewportStatusDescriptor),
-            viewportStatusOverlay_);
-        !status) {
-        return status;
-    }
+    // Keep instructions outside the camera projection and its pointer target.
     UI::UILayoutStyle viewportStatusTextLayout = fillWidth(24.0F);
+    viewportStatusTextLayout.flexItem.shrink = 0.0F;
     viewportStatusTextLayout.padding = UI::UIEdgeSpacing::HorizontalVertical(
-        ui.productTheme.spacing.space2, ui.productTheme.spacing.space0);
+        ui.productTheme.spacing.space4, ui.productTheme.spacing.space0);
     UI::UIElementDescriptor viewportStatusTextDescriptor = UI::makeLabelElement(
-        "World2D | Camera2D | Zoom 100% | Grid On | Snap On | 0 selected",
-        viewportStatusTextLayout);
-    viewportStatusTextDescriptor.textStyle = ui.compactText;
+        {}, viewportStatusTextLayout);
+    viewportStatusTextDescriptor.textStyle = ui.secondaryText;
+    viewportStatusTextDescriptor.visual.boxPaint = UI::makeSolidBox(ui.productTheme.colors.surfaceContainerLow);
     viewportStatusTextDescriptor.pointerHitPolicy = UI::UIPointerHitPolicy::Ignore;
-    viewportStatusTextDescriptor.semantics.mode = UI::UISemanticsMode::Exclude;
+    viewportStatusTextDescriptor.semantics.mode = UI::UISemanticsMode::Publish;
     if (auto status = storeNode(
-            ui.tree.createElement(viewportStatusOverlay_, viewportStatusTextDescriptor),
+            ui.tree.createElement(center, viewportStatusTextDescriptor),
             viewportStatusText_);
         !status) {
         return status;
@@ -2057,9 +2030,11 @@ auto EditorWorkspaceState::buildInspectorUi(
     UiBuildContext& ui, UI::UINodeId parent, UI::UINodeId& right) -> Tina::Core::Status
 {
     inspectorDockLayout_ = growingRegion();
+    inspectorDockLayout_.visibility = inspectorVisible_ ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
     inspectorDockLayout_.flexContainer.direction = UI::UIFlexDirection::Column;
     inspectorDockLayout_.flexContainer.gap.row = ui.productTheme.spacing.space3;
-    inspectorDockLayout_.padding = UI::UIEdgeSpacing::All(ui.productTheme.spacing.space4);
+    inspectorDockLayout_.padding = UI::UIEdgeSpacing::HorizontalVertical(
+        ui.productTheme.spacing.space4, ui.productTheme.spacing.space3);
     if (auto status = storeNode(ui.createSurface(parent, inspectorDockLayout_, UI::UISurfaceVariant::Filled),
                                 right);
         !status) {
@@ -2085,8 +2060,7 @@ auto EditorWorkspaceState::buildInspectorUi(
     }
     if (auto status = storeNode(ui.createBadge(
                                     inspectorHeader->actions, "Selection",
-                                    fixedSize(88.0F, 20.0F),
-                                    UI::UIBadgeTone::Accent),
+                                    fixedSize(88.0F, 20.0F)),
                                 inspectorMode_);
         !status) {
         return status;
@@ -2124,7 +2098,7 @@ auto EditorWorkspaceState::buildInspectorUi(
     inspectorContentLayout_ = {};
     inspectorContentLayout_.size.width = UI::UILayoutLength::Percent(100.0F);
     inspectorContentLayout_.flexItem.shrink = 0.0F;
-    inspectorContentLayout_.padding = UI::UIEdgeSpacing::All(ui.productTheme.spacing.space4);
+    inspectorContentLayout_.padding = UI::UIEdgeSpacing::All(ui.productTheme.spacing.space3);
     inspectorContentLayout_.flexContainer.gap.row = ui.productTheme.spacing.space3;
     inspectorContentLayout_.visibility = UI::UIVisibility::Collapsed;
     if (auto status = storeNode(ui.createSurface(inspectorScroll_, inspectorContentLayout_,
@@ -2141,7 +2115,7 @@ auto EditorWorkspaceState::buildInspectorUi(
         ui.tree, inspectorScroll_, ui.productTheme,
         {.accessibleName = "Inspector empty state",
          .title = "No selection",
-         .description = "Select a scene node or project asset to inspect its properties.",
+         .description = "Select a node or asset to see its properties.",
          .titleStyle = ui.sectionText,
          .descriptionStyle = ui.secondaryText,
          .layout = emptyLayout,
@@ -4329,7 +4303,7 @@ auto EditorWorkspaceState::buildStatusBarUi(UiBuildContext& ui, UI::UINodeId par
     }
     UI::UILayoutStyle statusDocumentStyle = fixedSize(0.0F, 20.0F);
     statusDocumentStyle.size.width = UI::UILayoutLength::Auto();
-    statusDocumentStyle.flexItem.grow = 1.6F;
+    statusDocumentStyle.flexItem.grow = 2.0F;
     statusDocumentStyle.flexItem.shrink = 1.0F;
     statusDocumentStyle.flexItem.basis = UI::UILayoutLength::Px(0.0F);
     if (auto status = storeNode(ui.createLabel(statusBar, {}, statusDocumentStyle, ui.compactText),
@@ -4350,8 +4324,8 @@ auto EditorWorkspaceState::buildStatusBarUi(UiBuildContext& ui, UI::UINodeId par
         return status;
     }
     UI::UILayoutStyle statusTaskStyle = statusDocumentStyle;
-    statusTaskStyle.flexItem.grow = 0.9F;
-    statusTaskStyle.responsiveRules = collapseBelow(1040.0F);
+    statusTaskStyle.flexItem.grow = 1.2F;
+    statusTaskStyle.responsiveRules = collapseBelow(960.0F);
     if (auto status = storeNode(ui.createLabel(statusBar, {}, statusTaskStyle, ui.secondaryText),
                                 statusTask_);
         !status) {
@@ -4363,7 +4337,7 @@ auto EditorWorkspaceState::buildStatusBarUi(UiBuildContext& ui, UI::UINodeId par
     }
     UI::UILayoutStyle statusCatalogStyle = statusDocumentStyle;
     statusCatalogStyle.flexItem.grow = 0.8F;
-    statusCatalogStyle.responsiveRules = collapseBelow(1260.0F);
+    statusCatalogStyle.responsiveRules = collapseBelow(1320.0F);
     if (auto status = storeNode(ui.createLabel(statusBar, {}, statusCatalogStyle, ui.secondaryText),
                                 statusCatalog_);
         !status) {
@@ -4378,9 +4352,10 @@ auto EditorWorkspaceState::buildStatusBarUi(UiBuildContext& ui, UI::UINodeId par
         return status;
     }
     UI::UILayoutStyle statusActivityStyle = statusDocumentStyle;
-    statusActivityStyle.flexItem.grow = 1.0F;
-    statusActivityStyle.flexItem.shrink = 1.0F;
-    statusActivityStyle.responsiveRules = collapseBelow(780.0F);
+    statusActivityStyle.flexItem.grow = 0.0F;
+    statusActivityStyle.flexItem.shrink = 0.0F;
+    statusActivityStyle.flexItem.basis = UI::UILayoutLength::Px(132.0F);
+    statusActivityStyle.responsiveRules = collapseBelow(872.0F);
     if (auto status = storeNode(ui.createLabel(statusBar, {}, statusActivityStyle,
                                                ui.secondaryText),
                                 statusActivity_);
@@ -4425,12 +4400,9 @@ auto EditorWorkspaceState::buildStatusBarUi(UiBuildContext& ui, UI::UINodeId par
         !status) {
         return status;
     }
-    auto selectionStyle = fixedSize(190.0F, 20.0F);
-    selectionStyle.responsiveRules = collapseBelow(1480.0F);
-    if (auto status = storeNode(ui.tree.createElement(
-                                    statusBar,
-                                    UI::makeBadgeElement(
-                                        {}, {.tone = UI::UIBadgeTone::Accent}, selectionStyle)),
+    auto selectionStyle = fixedSize(220.0F, 20.0F);
+    selectionStyle.responsiveRules = collapseBelow(1580.0F);
+    if (auto status = storeNode(ui.createLabel(statusBar, {}, selectionStyle, ui.secondaryText),
                                 statusSelection_);
         !status) {
         return status;
@@ -4680,6 +4652,12 @@ auto EditorWorkspaceState::buildMenuOverlaysUi(
     if (auto status = createMenuItem(
             mainMenus_[ViewMenu], "Inspector", UI::UIMenuItemKind::Check,
             viewPanelMenuItems_[1]);
+        !status) {
+        return status;
+    }
+    if (auto status = createMenuItem(
+            mainMenus_[ViewMenu], "Reset Layout", UI::UIMenuItemKind::Command,
+            resetLayoutMenuItem_);
         !status) {
         return status;
     }
@@ -6119,6 +6097,12 @@ auto EditorWorkspaceState::registerUiCallbacks(
         }
     }
     if (auto status = ui.tree.setButtonAction(
+            resetLayoutMenuItem_, UI::UIButtonActionCallback{
+                [this](const UI::UIButtonActionEvent&) noexcept { pendingLayoutReset_ = true; }});
+        !status) {
+        return status;
+    }
+    if (auto status = ui.tree.setButtonAction(
             viewLayoutDebuggerMenuItem_,
             UI::UIButtonActionCallback{
                 [this](const UI::UIButtonActionEvent&) noexcept {
@@ -7136,6 +7120,7 @@ auto EditorWorkspaceState::onEnter(Tina::GameStateEnterContext& context) -> Tina
     clipboard_ = context.clipboard();
     shellReveal_ = context.shellReveal();
     editorSettings_ = loadEditorSettings();
+    pendingLayoutReset_ = false;
     autosaveEpoch_ = {};
     leftDockVisibleFraction_ = editorSettings_.leftDockFraction;
     inspectorVisibleFraction_ = editorSettings_.inspectorFraction;

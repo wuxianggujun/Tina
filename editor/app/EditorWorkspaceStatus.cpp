@@ -667,7 +667,7 @@ auto EditorWorkspaceState::refreshStatusBar(
     using ImportState = Tina::EditorApp::Detail::EditorSourceImportServiceState;
     using ImportPhase = Tina::EditorApp::Detail::EditorSourceImportPhase;
     const auto importState = sourceImportState();
-    std::string_view taskText = "Tasks: idle";
+    std::string_view taskText{};
     if (temporaryProjectCopy_.valid()) {
         taskText = "Project: saving";
     } else if (sourceImportCleanup_.valid()) {
@@ -730,9 +730,7 @@ auto EditorWorkspaceState::refreshStatusBar(
     } else if (sourceImportLastFailed_) {
         catalogText = "Catalog: previous preserved";
     } else if (assetResources_.projectCatalogConfigured) {
-        catalogText = "Catalog: current";
-    } else {
-        catalogText = "Catalog: not configured";
+        catalogText = "Catalog ready";
     }
     if (catalogText != publishedCatalogText_) {
         if (auto status = tree.setText(statusCatalog_, catalogText); !status) {
@@ -867,6 +865,10 @@ try {
         std::format("Scene {} (+{})", mib(scene.reservedItemBytes), scene.itemStorageGrowths),
         std::format("UI {} nodes   Text {:.1f} KiB", ui->liveNodeCount, static_cast<double>(ui->textByteUsed) / 1024.0),
         std::move(audioLine), std::move(assetLine), std::move(cookedLine),
+        std::format("Revision {}   Cook {} B", activeDocumentRevision(), activeDocumentCanonicalByteCount()),
+        workspaceMode_ == WorkspaceMode::World2D
+            ? std::format("Resolved {} sprites   {} tiles", previewResolvedSpriteCount_, counters_.tileMapEmittedSprites)
+            : std::format("Resolved {} meshes", previewResolvedMeshCount_),
         budget ? std::format("Geometry check #{}", budget->lastCheckedFrameIndex) : "Geometry check n/a",
         budget ? std::format("VB req {:.2f}/{:.2f} MiB", toMib(budget->requestedVertexBytes),
                              toMib(budget->vertexLimitBytes)) : "VB req n/a",
@@ -924,14 +926,37 @@ auto EditorWorkspaceState::refreshInspectorGridLayout(
 auto EditorWorkspaceState::refreshWorkspacePanelsUi(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status
 {
-    if (pendingWorkspacePanelToggle_.has_value()) {
-        const WorkspacePanelKind panel = *pendingWorkspacePanelToggle_;
+    // Persist the requested fraction, never the minimum-size clamp applied
+    // during layout. A narrow window must not rewrite a wider arrangement.
+    const auto remember = [&tree](UI::UINodeId split, float& saved) -> Core::Status {
+        auto fraction = tree.splitViewFraction(split);
+        if (!fraction) return Core::failure(std::move(fraction.error()));
+        saved = *fraction;
+        return Core::success();
+    };
+    if (pendingLayoutReset_) {
+        leftDockVisibleFraction_ = LeftDockInitialFraction;
+        inspectorVisibleFraction_ = MainCenterInitialFraction;
+        bottomPanelVisibleFraction_ = ViewportInitialFraction;
+        pendingBottomPanelOpen_ = BottomPanelKind::None;
+        pendingLayoutDebuggerOpen_ = false;
+        pendingLayoutDebuggerToggle_ = layoutDebuggerVisible_;
+    } else if (bottomPanel_ != BottomPanelKind::None) {
+        if (auto status = remember(bottomPanelSplitView_, bottomPanelVisibleFraction_); !status) return status;
+    }
+    for (const auto panel : {WorkspacePanelKind::LeftDock, WorkspacePanelKind::Inspector}) {
         const bool isLeftDock = panel == WorkspacePanelKind::LeftDock;
         bool& visible = isLeftDock ? leftDockVisible_ : inspectorVisible_;
         float& visibleFraction = isLeftDock ? leftDockVisibleFraction_
                                             : inspectorVisibleFraction_;
         const UI::UINodeId splitView = isLeftDock ? leftDockSplitView_
                                                    : inspectorSplitView_;
+        if (!pendingLayoutReset_) {
+            if (visible) {
+                if (auto status = remember(splitView, visibleFraction); !status) return status;
+            }
+            if (pendingWorkspacePanelToggle_ != panel) continue;
+        }
         const UI::UINodeId dock = isLeftDock ? leftDock_ : inspectorDock_;
         const UI::UINodeId splitter = isLeftDock ? leftDockSplitter_
                                                   : inspectorSplitter_;
@@ -940,17 +965,7 @@ auto EditorWorkspaceState::refreshWorkspacePanelsUi(
         UI::UILayoutStyle splitterLayout = isLeftDock
                                                 ? leftDockSplitterLayout_
                                                 : inspectorSplitterLayout_;
-        const bool nextVisible = !visible;
-
-        if (!nextVisible) {
-            auto fraction = tree.splitViewFraction(splitView);
-            if (!fraction) {
-                return Tina::Core::failure(std::move(fraction.error()));
-            }
-            if (*fraction > 0.0F && *fraction < 1.0F) {
-                visibleFraction = *fraction;
-            }
-        }
+        const bool nextVisible = pendingLayoutReset_ || !visible;
 
         dockLayout.visibility = nextVisible ? UI::UIVisibility::Visible
                                             : UI::UIVisibility::Collapsed;
@@ -982,8 +997,9 @@ auto EditorWorkspaceState::refreshWorkspacePanelsUi(
             inspectorSplitterLayout_ = splitterLayout;
         }
         visible = nextVisible;
-        pendingWorkspacePanelToggle_.reset();
     }
+    pendingWorkspacePanelToggle_.reset();
+    pendingLayoutReset_ = false;
 
     if (pendingBottomPanelOpen_.has_value() ||
         pendingBottomPanelToggle_.has_value()) {
@@ -997,17 +1013,6 @@ auto EditorWorkspaceState::refreshWorkspacePanelsUi(
                                                 ? BottomPanelKind::None
                                                 : requested);
         const bool panelVisible = next != BottomPanelKind::None;
-        const bool panelWasVisible = bottomPanel_ != BottomPanelKind::None;
-
-        if (!panelVisible && panelWasVisible) {
-            auto fraction = tree.splitViewFraction(bottomPanelSplitView_);
-            if (!fraction) {
-                return Tina::Core::failure(std::move(fraction.error()));
-            }
-            if (*fraction > 0.0F && *fraction < 1.0F) {
-                bottomPanelVisibleFraction_ = *fraction;
-            }
-        }
 
         UI::UILayoutStyle splitterLayout = bottomPanelSplitterLayout_;
         splitterLayout.visibility = panelVisible ? UI::UIVisibility::Visible
@@ -1358,24 +1363,23 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     if (const auto* activeTab = documentTabs_.activeTab(); activeTab != nullptr) {
         switch (activeTab->key.kind) {
         case Tina::Editor::EditorDocumentKind::World2D:
-            documentKindLabel = std::format("World2D v{}", Tina::AssetFormat::World2DSnapshotWire::SchemaVersion);
+            documentKindLabel = "2D scene";
             documentItemLabel = "entities";
             break;
         case Tina::Editor::EditorDocumentKind::World3D:
-            documentKindLabel = std::format("Prefab v{}", Tina::AssetFormat::PrefabWire::SchemaVersion);
+            documentKindLabel = "3D scene";
             documentItemLabel = "nodes";
             break;
         case Tina::Editor::EditorDocumentKind::TileMap2D:
-            documentKindLabel = std::format("TileMap v{}/v{}", Tina::AssetFormat::TileMapWire::SchemaVersion,
-                                             Tina::AssetFormat::TileMapChunkWire::SchemaVersion);
+            documentKindLabel = "TileMap";
             documentItemLabel = "layers";
             break;
         case Tina::Editor::EditorDocumentKind::SpriteAnimation2D:
-            documentKindLabel = std::format("SpriteAnimationClip v{}", Tina::AssetFormat::SpriteAnimationClipWire::SchemaVersion);
+            documentKindLabel = "Animation";
             documentItemLabel = "frames";
             break;
         case Tina::Editor::EditorDocumentKind::Fx2D:
-            documentKindLabel = std::format("Fx2D v{}", Tina::AssetFormat::Fx2DWire::SchemaVersion);
+            documentKindLabel = "Fx2D";
             documentItemLabel = "particles";
             break;
         case Tina::Editor::EditorDocumentKind::AssetInspector:
@@ -1392,8 +1396,6 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     statusDocument += std::to_string(activeDocumentItemCount());
     statusDocument += ' ';
     statusDocument += documentItemLabel;
-    statusDocument += "  |  Revision ";
-    statusDocument += std::to_string(activeDocumentRevision());
     if (auto status = tree.setText(statusDocument_, statusDocument); !status) {
         return status;
     }

@@ -563,18 +563,6 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         return status;
     }
     if (auto status = tree.setText(
-            projectAssetSource_,
-            importPending
-                ? importStatusLabel
-                : temporaryProjectActive()
-                ? "Temp"
-                : assetResources_.projectCatalogConfigured
-                ? "Project"
-                : (assetResources_.testFixtureCatalog ? "Test Data" : "No Project"));
-        !status) {
-        return status;
-    }
-    if (auto status = tree.setText(
             sourceImportCount_, std::to_string(sourceImportUnits_.size()));
         !status) {
         return status;
@@ -585,7 +573,7 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
               ? "Project / Assets"
               : assetResources_.testFixtureCatalog ? "Test Data / Assets"
                                                    : "Project / Assets";
-    if (auto status = tree.setText(projectAssetBreadcrumb_, projectBreadcrumb);
+    if (auto status = tree.setText(projectAssetBreadcrumb_, importPending ? importStatusLabel : std::string_view{projectBreadcrumb});
         !status) {
         return status;
     }
@@ -594,6 +582,10 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
     // Start Center until a project is opened or created.
     const bool hasActiveProject = activeProjectWorkspace_.has_value();
     const bool showProjectAssets = hasActiveProject || assetResources_.testFixtureCatalog;
+    projectCatalogRowLayout_.visibility = projectAssetToolsLayout_.visibility =
+        showProjectAssets ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
+    if (auto status = tree.setLayoutStyle(projectCatalogRow_, projectCatalogRowLayout_); !status) return status;
+    if (auto status = tree.setLayoutStyle(projectAssetTools_, projectAssetToolsLayout_); !status) return status;
     projectAssetStartCenterLayout_.visibility =
         showProjectAssets ? UI::UIVisibility::Collapsed : UI::UIVisibility::Visible;
     if (auto status = tree.setLayoutStyle(
@@ -846,6 +838,7 @@ auto EditorWorkspaceState::refreshRecentProjectsUi(
         UI::UILayoutStyle layout{};
         layout.size.width = UI::UILayoutLength::Percent(100.0F);
         layout.size.height = UI::UILayoutLength::Px(28.0F);
+        layout.flexItem.shrink = 0.0F;
         layout.visibility = index < editorSettings_.recentProjectCount
             ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
         if (auto status = tree.setLayoutStyle(recentProjectButtons_[index], layout); !status) {
