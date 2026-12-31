@@ -1339,6 +1339,17 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     if (projectAssetListLayout_.visibility == UI::UIVisibility::Visible) {
         if (auto rect = tree->committedLayoutRect(projectAssetList_); rect) projectAssetListRect_ = *rect;
     }
+    // Scroll only after the new row stride AND column count have committed.
+    // Leave a fresh pointer selection or an explicit catalog reveal in charge.
+    if (std::exchange(projectAssetViewRevealPending_, false) && projectAssetListRect_.height > 0.0F &&
+        !projectAssetSelectionSyncPending_ && !projectBrowserUiRefreshPending_ && projectAssetPointerCount_ == 0U) {
+        auto selection = tree->virtualGridViewSelection(projectAssetList_);
+        if (!selection) return Core::failure(std::move(selection.error()));
+        if (const auto index = projectAssets_.selectedVisibleIndex(); index && selection->hasValue() &&
+            selection->logicalIndex == *index && selection->key == projectAssets_.visibleItemStableKey(*index)) {
+            if (auto status = tree->scrollVirtualGridViewToIndex(projectAssetList_, *index); !status) return status;
+        }
+    }
     if (projectAssetEmptyStateLayout_.visibility == UI::UIVisibility::Visible) {
         const auto emptyRect = tree->committedLayoutRect(projectAssetEmptyState_);
         projectAssetDropTargetRect_ = emptyRect ? *emptyRect : UI::UILogicalRect{};

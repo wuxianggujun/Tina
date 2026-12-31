@@ -4,7 +4,9 @@
 #include <tina/editor/EditorErrors.hpp>
 
 #include <algorithm>
+#include <format>
 #include <new>
+#include <unordered_map>
 #include <utility>
 
 namespace Tina::Editor {
@@ -115,6 +117,28 @@ normalizeFolderPath(std::string_view folderPathUtf8)
         }
     }
     return false;
+}
+
+// Build once per catalog or rename. The grid borrows these strings during
+// layout, so scrolling and filtering must not reformat or renumber them.
+[[nodiscard]] std::vector<std::string> duplicateLabels(
+    std::span<const ProjectAssetDescriptor> assets,
+    const ProjectAssetDescriptor* renamed = nullptr, std::string_view replacement = {})
+{
+    struct Group { Core::usize first, count; };
+    std::unordered_map<std::string_view, Group> groups;
+    groups.reserve(assets.size());
+    std::vector<std::string> labels;
+    for (Core::usize index = 0; index < assets.size(); ++index) {
+        const std::string_view name = &assets[index] == renamed ? replacement : assets[index].displayName;
+        auto [entry, inserted] = groups.try_emplace(name, Group{index, 1U});
+        if (inserted) continue;
+        if (labels.empty()) labels.resize(assets.size());
+        auto& group = entry->second;
+        if (group.count == 1U) labels[group.first] = std::format("01 · {}", name);
+        labels[index] = std::format("{:02} · {}", ++group.count, name);
+    }
+    return labels;
 }
 
 } // namespace
@@ -363,8 +387,9 @@ Core::Result<ProjectAssetBrowserModel> ProjectAssetBrowserModel::Create(
         {
             visibleIndices.push_back(index);
         }
-        return ProjectAssetBrowserModel{config, std::move(ownedAssets),
-                                        std::move(visibleIndices)};
+        ProjectAssetBrowserModel model{config, std::move(ownedAssets), std::move(visibleIndices)};
+        model.m_duplicateLabels = duplicateLabels(model.m_assets);
+        return model;
     }
     catch (const std::bad_alloc&)
     {
@@ -395,6 +420,14 @@ const ProjectAssetDescriptor* ProjectAssetBrowserModel::visibleItem(
         return nullptr;
     }
     return &m_assets[m_visibleIndices[visibleIndex]];
+}
+
+std::string_view ProjectAssetBrowserModel::visibleItemLabel(Core::usize visibleIndex) const noexcept
+{
+    if (visibleIndex >= m_visibleIndices.size()) return {};
+    const auto index = m_visibleIndices[visibleIndex];
+    if (!m_duplicateLabels.empty() && !m_duplicateLabels[index].empty()) return m_duplicateLabels[index];
+    return m_assets[index].displayName;
 }
 
 Core::u64 ProjectAssetBrowserModel::visibleItemStableKey(
@@ -559,7 +592,9 @@ Core::Status ProjectAssetBrowserModel::renameAsset(
                              "Project asset is not in the Catalog snapshot");
     }
     try {
+        auto labels = duplicateLabels(m_assets, &*asset, displayName);
         asset->displayName.assign(displayName);
+        m_duplicateLabels = std::move(labels);
     } catch (const std::bad_alloc&) {
         return Core::failure(Core::CoreErrorCode::OutOfMemory,
                              "Project asset display name allocation failed");
@@ -578,7 +613,9 @@ void ProjectAssetBrowserModel::rebuildVisibleIndices() noexcept
         {
             continue;
         }
-        if (!containsAsciiInsensitive(m_assets[index].displayName, m_searchQueryUtf8) &&
+        const auto& label = m_duplicateLabels.empty() || m_duplicateLabels[index].empty()
+            ? m_assets[index].displayName : m_duplicateLabels[index];
+        if (!containsAsciiInsensitive(label, m_searchQueryUtf8) &&
             !containsAsciiInsensitive(m_assets[index].sourcePathUtf8, m_searchQueryUtf8) &&
             !containsAsciiInsensitive(m_assets[index].folderPathUtf8, m_searchQueryUtf8) &&
             !containsAsciiInsensitive(projectAssetKindLabel(m_assets[index].assetKind),

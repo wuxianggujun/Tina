@@ -2,7 +2,7 @@
 
 ## 工作区布局
 
-顶栏左侧放菜单、撤销、重做和保存，中间切换 2D / 3D，右侧控制播放。左栏的 Hierarchy 标题旁可添加节点，搜索框旁可复制、删除和定位。Assets 的路径行可打开资源和刷新目录。尚未打开项目时，Projects 替代资源标题和筛选工具，可直接新建、打开、导入或滚动浏览最近项目。没有最近项目时，空余高度留给 Hierarchy。
+顶栏左侧放菜单、撤销、重做和保存，中间切换 2D / 3D，右侧控制播放。左栏的 Hierarchy 标题旁可添加节点，搜索框旁可复制、删除和定位。Assets 标题显示目录来源、数量和导入入口，搜索框旁可打开资源和刷新目录。尚未打开项目时，Projects 替代资源标题和筛选工具，可直接新建、打开、导入或滚动浏览最近项目。没有最近项目时，空余高度留给 Hierarchy。
 
 场景选择时显示 Replace、Add、Toggle，变换时换为坐标系与吸附。TileMap 的瓦片层显示笔刷与橡皮，在选择时可复制、粘贴和清除区域。对象层收起瓦片工具。视口宽度不足约 492 个逻辑像素时，选项移到第二行。缩放、网格、吸附和操作提示在画布下方，右上角留给坐标轴。
 
@@ -567,7 +567,7 @@ Enter 执行选中项。查询变化才重排命令，移动选择只更新摘�
 命令打开新对话框时由模态焦点机制交接，关闭后恢复先前仍有效的焦点。
 
 Hierarchy、Project Assets、Create Node、资源选择器与 Command Palette 共用 `UISearchField`。
-非空时显示清空按钮，清空后回到输入框。窄侧栏把资源搜索独占一行，类型和 Grid/List 排在下方。
+非空时显示清空按钮，清空后回到输入框。窄侧栏中，打开和刷新紧跟搜索框，类型和 Grid/List 排在下方。
 空项目提供 Import Files，筛选无结果提供 Reset filters，同时恢复 All 和空查询。
 五个搜索框都支持 ↑↓ 逐项移动、PageUp/PageDown 翻页。左右、Home/End 仍移动光标，Tab 进入网格后上下按行、左右按项移动。
 IME 组合期间暂停转发。Hierarchy 中 Enter 定位并聚焦当前树节点，筛选后仍选中场景根时定位到首个直接匹配项。
@@ -622,11 +622,10 @@ TileMap、动画会接管对应文档。它们、其他资源标签、场景引�
 
 Project Browser 直接拥有 Catalog descriptor 的确定性 AssetId 排序索引，并提供 ASCII case-insensitive name/kind 搜索、
 All/Images/Models/Scenes/Audio/Animation/Other 类型过滤、stable item key、按 AssetId 恢复的稳定选择，以及 Grid/List 两种固定 metrics 的
-`UIVirtualGridView` presentation。Grid 使用 116 logical px 最小 item 宽度与 84 logical px 高度，并保持按 viewport
-宽度自适应分列，最多 12 列。末行不足一行时，卡片与上方各列对齐。List 保持单列，最小 item 宽度为 320 logical px，
-高度为 60 logical px。两档共用相同的资源顺序、稳定键和选择，视口最高 1080 logical px，更多内容可垂直滚动查看。
+`UIVirtualGridView` presentation。Grid 按可用宽度分列，单格最小宽度 92、高度 84、间距 6，单位均为逻辑像素。扣除滚动条后有 190 像素就能放两列，最多 12 列。末行与上方各列对齐。List 始终单列，行高 48，行距 4。滚轮一步移动一行，视口最高 1080。切换视图保留资源顺序、稳定键和选择，新布局提交后将选中项滚到可见区。
+完全同名的资源按整个目录中的 AssetId 顺序显示为 `01 · Sprite`、`02 · Sprite` 等。可搜索带编号的名称，筛选时编号保持不变。目录变化或重命名时重新计算编号，保存时仍使用原名。引用和拖放始终使用 AssetId。
 创建网格时按两档中较大的需求预留节点。每档用最大列数乘以最大可见行数，另为局部可见行和上下预加载各留一行。
-当前 Grid 最多占用 180 个节点，List 最多占用 19 个。编辑器按节点数为完整 UTF-8 文件名预留文本空间，资源总数增加时不会扩建节点池。
+当前 Grid 最多占用 180 个节点，List 最多占用 24 个。编辑器按节点数为完整 UTF-8 文件名和编号预留文本空间，资源总数增加时不会扩建节点池。
 两种视图都按输入发生时已显示的卡片判定目标。行列间隙、末行空位和滚动条不能启动资源拖放或打开资源右键菜单，点击这些区域会中断双击。
 指针按下时记录卡片节点和时间，UI 更新时用同一份已提交布局核对节点与矩形。双击的两次松开都必须落在同一资源上，拖放则始终使用按下时的 AssetId。键盘菜单沿用当前选中项。
 每个 materialized item 现在同时发布 primary label、kind secondary label、status label/status，以及 preview/icon metadata；Texture/Sprite 使用
@@ -634,8 +633,7 @@ All/Images/Models/Scenes/Audio/Animation/Other 类型过滤、stable item key、
 图片绘制，不会再遮住预览。Mesh/Audio/World/Prefab/TileMap/Animation 使用稳定类型 icon fallback。缩略图 resolve 失败只把本项标为
 `Missing`，不改变 Catalog 或 authoring bytes；Importing/Ready/Error 状态现在按稳定 AssetId 保留导入历史：已知 source mapping 的资源逐项显示
 `Preparing`、`Copying`、`Cooking`、`Ready` 或 `Error`。参与本批的资源共享一个阶段状态，其余已导入资源保持 Ready。等待切换时仍按旧来源查找，取消后直接恢复已提交状态。
-网格下固定高度的 selected-asset summary 保存完整 canonical AssetId，空间不足时仅在绘制阶段以 ellipsis 截断。Project Open 保留
-FolderOpen，打开当前 Asset 使用 divider 后的 ArrowRight，两个命令不再共享图形。Project Assets 同时提供 Breadcrumb、Start Center、
+宽高都小于 40 像素的缩略图使用最近邻采样，其他预览沿用线性采样。网格下方左侧显示选中项名称和类型，名称与类型相同时只显示一次。右侧保留处理后的文件大小，完整 AssetId 见 Inspector。打开项目使用 FolderOpen，打开资源使用 ArrowRight。Project Assets 同时提供 Breadcrumb、Start Center、
 无资源 EmptyState、导入 Activity 文本、失败 InlineCallout、Retry/Open Output；Project Assets anchored 右键菜单和按 AssetId 双击打开均已接线，Locate/Copy 类平台能力在当前平台层缺失时显式禁用。
 每个 owned descriptor 还保存由 `AssetKind + AssetId` 重新派生的 canonical cooked 相对路径与
 完整、按 AssetId 排序的 dependency records，不借用 Catalog snapshot。只读 Asset Inspector 按 active Inspector tab 的

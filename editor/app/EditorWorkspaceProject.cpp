@@ -219,43 +219,26 @@ struct TemporaryProjectCopy final {
 [[nodiscard]] constexpr EditorIcon projectAssetIcon(
     Tina::AssetFormat::AssetKind kind) noexcept
 {
+    using Kind = AssetFormat::AssetKind;
     switch (kind) {
-    case Tina::AssetFormat::AssetKind::Texture2D:
-        return EditorIcon::Paint;
-    case Tina::AssetFormat::AssetKind::Shader:
-        return EditorIcon::Cook;
-    case Tina::AssetFormat::AssetKind::Font:
-        return EditorIcon::Apply;
-    case Tina::AssetFormat::AssetKind::Sprite:
-        return EditorIcon::Import;
-    case Tina::AssetFormat::AssetKind::Tileset:
-        return EditorIcon::Paint;
-    case Tina::AssetFormat::AssetKind::TileMap:
-        return EditorIcon::World;
-    case Tina::AssetFormat::AssetKind::StaticMesh:
-    case Tina::AssetFormat::AssetKind::SkinnedMesh:
-        return EditorIcon::Root;
-    case Tina::AssetFormat::AssetKind::Material:
-        return EditorIcon::Apply;
-    case Tina::AssetFormat::AssetKind::Prefab:
-        return EditorIcon::Root;
-    case Tina::AssetFormat::AssetKind::AudioClip:
-        return EditorIcon::Play;
-    case Tina::AssetFormat::AssetKind::SpriteAnimationClip:
-        return EditorIcon::Play;
-    case Tina::AssetFormat::AssetKind::TileMapChunk:
-        return EditorIcon::Paint;
-    case Tina::AssetFormat::AssetKind::EnvironmentMap:
-        return EditorIcon::World;
-    case Tina::AssetFormat::AssetKind::NavigationGrid2D:
-        return EditorIcon::Snap;
-    case Tina::AssetFormat::AssetKind::Fx2D:
-        return EditorIcon::Paint;
-    case Tina::AssetFormat::AssetKind::Prefab2D:
-        return EditorIcon::Root;
-    case Tina::AssetFormat::AssetKind::Invalid:
-    default:
-        return EditorIcon::Open;
+    case Kind::Texture2D:
+    case Kind::Sprite: return EditorIcon::Sprite;
+    case Kind::Tileset:
+    case Kind::TileMap:
+    case Kind::TileMapChunk: return EditorIcon::TileMap;
+    case Kind::StaticMesh: return EditorIcon::Mesh;
+    case Kind::SkinnedMesh: return EditorIcon::SkinnedMesh;
+    case Kind::Prefab:
+    case Kind::Prefab2D: return EditorIcon::Prefab;
+    case Kind::AudioClip: return EditorIcon::AudioPlayer;
+    case Kind::AnimationClip3D:
+    case Kind::SpriteAnimationClip: return EditorIcon::AnimatedSprite;
+    case Kind::EnvironmentMap: return EditorIcon::World;
+    case Kind::NavigationGrid2D: return EditorIcon::Navigation;
+    case Kind::Fx2D: return EditorIcon::Emitter;
+    case Kind::Material: return EditorIcon::Paint;
+    case Kind::Shader: return EditorIcon::Cook;
+    default: return EditorIcon::Scene;
     }
 }
 
@@ -444,13 +427,15 @@ auto EditorWorkspaceState::updateProjectAssetSearch(
 
 auto EditorWorkspaceState::refreshProjectAssetUi(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status{
-    std::string count = std::to_string(projectAssets_.visibleItemCount());
-    count += " / ";
-    count += std::to_string(projectAssets_.itemCount());
+    const auto total = projectAssets_.itemCount();
+    const auto shown = projectAssets_.visibleItemCount();
+    const auto count = shown == total ? std::format("{} item{}", total, total == 1U ? "" : "s")
+                                      : std::format("{}/{}", shown, total);
     if (auto status = tree.setText(projectAssetCount_, count); !status) {
         return status;
     }
     std::string selectedAssetSummary;
+    std::string summaryDetail;
     using ImportState =
         Tina::EditorApp::Detail::EditorSourceImportServiceState;
     const ImportState importState = sourceImportState();
@@ -528,7 +513,7 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         }
     }
     if (importPending) {
-        selectedAssetSummary = importProgressSummary;
+        selectedAssetSummary = importStatusLabel;
     } else if (sourceImportLastFailed_) {
         // The red callout below is the only actionable failure surface. Keep
         // the compact summary a recovery/state hint instead of repeating the
@@ -536,7 +521,7 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         selectedAssetSummary = "Catalog remains available";
     } else if (projectAssets_.selectedAssetId().has_value() &&
                projectAssets_.selectedItem() == nullptr) {
-        selectedAssetSummary = "Selected asset is outside the current type filter";
+        selectedAssetSummary = "Selection hidden by filters";
     } else if (projectAssets_.visibleItemCount() == 0U) {
         if (!projectAssets_.searchQuery().empty()) {
             selectedAssetSummary = "No assets match this search";
@@ -551,10 +536,16 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
             selectedAssetSummary = "No project open";
         }
     } else if (const auto* asset = projectAssets_.selectedItem(); asset != nullptr) {
-        selectedAssetSummary = asset->displayName;
-        selectedAssetSummary += "  |  ";
-        selectedAssetSummary += Tina::Editor::projectAssetKindLabel(asset->assetKind);
-        selectedAssetSummary += "  |  Ready";
+        selectedAssetSummary = projectAssets_.visibleItemLabel(*projectAssets_.selectedVisibleIndex());
+        const auto kind = Editor::projectAssetKindLabel(asset->assetKind);
+        if (asset->displayName != kind) {
+            selectedAssetSummary += "  ·  ";
+            selectedAssetSummary += kind;
+        }
+        const auto bytes = asset->cookedFileBytes;
+        if (bytes < 1024U) summaryDetail = std::format("{} B", bytes);
+        else if (bytes < 1024U * 1024U) summaryDetail = std::format("{:.1f} KiB", static_cast<double>(bytes) / 1024.0);
+        else summaryDetail = std::format("{:.1f} MiB", static_cast<double>(bytes) / (1024.0 * 1024.0));
     } else {
         selectedAssetSummary = "Select an asset to inspect it";
     }
@@ -562,18 +553,16 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
         !status) {
         return status;
     }
+    if (auto status = tree.setText(projectAssetSummaryDetail_, summaryDetail); !status) return status;
     if (auto status = tree.setText(
             sourceImportCount_, std::to_string(sourceImportUnits_.size()));
         !status) {
         return status;
     }
-    std::string projectBreadcrumb = temporaryProjectActive()
-        ? "Temporary Project / Assets"
-        : assetResources_.projectCatalogConfigured
-              ? "Project / Assets"
-              : assetResources_.testFixtureCatalog ? "Test Data / Assets"
-                                                   : "Project / Assets";
-    if (auto status = tree.setText(projectAssetBreadcrumb_, importPending ? importStatusLabel : std::string_view{projectBreadcrumb});
+    const std::string_view projectBreadcrumb = temporaryProjectActive() ? "Temp / Assets"
+        : assetResources_.testFixtureCatalog && !assetResources_.projectCatalogConfigured ? "Test / Assets"
+        : "Project / Assets";
+    if (auto status = tree.setText(projectAssetBreadcrumb_, projectBreadcrumb);
         !status) {
         return status;
     }
@@ -2193,11 +2182,12 @@ auto EditorWorkspaceState::applyProjectAssetViewMode(
     Tina::PrimaryWindowUITreeUpdater& tree,
     ProjectAssetViewMode mode) -> Tina::Core::Status
 {
-    const auto style = projectAssetViewStyle(mode, projectAssetListStyle_.wheelStep);
+    const auto style = projectAssetViewStyle(mode);
     if (auto status = tree.setVirtualGridViewStyle(projectAssetList_, style); !status) {
         return status;
     }
     projectAssetListStyle_ = style;
+    if (mode != projectAssetViewMode_) projectAssetViewRevealPending_ = true;
     projectAssetViewMode_ = mode;
     // A committed presentation change invalidates any in-flight pointer
     // gesture; the next click must establish a fresh stable AssetId candidate.
@@ -2415,6 +2405,12 @@ auto EditorWorkspaceState::resolveProjectAssetItem(const void* state, u64 logica
             }
         }
     }
+    // Small sprites are magnified even in the smaller 40 px list slot. Keep
+    // individual texels legible and prevent neighbouring atlas cells bleeding in.
+    if (presentation.preview && presentation.preview->sourcePixels.width < 40U &&
+        presentation.preview->sourcePixels.height < 40U) {
+        presentation.sampling = UI::UIImageSampling::Nearest;
+    }
     if (!presentation.preview && !assetImportPending && !assetImportError && self->thumbnailFailed(thumbnailId)) {
         presentation.status = UI::UIVirtualGridViewItemStatus::Missing;
         presentation.statusLabel = "Preview unavailable";
@@ -2423,7 +2419,7 @@ auto EditorWorkspaceState::resolveProjectAssetItem(const void* state, u64 logica
     output = UI::UIVirtualGridViewItemDescriptor{
         .key = self->projectAssets_.visibleItemStableKey(
             static_cast<Tina::Core::usize>(logicalIndex)),
-        .label = asset->displayName,
+        .label = self->projectAssets_.visibleItemLabel(static_cast<Tina::Core::usize>(logicalIndex)),
         .enabled = true,
         .presentation = presentation,
     };
