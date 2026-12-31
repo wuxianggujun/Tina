@@ -509,9 +509,9 @@ out\build\windows-msvc-vnext\bin\Debug\tina_assetc.exe --out <catalogRoot> `
 & "D:/ProgramData/Tina/bin/tina_assetc.exe" --out <pixelCatalogRoot> --source-root <authoringRoot> `
   --texture <authoringRoot>\textures\hero.png --texture-filter point --texture-wrap clamp `
   --texture-mips off --texture-grid 4x2
-# 有 mip 的地表纹理可选择各向异性过滤，默认仍为 linear
+# 有 mip 的地表纹理可选择各向异性过滤，并显式使用 BC3 压缩
 & "D:/ProgramData/Tina/bin/tina_assetc.exe" --out <terrainCatalogRoot> --source-root <authoringRoot> `
-  --texture <authoringRoot>\textures\terrain.png --texture-filter anisotropic --texture-wrap repeat
+  --texture <authoringRoot>\textures\terrain.png --texture-filter anisotropic --texture-wrap repeat --texture-compression bc3
 # dirty/added/removed batch：--out 只读作为 baseline，候选写入 fresh stage
 out\build\windows-msvc-vnext\bin\Debug\tina_assetc.exe --out <catalogRoot> `
   --recipe <recipeA> --gltf <sceneB> --texture <imageC> --source-root <authoringRoot> `

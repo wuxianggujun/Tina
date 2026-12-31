@@ -190,6 +190,7 @@ void printUsage()
         << "      --texture-wrap <clamp|repeat|mirror>    default: clamp, both axes\n"
         << "      --texture-mips <on|off>                 default: on\n"
         << "      --texture-color-space <srgb|linear>   default: srgb\n"
+        << "      --texture-compression <rgba8|bc3|auto>   default: rgba8\n"
         << "      --texture-grid <columns>x<rows>        default: 1x1, max 1024 cells\n"
         << "      Multi-cell grids require --texture-mips off and must divide the image exactly.\n"
         << "  --audio <path>    cook WAV/FLAC/MP3/Ogg Vorbis/Opus -> MemoryPcm AudioClip\n"
@@ -230,8 +231,9 @@ void printUsage()
         << "      MeshRenderer3D::shader still overrides it per instance.\n";
 }
 
-constexpr std::array<std::string_view, 5> TextureOptionNames{
-    "--texture-filter", "--texture-wrap", "--texture-mips", "--texture-color-space", "--texture-grid"};
+constexpr std::array<std::string_view, 6> TextureOptionNames{
+    "--texture-filter", "--texture-wrap", "--texture-mips", "--texture-color-space",
+    "--texture-compression", "--texture-grid"};
 
 [[nodiscard]] bool setTextureOption(Tina::Asset::TextureImportSettings& settings,
                                     std::string_view name, std::string_view value)
@@ -260,6 +262,14 @@ constexpr std::array<std::string_view, 5> TextureOptionNames{
     {
         if (value == "srgb") settings.colorSpace = Texture2DColorSpace::Srgb;
         else if (value == "linear") settings.colorSpace = Texture2DColorSpace::Linear;
+        else return false;
+    }
+    else if (name == "--texture-compression")
+    {
+        using Tina::Asset::TextureImportCompression;
+        if (value == "rgba8") settings.compression = TextureImportCompression::Rgba8;
+        else if (value == "bc3") settings.compression = TextureImportCompression::Bc3;
+        else if (value == "auto") settings.compression = TextureImportCompression::Automatic;
         else return false;
     }
     else if (name == "--texture-grid")

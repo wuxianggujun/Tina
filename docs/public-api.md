@@ -1695,9 +1695,11 @@ lexically-normalized locator，因此需要跨工程根稳定性时应走带 `So
 安装版工具通过可重复的 `tina_assetc --texture <path> --source-root <root>` 暴露同一 MediaCook 路径，
 可与 `--recipe`/`--gltf` 组成一批；`--source-root` 是必需项，以保证默认 AssetId 的可重现性。
 紧跟单次 `--texture` 可指定 `--texture-filter point|linear|anisotropic`、`--texture-wrap clamp|repeat|mirror`（双轴）、
-`--texture-mips on|off`、`--texture-color-space srgb|linear` 和 `--texture-grid <columns>x<rows>`。
+`--texture-mips on|off`、`--texture-color-space srgb|linear`、`--texture-compression rgba8|bc3|auto`
+和 `--texture-grid <columns>x<rows>`。
 `anisotropic` 同时设置缩小和放大过滤，具体各向异性级别由渲染后端和设备决定。启用 mip 时使用线性层间过滤。
-各纹理单独解析选项，默认仍为 `linear`。多格网格必须显式关闭 mip。安装的
+各纹理单独解析选项，默认过滤为 `linear`，默认压缩设置为 `rgba8`。`auto` 复用 MediaCook 的自动压缩规则，
+各向异性过滤会自动选择 RGBA8。多格网格必须显式关闭 mip。安装的
 `TinaGameProject.cmake` 通过 `tina_cook_catalog(TEXTURES ... [GLTFS ...] [RECIPE ...] [SOURCE_ROOT ...]
 DESTINATION ...)` 生成等价命令，typed source 存在而省略 `SOURCE_ROOT` 时使用 consumer 顶层
 `CMAKE_SOURCE_DIR`，直接输入由 generated translation unit 跟踪；仅修改 authoring 输入也会重建目标并重新 cook。`Sprite2DBindingRegistry::resolveSprite()` /
