@@ -14,7 +14,7 @@ def expect(actual, expected, label):
         raise ValueError(f"{label}: expected {expected!r}, got {actual!r}")
 
 
-def run_json(executable, *args):
+def run_json(executable, *args, exit_code=0):
     result = subprocess.run(
         [executable, *map(str, args)],
         stdin=subprocess.DEVNULL,
@@ -24,12 +24,13 @@ def run_json(executable, *args):
         timeout=30,
         check=False,
     )
-    if result.returncode != 0:
+    if result.returncode != exit_code:
         raise ValueError(
-            f"{executable.name} exited {result.returncode}\n{result.stdout}{result.stderr}"
+            f"{executable.name} exited {result.returncode}, expected {exit_code}\n"
+            f"{result.stdout}{result.stderr}"
         )
     report = json.loads(result.stdout)
-    expect(report["status"], "ok", executable.name)
+    expect(report["status"], "error" if exit_code else "ok", executable.name)
     return report
 
 
@@ -76,15 +77,18 @@ def run_check(assetc, validator, work):
     write_png(terrain, 16, 8, (80, 230, 120, 255))
     write_png(pixels, 8, 8, (200, 150, 230, 184))
 
-    def cook(root, import_state, compression, mode, recooked, reused, *extra,
-             include_pixels=True, removed=0):
+    def cook_args(root, import_state, compression, include_pixels=True):
         pixels_options = ("--texture", pixels, "--texture-filter", "point", "--texture-mips", "off")
-        report = run_json(
-            assetc, "--out", root, "--source-root", source, "--import-state", import_state,
+        return (
+            "--out", root, "--source-root", source, "--import-state", import_state,
             "--texture", terrain, "--texture-filter", "anisotropic", "--texture-wrap", "repeat",
             "--texture-compression", compression,
-            *(pixels_options if include_pixels else ()), *extra,
+            *(pixels_options if include_pixels else ()),
         )
+
+    def cook(root, import_state, compression, mode, recooked, reused, *extra,
+             include_pixels=True, removed=0):
+        report = run_json(assetc, *cook_args(root, import_state, compression, include_pixels), *extra)
         for field, expected in {
             "cookMode": mode,
             "unitsTotal": 2 if include_pixels else 1,
@@ -110,8 +114,20 @@ def run_check(assetc, validator, work):
 
     cook(baseline, state, "bc3", "clean-reuse", 0, 2)
     expect(snapshot(baseline, state) == baseline_snapshot, True, "clean reuse leaves baseline unchanged")
-    cook(baseline, state, "rgba8", "incremental-recook", 1, 1,
-         "--stage-out", candidate, "--stage-import-state", candidate_state)
+
+    stage_args = ("--stage-out", candidate, "--stage-import-state", candidate_state)
+    original_pixels = pixels.read_bytes()
+    pixels.write_bytes(b"not a PNG")
+    error = run_json(assetc, *cook_args(baseline, state, "rgba8"), *stage_args, exit_code=1)
+    # ErrorDomain::Asset and Asset::InvalidCatalogConfig.
+    expect((error["domain"], error["code"]), (6, 13), "corrupt PNG error code")
+    expect("not a decodable Texture2D source" in error["message"], True, "corrupt PNG decode error")
+    expect(snapshot(baseline, state) == baseline_snapshot, True, "failed staging leaves baseline unchanged")
+    expect((candidate / "catalog.pck").exists(), False, "failed staging leaves no candidate catalog")
+    expect(candidate_state.exists(), False, "failed staging leaves no candidate import state")
+
+    pixels.write_bytes(original_pixels)
+    cook(baseline, state, "rgba8", "incremental-recook", 1, 1, *stage_args)
     expect(snapshot(baseline, state) == baseline_snapshot, True, "incremental staging leaves baseline unchanged")
     sizes[terrain_id] = payload_size(16, 8, mips=True)
     expect(texture_sizes(validator, candidate), sizes, "stable AssetIds and only terrain payload size changes")
@@ -148,7 +164,7 @@ def main():
         expect(work.exists(), False, "temporary directory removed")
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"assetc texture batch check failed: {error}\n")
-    print("assetc texture batch check passed (full, clean, incremental, staged removal, reduced clean)"
+    print("assetc texture batch check passed (full, clean, failed staging, retry, staged removal, reduced clean)"
           f"; temporary files: {generated_bytes} -> 0 bytes")
 
 
