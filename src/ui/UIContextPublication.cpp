@@ -971,6 +971,11 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
     }
     if (semanticsNeedsCommit)
     {
+        const auto& entries = committedSemanticsBuffers[writeSemanticsBufferIndex];
+        for (u32 ordinal = 0; ordinal < entries.size(); ++ordinal)
+        {
+            committedSemanticsIndexByNodeIndex[entries[ordinal].node.index()] = ordinal;
+        }
         publishedSemanticsBufferIndex = writeSemanticsBufferIndex;
         ++committedSemanticsRevision;
         committedSemanticsStructureRevision = candidateStructureRevision;

@@ -130,6 +130,7 @@ UIContext::Impl::Impl(Platform::WindowId owner, UIContextCapacityConfig capaciti
       candidatePaint(&allocationLedger->resource()),
       committedSemanticsBuffers{std::pmr::vector<UISemanticsEntry>(&allocationLedger->resource()),
                                 std::pmr::vector<UISemanticsEntry>(&allocationLedger->resource())},
+      committedSemanticsIndexByNodeIndex(&allocationLedger->resource()),
       committedSemanticsTextBuffers{std::pmr::vector<char>(&allocationLedger->resource()),
                                     std::pmr::vector<char>(&allocationLedger->resource())},
       componentBuildReservationsByNodeIndex(&allocationLedger->resource())
@@ -309,6 +310,7 @@ UIContext::Impl::Create(Platform::WindowId ownerWindow, NormalizedUIContextCapac
     impl->candidatePaint.reserve(normalized.paintSnapshotCapacity);
     impl->committedSemanticsBuffers[0].reserve(normalized.nodeCapacity);
     impl->committedSemanticsBuffers[1].reserve(normalized.nodeCapacity);
+    impl->committedSemanticsIndexByNodeIndex.resize(normalized.nodeCapacity, InvalidNodeIndex);
     impl->committedSemanticsTextBuffers[0].resize(normalized.textByteCapacity, '\0');
     impl->committedSemanticsTextBuffers[1].resize(normalized.textByteCapacity, '\0');
     nextAllocationCheckpoint = impl->allocationLedger->statistics().currentBytes;

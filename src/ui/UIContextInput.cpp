@@ -763,12 +763,10 @@ UIContext::Impl::routeDefaultActionActivate(Platform::PlatformFrameId platformFr
                     "UI accessibility action kind is not recognized");
     }
     const auto& committedSemantics = committedSemanticsBuffers[publishedSemanticsBufferIndex];
-    const auto semanticsEntry =
-        std::find_if(committedSemantics.begin(), committedSemantics.end(), [&](const UISemanticsEntry& entry) {
-            return entry.node == action.node;
-        });
-    if (semanticsEntry == committedSemantics.end() ||
-        !hasSemanticsAction(semanticsEntry->actions, requiredAction))
+    // Absent nodes may still have an ordinal from an older publication.
+    const u32 ordinal = committedSemanticsIndexByNodeIndex[action.node.index()];
+    if (ordinal >= committedSemantics.size() || committedSemantics[ordinal].node != action.node ||
+        !hasSemanticsAction(committedSemantics[ordinal].actions, requiredAction))
     {
         return fail(UIErrorCode::InvalidAccessibilityAction,
                     "UI accessibility action is not published for the target semantics node");
