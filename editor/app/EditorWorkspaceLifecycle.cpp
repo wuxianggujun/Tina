@@ -1692,8 +1692,11 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
                 return status;
             }
             observedProjectAssetSelectionIndex_ = projectSelection->logicalIndex;
-            assetInspectorActive_ =
-                preserveNodeInspectorOnProjectAssetSelection_ ? false : true;
+            // Keep the map controls in place when choosing an atlas.
+            const auto* chosen = projectAssets_.selectedItem();
+            const bool atlas = tileMapEditingContext() && chosen &&
+                (chosen->assetKind == AssetFormat::AssetKind::Texture2D || chosen->assetKind == AssetFormat::AssetKind::Tileset);
+            assetInspectorActive_ = !preserveNodeInspectorOnProjectAssetSelection_ && !atlas;
             preserveNodeInspectorOnProjectAssetSelection_ = false;
             synchronizeViewportSelectionFromHierarchy();
             ++counters_.projectAssetSelectionChanges;

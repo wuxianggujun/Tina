@@ -246,7 +246,7 @@ auto EditorWorkspaceState::switchActiveAuthoringDocument(Tina::Editor::EditorDoc
         hoveredTileCell_.reset();
         pendingTilePickFeedback_ = {};
         lastPaintedTile_.reset();
-        std::swap(tileMapUsesPlaceholderTileset_, suspended->usesPlaceholderBinding);
+        std::swap(tileMapFromBlank_, suspended->usesPlaceholderBinding);
         break;
     }
     case Tina::Editor::EditorDocumentKind::SpriteAnimation2D: {

@@ -53,6 +53,7 @@ inline constexpr std::array kCommandPaletteCatalog{
     CommandPaletteCatalogEntry{EditorCommand::PlayPause, "Pause", {}},
     CommandPaletteCatalogEntry{EditorCommand::PlayStep, "Step", "F7"},
     CommandPaletteCatalogEntry{EditorCommand::PlayStop, "Stop", "F8"},
+    CommandPaletteCatalogEntry{EditorCommand::BindTileset, "Bind Tileset from Selected Texture or Tileset", {}},
     CommandPaletteCatalogEntry{EditorCommand::PaintTile, "Paint Tile", {}},
     CommandPaletteCatalogEntry{EditorCommand::EraseTile, "Erase Tile", {}},
     CommandPaletteCatalogEntry{EditorCommand::ToggleTileLayer, "Show / Hide TileMap Layer", {}},

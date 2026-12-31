@@ -369,7 +369,7 @@ auto EditorWorkspaceState::preparePreviewAssetBindings() -> Tina::Core::Status{
             appendReference(id, kind);
             return Core::success();
         }); !status) return status;
-    if (!tileMapUsesPlaceholderTileset_) {
+    if (!tilesetUnassigned()) {
         appendReference(tileMapDocument_.tilesetId(), AssetFormat::AssetKind::Tileset);
     }
     if (!animationUsesPlaceholderSprite_) {
@@ -963,7 +963,7 @@ auto EditorWorkspaceState::validateRuntimePreview() -> Tina::Core::Status{
             return ensurePreviewAsset(id, kind);
         }); !status) return status;
     Tina::Asset::AssetHandle tilesetAsset{};
-    if (!tileMapUsesPlaceholderTileset_) {
+    if (!tilesetUnassigned()) {
         const auto id = tileMapDocument_.tilesetId();
         if (auto status = ensurePreviewAsset(id, AssetFormat::AssetKind::Tileset); !status) return status;
         tilesetAsset = loadedAsset(id, AssetFormat::AssetKind::Tileset);

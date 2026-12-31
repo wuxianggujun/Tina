@@ -1124,6 +1124,8 @@ namespace {
         return "Reparent";
     case EditorCommand::PaintTile:
         return "Paint";
+    case EditorCommand::BindTileset:
+        return "Bind Tileset";
     case EditorCommand::EraseTile:
         return "Erase";
     case EditorCommand::AddTileLayer:
@@ -2303,6 +2305,20 @@ auto EditorWorkspaceState::executeEditorCommand(
             }
             requiresPreviewValidation = true;
             authoringFeedback_ = "Play session stopped; canonical authoring scene restored";
+        }
+        break;
+    }
+    case EditorCommand::BindTileset: {
+        const auto before = tileMapDocument_.revision();
+        status = bindTileset(tree, requestedAssetId);
+        if (!status) {
+            if (isFatalSourceImportError(status.error())) return status;
+            status = reportAuthoringFailure("Map unchanged. ", status.error());
+        } else if (before != tileMapDocument_.revision()) {
+            ++counters_.authoringEdits;
+            ++counters_.tileMapEdits;
+            // A newly published atlas is loaded at the safe Catalog frame boundary.
+            requiresPreviewValidation = !previewAssetBindingsRefreshPending_;
         }
         break;
     }

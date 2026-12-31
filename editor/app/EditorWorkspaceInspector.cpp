@@ -645,12 +645,14 @@ auto EditorWorkspaceState::publishInspector(Tina::PrimaryWindowUITreeUpdater& tr
     std::string tileMapNote;
     std::string_view note = pathNode ? std::string_view{pathNode->label} : hierarchyDisplayNote(key);
     if (tileMapEditingContext()) {
-        tileMapNote = "Root and streamed chunks publish one canonical revision. Layers=";
-        tileMapNote += std::to_string(tileMapDocument_.layerCount());
-        tileMapNote += ", chunks=";
-        tileMapNote += std::to_string(tileMapDocument_.chunkCount());
-        tileMapNote += ", cells=";
-        tileMapNote += std::to_string(tileMapDocument_.nonEmptyCellCount());
+        if (tilesetUnassigned()) {
+            tileMapNote = "Choose a texture or Tileset in Project Assets.";
+        } else if (tilePaletteReady()) {
+            const auto* atlas = projectAssets_.inspectorSnapshot(tilePaletteAtlas_.texture);
+            tileMapNote = std::format("{} tiles · {}", tilePaletteTileCount_, atlas ? atlas->displayName : "Tileset");
+        } else {
+            tileMapNote = "Tileset preview unavailable";
+        }
         note = tileMapNote;
     }
     float positionX = 0.0F;
