@@ -279,8 +279,15 @@ auto EditorWorkspaceState::projectAssetCommandTarget(Core::AssetId id) const noe
     const auto* asset = projectAssets_.inspectorSnapshot(id);
     if (!asset) return {};
     const bool mapped = sourceImportUnitForAsset(id) != nullptr;
+    // Keep menu and palette queries in memory. Verify ownership against the
+    // source manifest before actually removing anything from the editing snapshot.
+    const bool localTileset = !mapped && asset->sourcePathUtf8.empty() &&
+        asset->assetKind == AssetFormat::AssetKind::Tileset && !assetResources_.authoringCatalogRootUtf8.empty() &&
+        asset->dependencies.size() == 1U && asset->dependencies.front().expectedKind == AssetFormat::AssetKind::Texture2D &&
+        asset->dependencies.front().flags == AssetFormat::DependencyFlags::Required;
     return {.id = id, .hasSourcePath = !asset->sourcePathUtf8.empty(),
-            .mapped = mapped, .renameable = mapped && projectAssetSupportsSourceRename(id)};
+            .mapped = mapped, .renameable = mapped && projectAssetSupportsSourceRename(id),
+            .localTileset = localTileset};
 }
 
 auto EditorWorkspaceState::projectAssetCommandAvailability(
@@ -307,6 +314,7 @@ auto EditorWorkspaceState::projectAssetCommandAvailability(
     case EditorCommand::RemoveSelectedProjectAsset:
         if (!activeProjectWorkspace_) return {.reason = "Open a project first"};
         if (projectCatalogOperationPending()) return {.reason = "Finish the current import"};
+        if (command == EditorCommand::RemoveSelectedProjectAsset && target.localTileset) break;
         if (!target.mapped) return {.reason = "This asset has no source import"};
         if (command == EditorCommand::RenameSelectedProjectAsset && !target.renameable) {
             return {.reason = "Select a source texture or audio clip"};

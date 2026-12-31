@@ -122,6 +122,32 @@ TEST(TileMapAuthoringDocumentTests, PaintEraseUndoRedoOwnCompleteChunkRevisions)
     EXPECT_FALSE(document.canRedo());
 }
 
+TEST(TileMapAuthoringDocumentTests, TilesetReferencesFollowRetainedUndoAndRedoRevisions)
+{
+    auto map = makeMap();
+    map.layers.front().chunks.clear();
+    auto document = TileMapAuthoringDocument::Create(map);
+    ASSERT_TRUE(document);
+    const auto original = map.tilesetId;
+    const auto grid = assetId(0x53U);
+    EXPECT_TRUE(document->referencesTileset(original));
+    EXPECT_FALSE(document->referencesTileset(grid));
+
+    map.tilesetId = grid;
+    ASSERT_TRUE(document->replace(map));
+    EXPECT_TRUE(document->referencesTileset(original));
+    ASSERT_TRUE(document->undo());
+    EXPECT_TRUE(document->referencesTileset(grid));
+    ASSERT_TRUE(document->redo());
+    EXPECT_EQ(document->tilesetId(), grid);
+
+    ASSERT_TRUE(document->undo());
+    ASSERT_TRUE(document->renameLayer(7, "New ground"));
+    EXPECT_FALSE(document->canRedo());
+    EXPECT_FALSE(document->referencesTileset(grid));
+    EXPECT_TRUE(document->referencesTileset(original));
+}
+
 TEST(TileMapAuthoringDocumentTests, FailedBrushBatchPreservesCurrentAndRedoBranch)
 {
     auto document = createDocument();

@@ -829,26 +829,44 @@ auto EditorWorkspaceState::showProjectAssetRemoveConfirmation(
         return Tina::Core::success();
     }
     const auto* sourceUnit = assetId ? sourceImportUnitForAsset(*assetId) : selectedSourceImportUnit();
-    if (!sourceUnit) {
+    const bool sliced = assetId && !sourceUnit && projectAssetCommandTarget(*assetId).localTileset;
+    if (!sourceUnit && !sliced) {
         authoringFeedback_ = assetId
             ? "Remove unavailable: this Catalog asset has no retained source-import mapping"
             : "Select a source import unit to remove";
         return Tina::Core::success();
     }
     try {
-        // A sprite or mesh can share its owning import with other assets.
-        // Show the source that will actually be removed, filename first.
-        const auto source = Core::Detail::pathFromUtf8Bytes(sourceUnit->sourcePathUtf8);
-        const auto root = Core::Detail::pathFromUtf8Bytes(activeProjectWorkspace_->projectRootUtf8());
-        const auto folder = source.parent_path().lexically_relative(root);
-        auto label = pathToUtf8(source.filename());
-        if (!folder.empty()) label.append("  ·  ").append(pathToUtf8(folder));
+        ProjectAssetRemoveConfirmation confirmation{.assetId = assetId.value_or(Core::AssetId{})};
+        std::string label;
+        if (sliced) {
+            if (const auto reason = tilesetRemovalBlocker(*assetId); !reason.empty()) {
+                authoringFeedback_ = reason;
+                return Core::success();
+            }
+            const auto* grid = projectAssets_.inspectorSnapshot(*assetId);
+            const auto* atlas = projectAssets_.inspectorSnapshot(grid->dependencies.front().assetId);
+            label = grid->displayName;
+            if (atlas && !atlas->folderPathUtf8.empty()) label.append("  ·  ").append(atlas->folderPathUtf8);
+            confirmation.tilesetCatalog = inspectorTools_.catalog;
+        } else {
+            // A sprite or mesh can share its owning import with other assets.
+            // Show the source that will actually be removed, filename first.
+            const auto source = Core::Detail::pathFromUtf8Bytes(sourceUnit->sourcePathUtf8);
+            const auto root = Core::Detail::pathFromUtf8Bytes(activeProjectWorkspace_->projectRootUtf8());
+            const auto folder = source.parent_path().lexically_relative(root);
+            label = pathToUtf8(source.filename());
+            if (!folder.empty()) label.append("  ·  ").append(pathToUtf8(folder));
+            confirmation.rowKey = firstSourceImportRowKey_ + static_cast<u64>(sourceUnit - sourceImportUnits_.data());
+            confirmation.sourcePathUtf8 = sourceUnit->sourcePathUtf8;
+        }
+        const auto title = sliced ? "Remove sliced Tileset?" : RemoveImportTitle;
+        const auto body = sliced ? "Only this grid is removed. The image stays.\nCheck exported maps that may still use it."
+                                 : RemoveImportBody;
+        if (auto status = tree.setText(projectAssetRemoveDialog_.title, title); !status) return status;
+        if (auto status = tree.setText(projectAssetRemoveDialog_.body, body); !status) return status;
         if (auto status = tree.setText(projectAssetRemoveSource_, label); !status) return status;
-        pendingProjectAssetRemoveConfirmation_ = ProjectAssetRemoveConfirmation{
-            .assetId = assetId.value_or(Core::AssetId{}),
-            .rowKey = firstSourceImportRowKey_ + static_cast<u64>(sourceUnit - sourceImportUnits_.data()),
-            .sourcePathUtf8 = sourceUnit->sourcePathUtf8,
-        };
+        pendingProjectAssetRemoveConfirmation_ = std::move(confirmation);
     } catch (const std::bad_alloc&) {
         return Tina::Core::failure(
             Tina::Core::CoreErrorCode::OutOfMemory,
@@ -2932,6 +2950,17 @@ auto EditorWorkspaceState::executeEditorCommand(
         }
         pendingProjectAssetRemoveConfirmation_->confirming = true;
         const auto& confirmation = *pendingProjectAssetRemoveConfirmation_;
+        if (confirmation.tilesetCatalog) {
+            status = removeSlicedTileset(confirmation.assetId, *confirmation.tilesetCatalog);
+            if (!status) {
+                if (isFatalSourceImportError(status.error())) return status;
+                status = reportAuthoringFailure("Tileset kept. ", status.error());
+            } else {
+                authoringFeedback_ = "Tileset removed. The source image is unchanged";
+            }
+            if (status) status = hideProjectAssetRemoveConfirmation(tree);
+            break;
+        }
         const auto* sourceUnit = confirmation.assetId ? sourceImportUnitForAsset(confirmation.assetId)
                                                       : selectedSourceImportUnit();
         const auto unitIndex = sourceUnit ? static_cast<Core::usize>(sourceUnit - sourceImportUnits_.data())
@@ -2974,7 +3003,8 @@ auto EditorWorkspaceState::executeEditorCommand(
     }
     case EditorCommand::ProjectAssetRemoveCancel:
         if (pendingProjectAssetRemoveConfirmation_.has_value()) {
-            authoringFeedback_ = "Source import removal cancelled";
+            authoringFeedback_ = pendingProjectAssetRemoveConfirmation_->tilesetCatalog
+                ? "Tileset removal cancelled" : "Source import removal cancelled";
             status = hideProjectAssetRemoveConfirmation(tree);
         }
         break;

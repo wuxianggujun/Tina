@@ -79,6 +79,59 @@ bool EditorWorkspaceState::tilePaletteReady() const noexcept
            observedTilePaletteTilesetAsset_ == previewTilesetAsset_ && previewTilesetAsset_;
 }
 
+std::string_view EditorWorkspaceState::tilesetRemovalBlocker(Core::AssetId id) const noexcept
+{
+    if (!activeProjectWorkspace_ || !assetResources_.system || !assetResources_.system->catalog() ||
+        projectCatalogOperationPending() || publishedProjectCatalog_ || catalogRefreshPublished_ ||
+        previewAssetBindingsRefreshPending_) return "Wait for the project update to finish";
+    if (!authoringEnabled() || tileStroke_.captured || tileStroke_.commitRequested)
+        return "Finish editing the map before removing a Tileset";
+
+    for (Core::usize index = 0; index < documentTabs_.tabCount(); ++index) {
+        const auto* tab = documentTabs_.tab(index);
+        if (!tab) return "Could not verify the open documents";
+        if (tab->key.assetId == id) return "Close the Tileset tab first";
+        if (tab->key.kind != Editor::EditorDocumentKind::TileMap2D) continue;
+        const auto* session = findDocumentSession(tab->key);
+        const auto* suspended = findSuspendedAuthoringDocument(tab->key);
+        const auto* map = tab->key == tileMapDocumentOwnerKey_ ? &tileMapDocument_
+            : suspended ? std::get_if<Editor::TileMapAuthoringDocument>(&suspended->document) : nullptr;
+        if (!map || !session) return "Could not verify an open TileMap";
+        if (map->tilesetId() == id) return "A map still uses this Tileset. Change its binding first";
+        if (session->savedBaseline.tileMapTilesetId == id)
+            return "A saved map uses this Tileset. Save its new binding first";
+        if (map->referencesTileset(id))
+            return "TileMap undo or redo uses this Tileset. Save and reopen the project first";
+    }
+    // Hidden rows have dependencies too. Do not rely on the filtered view.
+    for (const auto& item : projectAssets_.items()) {
+        for (const auto& dependency : item.dependencies) {
+            if (dependency.assetId == id) return "Another project asset uses this Tileset";
+        }
+    }
+    return {};
+}
+
+Core::Status EditorWorkspaceState::removeSlicedTileset(Core::AssetId id, u64 catalog)
+{
+    if (catalog != inspectorTools_.catalog || !projectAssetCommandTarget(id).localTileset)
+        return Core::failure(EditorErrorCode::InvalidAuthoringOperation, "The asset changed. Select it again");
+    if (const auto reason = tilesetRemovalBlocker(id); !reason.empty())
+        return Core::failure(EditorErrorCode::InvalidAuthoringOperation, reason);
+
+    // A project may have a prebuilt Catalog without retained import rows.
+    // Only an addition to the editing snapshot belongs to Slice & Bind.
+    {
+        std::pmr::unsynchronized_pool_resource memory;
+        auto source = openEditorProjectCatalogManifest(assetResources_.sourceImportCatalogRootUtf8, memory);
+        if (!source) return Core::failure(std::move(source.error()));
+        if (source->find(id))
+            return Core::failure(EditorErrorCode::InvalidAuthoringOperation, "This Tileset belongs to the source Catalog");
+    }
+    if (auto status = checkTilesetBackups(id); !status) return status;
+    return stageAuthoringChange(id, {.targetPlatform = editorTargetPlatform()});
+}
+
 auto EditorWorkspaceState::tilesetBindingAvailability() const noexcept -> CommandAvailability
 {
     if (!tileMapEditingContext() || !authoringEnabled() || objectLayerActive())

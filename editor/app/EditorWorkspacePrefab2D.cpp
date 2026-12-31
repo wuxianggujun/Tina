@@ -85,19 +85,26 @@ auto EditorWorkspaceState::publishPrefab2DToCatalog(
 // Publish a single authoring output without recooking the imported source files.
 Core::Status EditorWorkspaceState::publishAuthoringAsset(Asset::CatalogCookAssetSpec asset) try
 {
+    Asset::CatalogCookRequest changes{.targetPlatform = editorTargetPlatform()};
+    changes.assets.push_back(std::move(asset));
+    return stageAuthoringChange(changes.assets.front().assetId, changes);
+} catch (const std::bad_alloc&) {
+    return Core::failure(Core::CoreErrorCode::OutOfMemory, "Authoring asset allocation failed");
+}
+
+// An empty request retires only the target. Both paths use the same validated
+// incremental package, publication lock and rollback as an ordinary edit.
+Core::Status EditorWorkspaceState::stageAuthoringChange(
+    Core::AssetId target, const Asset::CatalogCookRequest& changes) try
+{
     const Tina::Asset::CatalogSnapshot& baseline = *assetResources_.system->catalog();
     std::vector<Tina::Core::AssetId> cleanAssetIds;
     cleanAssetIds.reserve(baseline.entryCount());
     for (u32 index = 0; index < baseline.entryCount(); ++index) {
         const auto entry = baseline.entry(index);
         if (!entry) return Core::failure(Core::CoreErrorCode::Internal, "Catalog baseline entry disappeared");
-        if (entry->assetId != asset.assetId) cleanAssetIds.push_back(entry->assetId);
+        if (entry->assetId != target) cleanAssetIds.push_back(entry->assetId);
     }
-
-    Tina::Asset::CatalogCookRequest dirtyRequest{
-        .targetPlatform = editorTargetPlatform(),
-    };
-    dirtyRequest.assets.push_back(std::move(asset));
 
     auto stageParent = activeProjectWorkspace_.has_value()
         ? createAuthoringStageRoot(*activeProjectWorkspace_)
@@ -115,7 +122,7 @@ Core::Status EditorWorkspaceState::publishAuthoringAsset(Asset::CatalogCookAsset
         Tina::EditorApp::Detail::makeEditorSourceImportStageConfig(operationMemory);
     auto staged = Tina::Asset::cookAndStageIncrementalCatalogPackage(
         catalogRootUtf8, assetResources_.catalogRootUtf8, baseline, cleanAssetIds,
-        dirtyRequest, stageConfig);
+        changes, stageConfig);
     if (!staged) {
         return Tina::Core::failure(std::move(staged.error()));
     }
