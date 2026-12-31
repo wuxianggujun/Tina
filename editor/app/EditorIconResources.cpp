@@ -95,7 +95,12 @@ Core::Status EditorIconResources::initialize(Render::IRenderDevice& device)
         Render::Texture2DUploadLevel{.width = static_cast<Core::u16>(EditorIconAtlasWidth),
                                      .height = static_cast<Core::u16>(EditorIconAtlasHeight),
                                      .bytes = AtlasPixels}};
-    auto uploaded = device.createTexture2D(Render::Texture2DUploadDesc{.levels = levels});
+    // UI is composited after scene colour conversion. Sample the palette bytes
+    // unchanged so a node icon matches the same UI::rgb colour in the theme.
+    auto uploaded = device.createTexture2D(Render::Texture2DUploadDesc{
+        .colorSpace = Render::GpuTextureColorSpace::Linear,
+        .levels = levels,
+    });
     if (!uploaded) {
         return Core::failure(std::move(uploaded.error()));
     }

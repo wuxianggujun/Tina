@@ -793,6 +793,14 @@ auto EditorWorkspaceState::buildLeftDockUi(
         !status) {
         return status;
     }
+    // F2 selects the entire name. The light focus ring used as the default
+    // selection fill obscures light glyphs, especially over the selected row.
+    for (const auto input : {hierarchySearchInput_, hierarchyRenameInput_}) {
+        auto paint = ui.tree.textEditPaint(input);
+        if (!paint) return Core::failure(std::move(paint.error()));
+        paint->selectionBackgroundColor = hierarchyPaint.focusedSelectedItemBackgroundColor;
+        if (auto status = ui.tree.setTextEditPaint(input, *paint); !status) return status;
+    }
 
     // The complete Assets header gives way to Projects until a catalog is open.
     projectAssetToolsLayout_.size.width = UI::UILayoutLength::Percent(100.0F);
