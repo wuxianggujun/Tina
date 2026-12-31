@@ -57,6 +57,8 @@ struct EditorPropertyRowParts final {
 
 inline constexpr float EditorPropertyLabelWidth = 68.0F;
 
+[[nodiscard]] UI::UIImageContent editorIconImage(EditorIcon icon) noexcept;
+
 [[nodiscard]] UI::UISearchFieldConfig editorSearchFieldConfig(
     std::string_view name, UI::UILayoutStyle layout, std::string_view value = {}) noexcept;
 [[nodiscard]] bool editorSearchContains(std::string_view text, std::string_view query) noexcept;

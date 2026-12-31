@@ -216,7 +216,9 @@ struct TemporaryProjectCopy final {
     }
 };
 
-[[nodiscard]] constexpr EditorIcon projectAssetIcon(
+} // namespace
+
+EditorIcon EditorWorkspaceState::projectAssetIcon(
     Tina::AssetFormat::AssetKind kind) noexcept
 {
     using Kind = AssetFormat::AssetKind;
@@ -241,8 +243,6 @@ struct TemporaryProjectCopy final {
     default: return EditorIcon::Scene;
     }
 }
-
-} // namespace
 
 Core::AssetId EditorWorkspaceState::selectedProjectAssetTarget() const noexcept
 {

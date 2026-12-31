@@ -11,16 +11,14 @@ inline constexpr float ViewportMinHeight = 320.0F;
 inline constexpr float TimelineMinHeight = 160.0F;
 inline constexpr float AnimationModeButtonWidth = 120.0F;
 inline constexpr float AnimationFrameSlotWidth = 44.0F;
-inline constexpr float InspectorValueInputMaxWidth = 132.0F;
-inline constexpr float InspectorTransformAxisMinWidth = 52.0F;
-inline constexpr float InspectorTransformAxisLabelWidth = 16.0F;
+inline constexpr float InspectorTransformAxisLabelWidth = 18.0F;
 
 struct InspectorNodePropertyFieldRow final {
     std::string_view caption{};
     std::array<std::string_view, 2> axisLabels{};
     std::array<std::string_view, 2> accessibleNames{};
     Tina::Core::usize valueCount = 1U;
-    float axisLabelWidth = 0.0F;
+    float axisLabelWidth = InspectorTransformAxisLabelWidth;
 };
 
 struct InspectorNodePropertyToggleRow final {
@@ -99,8 +97,7 @@ struct InspectorNodePropertyToggleRow final {
     layout.size.width = UI::UILayoutLength::Auto();
     layout.size.height = UI::UILayoutLength::Px(
         theme.controls.textEditHeight);
-    layout.minMax.maxWidth = UI::UILayoutLength::Px(
-        InspectorValueInputMaxWidth);
+    layout.minMax.minWidth = UI::UILayoutLength::Px(0.0F);
     layout.padding = UI::UIEdgeSpacing::HorizontalVertical(
         theme.spacing.space3, theme.spacing.space1);
     layout.flexItem.grow = 1.0F;
@@ -2134,9 +2131,7 @@ auto EditorWorkspaceState::buildInspectorUi(
     inspectorEmptyStateLayout_ = emptyState->rootLayout;
 
     const auto makeInspectorSectionHeaderLayout = [&]() noexcept {
-        UI::UILayoutStyle layout = fillWidth(
-            ui.productTheme.typography.section +
-            ui.productTheme.spacing.space2);
+        UI::UILayoutStyle layout = fillWidth(ui.productTheme.controls.iconButtonExtent);
         layout.flexItem.shrink = 0.0F;
         layout.flexContainer.direction = UI::UIFlexDirection::Row;
         layout.flexContainer.alignItems = UI::UIAxisAlignment::Center;
@@ -2163,41 +2158,32 @@ auto EditorWorkspaceState::buildInspectorUi(
         return Tina::Core::success();
     };
 
-    if (auto status = appendInspectorSectionHeader(
-            "Identity", nullptr, nullptr);
-        !status) {
-        return status;
-    }
-    auto nameRow = EditorPropertyRow::Build(
-        ui.tree, inspectorContent, ui.productTheme, "Name", ui.secondaryText,
-        fillWidth(24.0F));
-    if (!nameRow) {
-        return Tina::Core::failure(std::move(nameRow.error()));
-    }
-    if (auto status = storeNode(ui.createLabel(nameRow->value, {}, fillWidth(22.0F), ui.bodyText),
-                                inspectorName_);
-        !status) {
-        return status;
-    }
-    if (auto status = setSingleLineEllipsis(ui.tree, inspectorName_);
-        !status) {
-        return status;
-    }
-    auto kindRow = EditorPropertyRow::Build(
-        ui.tree, inspectorContent, ui.productTheme, "Kind", ui.secondaryText,
-        fillWidth(24.0F));
-    if (!kindRow) {
-        return Tina::Core::failure(std::move(kindRow.error()));
-    }
-    if (auto status = storeNode(ui.createLabel(kindRow->value, {}, fillWidth(22.0F), ui.secondaryText),
-                                inspectorKind_);
-        !status) {
-        return status;
-    }
-    if (auto status = setSingleLineEllipsis(ui.tree, inspectorKind_);
-        !status) {
-        return status;
-    }
+    // Keep the selection summary independent of the numeric label column.
+    auto summaryLayout = fillWidth(44.0F);
+    summaryLayout.flexItem.shrink = 0.0F;
+    summaryLayout.flexContainer.direction = UI::UIFlexDirection::Row;
+    summaryLayout.flexContainer.alignItems = UI::UIAxisAlignment::Center;
+    summaryLayout.flexContainer.gap.column = ui.productTheme.spacing.space4;
+    auto summary = ui.createPanel(inspectorContent, summaryLayout);
+    if (!summary) return Core::failure(std::move(summary.error()));
+    auto icon = UI::makeImageElement(editorIconImage(EditorIcon::Scene), {}, fixedSize(28.0F, 28.0F));
+    icon.semantics.mode = UI::UISemanticsMode::Exclude;
+    icon.pointerHitPolicy = UI::UIPointerHitPolicy::Ignore;
+    if (auto status = storeNode(ui.tree.createElement(*summary, icon), inspectorIcon_); !status) return status;
+    auto detailsLayout = growingRegion();
+    detailsLayout.minMax.minWidth = UI::UILayoutLength::Px(0.0F);
+    detailsLayout.flexContainer.direction = UI::UIFlexDirection::Column;
+    auto details = ui.createPanel(*summary, detailsLayout);
+    if (!details) return Core::failure(std::move(details.error()));
+    const auto summaryLine = [&](UI::UINodeId& node, const UI::UITextStyle& style) -> Core::Status {
+        auto line = UI::makeLabelElement({}, fillWidth(22.0F));
+        line.textStyle = style;
+        line.contentAlignment.vertical = UI::UIAxisAlignment::Center;
+        if (auto status = storeNode(ui.tree.createElement(*details, line), node); !status) return status;
+        return setSingleLineEllipsis(ui.tree, node);
+    };
+    if (auto status = summaryLine(inspectorName_, ui.sectionText); !status) return status;
+    if (auto status = summaryLine(inspectorKind_, ui.secondaryText); !status) return status;
     if (auto status = inspectorPath_.build(ui.tree, inspectorContent, ui.productTheme,
                                            ui.compactText, fillWidth(24.0F));
         !status) {
@@ -2304,11 +2290,13 @@ auto EditorWorkspaceState::buildInspectorUi(
     }
 
     if (auto status = appendInspectorSectionHeader(
-            "Transform  ·  Drag axes", &inspectorTransformHeader_,
+            "Transform", &inspectorTransformHeader_,
             &inspectorTransformHeaderLayout_);
         !status) {
         return status;
     }
+    auto hint = ui.createLabel(inspectorTransformHeader_, "Drag axes", {}, ui.secondaryText);
+    if (!hint) return Core::failure(std::move(hint.error()));
     // Reset stays: it is its own authoring intent (write identity), not a commit
     // affordance. Transform fields commit on focus loss or Enter, so there is no
     // Apply button.
@@ -2344,6 +2332,8 @@ auto EditorWorkspaceState::buildInspectorUi(
         rowLayout.flexItem.shrink = 0.0F;
 
         constexpr std::array<std::string_view, 3> AxisLabels{"X", "Y", "Z"};
+        const std::array axisColors{ui.productTheme.colors.error, ui.productTheme.colors.success,
+                                    ui.productTheme.colors.primary};
         const Tina::Core::usize visibleValueCount =
             workspaceMode_ == WorkspaceMode::World3D
                 ? 3U
@@ -2380,10 +2370,7 @@ auto EditorWorkspaceState::buildInspectorUi(
             UI::UILayoutStyle groupLayout{};
             groupLayout.size.height = UI::UILayoutLength::Px(
                 ui.productTheme.controls.textEditHeight);
-            groupLayout.minMax.minWidth = UI::UILayoutLength::Px(
-                InspectorTransformAxisMinWidth);
-            groupLayout.minMax.maxWidth = UI::UILayoutLength::Px(
-                InspectorValueInputMaxWidth);
+            groupLayout.minMax.minWidth = UI::UILayoutLength::Px(0.0F);
             groupLayout.containerLayout = UI::UIContainerLayout::Grid;
             groupLayout.gridContainer.columns = UI::UIGridTrackList::Of({
                 UI::UIGridTrack::Px(InspectorTransformAxisLabelWidth),
@@ -2416,7 +2403,8 @@ auto EditorWorkspaceState::buildInspectorUi(
             axisLabel.contentAlignment.horizontal = UI::UIAxisAlignment::Center;
             axisLabel.contentAlignment.vertical = UI::UIAxisAlignment::Center;
             axisLabel.pointerHitPolicy = UI::UIPointerHitPolicy::Targetable;
-            axisLabel.textStyle->color = ui.productTheme.colors.primary;
+            axisLabel.textStyle->color = axisColors[axisIndex];
+            axisLabel.visual.boxPaint = UI::makeSolidBox(UI::scaleColorAlpha(axisColors[axisIndex], 32U));
             axisLabel.semantics.mode = UI::UISemanticsMode::Exclude;
             auto axisLabelNode = ui.tree.createElement(*group, axisLabel);
             if (!axisLabelNode) {
@@ -2883,24 +2871,24 @@ auto EditorWorkspaceState::buildInspectorUi(
         const std::array<InspectorNodePropertyFieldRow, 10> spriteFields{{
             {.caption = "Size", .axisLabels = {"X", "Y"},
              .accessibleNames = {"Sprite size X", "Sprite size Y"},
-             .valueCount = 2U, .axisLabelWidth = InspectorTransformAxisLabelWidth},
+             .valueCount = 2U},
             {.caption = "Pivot", .axisLabels = {"X", "Y"},
              .accessibleNames = {"Sprite pivot X", "Sprite pivot Y"},
-             .valueCount = 2U, .axisLabelWidth = InspectorTransformAxisLabelWidth},
+             .valueCount = 2U},
             {.caption = "UV Min", .axisLabels = {"U", "V"},
              .accessibleNames = {"Sprite UV u0", "Sprite UV v0"},
-             .valueCount = 2U, .axisLabelWidth = InspectorTransformAxisLabelWidth},
+             .valueCount = 2U},
             {.caption = "UV Max", .axisLabels = {"U", "V"},
              .accessibleNames = {"Sprite UV u1", "Sprite UV v1"},
-             .valueCount = 2U, .axisLabelWidth = InspectorTransformAxisLabelWidth},
+             .valueCount = 2U},
             {.caption = "Sort Layer", .accessibleNames = {"Sprite sort layer", ""},
              .valueCount = 1U},
             {.caption = "Order", .accessibleNames = {"Sprite order", ""},
              .valueCount = 1U},
-            {.caption = "Multiply RG", .axisLabels = {"R", "G"}, .accessibleNames = {"Sprite multiply red", "Sprite multiply green"}, .valueCount = 2U},
-            {.caption = "Multiply BA", .axisLabels = {"B", "A"}, .accessibleNames = {"Sprite multiply blue", "Sprite multiply alpha"}, .valueCount = 2U},
-            {.caption = "Add RG", .axisLabels = {"R", "G"}, .accessibleNames = {"Sprite add red", "Sprite add green"}, .valueCount = 2U},
-            {.caption = "Add BA", .axisLabels = {"B", "A"}, .accessibleNames = {"Sprite add blue", "Sprite add alpha"}, .valueCount = 2U},
+            {.caption = "Multiply", .axisLabels = {"R", "G"}, .accessibleNames = {"Sprite multiply red", "Sprite multiply green"}, .valueCount = 2U},
+            {.caption = "Multiply", .axisLabels = {"B", "A"}, .accessibleNames = {"Sprite multiply blue", "Sprite multiply alpha"}, .valueCount = 2U},
+            {.caption = "Add", .axisLabels = {"R", "G"}, .accessibleNames = {"Sprite add red", "Sprite add green"}, .valueCount = 2U},
+            {.caption = "Add", .axisLabels = {"B", "A"}, .accessibleNames = {"Sprite add blue", "Sprite add alpha"}, .valueCount = 2U},
         }};
         if (auto status = createNodePropertySection(
                 nodePropertySections_[0], "Rendering", "Visible", spriteFields,
@@ -2937,10 +2925,10 @@ auto EditorWorkspaceState::buildInspectorUi(
         const std::array<InspectorNodePropertyFieldRow, 2> occluderFields{{
             {.caption = "Start", .axisLabels = {"X", "Y"},
              .accessibleNames = {"Occluder start X", "Occluder start Y"},
-             .valueCount = 2U, .axisLabelWidth = InspectorTransformAxisLabelWidth},
+             .valueCount = 2U},
             {.caption = "End", .axisLabels = {"X", "Y"},
              .accessibleNames = {"Occluder end X", "Occluder end Y"},
-             .valueCount = 2U, .axisLabelWidth = InspectorTransformAxisLabelWidth},
+             .valueCount = 2U},
         }};
         if (auto status = createNodePropertySection(
                 nodePropertySections_[3], "Occlusion", "Active",
@@ -2961,7 +2949,7 @@ auto EditorWorkspaceState::buildInspectorUi(
         const std::array<InspectorNodePropertyFieldRow, 5> physicsBodyFields{{
             {.caption = "Linear Velocity", .axisLabels = {"X", "Y"},
              .accessibleNames = {"Physics linear velocity X", "Physics linear velocity Y"},
-             .valueCount = 2U, .axisLabelWidth = InspectorTransformAxisLabelWidth},
+             .valueCount = 2U},
             {.caption = "Angular Velocity", .accessibleNames = {"Physics angular velocity", ""}},
             {.caption = "Linear Damping", .accessibleNames = {"Physics linear damping", ""}},
             {.caption = "Angular Damping", .accessibleNames = {"Physics angular damping", ""}},
@@ -2978,12 +2966,12 @@ auto EditorWorkspaceState::buildInspectorUi(
              .valueCount = 1U},
             {.caption = "Half Extent", .axisLabels = {"X", "Y"},
              .accessibleNames = {"Collision half extent X", "Collision half extent Y"},
-             .valueCount = 2U, .axisLabelWidth = InspectorTransformAxisLabelWidth},
+             .valueCount = 2U},
             {.caption = "Radius", .accessibleNames = {"Collision radius", ""}},
             {.caption = "Center", .axisLabels = {"X", "Y"},
              .accessibleNames = {"Collision local center X",
                                  "Collision local center Y"},
-             .valueCount = 2U, .axisLabelWidth = InspectorTransformAxisLabelWidth},
+             .valueCount = 2U},
             {.caption = "Angle deg",
              .accessibleNames = {"Collision local angle degrees", ""}},
             {.caption = "Density", .accessibleNames = {"Collision density", ""}},
@@ -3095,19 +3083,19 @@ auto EditorWorkspaceState::buildInspectorUi(
         const std::array<InspectorNodePropertyFieldRow, 9> fxEmitterFields{{
             {.caption = "Origin", .axisLabels = {"X", "Y"},
              .accessibleNames = {"Fx origin X", "Fx origin Y"},
-             .valueCount = 2U, .axisLabelWidth = InspectorTransformAxisLabelWidth},
+             .valueCount = 2U},
             {.caption = "Offset Min", .axisLabels = {"X", "Y"},
              .accessibleNames = {"Fx offset min X", "Fx offset min Y"},
-             .valueCount = 2U, .axisLabelWidth = InspectorTransformAxisLabelWidth},
+             .valueCount = 2U},
             {.caption = "Offset Max", .axisLabels = {"X", "Y"},
              .accessibleNames = {"Fx offset max X", "Fx offset max Y"},
-             .valueCount = 2U, .axisLabelWidth = InspectorTransformAxisLabelWidth},
+             .valueCount = 2U},
             {.caption = "Velocity Min", .axisLabels = {"X", "Y"},
              .accessibleNames = {"Fx velocity min X", "Fx velocity min Y"},
-             .valueCount = 2U, .axisLabelWidth = InspectorTransformAxisLabelWidth},
+             .valueCount = 2U},
             {.caption = "Velocity Max", .axisLabels = {"X", "Y"},
              .accessibleNames = {"Fx velocity max X", "Fx velocity max Y"},
-             .valueCount = 2U, .axisLabelWidth = InspectorTransformAxisLabelWidth},
+             .valueCount = 2U},
             {.caption = "Lifetime", .axisLabels = {"Min", "Max"},
              .accessibleNames = {"Fx lifetime min", "Fx lifetime max"},
              .valueCount = 2U, .axisLabelWidth = 28.0F},
@@ -3155,10 +3143,10 @@ auto EditorWorkspaceState::buildInspectorUi(
         const std::array<InspectorNodePropertyFieldRow, 6> fxParticleFields{{
             {.caption = "Start Size", .axisLabels = {"W", "H"},
              .accessibleNames = {"Fx start width", "Fx start height"},
-             .valueCount = 2U, .axisLabelWidth = InspectorTransformAxisLabelWidth},
+             .valueCount = 2U},
             {.caption = "End Size", .axisLabels = {"W", "H"},
              .accessibleNames = {"Fx end width", "Fx end height"},
-             .valueCount = 2U, .axisLabelWidth = InspectorTransformAxisLabelWidth},
+             .valueCount = 2U},
             {.caption = "Rotation deg", .accessibleNames = {"Fx rotation degrees", ""}},
             {.caption = "Sort Layer", .accessibleNames = {"Fx particle sort layer", ""}},
             {.caption = "Order", .accessibleNames = {"Fx particle order", ""}},
@@ -3178,10 +3166,10 @@ auto EditorWorkspaceState::buildInspectorUi(
              .valueCount = 2U, .axisLabelWidth = 28.0F},
             {.caption = "UV Min", .axisLabels = {"U", "V"},
              .accessibleNames = {"Fx trail UV u0", "Fx trail UV v0"},
-             .valueCount = 2U, .axisLabelWidth = InspectorTransformAxisLabelWidth},
+             .valueCount = 2U},
             {.caption = "UV Max", .axisLabels = {"U", "V"},
              .accessibleNames = {"Fx trail UV u1", "Fx trail UV v1"},
-             .valueCount = 2U, .axisLabelWidth = InspectorTransformAxisLabelWidth},
+             .valueCount = 2U},
             {.caption = "Sort Layer", .accessibleNames = {"Fx trail sort layer", ""}},
             {.caption = "Order", .accessibleNames = {"Fx trail order", ""}},
             {.caption = "Blend", .accessibleNames = {"Fx trail blend 0 premultiplied 1 additive", ""}},
