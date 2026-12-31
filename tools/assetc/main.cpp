@@ -186,7 +186,7 @@ void printUsage()
         << "  --gltf <path>     cook glTF/GLB -> meshes, materials, textures and prefab\n"
         << "  --texture <path>  cook PNG/JPEG -> Texture2D, optionally with grid Sprites\n"
         << "      Follow each --texture immediately with its optional settings:\n"
-        << "      --texture-filter <point|linear>        default: linear\n"
+        << "      --texture-filter <point|linear|anisotropic>  default: linear\n"
         << "      --texture-wrap <clamp|repeat|mirror>    default: clamp, both axes\n"
         << "      --texture-mips <on|off>                 default: on\n"
         << "      --texture-color-space <srgb|linear>   default: srgb\n"
@@ -241,6 +241,7 @@ constexpr std::array<std::string_view, 5> TextureOptionNames{
     {
         if (value == "point") settings.filter = Texture2DFilterMode::Point;
         else if (value == "linear") settings.filter = Texture2DFilterMode::Linear;
+        else if (value == "anisotropic") settings.filter = Texture2DFilterMode::Anisotropic;
         else return false;
     }
     else if (name == "--texture-wrap")

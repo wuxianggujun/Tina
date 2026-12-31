@@ -408,7 +408,8 @@ currentTextureSourceImportContract(std::string_view normalizedPrimarySourcePath,
 {
     using namespace AssetFormat;
     if ((settings.colorSpace != Texture2DColorSpace::Srgb && settings.colorSpace != Texture2DColorSpace::Linear) ||
-        (settings.filter != Texture2DFilterMode::Point && settings.filter != Texture2DFilterMode::Linear) ||
+        (settings.filter != Texture2DFilterMode::Point && settings.filter != Texture2DFilterMode::Linear &&
+         settings.filter != Texture2DFilterMode::Anisotropic) ||
         (settings.wrap != Texture2DWrapMode::Clamp && settings.wrap != Texture2DWrapMode::Repeat &&
          settings.wrap != Texture2DWrapMode::Mirror) || !settings.columns || !settings.rows ||
         static_cast<Core::u32>(settings.columns) * settings.rows > TextureImportSettings::MaxCells ||

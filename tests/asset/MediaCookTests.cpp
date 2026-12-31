@@ -179,6 +179,36 @@ TEST_F(MediaCookTests, PngCooksOneTextureWithStableId)
     EXPECT_EQ(first->sourceImports.sources.front().path, "textures/albedo.png");
 }
 
+TEST_F(MediaCookTests, AnisotropicSamplerSurvivesSourceCook)
+{
+    using namespace AssetFormat;
+    cacheRootUtf8();
+    const auto path = writeSource("textures/albedo.png", tinyPngBytes());
+    constexpr auto platform = TargetPlatform::WindowsX64;
+    const auto linear = cookTextureFileToCatalogSourceResult(path, platform, captureConfig());
+    ASSERT_TRUE(linear) << linear.error().message;
+    ASSERT_EQ(linear->request.assets.size(), 1U);
+    ASSERT_EQ(linear->sourceImports.units.size(), 1U);
+
+    for (bool mipmaps : {true, false}) {
+        SCOPED_TRACE(mipmaps);
+        const TextureImportSettings settings{.filter = Texture2DFilterMode::Anisotropic, .mipmaps = mipmaps};
+        const auto cooked = cookTextureFileToCatalogSourceResult(path, platform, captureConfig(), {}, settings);
+        ASSERT_TRUE(cooked) << cooked.error().message;
+        ASSERT_EQ(cooked->request.assets.size(), 1U);
+        ASSERT_EQ(cooked->sourceImports.units.size(), 1U);
+        const auto& texture = cooked->request.assets.front();
+        EXPECT_EQ(texture.assetId, linear->request.assets.front().assetId);
+        EXPECT_NE(cooked->sourceImports.units.front().settingsHash, linear->sourceImports.units.front().settingsHash);
+        const auto payload = parseTexture2DPayload(texture.payload);
+        ASSERT_TRUE(payload) << payload.error().message;
+        EXPECT_EQ(payload->sampler.minFilter, Texture2DFilterMode::Anisotropic);
+        EXPECT_EQ(payload->sampler.magFilter, Texture2DFilterMode::Anisotropic);
+        EXPECT_EQ(payload->sampler.mipFilter, mipmaps ? Texture2DMipFilterMode::Linear : Texture2DMipFilterMode::None);
+        EXPECT_EQ(payload->levelCount, mipmaps ? 2U : 1U);
+    }
+}
+
 // A per-position XOR digest overwrote byte 0 with the media tag, so equal-length
 // locators differing only in their first character produced one AssetId. Two such
 // images in a single batch were then rejected as "output has multiple owners".
