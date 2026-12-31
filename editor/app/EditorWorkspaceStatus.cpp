@@ -1,4 +1,5 @@
 ﻿#include "EditorWorkspaceState.hpp"
+#include "EditorStatusBarLayout.hpp"
 
 #include <tina/asset_format/Fx2DPayload.hpp>
 #include <tina/asset_format/SpriteAnimationClipPayload.hpp>
@@ -694,12 +695,6 @@ auto EditorWorkspaceState::refreshStatusBar(
                !pendingSourceImportFiles_.pathsUtf8.empty()) {
         taskText = "Import: queued";
     }
-    if (taskText != publishedTaskText_) {
-        if (auto status = tree.setText(statusTask_, taskText); !status) {
-            return status;
-        }
-        publishedTaskText_ = taskText;
-    }
     // Compare at display precision. The Performance panel keeps the raw sample.
     if (statusFrameMetricValid_ && statusActivity_.hasValue()) {
         const std::pair metrics{std::round(statusFrameMetricFps_),
@@ -721,6 +716,23 @@ auto EditorWorkspaceState::refreshStatusBar(
         catalogText = "Catalog: previous preserved";
     } else if (assetResources_.projectCatalogConfigured) {
         catalogText = "Catalog ready";
+    }
+    // Phase changes only need new text. Reallocate space when a field appears or disappears.
+    const EditorStatusBarLayout layout{!taskText.empty(), !catalogText.empty()};
+    const bool taskVisibilityChanged = taskText.empty() != publishedTaskText_.empty();
+    if (taskVisibilityChanged) {
+        if (auto status = tree.setLayoutStyle(statusDocument_, layout.document()); !status) return status;
+        if (auto status = tree.setLayoutStyle(statusSelection_, layout.selection()); !status) return status;
+        if (auto status = tree.setLayoutStyle(statusTask_, layout.task()); !status) return status;
+        if (auto status = tree.setLayoutStyle(statusPreview_, layout.preview()); !status) return status;
+        if (auto status = tree.setLayoutStyle(statusActivity_, layout.activity()); !status) return status;
+    }
+    if (taskVisibilityChanged || catalogText.empty() != publishedCatalogText_.empty()) {
+        if (auto status = tree.setLayoutStyle(statusCatalog_, layout.catalog()); !status) return status;
+    }
+    if (taskText != publishedTaskText_) {
+        if (auto status = tree.setText(statusTask_, taskText); !status) return status;
+        publishedTaskText_ = taskText;
     }
     if (catalogText != publishedCatalogText_) {
         if (auto status = tree.setText(statusCatalog_, catalogText); !status) {

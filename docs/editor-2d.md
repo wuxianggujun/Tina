@@ -8,6 +8,8 @@
 
 中央工具栏按视口实际宽度排布。宽度不足 464 个逻辑像素时收紧组间距，低于 438 时才将选项移到第二行。切换选择、变换或瓦片工具时画布位置保持不变，右端始终保留 Frame All。
 
+底部状态栏右端固定放置 Animation、Output、History、Performance 和 Layout。导入资源或保存项目时，状态栏优先显示任务进度和失败提示。没有任务时，空出的宽度还给文档和选区信息。缩窄窗口时依次收起资源目录状态、选区摘要、帧率和预览状态。面板入口始终保留在同一行。
+
 拖动分隔线可调整侧栏宽度和底部面板高度。退出时保存分隔比例和面板开关。可在 View 菜单重新打开隐藏的侧栏。使用 **View → Reset Layout** 恢复两侧面板的默认比例，收起底部面板和布局调试器。此操作保留当前文档、选区和吸附偏好。
 
 ## Performance 面板
@@ -424,9 +426,8 @@ X、Y、Z 拖动区依次为红、绿、蓝，输入框按可用列宽分配，2
 每个数值前单独标明 R、G、B、A 通道。3D 碰撞体的半尺寸按 X、Y、Z 同行排列。向量各轴等分可用空间，输入负号或更多数字时不改变相邻字段的位置。
 Scene selection 折叠 Asset 专属 metadata/dependency 区域，Asset Inspector 激活时再显式展开，避免空区域挤压字段。
 可见 Node 属性中的布尔状态使用 Compact `UISwitch`，继续复用既有 Toggle storage、`setChecked()`、
-`setCheckboxAction()` 以及 Focus/Keyboard/Gamepad/UIA action；Status Bar 的选择摘要使用 Accent `UIBadge`，仍由
-同一个 `statusSelection_` 节点通过 `setText()` 动态刷新；document/runtime 两段按 0.8/1.2 分配剩余宽度并分别
-ellipsis，不引入 Editor 私有控件状态。Create Node picker、dirty-close、Scene Delete 和 About Tina 均持有
+`setCheckboxAction()` 以及 Focus/Keyboard/Gamepad/UIA action。状态栏各段使用单行省略，选区摘要随可用宽度显示在文档信息旁。
+Create Node picker、dirty-close、Scene Delete 和 About Tina 均持有
 `UIDialogParts`，统一通过 `openDialog()/dismissDialog()` 驱动 retained intent，并在后续 UI commit 发布或恢复
 Modal focus；不再保存私有 Modal layout/visibility 状态。dirty-close 保留 Save/Discard/Cancel 状态流，其路径编辑区域改由第一方 `UIFormField` 原子构建；Editor 只持有
 返回的 TextEdit node，并继续通过既有 text/enabled/focus API 驱动唯一 TextInput 状态，不复制表单行为。
