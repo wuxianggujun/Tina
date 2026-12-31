@@ -1071,17 +1071,27 @@ auto EditorWorkspaceState::refreshViewportToolUi(Tina::PrimaryWindowUITreeUpdate
     const bool regionEnabled = authoring && tileContext && canReadActiveTiles() && selectActive &&
                                !interactionActive && !tileRegion_.placing;
     const bool objects = objectLayerActive();
+    // Collapse whole groups including their tooltip hosts. Hidden controls
+    // then occupy neither a flex slot nor a keyboard navigation stop.
+    const auto show = [&tree](ViewportToolGroup& group, bool visible) -> Core::Status {
+        const auto next = visible ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
+        if (group.layout.visibility == next) return Core::success();
+        auto layout = group.layout;
+        layout.visibility = next;
+        if (auto status = tree.setLayoutStyle(group.root, layout); !status) return status;
+        group.layout = layout;
+        return Core::success();
+    };
+    if (auto s = show(transformTools_, !tileContext); !s) return s;
+    if (auto s = show(tileTools_, tileContext && !objects); !s) return s;
+    if (auto s = show(transformOptions_, !tileContext && transformTool); !s) return s;
+    if (auto s = show(marqueeOptions_, !tileContext && selectActive); !s) return s;
+    if (auto s = show(tileRegionOptions_, tileContext && !objects && selectActive); !s) return s;
     const std::array regionAvailable{tileRegion_.selection.has_value(),
                                      tileToolsAvailable && !tileRegion_.clipboard.empty(),
                                      tileToolsAvailable && tileRegion_.selection.has_value()};
     for (Tina::Core::usize index = 0; index < marqueeModeButtons_.size();
          ++index) {
-        marqueeModeLayouts_[index].visibility = tileContext ? UI::UIVisibility::Collapsed : UI::UIVisibility::Visible;
-        tileRegionLayouts_[index].visibility = tileContext && !objects ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
-        if (auto status = tree.setLayoutStyle(marqueeModeButtons_[index], marqueeModeLayouts_[index]);
-            !status) return status;
-        if (auto status = tree.setLayoutStyle(tileRegionButtons_[index], tileRegionLayouts_[index]);
-            !status) return status;
         if (auto status = tree.setEnabled(tileRegionButtons_[index], regionEnabled && regionAvailable[index]);
             !status) return status;
         const bool active = marqueeSelectionMode_ == marqueeModes[index];
@@ -1288,7 +1298,7 @@ auto EditorWorkspaceState::viewportGridColor(
     using Kind = Tina::Editor::EditorViewportGridSegmentKind;
     switch (kind) {
     case Kind::Major:
-        return UI::rgb(0x9AA8B8, 116);
+        return UI::rgb(0x9AA8B8, 82);
     case Kind::AxisX:
         return UI::rgb(0xE16060, 225);
     case Kind::AxisY:
@@ -1297,7 +1307,7 @@ auto EditorWorkspaceState::viewportGridColor(
         return UI::rgb(0x5894EA, 225);
     case Kind::Minor:
     default:
-        return UI::rgb(0x748397, 66);
+        return UI::rgb(0x748397, 42);
     }
 }
 
@@ -1766,23 +1776,13 @@ auto EditorWorkspaceState::refreshViewportViewModeUi(Tina::PrimaryWindowUITreeUp
         }
         return tree.setText(viewportStatusText_, "Drag to select tiles  |  Ctrl+C / Ctrl+V");
     }
-    std::string statusText = world2D ? "World2D | Camera2D | Zoom "
-                                     : "World3D | ";
-    if (!world2D) {
-        statusText += viewport3DViewPreset_.has_value()
-                          ? std::string{viewportViewPresetName(*viewport3DViewPreset_)}
-                          : "Custom";
-        statusText += " | Zoom ";
+    if (tileMapEditingContext()) {
+        return tree.setText(viewportStatusText_, viewportToolMode_ == ViewportToolMode::TileErase
+            ? "Drag to erase tiles   /   Esc cancels" : "Drag to paint tiles   /   Esc cancels");
     }
-    statusText += std::to_string(static_cast<u32>(std::round(viewportZoomPercent_)));
-    statusText += "% | Grid ";
-    statusText += viewportGridVisibleNodeCount_ != 0U ? "On" : "Off";
-    statusText += " | Snap ";
-    statusText += viewportTransformGizmo_.snap().enabled ? "On" : "Off";
-    statusText += " | ";
-    statusText += std::to_string(viewportSelectedEntityCount_);
-    statusText += " selected";
-    return tree.setText(viewportStatusText_, statusText);
+    return tree.setText(viewportStatusText_, std::format("Zoom {:.0f}%    /    Grid {}    /    Snap {}    /    {} selected",
+        viewportZoomPercent_, viewportGridVisibleNodeCount_ != 0U ? "on" : "off",
+        viewportTransformGizmo_.snap().enabled ? "on" : "off", viewportSelectedEntityCount_));
 }
 
 } // namespace Tina::EditorApp::WorkspaceInternal

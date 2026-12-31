@@ -1,5 +1,13 @@
 # Editor 2D / 3D
 
+## 工作区布局
+
+顶栏左侧放菜单、撤销、重做和保存，中间切换 2D / 3D，右侧控制播放。左栏的 Hierarchy 标题旁可添加节点，搜索框旁可复制、删除和定位。Assets 的路径行可打开资源和刷新目录。尚未打开项目时，资源筛选工具收起，可直接新建、打开、导入或滚动浏览最近项目。
+
+场景选择时显示 Replace、Add、Toggle，变换时换为坐标系与吸附。TileMap 的瓦片层显示笔刷与橡皮，在选择时可复制、粘贴和清除区域。对象层收起瓦片工具。视口宽度不足约 492 个逻辑像素时，选项移到第二行。缩放、网格、吸附和操作提示在画布下方，右上角留给坐标轴。
+
+拖动分隔线可调整侧栏宽度和底部面板高度。退出时保存分隔比例和面板开关。可在 View 菜单重新打开隐藏的侧栏。使用 **View → Reset Layout** 恢复两侧面板的默认比例，收起底部面板和布局调试器。此操作保留当前文档、选区和吸附偏好。
+
 ## Performance 面板
 
 单击底部 `Performance` 展开，再次单击或使用折叠按钮收起。工作区保存选中的面板。FPS 按 `realDelta` 的采样区间计算，
@@ -359,7 +367,7 @@ Inspector 浮点字段使用 6 位有效数字的 fixed-capacity、locale-indepe
 Editor 视觉系统为 `Tina Studio Compact`：它从
 `makeModernDesktopTheme(UIColorScheme::Dark, UIDensity::Compact)` 派生 Editor 专属 product theme，并在
 `createRoot()` 前绑定，按桌面 authoring 工作台维持高密度控件，不照搬移动端 Material 组件尺寸。Theme 使用
-graphite 中性 surface、teal selection/focus、coral destructive action、低对比 outline 与仅用于 modal 的短阴影；
+深灰蓝底色、蓝色选择和焦点、珊瑚色危险操作与低对比度分隔线。分隔线宽 1，拖动区域宽 8，单位为逻辑像素。
 普通命令默认 Tonal，Play 使用 Primary，Save 与 inline Delete/Remove 使用 Outlined，Undo/Redo/Cancel 使用
 Text，只有 Dialog 的最终 Delete/Discard 使用 Danger。2D/3D workspace、Scene/TileMap context、Select/Move/Rotate/Scale/Tile、
 marquee、Project filter 与 document tab 都使用 `SegmentedButton` role，并通过真实 `setRadioButtonSelected()` 表达 active selection；enabled 只表示
@@ -367,9 +375,9 @@ marquee、Project filter 与 document tab 都使用 `SegmentedButton` role，并
 `Selected` pseudo-state，不建立 Editor 私有状态机或 backend paint 分支。
 Command Bar、Document Tab strip、Dock、Inspector、Timeline 与 Status Bar 的有色容器通过
 `UISurface` 的 Filled/Elevated profile authoring，纯布局容器仍保持普通 Panel；Command Bar 与 Viewport toolbar
-使用无行为、从 Semantics 排除的竖向 `UIDivider` 区分 workspace/context、transform/snap/marquee/frame 命令组。
+使用竖向 `UIDivider` 分隔菜单和编辑命令、视口模式和当前工具。
 EditorApp 另以私有固定预算 recipe 实现 `EditorToolbarGroup`、`EditorPanelHeader`、`EditorSectionHeader`、
-`EditorPropertyRow`、`EditorBreadcrumb` 与 `EditorEmptyState`。`EditorPanelHeader` 使用无圆角、无描边的扁平 surface band，并把 badge、
+`EditorPropertyRow`、`EditorBreadcrumb` 与 `EditorEmptyState`。`EditorPanelHeader` 使用透明布局容器，并把 badge、
 状态和命令统一末端对齐；`EditorSectionHeader` 以 3 个节点组合标题和可伸缩的 subtle horizontal divider，明确区分
 Inspector 的内容段而不再制造嵌套 card。Undo/Redo、Save/Save As、Play/Pause/Step/Stop、transform、scene、viewport、timeline 等熟悉命令
 使用 Lucide 1.33.0 SVG 离线 cook 的单色私有 atlas 与 IconButton/Tooltip：cooker 以 4x coverage 栅格化后 Lanczos
@@ -445,7 +453,7 @@ document 启用，Asset Inspector 保持只读。Windows 使用系统 native dia
 回退 `kdialog`。World2D 选择 `.tworld`、World3D 选择 `.tprefab`、SpriteAnimation 选择 `.tasset` 文件，TileMap 选择 package
 输出目录。取消 dialog 不修改 path、baseline、dirty、tab 或 selection；其他未支持平台返回 `Unsupported`，EditorApp
 显示明确失败反馈，不再把主工具栏输入框当作平台 fallback。Command Bar 使用等宽 grow 的左右 region，保持中央
-workspace selector 稳定居中并保护右侧 history/save 与 play controls。Document Tab 仅负责用户从项目实际打开的 scene/Catalog document；
+workspace selector 稳定居中，左右分别为编辑命令和播放控制。Document Tab 仅负责用户从项目实际打开的 scene/Catalog document；
 内建 pinned World2D/World3D/TileMap/Animation tab 保留 session、dirty 与自动门禁所有权，但 UI 固定折叠。World2D/World3D
 由 Command Bar workspace selector 进入，TileMap 由 2D Viewport context 进入，Animation 由 Timeline 承载；没有外部
 document tab 时整个 strip 为 `Collapsed`，不会保留空白横栏。

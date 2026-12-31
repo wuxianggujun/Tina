@@ -101,10 +101,7 @@ Core::Result<UI::UINodeId> EditorToolbarGroup::Build(
     if (layout.padding == UI::UIEdgeSpacing{}) {
         layout.padding = UI::UIEdgeSpacing::All(theme.spacing.space1);
     }
-    UI::UIElementDescriptor descriptor = UI::makeSurfaceElement(
-        {.variant = UI::UISurfaceVariant::Filled}, layout);
-    descriptor.visual.boxPaint = UI::makePanelBoxPaint(
-        theme, UI::scaleColorAlpha(theme.colors.surfaceContainerLow, 248));
+    UI::UIElementDescriptor descriptor = UI::makePanelElement(layout);
     descriptor.pointerHitPolicy = UI::UIPointerHitPolicy::Ignore;
     descriptor.semantics.mode = UI::UISemanticsMode::Automatic;
     return tree.createElement(parent, descriptor);
@@ -137,6 +134,7 @@ Core::Result<UI::UIIconButtonParts> EditorIconButton::Build(
     UI::UIElementDescriptor buttonDescriptor = UI::makeButtonElement(
         {}, iconButtonLayout(theme, {}));
     buttonDescriptor.text.reset();
+    buttonDescriptor.layout.padding = UI::UIEdgeSpacing::All(theme.spacing.space2);
     buttonDescriptor.image = editorIconImage(icon);
     buttonDescriptor.visual.styleRole = UI::styleRoleForButtonVariant(variant);
     buttonDescriptor.semantics.name = accessibleName;
@@ -181,7 +179,7 @@ Core::Result<EditorIconToggleButtonParts> EditorIconToggleButton::Build(
         .behaviors = {.activate = 1U},
     };
     UI::UIElementDescriptor rootDescriptor =
-        UI::makePanelElement(layout);
+        UI::makePanelElement(iconButtonLayout(theme, layout));
     rootDescriptor.pointerHitPolicy = UI::UIPointerHitPolicy::Ignore;
     rootDescriptor.semantics.mode = UI::UISemanticsMode::Automatic;
     auto transactionResult = tree.beginBuildTransaction(
@@ -196,6 +194,7 @@ Core::Result<EditorIconToggleButtonParts> EditorIconToggleButton::Build(
     UI::UIElementDescriptor buttonDescriptor = UI::makeRadioButtonElement(
         {}, iconButtonLayout(theme, {}));
     buttonDescriptor.text.reset();
+    buttonDescriptor.layout.padding = UI::UIEdgeSpacing::All(theme.spacing.space2);
     buttonDescriptor.contentAlignment.horizontal = UI::UIAxisAlignment::Center;
     buttonDescriptor.visual.styleRole = UI::UIStyleRoleId::SegmentedButton;
     buttonDescriptor.image = editorIconImage(icon);
@@ -241,12 +240,9 @@ Core::Result<EditorPanelHeaderParts> EditorPanelHeader::Build(
     }
     if (layout.padding == UI::UIEdgeSpacing{}) {
         layout.padding = UI::UIEdgeSpacing::HorizontalVertical(
-            theme.spacing.space4, theme.spacing.space2);
+            theme.spacing.space1, theme.spacing.space0);
     }
-    UI::UIElementDescriptor rootDescriptor = UI::makeSurfaceElement(
-        {.variant = UI::UISurfaceVariant::Filled}, layout);
-    rootDescriptor.visual.boxPaint = UI::makeSolidBox(
-        theme.colors.surfaceContainer);
+    UI::UIElementDescriptor rootDescriptor = UI::makePanelElement(layout);
     auto transactionResult = tree.beginBuildTransaction(
         parent, rootDescriptor,
         UI::UIComponentBuildBudget{

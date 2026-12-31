@@ -184,8 +184,8 @@ inline constexpr u64 DefaultFrameCount = 0;
 inline constexpr u32 DefaultFrameDelayMilliseconds = 0;
 inline constexpr u32 WindowLogicalWidth = 1280;
 inline constexpr u32 WindowLogicalHeight = 800;
-inline constexpr float LeftDockInitialFraction = 0.22F;
-inline constexpr float MainCenterInitialFraction = 0.68F;
+inline constexpr float LeftDockInitialFraction = 0.165F;
+inline constexpr float MainCenterInitialFraction = 0.785F;
 inline constexpr float ViewportInitialFraction = 0.68F;
 inline constexpr u32 HierarchyMaterializedCapacity = 64;
 inline constexpr u32 ProjectAssetTypeFilterCount = 7;
@@ -6041,8 +6041,11 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UILayoutStyle tilePaletteGridLayout_{};
     UI::UINodeId projectAssetCount_{};
     UI::UINodeId projectAssetBreadcrumb_{};
+    UI::UINodeId projectCatalogRow_{};
+    UI::UILayoutStyle projectCatalogRowLayout_{};
+    UI::UINodeId projectAssetTools_{};
+    UI::UILayoutStyle projectAssetToolsLayout_{};
     UI::UINodeId projectAssetSummary_{};
-    UI::UINodeId projectAssetSource_{};
     UI::UINodeId projectAssetSearchInput_{};
     UI::UINodeId projectAssetTypeDropdown_{};
     UI::UINodeId projectAssetTypeDropdownPopup_{};
@@ -6111,8 +6114,6 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId inspectorDependencySummary_{};
     UI::UINodeId inspectorDependencyList_{};
     UI::UINodeId viewportPreviewLayer_{};
-    UI::UINodeId viewportStatusOverlay_{};
-    UI::UILayoutStyle viewportStatusOverlayLayout_{};
     UI::UINodeId viewportStatusText_{};
     std::array<UI::UINodeId, ViewportGridVisualNodeCapacity>
         viewportGridNodes_{};
@@ -6239,7 +6240,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId performanceCollapseButton_{};
     UI::UILayoutStyle performancePanelLayout_{};
     static constexpr Tina::Core::usize PerformanceHistoryCapacity = 240;
-    static constexpr Tina::Core::usize PerformanceReadoutCount = 36;
+    static constexpr Tina::Core::usize PerformanceReadoutCount = 38;
     static constexpr float PerformanceGraphWidth = 240.0F;
     static constexpr float PerformanceGraphHeight = 52.0F;
     std::array<UI::UINodeId, PerformanceReadoutCount> performanceReadouts_{};
@@ -6550,6 +6551,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId viewWorkspaceSubmenu_{};
     std::array<UI::UINodeId, 2> viewWorkspaceMenuItems_{};
     std::array<UI::UINodeId, 2> viewPanelMenuItems_{};
+    UI::UINodeId resetLayoutMenuItem_{};
+    bool pendingLayoutReset_ = false;
     UI::UINodeId viewLayoutDebuggerMenuItem_{};
     UI::UINodeId viewFrameAllMenuItem_{};
     UI::UINodeId viewFocusSelectionMenuItem_{};
@@ -6563,9 +6566,12 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId snapButton_{};
     UI::UINodeId snapTooltip_{};
     std::array<UI::UINodeId, 3> marqueeModeButtons_{};
-    std::array<UI::UILayoutStyle, 3> marqueeModeLayouts_{};
+    struct ViewportToolGroup final {
+        UI::UINodeId root{};
+        UI::UILayoutStyle layout{};
+    };
+    ViewportToolGroup transformTools_{}, tileTools_{}, transformOptions_{}, marqueeOptions_{}, tileRegionOptions_{};
     std::array<UI::UINodeId, 3> tileRegionButtons_{};
-    std::array<UI::UILayoutStyle, 3> tileRegionLayouts_{};
     UI::UINodeId addEntityButton_{};
     UI::UINodeId duplicateEntityButton_{};
     UI::UINodeId deleteEntityButton_{};

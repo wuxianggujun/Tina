@@ -51,7 +51,7 @@ Tina Editor 当前已经具备完整的桌面工作台结构和较成熟的 `Tin
 
 ## 2. 当前 UI 基线
 
-当前 Editor 已有 Command Bar、Document Tab strip、Hierarchy、Project Assets、Viewport、Inspector、Animation/Output
+当前 Editor 已有 Command Bar、Document Tab strip、Hierarchy、Project Assets、Viewport、Inspector、Animation/Output/History/Performance
 底部面板和 Status Bar；布局由三层 `SplitView` 组成，主题为 Dark/Compact `Tina Studio Compact`。现有公共 UI 已覆盖
 Surface、Divider、Badge、Switch、Icon/Image、Tooltip、Dialog、Snackbar、ScrollView、Menu、TabView、SplitView、
 ListView、TreeView、VirtualGridView 和 DataGrid。
@@ -62,7 +62,7 @@ ListView、TreeView、VirtualGridView 和 DataGrid。
 - Project Assets 已提供 ASCII case-insensitive 搜索、All/2D/3D/Media 组合过滤、stable item key，以及 Grid/List 两档（Grid 按最小宽度 116 和高度 84 自适应分列，List 固定单列、高度 60，单位为逻辑像素）。Breadcrumb、Start Center、无资源 EmptyState、导入 Activity 文本和失败 InlineCallout 已接入。导入状态按稳定 AssetId 记录 `Preparing/Copying/Cooking/ReadyToCommit/Committed/Error`，只更新当前批次映射到的资源。排队提示由来源列表和任务栏显示。
 - Project Assets 网格最多显示 12 列，Grid/List 共用最高 1080 逻辑像素的视口。两档按行距、局部可见行和上下预加载计算所需节点，取较大值建池，并为完整文件名预留文本空间。
 - Project Assets 将指针按下、拖动和松开按顺序交给当帧 UI 更新处理，连续拖动只保留最后一个位置。滚动或切换视图后立即右键命中当前卡片，空白和滚动条不会借用已选资源的菜单。键盘仍可对选中项调用菜单。
-- Project Assets 标题栏已有 Import、计数、Open、Refresh。Source Imports 使用三列 DataGrid（`Kind | Source | Status`）显示 intended set，其中 Source 列当前约 190 logical px。行池按最大可见行数和上下预加载量预留，侧栏宽度变化或滚动到半行时仍能显示完整的可见区域。
+- Assets 标题栏显示 Import 和计数，路径行提供 Open 和 Refresh。Source Imports 使用三列 DataGrid（`Kind | Source | Status`）显示 intended set，其中 Source 列当前约 190 logical px。行池按最大可见行数和上下预加载量预留，侧栏宽度变化或滚动到半行时仍能显示完整的可见区域。
 - Source Imports 只有在展开并选中记录后才能移除。更新进度时保留当前行和列，清单变更后按完整路径跟随记录。移除和 Project Assets 共用确认框，移除选中记录后清空选择。
 - Source Import service 已拥有 Preparing、Copying、Cooking、Ready、Commit、Failure 等事务状态，失败时保留旧 Catalog。
 - Project Assets 的导入 Activity 会显示 queued/Preparing/Copying/Cooking/Committing 等阶段；失败 Callout 提供 Retry 与 Open Output，并保持上一份 Catalog 可用。
@@ -90,7 +90,7 @@ Output 只在初始化、消息追加、清空或切换过滤器时重建行索�
 
 - 标准 `glfwSetDropCallback` 只在最终 release/drop 时回调，不提供 drag-enter/drag-over；因此当前不能宣称真正的系统拖动 hover 或 `DragOver` 预览。GLFW 已覆盖 Windows/X11/Wayland ingress，但 Linux 构建、运行和产品拖放证据仍未完成，不需要另写 Tina Linux FileDrop adapter。
 - Editor 私有 `DropOverlay` 已接入 release 后的 `Accepted`、`Processing`、`Committed`、`Rejected`、`Failed` 状态，复用现有 SourceImport phase/progress、Catalog commit 和 Sprite2D 创建结果；覆盖层只在 release 后出现，不宣称系统 drag-over 预览。
-- Hierarchy/Viewport 对象级预选轮廓已接线：Hierarchy 以 stable ID 和 committed materialized row 绘制 hover 边框，Viewport 复用 2D/3D projected bounds 做最小包围盒优先命中，并在 gizmo、marquee、navigation 捕获期间隐藏。Project Assets anchored 右键菜单、Inspector 无选择 EmptyState、Hierarchy insertion indicator、Viewport 状态 overlay、双击按 AssetId 打开和逐 AssetId 导入状态历史也已接线；当前仍缺这些状态在目标视觉矩阵中的完整产品证据。
+- Hierarchy/Viewport 对象级预选轮廓已接线：Hierarchy 以 stable ID 和 committed materialized row 绘制 hover 边框，Viewport 复用 2D/3D projected bounds 做最小包围盒优先命中，并在 gizmo、marquee、navigation 捕获期间隐藏。Project Assets anchored 右键菜单、Inspector 无选择 EmptyState、Hierarchy insertion indicator、Viewport 底部状态带、双击按 AssetId 打开和逐 AssetId 导入状态历史也已接线；当前仍缺这些状态在目标视觉矩阵中的完整产品证据。
 - Dark/Light、100/150/200% DPI、跨 GPU、UIA、Explorer 人工拖放和完整 product gate 证据尚未完成；因此本任务保持 `InProgress`，不能标记 `Implemented`。
 
 因此，下一阶段应优先补“视觉呈现和状态反馈”，而不是再增加一套基础 Button、Card、Chip 或 Accordion。
@@ -99,7 +99,7 @@ Output 只在初始化、消息追加、清空或切换过滤器时重建行索�
 
 ### 3.1 层级
 
-继续使用现有 graphite 中性 surface、teal selection/focus、coral destructive action 的方向，但明确层级：
+工作区采用冷灰色面板，蓝色标记选中和焦点，珊瑚色用于危险操作。面板标题和工具组使用透明容器，分隔线保留较宽的拖动区。常驻视口状态移到画布下沿，具体操作见[工作区布局](editor-2d.md#工作区布局)。
 
 ```text
 应用背景
@@ -217,7 +217,7 @@ CatalogSnapshot
 | `Missing` | AssetId 引用失效或预览资源不可用 | 类型 fallback + warning | 打开 Inspector、定位依赖、刷新 Catalog |
 | `Warning` | 可恢复验证问题 | warning badge + tooltip | 查看详情、重试或忽略 |
 | `Error` | 当前 AssetId 所属导入或 Catalog commit 失败 | error badge + InlineCallout | Retry、查看 Output、保留旧 Catalog |
-| `Selected` | VirtualGrid committed selection 命中 | teal selection layer + focus ring | 更新 Inspector 和绑定命令 |
+| `Selected` | VirtualGrid committed selection 命中 | 蓝色选中背景与焦点环 | 更新 Inspector 和绑定命令 |
 
 ### 5.5 搜索、过滤和目录
 
@@ -355,7 +355,7 @@ Output DataGrid 使用 bounded history 的稳定 sequence 作为 row key，过�
 - 用同一张图切出两套网格，检查当前地图、撤销与重做历史、项目备份对移除操作的保护。备份仍有引用或无法读取时，核对提示中的备份文件名。移除未使用的一套时，核对默认取消、Esc、确认后列表刷新和重开项目后的结果。预览刷新后应仍显示切分已移除、原图已保留。验证原图与另一套切分不变，重新切分能恢复同一 ID，移除来源文件的确认文案也应恢复。
 - 在同一张图集切出两套网格，绑定一套并绘制重复瓦片。打开 **Edit solids...**，使用按钮和键盘标记多块，检查数量、取消、重复切换与应用。检查地图历史、画刷、另一套切分和原图不变。应用后重新烘焙并逐格检查通行状态。重开项目、等尺寸重导入、重新绑定同一切法后复查标记。来源自带的 Tileset 不允许改写。
 - TileMap 导航烘焙共用图层列表。用没有对象层、图层编号不连续及多组可见图层的地图检查来源提示和烘焙结果。为矩形设置阻挡，再撤销、重做并隐藏矩形，逐格核对通行状态。切换两个修订号相同的标签，确认只有发布该网格的标签和来源组合显示当前。检查缺少 Tileset、来源不明确或预览刷新期间的禁用原因。
-- 底栏以父容器内容宽度（逻辑像素）决定显示项。小于 1480 时收起选中项徽标，小于 1260 时再收起 Catalog，随后依次收起任务（1040）、帧率（780）和预览（660）。保留文档状态和面板按钮。帧率和帧耗时按显示精度变化时才重新格式化。Snackbar 底部额外留出状态栏高度和滑动距离。
+- 底栏随父容器内容宽度（逻辑像素）依次收起选中项文字（1580）、Catalog（1320）、任务（960）、帧率（872）和预览（660）。保留文档保存状态和面板按钮。修订号、Cook 字节数和解析数量在 Performance 面板查看。帧率和帧耗时按显示精度变化时才重新格式化。Snackbar 底部额外留出状态栏高度和滑动距离。
 
 手动验收时，滚动 History 后切换场景节点，再撤销一次并创建不同名称的编辑，检查原重做分支已消失。用搜索隐藏某个资源，再从 Output 定位该资源，检查下一帧仍可见。播放后停止，检查 Grid/List 能再次切换。缩放窗口并触发带 Undo 的提示，检查状态栏按钮可点击、提示进出时无遮挡。
 
