@@ -239,6 +239,8 @@ auto EditorWorkspaceState::switchActiveAuthoringDocument(Tina::Editor::EditorDoc
         std::swap(tileLayers_, suspended->tileLayers);
         tileLayerRowsRevision_ = 0;
         tileLayerRevealPending_ = true;
+        tileObjectRevealPending_ = true;
+        tileObjectPlacement_.reset();
         tileRegion_ = {};
         tileStroke_ = {};
         hoveredTileCell_.reset();

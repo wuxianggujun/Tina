@@ -36,6 +36,7 @@ add_library(tina_editor_app STATIC
     EditorWorkspaceSpriteAssetPicker.cpp
     EditorWorkspaceStatus.cpp
     EditorWorkspaceTileMap.cpp
+    EditorWorkspaceTileObjects.cpp
     EditorWorkspaceUiBuild.cpp
     EditorWorkspaceUiRecipes.cpp
     EditorWorkspaceUiRecipes.hpp

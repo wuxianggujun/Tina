@@ -201,6 +201,8 @@ auto EditorWorkspaceState::inspectorFieldCommitCommand(
     }
     if (field == inspectorParentStableId_) return EditorCommand::SceneReparent;
     if (field == tileLayerName_) return EditorCommand::RenameTileLayer;
+    if (field == tileObjectName_) return EditorCommand::RenameTileObject;
+    if (field == tileObjectArchetype_) return EditorCommand::SetTileObjectArchetype;
     for (const auto axis : inspectorTools_.fields) {
         if (axis == field) return EditorCommand::ApplyTransform;
     }
@@ -268,6 +270,11 @@ auto EditorWorkspaceState::inspectorFieldIsBeingEdited(
 InspectorTarget EditorWorkspaceState::inspectorFieldTarget(EditorCommand command) const noexcept
 {
     const auto target = inspectorTarget();
+    if (command == EditorCommand::RenameTileObject || command == EditorCommand::SetTileObjectArchetype) {
+        auto owner = target.documentOnly();
+        owner.selection = tileLayers_.selectedObject;
+        return owner;
+    }
     if (command == EditorCommand::RenameTileLayer) {
         auto owner = target.documentOnly();
         owner.selection = tileLayers_.active;
@@ -279,6 +286,8 @@ InspectorTarget EditorWorkspaceState::inspectorFieldTarget(EditorCommand command
 bool EditorWorkspaceState::inspectorCommandInContext(EditorCommand command) const noexcept
 {
     if (command == EditorCommand::RenameTileLayer) return tileMapEditingContext();
+    if (command == EditorCommand::RenameTileObject || command == EditorCommand::SetTileObjectArchetype)
+        return objectLayerActive() && tileLayers_.selectedObject && !tileObjectPlacement_;
     if (command == EditorCommand::FxApplyProperties) return fxEditingContext();
     return sceneDocumentActive() && !assetInspectorActive_;
 }
@@ -394,7 +403,7 @@ auto EditorWorkspaceState::processInspectorFieldCommit(
         }
         if (!discarded.changed) return Tina::Core::success();
         if (discarded.baselineTextUtf8) return tree.setText(discarded.field, *discarded.baselineTextUtf8);
-        if (discarded.command == EditorCommand::RenameTileLayer) return refreshTileLayerUi(tree);
+        if (tileMapEditingContext()) return refreshTileLayerUi(tree);
         // Focus and the first paste can arrive together, before a baseline
         // exists. Re-read the owning group, including multi-selection "Mixed".
         return discarded.command == EditorCommand::ApplyTransform || discarded.command == EditorCommand::SceneReparent

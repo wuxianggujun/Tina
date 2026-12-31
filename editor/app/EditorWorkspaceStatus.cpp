@@ -1383,6 +1383,12 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     std::string statusSelection = "Selected: ";
     if (tileMapEditingContext()) {
         if (const auto* layer = activeTileLayer()) statusSelection = layer->label;
+        if (const auto* object = tileObject(tileLayers_.selectedObject)) {
+            const auto& shape = object->shape;
+            statusSelection += std::format("  |  #{} ({:.2f}, {:.2f})", object->id, shape.x, shape.y);
+            if (shape.kind == AssetFormat::TileMapObjectKind::Rectangle)
+                statusSelection += std::format("  {:.2f} x {:.2f}", shape.width, shape.height);
+        }
         if (tileRegion_.selection) {
             const auto& region = *tileRegion_.selection;
             statusSelection += std::format("  |  {} x {} at ({}, {})", region.width, region.height, region.x, region.y);
@@ -1408,7 +1414,8 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     }
     const u32 selectedStableId = stableEntityIdForHierarchyItem(selectionKey_);
     const bool tileMapContextVisible = tileMapEditingContext();
-    tilePaletteGridLayout_.visibility = tileMapContextVisible
+    const bool objectContext = objectLayerActive();
+    tilePaletteGridLayout_.visibility = tileMapContextVisible && !objectContext
         ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
     if (auto status = tree.setLayoutStyle(tilePaletteGrid_, tilePaletteGridLayout_); !status) {
         return status;
@@ -1449,6 +1456,10 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
         return status;
     }
     if (auto status = publishContextVisibility(tileLayerList_, tileMapContextVisible); !status) return status;
+    if (auto status = publishContextVisibility(tileObjectList_, objectContext); !status) return status;
+    for (auto& row : tileObjectRowsUi_) {
+        if (auto status = publishContextVisibility(row, objectContext); !status) return status;
+    }
     for (auto& row : inspectorTileMapActionRows_) {
         if (auto status = publishContextVisibility(row, tileMapContextVisible);
             !status) {
@@ -1590,6 +1601,7 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
             authoringEnabled() && projectAssets_.visibleItemCount() != 0U); !status) return status;
     const bool tileMapControlsEnabled = authoringEnabled() && tileMapEditingContext();
     if (auto status = tree.setEnabled(tileLayerList_.root, tileMapControlsEnabled); !status) return status;
+    if (auto status = tree.setEnabled(tileObjectList_.root, tileMapControlsEnabled && objectContext); !status) return status;
     for (const auto& [control, command] : tileLayerControls()) {
         if (auto status = tree.setEnabled(control, tileLayerCommandAvailability(command).enabled); !status) return status;
     }
@@ -1599,7 +1611,7 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     if (auto status = tree.setEnabled(bakeNavigationButton_, tileMapControlsEnabled); !status) {
         return status;
     }
-    if (auto status = tree.setEnabled(generateTileMapGameplayButton_, tileMapControlsEnabled);
+    if (auto status = tree.setEnabled(generateTileMapGameplayButton_, tileMapControlsEnabled && gameplaySourceLayer() != 0U);
         !status) {
         return status;
     }

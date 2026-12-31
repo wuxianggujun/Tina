@@ -19,6 +19,9 @@ bool EditorWorkspaceState::canWriteActiveTiles() const noexcept {
 
 void EditorWorkspaceState::selectTileLayer(AssetFormat::TileMapLayerId id) noexcept {
     tileLayers_.active = id;
+    tileLayers_.selectedObject = 0;
+    tileLayerRowsRevision_ = 0;
+    tileObjectPlacement_.reset();
     tileStroke_ = {};
     tileRegion_.cancelSelection();
     hoveredTileCell_.reset();
@@ -41,6 +44,7 @@ try {
         tileMapWidthCells_ = root->widthCells;
         tileMapHeightCells_ = root->heightCells;
         tileMapChunkSizeCells_ = root->chunkSizeCells;
+        tileMapCellSize_ = root->cellSizeMeters;
         bool rebuild = tileLayerRows_.size() != root->layerCount;
         for (Core::u16 i = 0; !rebuild && i < root->layerCount; ++i) {
             const auto layer = root->layerAt(i);
@@ -103,18 +107,20 @@ try {
             tileLayerRevealPending_ = true;
             viewportViewModeRefreshPending_ = true;
         }
+        if (tileLayerRows_.empty()) return Core::failure(Core::CoreErrorCode::Internal, "TileMap has no layers");
+        if (!activeTileLayer()) {
+            const auto tile = std::ranges::find(tileLayerRows_, AssetFormat::TileMapLayerKind::Tile, &TileLayerRow::kind);
+            selectTileLayer(tile == tileLayerRows_.end() ? tileLayerRows_.front().id : tile->id);
+        }
+        if (auto status = rebuildTileObjects(tree, *root); !status) return status;
         tileLayerRowsRevision_ = tileMapDocument_.revision();
     }
-    if (tileLayerRows_.empty()) return Core::failure(Core::CoreErrorCode::Internal, "TileMap has no layers");
     const auto summary = std::format("{} x {}  |  {} layers  |  {} cells\n{} chunks  |  Rev {}  |  Nav {}",
         tileMapWidthCells_, tileMapHeightCells_, tileLayerRows_.size(), tileMapDocument_.nonEmptyCellCount(),
         tileMapDocument_.chunkCount(), tileMapDocument_.revision(),
         navigationDocument_.isDirtyFor(tileMapDocument_.revision()) ? "Dirty" : "Current");
     if (auto status = tree.setText(tileMapStatus_, summary); !status) return status;
-    if (!activeTileLayer()) {
-        const auto tile = std::ranges::find(tileLayerRows_, AssetFormat::TileMapLayerKind::Tile, &TileLayerRow::kind);
-        selectTileLayer(tile == tileLayerRows_.end() ? tileLayerRows_.front().id : tile->id);
-    }
+    if (auto status = refreshTileObjectUi(tree); !status) return status;
     const auto& row = *activeTileLayer();
     if (tileLayerRevealPending_) {
         const auto index = static_cast<Core::usize>(&tileLayerRows_.back() - &row);
@@ -134,15 +140,41 @@ auto EditorWorkspaceState::processTileLayerInput(Tina::PrimaryWindowUITreeUpdate
     const auto list = tileLayerList_.root;
     auto selection = tree.listViewSelection(list);
     if (!selection) return Core::failure(std::move(selection.error()));
+    AssetFormat::TileMapObjectId clickedObject = 0;
+    if (objectLayerActive()) {
+        auto object = tree.listViewSelection(tileObjectList_.root);
+        if (!object) return Core::failure(std::move(object.error()));
+        if (object->hasValue() && object->key != tileLayers_.selectedObject)
+            clickedObject = static_cast<AssetFormat::TileMapObjectId>(object->key);
+    }
     // Blur can commit a rename and rebuild the list. Snapshot the clicked key
     // first and finish the draft against the layer which owned the field.
     if (auto status = processInspectorFieldCommit(tree, context); !status) return status;
     if (selection->hasValue() && selection->key != tileLayers_.active && authoringEnabled() &&
         std::ranges::contains(tileLayerRows_, selection->key, &TileLayerRow::id)) {
-        if (pendingEditorCommand_ && pendingEditorCommand_->command >= EditorCommand::PaintTile &&
-            pendingEditorCommand_->command <= EditorCommand::LowerTileLayer) pendingEditorCommand_.reset();
+        if (pendingEditorCommand_ && ((pendingEditorCommand_->command >= EditorCommand::PaintTile &&
+            pendingEditorCommand_->command <= EditorCommand::DeleteTileObject) ||
+            commandPending(EditorCommand::GenerateTileMapGameplay))) pendingEditorCommand_.reset();
         selectTileLayer(static_cast<AssetFormat::TileMapLayerId>(selection->key));
         if (auto status = refreshAuthoringUi(tree); !status) return status;
+    } else if (clickedObject && tileObject(clickedObject) && authoringEnabled()) {
+        if (pendingEditorCommand_ && pendingEditorCommand_->command >= EditorCommand::PlaceTilePoint &&
+            pendingEditorCommand_->command <= EditorCommand::DeleteTileObject) pendingEditorCommand_.reset();
+        tileStroke_ = {};
+        tileRegion_.pending.reset();
+        selectTileObject(clickedObject);
+        if (auto status = refreshAuthoringUi(tree); !status) return status;
+    }
+    if (tileObjectRevealPending_ && objectLayerActive()) {
+        auto metrics = tree.listViewMetrics(tileObjectList_.root);
+        if (!metrics) return Core::failure(std::move(metrics.error()));
+        if (metrics->viewportSize.height > 0.0F && metrics->logicalItemCount == tileObjectRows_.size()) {
+            if (const auto* row = tileObject(tileLayers_.selectedObject)) {
+                if (auto status = tree.scrollListViewToIndex(tileObjectList_.root,
+                        static_cast<Core::usize>(row - tileObjectRows_.data())); !status) return status;
+            }
+            tileObjectRevealPending_ = false;
+        }
     }
     if (tileLayerRevealPending_) {
         auto metrics = tree.listViewMetrics(list);
@@ -247,7 +279,7 @@ auto EditorWorkspaceState::viewportTileCellAtPosition(
         return std::nullopt;
     }
     const auto world = unprojectViewportPoint2D(position);
-    const float cellSize = previewTileMap_ ? previewTileMap_->cellSizeMeters() : 1.0F;
+    const float cellSize = tileMapCellSize_;
     if (!world || !(cellSize > 0.0F)) {
         return std::nullopt;
     }
@@ -306,6 +338,7 @@ void EditorWorkspaceState::appendViewportTileStrokeCell(u32 x, u32 y) noexcept {
 auto EditorWorkspaceState::beginViewportTileStroke(
     Tina::Platform::PointerId pointer,
     UI::UILogicalPoint position, bool forceSelection) noexcept -> bool{
+    if (objectLayerActive()) return beginTileObjectStroke(pointer, position);
     if (!authoringEnabled() || !tileMapEditingContext() ||
         !canReadActiveTiles() || (viewportToolMode_ != ViewportToolMode::Select && !canWriteActiveTiles()) ||
         (viewportToolMode_ != ViewportToolMode::Select &&
@@ -348,11 +381,16 @@ auto EditorWorkspaceState::beginViewportTileStroke(
 }
 
 auto EditorWorkspaceState::updateViewportTileStroke(
-    Tina::Platform::PointerId pointer,
+    const UI::UIPointerInputEvent& input,
     const std::optional<Tina::Editor::TileMapAuthoringCellEdit>& cell) noexcept -> bool{
-    if (!tileStroke_.captured || pointer != tileStroke_.pointer ||
+    if (!tileStroke_.captured || input.pointer != tileStroke_.pointer ||
         tileStroke_.commitRequested || tileStroke_.cancelRequested) {
         return false;
+    }
+    if (tileStroke_.gesture == TileGesture::Object) {
+        tileStroke_.object.current = input.position;
+        tileStroke_.object.fine = input.modifiers.shift;
+        return true;
     }
     if (!cell.has_value()) {
         // A trip outside the canvas breaks the line. Never draw a shortcut
@@ -572,13 +610,22 @@ auto EditorWorkspaceState::processTileRegionAction(Tina::PrimaryWindowUITreeUpda
     -> Core::Status{
     const auto action = std::exchange(tileRegion_.pending, std::nullopt);
     if (!action || !tileMapEditingContext() || !authoringEnabled() || workspaceShortcutsBlocked() ||
-        viewportToolMode_ != ViewportToolMode::Select || viewportNavigationDrag_.captured ||
-        !canReadActiveTiles()) return Core::success();
-    if ((*action == TileRegionAction::Paste || *action == TileRegionAction::Clear) &&
-        !canWriteActiveTiles()) return Core::success();
+        viewportToolMode_ != ViewportToolMode::Select || viewportNavigationDrag_.captured) return Core::success();
     auto dialogOpen = hasOpenWorkspaceDialog(tree);
     if (!dialogOpen) return Core::failure(std::move(dialogOpen.error()));
     if (*dialogOpen) return Core::success();
+
+    if (objectLayerActive()) {
+        if (*action == TileRegionAction::Cancel) {
+            selectTileObject(tileObjectPlacement_ ? tileLayers_.selectedObject : 0U);
+            return refreshAuthoringUi(tree);
+        }
+        if (*action == TileRegionAction::Clear && tileLayerCommandAvailability(EditorCommand::DeleteTileObject).enabled)
+            return executeEditorCommand(tree, EditorCommand::DeleteTileObject);
+        return Core::success();
+    }
+    if (!canReadActiveTiles() || ((*action == TileRegionAction::Paste || *action == TileRegionAction::Clear) &&
+        !canWriteActiveTiles())) return Core::success();
 
     if (*action == TileRegionAction::Cancel) {
         if (tileRegion_.placing) {
@@ -672,6 +719,7 @@ auto EditorWorkspaceState::processViewportTileStroke(
         return processTileRegionAction(tree);
     }
     tileRegion_.pending.reset();
+    if (tileStroke_.gesture == TileGesture::Object) return processTileObjectStroke(tree);
     // A document change owns its own feedback (for example Undo). For a
     // cancelled gesture on the same revision, clear the previous paint result.
     const bool sameDocument = tileMapEditingContext() && authoringEnabled() &&
@@ -856,6 +904,15 @@ auto EditorWorkspaceState::tileLayerCommandAvailability(EditorCommand command) c
     if (!row) return {.reason = "Select a layer"};
     if (command == EditorCommand::ToggleTileLayerLock) return {.enabled = true};
     if (row->locked) return {.reason = "Unlock the selected layer first"};
+    if (command >= EditorCommand::PlaceTilePoint && command <= EditorCommand::DeleteTileObject) {
+        if (!row->visible || !objectLayerActive()) return {.reason = "Select a visible object layer"};
+        if (command == EditorCommand::PlaceTilePoint || command == EditorCommand::PlaceTileRectangle) {
+            if (tileMapObjectCount_ >= tileMapDocument_.config().objectCapacity) return {.reason = "Object limit reached"};
+        } else if (tileObjectPlacement_ || !tileObject(tileLayers_.selectedObject)) {
+            return {.reason = "Select an object first"};
+        }
+        return {.enabled = true};
+    }
     if (command == EditorCommand::RaiseTileLayer && row == &tileLayerRows_.back())
         return {.reason = "Already at the top"};
     if (command == EditorCommand::LowerTileLayer && row == &tileLayerRows_.front())
@@ -877,6 +934,8 @@ auto EditorWorkspaceState::editTileLayer(Tina::PrimaryWindowUITreeUpdater& tree,
     }
     if (command == EditorCommand::AddTileLayer) return addTileMapLayer(AssetFormat::TileMapLayerKind::Tile);
     if (command == EditorCommand::AddObjectLayer) return addTileMapLayer(AssetFormat::TileMapLayerKind::Object);
+    if (command >= EditorCommand::PlaceTilePoint && command <= EditorCommand::DeleteTileObject)
+        return editTileObject(tree, command);
     const auto& row = *activeTileLayer();
     switch (command) {
     case EditorCommand::PaintTile:
@@ -970,7 +1029,7 @@ auto EditorWorkspaceState::updateViewportTileCursorVisual(
     if (cameraTransform == nullptr) {
         return hideRemaining();
     }
-    const float cellSize = previewTileMap_ ? previewTileMap_->cellSizeMeters() : 1.0F;
+    const float cellSize = tileMapCellSize_;
     // Project all four corners. An axis-aligned screen rectangle is not the
     // outline of a logical rectangle under an isometric basis.
     const auto outline = [&](u32 minX, u32 minY, u32 maxX, u32 maxY,

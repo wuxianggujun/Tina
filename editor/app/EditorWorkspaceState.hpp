@@ -277,6 +277,7 @@ inline constexpr u32 AutoDemoFixtureCatalogAssetsLoaded = 12;
 inline constexpr u32 InitialTileMapWidthCells = 8;
 inline constexpr u32 InitialTileMapHeightCells = 4;
 inline constexpr u32 TileMapAuthoringLayerCapacity = 16;
+inline constexpr u32 TileMapAuthoringObjectCapacity = 128;
 inline constexpr u32 InitialTileMapCellCount = 12;
 inline constexpr u32 InitialTileMapChunkCount = 2;
 inline constexpr Tina::AssetFormat::TileMapLayerId InitialTileMapLayerId = 1;
@@ -850,7 +851,20 @@ struct TileRegion final {
 };
 
 enum class TileRegionAction : u8 { Copy, Paste, Clear, Cancel };
-enum class TileGesture : u8 { Brush, Select, Move, Paste };
+enum class TileGesture : u8 { Brush, Select, Move, Paste, Object };
+
+struct TileObjectShape final {
+    AssetFormat::TileMapObjectKind kind{};
+    float x{}, y{}, width{}, height{};
+    bool operator==(const TileObjectShape&) const = default;
+};
+
+struct TileObjectDrag final {
+    AssetFormat::TileMapObjectId id{};
+    UI::UILogicalPoint start{}, current{};
+    bool resize = false;
+    bool fine = false;
+};
 
 struct TileRegionState final {
     u64 revision = 0;
@@ -891,6 +905,7 @@ struct ViewportTileBrushStroke final {
     bool captured = false;
     bool commitRequested = false;
     bool cancelRequested = false;
+    TileObjectDrag object{};
 
     [[nodiscard]] bool exceedsCapacity() const noexcept {
         if (!rectangle) return freehandOverflow;
@@ -2643,6 +2658,12 @@ enum class EditorCommand : u32 {
     RenameTileLayer,
     RaiseTileLayer,
     LowerTileLayer,
+    PlaceTilePoint,
+    PlaceTileRectangle,
+    RenameTileObject,
+    SetTileObjectArchetype,
+    ToggleTileObject,
+    DeleteTileObject,
     AddTileLayer,
     AddObjectLayer,
     CookTileMapPreview,
@@ -3641,6 +3662,7 @@ struct LoadedProjectAssetDocument final {
 // Editing preferences travel with the tab, outside cooked content and undo.
 struct TileLayerSession final {
     AssetFormat::TileMapLayerId active = 0;
+    AssetFormat::TileMapObjectId selectedObject = 0;
     std::vector<AssetFormat::TileMapLayerId> locked{};
 };
 
@@ -4220,7 +4242,7 @@ try {
         },
         Tina::Editor::TileMapAuthoringDocumentConfig{
             .layerCapacity = TileMapAuthoringLayerCapacity,
-            .objectCapacity = 128,
+            .objectCapacity = TileMapAuthoringObjectCapacity,
             .chunkCapacity = 128,
             .historyEntryCapacity = 16,
             .historyByteCapacity = 4U * 1024U * 1024U,
@@ -4845,7 +4867,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
         Tina::Platform::PointerId pointer,
         UI::UILogicalPoint position, bool forceSelection) noexcept;
     [[nodiscard]] bool updateViewportTileStroke(
-        Tina::Platform::PointerId pointer,
+        const UI::UIPointerInputEvent& input,
         const std::optional<Tina::Editor::TileMapAuthoringCellEdit>& cell) noexcept;
     void appendViewportTileStrokeCell(Tina::Core::u32 x, Tina::Core::u32 y) noexcept;
     [[nodiscard]] std::optional<TileRegion> tileRegionTarget() const noexcept;
@@ -5034,6 +5056,24 @@ class EditorWorkspaceState final : public Tina::IGameState {
         std::string label{};
     };
     [[nodiscard]] const TileLayerRow* activeTileLayer() const noexcept;
+    struct TileObjectRow final {
+        AssetFormat::TileMapObjectId id{};
+        TileObjectShape shape{};
+        bool visible = false;
+        std::string name{}, archetype{}, label{};
+    };
+    [[nodiscard]] bool objectLayerActive() const noexcept;
+    [[nodiscard]] AssetFormat::TileMapLayerId gameplaySourceLayer() const noexcept;
+    [[nodiscard]] const TileObjectRow* tileObject(AssetFormat::TileMapObjectId id) const noexcept;
+    void selectTileObject(AssetFormat::TileMapObjectId id) noexcept;
+    [[nodiscard]] Core::Status rebuildTileObjects(PrimaryWindowUITreeUpdater& tree,
+                                                  const AssetFormat::TileMapPayloadView& root);
+    [[nodiscard]] Core::Status refreshTileObjectUi(PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Core::Status editTileObject(PrimaryWindowUITreeUpdater& tree, EditorCommand command);
+    [[nodiscard]] bool beginTileObjectStroke(Platform::PointerId pointer, UI::UILogicalPoint position) noexcept;
+    [[nodiscard]] std::optional<TileObjectShape> tileObjectPreview() const noexcept;
+    [[nodiscard]] Core::Status processTileObjectStroke(PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Core::Status updateTileObjectOverlay(PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] bool canReadActiveTiles() const noexcept;
     [[nodiscard]] bool canWriteActiveTiles() const noexcept;
     void selectTileLayer(AssetFormat::TileMapLayerId id) noexcept;
@@ -5332,6 +5372,12 @@ class EditorWorkspaceState final : public Tina::IGameState {
             std::pair{lockTileLayerButton_, EditorCommand::ToggleTileLayerLock},
             std::pair{raiseTileLayerButton_, EditorCommand::RaiseTileLayer},
             std::pair{lowerTileLayerButton_, EditorCommand::LowerTileLayer},
+            std::pair{tilePointButton_, EditorCommand::PlaceTilePoint},
+            std::pair{tileRectangleButton_, EditorCommand::PlaceTileRectangle},
+            std::pair{tileObjectName_, EditorCommand::RenameTileObject},
+            std::pair{tileObjectArchetype_, EditorCommand::SetTileObjectArchetype},
+            std::pair{toggleTileObjectButton_, EditorCommand::ToggleTileObject},
+            std::pair{deleteTileObjectButton_, EditorCommand::DeleteTileObject},
             std::pair{addTileLayerButton_, EditorCommand::AddTileLayer},
             std::pair{addObjectLayerButton_, EditorCommand::AddObjectLayer},
         };
@@ -6026,6 +6072,11 @@ class EditorWorkspaceState final : public Tina::IGameState {
     InspectorLayoutNodeUi inspectorTileMapHeaderUi_{};
     InspectorLayoutNodeUi inspectorTileMapStatusUi_{};
     InspectorLayoutNodeUi tileLayerList_{};
+    InspectorLayoutNodeUi tileObjectList_{};
+    std::array<InspectorLayoutNodeUi, 3> tileObjectRowsUi_{};
+    UI::UINodeId tilePointButton_{}, tileRectangleButton_{}, deleteTileObjectButton_{};
+    UI::UINodeId tileObjectName_{}, tileObjectArchetype_{}, toggleTileObjectButton_{};
+    UI::UINodeId tileObjectOverlay_{};
     std::array<InspectorLayoutNodeUi, 5> inspectorTileMapActionRows_{};
     UI::UINodeId tileMapStatus_{};
     UI::UINodeId leftDockSplitView_{};
@@ -6601,6 +6652,14 @@ class EditorWorkspaceState final : public Tina::IGameState {
     u32 tileMapHeightCells_ = 0;
     u32 tileMapChunkSizeCells_ = 0;
     TileLayerSession tileLayers_{};
+    float tileMapCellSize_ = 1.0F;
+    u32 tileMapObjectCount_ = 0;
+    std::vector<TileObjectRow> tileObjectRows_{};
+    std::optional<AssetFormat::TileMapObjectKind> tileObjectPlacement_{};
+    bool tileObjectRevealPending_ = false;
+    std::vector<UI::UICanvasCommand> tileObjectCanvas_{};
+    // A 2D projection is affine. Three points capture pan, zoom and isometric basis.
+    std::optional<std::array<UI::UILogicalPoint, 3>> tileObjectProjection_{};
     std::vector<TileLayerRow> tileLayerRows_{};
     u64 tileLayerRowsRevision_ = 0;
     bool tileLayerRevealPending_ = false;
