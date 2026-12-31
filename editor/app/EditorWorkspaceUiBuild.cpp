@@ -646,9 +646,13 @@ auto EditorWorkspaceState::buildLeftDockUi(
         return Tina::Core::failure(std::move(hierarchyHeader.error()));
     }
     const auto badgeText = hierarchyCountText();
+    UI::UILayoutStyle countLayout{};
+    countLayout.size.height = UI::UILayoutLength::Px(20.0F);
+    countLayout.minMax.minWidth = UI::UILayoutLength::Px(32.0F);
+    countLayout.padding = UI::UIEdgeSpacing::HorizontalVertical(6.0F, 0.0F);
     if (auto status = storeNode(ui.createBadge(
                                     hierarchyHeader->actions, badgeText,
-                                    fixedSize(72.0F, 20.0F)),
+                                    countLayout),
                                 hierarchyCount_);
         !status) {
         return status;
@@ -677,6 +681,14 @@ auto EditorWorkspaceState::buildLeftDockUi(
     }
     hierarchySearchInput_ = hierarchySearch->textEdit;
     searchFields_[HierarchySearchField] = *hierarchySearch;
+    // Retain the search cue beside the three actions when there is still
+    // space for the clear button and a usable text edit.
+    const float iconExtent = ui.productTheme.controls.iconExtent;
+    auto searchIcon = fixedSize(iconExtent, iconExtent);
+    searchIcon.responsiveRules = UI::UIResponsiveLayoutRuleList::Of({
+        {.maxParentWidth = 96.0F, .overrides = {.visibility = UI::UIVisibility::Collapsed}},
+    });
+    if (auto status = ui.tree.setLayoutStyle(hierarchySearch->icon, searchIcon); !status) return status;
     if (auto status = storeNode(ui.createIconButton(
                                     hierarchyActions, EditorIcon::Duplicate,
                                     "Duplicate entity", {}, false),
@@ -708,6 +720,9 @@ auto EditorWorkspaceState::buildLeftDockUi(
         return Tina::Core::failure(std::move(hierarchy.error()));
     }
     hierarchyTree_ = *hierarchy;
+    hierarchyStyledRowCount_ = 0;
+    if (auto status = ui.tree.setBoxPaint(hierarchyTree_, UI::makeSolidBox(
+            ui.productTheme.colors.surfaceContainerLow)); !status) return status;
     if (auto status = ui.tree.setTextEditNavigationTarget(hierarchySearchInput_, hierarchyTree_);
         !status) {
         return status;
@@ -717,18 +732,18 @@ auto EditorWorkspaceState::buildLeftDockUi(
         .overscanRows = 1,
         .scrollBarVisibility = UI::UIScrollBarVisibility::Auto,
         .wheelStep = ui.productTheme.controls.treeRowHeight,
-        .indentation = 14.0F,
-        .disclosureExtent = 10.0F,
+        .indentation = 16.0F,
+        .disclosureExtent = 12.0F,
         .disclosureGap = 4.0F,
         .rowTextOverflow = UI::UITextOverflow::Ellipsis,
         .iconExtent = static_cast<float>(EditorIconLogicalExtent),
-        .iconGap = 6.0F,
+        .iconGap = 4.0F,
     };
     if (auto status = ui.tree.setTreeViewStyle(hierarchyTree_, hierarchyTreeStyle_); !status) {
         return status;
     }
     auto hierarchyPaint = UI::makeTreeViewPaint(ui.productTheme);
-    hierarchyPaint.disclosureColor = UI::rgb(0x98A8BD);
+    hierarchyPaint.disclosureColor = ui.productTheme.colors.onSurfaceVariant;
     hierarchyPaint.selectedItemBackgroundColor = UI::rgb(0x245284);
     hierarchyPaint.focusedSelectedItemBackgroundColor = UI::rgb(0x2B6099);
     hierarchyPaint.hoveredSelectedItemBackgroundColor = UI::rgb(0x3269A4);
@@ -766,12 +781,7 @@ auto EditorWorkspaceState::buildLeftDockUi(
     UI::UIElementDescriptor hierarchyPreselectionDescriptor =
         UI::makePanelElement(hierarchyPreselectionLayout);
     hierarchyPreselectionDescriptor.visual.boxPaint = UI::makeSolidBox(
-        UI::rgb(0x000000, 0));
-    hierarchyPreselectionDescriptor.visual.boxPaint->borderLight =
-        ui.productTheme.colors.primary;
-    hierarchyPreselectionDescriptor.visual.boxPaint->borderDark =
-        ui.productTheme.colors.primary;
-    hierarchyPreselectionDescriptor.visual.boxPaint->borderWidth = 1.0F;
+        UI::scaleColorAlpha(ui.productTheme.colors.onSurface, ui.productTheme.states.hoveredAlpha));
     hierarchyPreselectionDescriptor.pointerHitPolicy =
         UI::UIPointerHitPolicy::Ignore;
     hierarchyPreselectionDescriptor.semantics.mode = UI::UISemanticsMode::Exclude;

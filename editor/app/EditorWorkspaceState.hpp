@@ -6676,6 +6676,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::string sceneAddDescriptionUtf8_{};
     UI::UILogicalRect hierarchyTreeRect_{};
     UI::UITreeViewMetrics hierarchyTreeMetrics_{};
+    u32 hierarchyStyledRowCount_ = 0;
     UI::UITreeViewStyle hierarchyTreeStyle_{};
     UI::UILogicalRect projectAssetListRect_{};
     UI::UILogicalRect projectAssetDropTargetRect_{};
