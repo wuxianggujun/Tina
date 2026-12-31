@@ -1506,17 +1506,23 @@ auto EditorWorkspaceState::buildViewportUi(
     viewportToolbarStyle.flexContainer.gap.column = ui.productTheme.spacing.space4;
     viewportToolbarStyle.padding = UI::UIEdgeSpacing::HorizontalVertical(
         ui.productTheme.spacing.space3, ui.productTheme.spacing.space0);
-    // Keep the primary tools on the first row when both docks are squeezed.
-    // Options get a whole second row, including the longest selection labels.
+    // Reserve the same space across tools so switching modes never moves the canvas.
+    // Compact row: 120 context + 121 tools + 148 options + 28 frame + 20 spacing.
+    constexpr float contextWidth = 120.0F;
+    constexpr float singleRowWidth = 440.0F;
     viewportToolbarStyle.gridContainer.alignItems = UI::UIAxisAlignment::Center;
     viewportToolbarStyle.responsiveRules = UI::UIResponsiveLayoutRuleList::Of({
-        {.maxParentWidth = 492.0F, .overrides = {
+        {.maxParentWidth = singleRowWidth, .overrides = {
             .containerLayout = UI::UIContainerLayout::Grid,
-            .gridColumns = UI::UIGridTrackList::Of({UI::UIGridTrack::Px(134.0F),
+            .gridColumns = UI::UIGridTrackList::Of({UI::UIGridTrack::Px(contextWidth),
                 UI::UIGridTrack::Fr(), UI::UIGridTrack::Px(ui.productTheme.controls.iconButtonExtent)}),
             .gridRows = UI::UIGridTrackList::Of({UI::UIGridTrack::Px(34.0F), UI::UIGridTrack::Px(34.0F)}),
             .gap = UI::UILayoutGap::All(ui.productTheme.spacing.space1),
             .minMax = UI::UILayoutMinMaxSpec{.minHeight = UI::UILayoutLength::Px(70.0F)},
+        }},
+        {.minParentWidth = singleRowWidth, .maxParentWidth = 464.0F, .overrides = {
+            .gap = UI::UILayoutGap::All(ui.productTheme.spacing.space2),
+            .padding = UI::UIEdgeSpacing::HorizontalVertical(ui.productTheme.spacing.space2, 0.0F),
         }},
     });
     if (auto status = storeNode(
@@ -1545,9 +1551,9 @@ auto EditorWorkspaceState::buildViewportUi(
     contextLayout.gridItem = {.row = 0U, .column = 0U};
     if (auto s = storeNode(ui.createPanel(viewportToolbar, contextLayout), contextRow); !s) return s;
     viewportContextButtonLayouts_[0] = fixedSize(
-        58.0F, ui.productTheme.controls.buttonHeight);
+        52.0F, ui.productTheme.controls.buttonHeight);
     viewportContextButtonLayouts_[1] = fixedSize(
-        72.0F, ui.productTheme.controls.buttonHeight);
+        62.0F, ui.productTheme.controls.buttonHeight);
     for (UI::UILayoutStyle& layout : viewportContextButtonLayouts_) {
         layout.visibility = workspaceMode_ == WorkspaceMode::World2D
                                 ? UI::UIVisibility::Visible
@@ -1577,7 +1583,7 @@ auto EditorWorkspaceState::buildViewportUi(
         !status) {
         return status;
     }
-    viewportModeLayout_ = fixedSize(132.0F, ui.productTheme.controls.buttonHeight);
+    viewportModeLayout_ = fixedSize(contextWidth, ui.productTheme.controls.buttonHeight);
     viewportModeLayout_.visibility = workspaceMode_ == WorkspaceMode::World3D
                                          ? UI::UIVisibility::Visible
                                          : UI::UIVisibility::Collapsed;
@@ -1656,13 +1662,13 @@ auto EditorWorkspaceState::buildViewportUi(
     // The two contexts share the same toolbar space. Keep the region actions
     // as push buttons so keyboard activation never changes scene radio state.
     constexpr std::array marqueeLabels{"Replace", "Add", "Toggle"};
-    constexpr std::array marqueeWidths{68.0F, 44.0F, 58.0F};
+    constexpr std::array marqueeWidths{58.0F, 36.0F, 50.0F};
     constexpr std::array regionLabels{"Copy", "Paste", "Clear"};
     for (Core::usize i = 0; i < marqueeModeButtons_.size(); ++i) {
         const auto modeLayout = fixedSize(marqueeWidths[i], ui.productTheme.controls.buttonHeight);
         if (auto status = storeNode(ui.createSegmentedButton(marqueeOptions_.root, marqueeLabels[i], modeLayout),
                                     marqueeModeButtons_[i]); !status) return status;
-        const auto regionLayout = fixedSize(54.0F, ui.productTheme.controls.buttonHeight);
+        const auto regionLayout = fixedSize(48.0F, ui.productTheme.controls.buttonHeight);
         if (auto status = storeNode(ui.createButton(tileRegionOptions_.root, regionLabels[i],
                                                     regionLayout, false, UI::UIStyleRoleId::ButtonText),
                                     tileRegionButtons_[i]); !status) return status;
