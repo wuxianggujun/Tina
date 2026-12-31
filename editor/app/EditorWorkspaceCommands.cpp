@@ -1142,6 +1142,8 @@ namespace {
         return "Rename object";
     case EditorCommand::SetTileObjectArchetype:
         return "Set object archetype";
+    case EditorCommand::ToggleTileObjectBlocker:
+        return "Toggle navigation blocker";
     case EditorCommand::ToggleTileObject:
         return "Toggle object visibility";
     case EditorCommand::DeleteTileObject:
@@ -2315,6 +2317,7 @@ auto EditorWorkspaceState::executeEditorCommand(
     case EditorCommand::PlaceTileRectangle:
     case EditorCommand::RenameTileObject:
     case EditorCommand::SetTileObjectArchetype:
+    case EditorCommand::ToggleTileObjectBlocker:
     case EditorCommand::ToggleTileObject:
     case EditorCommand::DeleteTileObject:
     case EditorCommand::AddTileLayer:
@@ -2357,6 +2360,9 @@ auto EditorWorkspaceState::executeEditorCommand(
     }
     case EditorCommand::BakeNavigation2D:
         status = bakeAndPublishNavigation2D();
+        if (!status && !isFatalSourceImportError(status.error())) {
+            status = reportAuthoringFailure("Navigation not published. ", status.error());
+        }
         break;
     case EditorCommand::GenerateTileMapGameplay: {
         const auto sourceLayer = gameplaySourceLayer();

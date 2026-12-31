@@ -1612,8 +1612,8 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     if (auto status = tree.setEnabled(cookTileMapButton_, tileMapControlsEnabled); !status) {
         return status;
     }
-    if (auto status = tree.setEnabled(bakeNavigationButton_, tileMapControlsEnabled); !status) {
-        return status;
+    if (!tileMapControlsEnabled) {
+        if (auto status = tree.setEnabled(bakeNavigationButton_, false); !status) return status;
     }
     if (auto status = tree.setEnabled(generateTileMapGameplayButton_, tileMapControlsEnabled && gameplaySourceLayer() != 0U);
         !status) {

@@ -3310,6 +3310,13 @@ auto EditorWorkspaceState::buildInspectorUi(
     if (auto status = storeNode(ui.createButton(tileObjectRowsUi_[1].root, "Hide", fixedSize(60.0F, height)),
             toggleTileObjectButton_); !status) return status;
     if (auto status = objectField(tileObjectRowsUi_[2], "Archetype", tileObjectArchetype_); !status) return status;
+    auto& blockerRow = tileObjectRowsUi_[3];
+    if (auto status = createTileMapActionRow(blockerRow); !status) return status;
+    UI::UINodeId blockerLabel{};
+    if (auto status = storeNode(ui.createLabel(blockerRow.root, "Navigation", fixedSize(76.0F, height),
+            ui.secondaryText), blockerLabel); !status) return status;
+    if (auto status = storeNode(ui.createButton(blockerRow.root, "Select a rectangle", control),
+            tileObjectBlockerButton_); !status) return status;
 
     // The Inspector scrolls vertically. Growing to its content height would
     // expand the palette on every layout and exhaust the virtual item pool.
@@ -3370,7 +3377,13 @@ auto EditorWorkspaceState::buildInspectorUi(
         !status) {
         return status;
     }
-    auto& tileMapGameplayRow = inspectorTileMapActionRows_[4];
+    auto& navigationRow = inspectorTileMapActionRows_[4];
+    navigationRow.layout = fillWidth(rowHeight);
+    navigationRow.layout.flexItem.shrink = 0.0F;
+    if (auto status = storeNode(ui.createLabel(inspectorContent, {}, navigationRow.layout, ui.secondaryText),
+                                tileNavigationStatus_); !status) return status;
+    navigationRow.root = tileNavigationStatus_;
+    auto& tileMapGameplayRow = inspectorTileMapActionRows_[5];
     if (auto status = createTileMapActionRow(tileMapGameplayRow); !status) {
         return status;
     }
