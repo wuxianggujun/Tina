@@ -662,7 +662,8 @@ include/type token 扫描；所有 Tina imported target 的 include 都来自安
 UI/Runtime 符号，而不只依赖仓库内 header-isolation。
 `PrimaryWindowUIRootBuilder` 的 StyleClass/ColorToken 注册、token-backed stylesheet 安装与 root 创建调用，
 以及 `PrimaryWindowUITreeUpdater` 的运行期 ColorToken getter/setter，
-运行一帧后输出 `{"status":"ok","consumer":"installed-tina-sdk"}`。Headless consumer 不具备 primary
+运行一帧后输出 `{"status":"ok","consumer":"installed-tina-sdk"}`。consumer 在返回成功前显式刷新
+stdout，写入或刷新失败时输出诊断并以非零状态退出。验收同时检查退出码和捕获的 JSON。Headless consumer 不具备 primary
 window UI，样式 facade 的运行期 phase/sticky-error 行为由 `tina_runtime_ui_tests` 覆盖。所有消费者
 都只链接 `Tina::GameSDK`，验证它是唯一第一方 STATIC IMPORTED target，旧模块 targets 不存在。
 PlatformGlfw consumer 创建隐藏窗口、读取 metrics、poll 一帧；Desktop consumer 要求 `Desktop` 能力并
