@@ -55,6 +55,10 @@ inline constexpr std::array kCommandPaletteCatalog{
     CommandPaletteCatalogEntry{EditorCommand::PlayStop, "Stop", "F8"},
     CommandPaletteCatalogEntry{EditorCommand::PaintTile, "Paint Tile", {}},
     CommandPaletteCatalogEntry{EditorCommand::EraseTile, "Erase Tile", {}},
+    CommandPaletteCatalogEntry{EditorCommand::ToggleTileLayer, "Show / Hide TileMap Layer", {}},
+    CommandPaletteCatalogEntry{EditorCommand::ToggleTileLayerLock, "Lock / Unlock TileMap Layer", {}},
+    CommandPaletteCatalogEntry{EditorCommand::RaiseTileLayer, "Move TileMap Layer Up", {}},
+    CommandPaletteCatalogEntry{EditorCommand::LowerTileLayer, "Move TileMap Layer Down", {}},
     CommandPaletteCatalogEntry{EditorCommand::AddTileLayer, "Add Tile Layer", {}},
     CommandPaletteCatalogEntry{EditorCommand::AddObjectLayer, "Add Object Layer", {}},
     CommandPaletteCatalogEntry{EditorCommand::CookTileMapPreview, "Cook TileMap Preview", {}},
@@ -259,8 +263,13 @@ auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) con
                          .enabled = false, .reason = "Play session is not active"};
     case EditorCommand::PaintTile:
     case EditorCommand::EraseTile:
+    case EditorCommand::ToggleTileLayer:
+    case EditorCommand::ToggleTileLayerLock:
+    case EditorCommand::RaiseTileLayer:
+    case EditorCommand::LowerTileLayer:
     case EditorCommand::AddTileLayer:
     case EditorCommand::AddObjectLayer:
+        return tileLayerCommandAvailability(command);
     case EditorCommand::CookTileMapPreview:
     case EditorCommand::BakeNavigation2D:
     case EditorCommand::GenerateTileMapGameplay:

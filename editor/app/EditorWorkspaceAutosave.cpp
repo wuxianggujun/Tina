@@ -823,16 +823,18 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         dirty = !savedBaselineMatches(session->savedBaseline, *target);
         if (target == &tileMapDocument_) {
             if (target->tilesetId() != previousTileset) tileMapUsesPlaceholderTileset_ = false;
+            tileLayers_ = {};
+            tileLayerRowsRevision_ = 0;
+            pendingTilePickFeedback_ = {};
             tileStroke_ = {};
             tileRegion_ = {};
             hoveredTileCell_.reset();
             lastPaintedTile_.reset();
             refreshPreview = workspaceMode_ == WorkspaceMode::World2D;
             if (!refreshPreview) previewAssetBindingsRefreshPending_ = true;
-        } else if (target->tilesetId() != previousTileset) {
-            if (auto* suspended = findSuspendedAuthoringDocument(key)) {
-                suspended->usesPlaceholderBinding = false;
-            }
+        } else if (auto* suspended = findSuspendedAuthoringDocument(key)) {
+            suspended->tileLayers = {};
+            if (target->tilesetId() != previousTileset) suspended->usesPlaceholderBinding = false;
         }
         break;
     }
