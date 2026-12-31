@@ -216,7 +216,16 @@ class FreeTypeTextRasterizer final : public IUITextRasterizer {
             {
                 auto image = ensureImage(shaped.face, shaped.glyphIndex, style, scale);
                 if (!image) { return Core::failure(image.error()); }
-                const UIBakedGlyph& cached = **image;
+                CachedImage& entry = **image;
+                const UIBakedGlyph& cached = entry.glyph;
+                // Resolve even seeded images on first use. Zero is a valid glyph advance,
+                // but a live face always has a nonzero em size and an immutable HB scale.
+                if (entry.unitsPerEm == 0.0F)
+                {
+                    const auto* font = m_shaper->m_impl->face(entry.face);
+                    entry.nominalAdvanceUnits = static_cast<float>(hb_font_get_glyph_h_advance(font->hb, cached.glyphIndex));
+                    entry.unitsPerEm = static_cast<float>(font->unitsPerEm);
+                }
                 m_glyphs.push_back(UITextGlyphRaster{
                     .face = shaped.face, .glyphIndex = shaped.glyphIndex,
                     .clusterByteBegin = shaped.clusterByteBegin, .clusterByteEnd = shaped.clusterByteEnd,
@@ -230,9 +239,7 @@ class FreeTypeTextRasterizer final : public IUITextRasterizer {
                     .logicalHeight = static_cast<float>(cached.height) * style.logicalSize / cached.rasterSize.y,
                     .rasterSize = cached.rasterSize, .imageKind = cached.imageKind,
                     .distanceRange = cached.distanceRange,
-                    .nominalAdvance = static_cast<float>(hb_font_get_glyph_h_advance(
-                        m_shaper->m_impl->face(shaped.face)->hb, shaped.glyphIndex)) * style.logicalSize /
-                        m_shaper->m_impl->face(shaped.face)->unitsPerEm,
+                    .nominalAdvance = entry.nominalAdvanceUnits * style.logicalSize / entry.unitsPerEm,
                 });
             }
             return UITextRasterBatch{run->metrics, run->baselineFromLineTop, m_glyphs,
@@ -247,32 +254,38 @@ class FreeTypeTextRasterizer final : public IUITextRasterizer {
     UITextRasterizerCapacity capacity() const noexcept override { return m_capacity; }
 
   private:
-    struct CachedImage final { UIFontFaceId face{}; UIBakedGlyph glyph{}; };
+    struct CachedImage final {
+        UIFontFaceId face{};
+        UIBakedGlyph glyph{};
+        // Keep both operands to preserve multiply-then-divide rounding at fractional sizes.
+        float nominalAdvanceUnits = 0.0F;
+        float unitsPerEm = 0.0F;
+    };
 
-    const UIBakedGlyph* findImage(UIFontFaceId face, u32 glyph, UIGlyphDevicePixelSize size) const noexcept
+    CachedImage* findImage(UIFontFaceId face, u32 glyph, UIGlyphDevicePixelSize size) noexcept
     {
         usize bucket = imageHash(face, glyph, size) & (m_lookup.size() - 1U);
         for (usize probe = 0; probe < m_lookup.size(); ++probe)
         {
             const u32 index = m_lookup[bucket];
             if (index == EmptyImage) { return nullptr; }
-            const CachedImage& image = m_images[index];
+            CachedImage& image = m_images[index];
             if (image.face == face && image.glyph.glyphIndex == glyph && image.glyph.rasterSize == size)
             {
-                return &image.glyph;
+                return &image;
             }
             bucket = (bucket + 1U) & (m_lookup.size() - 1U);
         }
         return nullptr;
     }
 
-    const UIBakedGlyph* publishImage(UIFontFaceId face, const UIBakedGlyph& glyph)
+    CachedImage* publishImage(UIFontFaceId face, const UIBakedGlyph& glyph)
     {
         usize bucket = imageHash(face, glyph.glyphIndex, glyph.rasterSize) & (m_lookup.size() - 1U);
         while (m_lookup[bucket] != EmptyImage) { bucket = (bucket + 1U) & (m_lookup.size() - 1U); }
         m_lookup[bucket] = static_cast<u32>(m_images.size());
         m_images.push_back({face, glyph});
-        return &m_images.back().glyph;
+        return &m_images.back();
     }
 
     Core::Status checkPixelBudget(u32 width, u32 height) const
@@ -285,12 +298,12 @@ class FreeTypeTextRasterizer final : public IUITextRasterizer {
         return Core::success();
     }
 
-    Core::Result<const UIBakedGlyph*> ensureImage(UIFontFaceId faceId, u32 glyphIndex,
-                                                 UITextStyle style, UITextRasterScale scale)
+    Core::Result<CachedImage*> ensureImage(UIFontFaceId faceId, u32 glyphIndex,
+                                          UITextStyle style, UITextRasterScale scale)
     {
         constexpr UIGlyphDevicePixelSize msdfSize{UITextMsdfPixelsPerEm, UITextMsdfPixelsPerEm};
-        if (const auto* cached = findImage(faceId, glyphIndex, msdfSize); cached != nullptr &&
-            cached->imageKind == UIGlyphImageKind::Msdf) { return cached; }
+        if (auto* cached = findImage(faceId, glyphIndex, msdfSize); cached != nullptr &&
+            cached->glyph.imageKind == UIGlyphImageKind::Msdf) { return cached; }
         auto* font = m_shaper->m_impl->face(faceId);
         if (font == nullptr) { return Core::failure(UIErrorCode::InvalidFont, "Shaped glyph references a stale face"); }
         FT_Face face = font->ft;
@@ -316,7 +329,7 @@ class FreeTypeTextRasterizer final : public IUITextRasterizer {
             else { sized = FT_Set_Pixel_Sizes(face, requested.x, requested.y); }
             if (sized != 0) { return Core::failure(UIErrorCode::InvalidFont, "Unable to select a color font strike"); }
             const UIGlyphDevicePixelSize actual{face->size->metrics.x_ppem, face->size->metrics.y_ppem};
-            if (const auto* cached = findImage(faceId, glyphIndex, actual); cached != nullptr) { return cached; }
+            if (auto* cached = findImage(faceId, glyphIndex, actual); cached != nullptr) { return cached; }
             if (FT_Load_Glyph(face, glyphIndex, FT_LOAD_COLOR | FT_LOAD_DEFAULT) == 0 &&
                 (face->glyph->format == FT_GLYPH_FORMAT_BITMAP || FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL) == 0) &&
                 face->glyph->bitmap.pixel_mode == FT_PIXEL_MODE_BGRA)
