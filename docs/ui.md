@@ -1115,6 +1115,9 @@ SetTextValue；`context.input().performAccessibilityAction()` 在 owner thread �
 enabled/read-only/range 与 UTF-8，再复用控件默认行为。平台 adapter 只负责线程 marshal 和平台协议映射，
 不能直接修改 retained storage。
 
+动作通过节点槽位直接查找已发布的语义条目，并核对完整节点 ID 和动作位。索引每个节点槽位占 4 字节，
+在语义提交成功时才更新。提交失败后，动作仍按上一次成功发布的语义条目校验。
+
 **Windows UIA 私有 adapter（UI-002，可选）：** `TINA_BUILD_UI_UIA=ON`（Windows-only）时构建
 `tina_ui_uia` 并让 `tina_runtime` 在 WindowSurface 产品路径上自动接线：
 

@@ -351,5 +351,76 @@ TEST(UIAccessibilityTest, ActionsPreserveControlCallbacksAndRejectIncompatibleTa
     EXPECT_EQ(unpublishedActivations, 0U);
 }
 
+TEST(UIAccessibilityTest, ActionsUseLastSuccessfulSemanticsPublication)
+{
+    auto windows = WindowPool::Create(1);
+    ASSERT_TRUE(windows.has_value());
+    auto context = createContext(*windows->tryEmplace(1), {
+        .nodeCapacity = 8,
+        .rootCapacity = 1,
+        .paintSnapshotCapacity = 16,
+        .buttonActionCapacity = 4,
+        .textByteCapacity = 2,
+    });
+    ASSERT_NE(context, nullptr);
+    auto root = createRoot(*context);
+    ASSERT_TRUE(root.hasValue());
+    auto updater = createUpdater(*context, root);
+    const auto rootNode = root.rootNodeId();
+    assertOk(updater.setLayoutStyle(rootNode, fixedSize(200.0F, 160.0F)));
+
+    auto first = updater.createElement(rootNode, UI::makeButtonElement());
+    auto retained = updater.createElement(rootNode, UI::makeButtonElement());
+    ASSERT_TRUE(first.has_value());
+    ASSERT_TRUE(retained.has_value());
+    assertOk(updater.setLayoutStyle(*first, fixedSize(80.0F, 24.0F)));
+    assertOk(updater.setLayoutStyle(*retained, fixedSize(80.0F, 24.0F)));
+    u32 activations = 0;
+    assertOk(updater.setButtonAction(*retained, UI::UIButtonActionCallback(
+        [&](const UI::UIButtonActionEvent&) noexcept { ++activations; })));
+    const auto commit = [&] { return context->publication().commitLayout({.width = 200.0F, .height = 160.0F}); };
+    const auto invoke = [&](UI::UINodeId node) {
+        return context->input().performAccessibilityAction({.kind = UI::UIAccessibilityActionKind::Invoke, .node = node});
+    };
+    assertOk(commit());
+    const u64 oldRevision = context->publication().committedSemantics().semanticsRevision();
+    assertOk(updater.destroy(*first));
+
+    auto replacement = updater.createElement(rootNode, UI::makeButtonElement());
+    ASSERT_TRUE(replacement.has_value());
+    ASSERT_EQ(replacement->index(), first->index());
+    ASSERT_NE(*replacement, *first);
+    assertOk(updater.setLayoutStyle(*replacement, fixedSize(80.0F, 24.0F)));
+    const auto unpublished = invoke(*replacement);
+    ASSERT_FALSE(unpublished.has_value());
+    EXPECT_EQ(unpublished.error().code, UI::UIErrorCode::InvalidAccessibilityAction);
+
+    auto groupDescriptor = UI::makePanelElement();
+    groupDescriptor.semantics = {
+        .mode = UI::UISemanticsMode::MergeDescendants,
+        .role = UI::UISemanticsRole::Group,
+        .name = "a",
+    };
+    auto group = updater.createElement(rootNode, groupDescriptor);
+    ASSERT_TRUE(group.has_value());
+    auto label = updater.createElement(*group, UI::makeLabelElement("b"));
+    ASSERT_TRUE(label.has_value());
+    assertOk(updater.setLayoutStyle(*group, fixedSize(80.0F, 24.0F)));
+    assertOk(updater.setLayoutStyle(*label, fixedSize(60.0F, 16.0F)));
+
+    const auto overflow = commit();
+    ASSERT_FALSE(overflow.has_value());
+    EXPECT_EQ(overflow.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_EQ(context->publication().committedSemantics().semanticsRevision(), oldRevision);
+    assertOk(invoke(*retained));
+    EXPECT_EQ(activations, 1U);
+
+    assertOk(updater.destroy(*group));
+    assertOk(commit());
+    assertOk(invoke(*retained));
+    assertOk(invoke(*replacement));
+    EXPECT_EQ(activations, 2U);
+}
+
 } // namespace
 } // namespace Tina::Tests

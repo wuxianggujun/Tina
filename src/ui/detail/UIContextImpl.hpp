@@ -235,6 +235,7 @@ struct UIContext::Impl final {
     std::pmr::vector<UICommittedPaintEntry> publishedPaint;
     std::pmr::vector<UICommittedPaintEntry> candidatePaint;
     std::array<std::pmr::vector<UISemanticsEntry>, 2> committedSemanticsBuffers;
+    std::pmr::vector<u32> committedSemanticsIndexByNodeIndex;
     // Semantics entries borrow from the published buffer's private text copy;
     // mutating the live widget text arena must not rewrite an older snapshot.
     std::array<std::pmr::vector<char>, 2> committedSemanticsTextBuffers;
