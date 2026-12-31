@@ -213,7 +213,7 @@ try {
 字形平移、选区覆盖和光标宽度。滚动后红色通道最多差 1 级，内容框外保持黑色。失焦后应恢复行首文字，
 选区和光标都消失。测试通过公开接口设置焦点和选区，未模拟鼠标或输入法。
 
-## 安装版 SDK 单行输入框拖选与输入法测试
+## 安装版 SDK 输入框拖选与输入法测试
 
 带 `UIFreetype` 的 Desktop SDK 可单独构建 `tina_sdk_text_drag_probe`。复用上一节的 CMake 配置，
 在同一个 PowerShell 窗口执行下列命令。这个测试使用思源黑体的等宽汉字，字号为 11.875 逻辑像素。
@@ -228,6 +228,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'TextEdit drag check failed' }
     & "$build/Release/tina_sdk_text_drag_probe.exe" --ime
     if ($LASTEXITCODE -ne 0) { throw 'TextEdit IME check failed' }
+    & "$build/Release/tina_sdk_text_drag_probe.exe" --ime-multiline
+    if ($LASTEXITCODE -ne 0) { throw 'Multiline TextEdit IME check failed' }
 } finally {
     $env:PATH, $env:TINA_UI_FONT_PATH = $savedPath, $savedFont
 }
@@ -246,7 +248,14 @@ try {
 正文只替换一次，确认时字形和光标保持原位，预编辑颜色消失。失焦后平台应收到空的插入位置。
 测试分别核对更新阶段的正文与选区、平台收到的逻辑光标矩形和绘制指令中的字形、选区与光标。
 
-两种模式都用受控平台帧模拟 100%、125%、150%、175%、200% 缩放，验证到渲染指令提交为止。
+加 `--ime-multiline` 时每档提交 15 帧。首帧记录十二个汉字，随后启用两行可见、每行两字的
+`SoftWrap` 视口。选中“背包”后，第一行显示选区，第二行的“装”前显示光标。预编辑从“技”变为
+“技能书页”后，仅移动组合光标使视口在“技能／书页”和“书页／装备”之间往返。每帧核对可见字形、
+预编辑着色、裁剪框、选区和光标所在行，以及平台收到的逻辑矩形。取消后须恢复原来的“背包／装备”
+和选区。再次预编辑并确认后，正文为“生命魔法技能书页装备”，光标仍在“装”前。失焦后保留滚动位置，
+清除绘制光标和平台定位。
+
+三种模式都用受控平台帧模拟 100%、125%、150%、175%、200% 缩放，验证到渲染指令提交为止。
 不操作系统鼠标，不创建原生窗口，不验证真实显示器切换、系统输入法候选窗口或 GPU 输出。
 
 ## UI 细线读回测试
