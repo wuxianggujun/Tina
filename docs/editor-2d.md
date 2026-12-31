@@ -416,7 +416,10 @@ Inspector ScrollView 的内容高度由这些实际可见 section 的 Flow intri
 `EditorIconAtlas.generated.hpp/.inc`；CI 或本地审计可追加 `--check` 验证生成物未漂移。cooker 对 SVG element、attribute、
 path command 与资源根目录执行 allowlist 校验，避免静默接受脚本、外部引用或未支持的 vector 特性。
 Viewport 的 World/Local orientation 与 Snap 状态使用 `World`/`Snap` icon toggle 和 tooltip，不再运行时改写文字按钮；
-Inspector 的 Identity 使用固定高度 `EditorPropertyRow` 表达 Name/Kind，说明文字独占整行并使用 ellipsis，
+Inspector 顶部用 44 个逻辑像素高的摘要显示类型图标、名称和类型，名称及类型各占一行并独立省略。图标复用
+Hierarchy 与 Assets 的图集，路径导航在摘要下单独占一行。Transform 的重置按钮与标题同高，拖动提示独立于标题。
+X、Y、Z 拖动区依次为红、绿、蓝，输入框按可用列宽分配，2D 旋转占满数值区。Sprite 的 Multiply 和 Add
+每个数值前单独标明 R、G、B、A 通道。
 Scene selection 折叠 Asset 专属 metadata/dependency 区域，Asset Inspector 激活时再显式展开，避免空区域挤压字段。
 可见 Node 属性中的布尔状态使用 Compact `UISwitch`，继续复用既有 Toggle storage、`setChecked()`、
 `setCheckboxAction()` 以及 Focus/Keyboard/Gamepad/UIA action；Status Bar 的选择摘要使用 Accent `UIBadge`，仍由

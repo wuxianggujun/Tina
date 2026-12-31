@@ -32,7 +32,9 @@ constexpr float MaximumDocumentTabWidth = 224.0F;
     return layout;
 }
 
-[[nodiscard]] UI::UIImageContent editorIconImage(EditorIcon icon) noexcept
+} // namespace
+
+UI::UIImageContent editorIconImage(EditorIcon icon) noexcept
 {
     const UI::UIIconContent content = editorIconContent(icon);
     return UI::UIImageContent{
@@ -43,8 +45,6 @@ constexpr float MaximumDocumentTabWidth = 224.0F;
         .sampling = content.sampling,
     };
 }
-
-} // namespace
 
 Core::Result<EditorNumberText> formatEditorNumber(float value) noexcept
 {

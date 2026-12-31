@@ -428,6 +428,8 @@ auto EditorWorkspaceState::publishInspector(Tina::PrimaryWindowUITreeUpdater& tr
             return status;
         }
         const auto* asset = inspectedProjectAsset();
+        const auto icon = asset ? projectAssetIcon(asset->assetKind) : EditorIcon::Scene;
+        if (auto status = tree.setImage(inspectorIcon_, editorIconImage(icon)); !status) return status;
         if (auto status = refreshAssetTools(tree, asset); !status) return status;
         if (asset == nullptr) {
             if (auto status = tree.setText(inspectorName_, "Asset unavailable"); !status) {
@@ -553,6 +555,8 @@ auto EditorWorkspaceState::publishInspector(Tina::PrimaryWindowUITreeUpdater& tr
             return status;
         }
         const auto* tab = documentTabs_.activeTab();
+        if (auto status = tree.setImage(inspectorIcon_, editorIconImage(EditorIcon::Emitter));
+            !status) return status;
         if (auto status = tree.setText(inspectorMode_, "Fx2D"); !status) {
             return status;
         }
@@ -619,6 +623,10 @@ auto EditorWorkspaceState::publishInspector(Tina::PrimaryWindowUITreeUpdater& tr
     const bool mixedSelection = !tileMapEditingContext() &&
                                 stableEntityIdForHierarchyItem(key) != 0U &&
                                 viewportSelectedEntityCount_ > 1U;
+    const auto icon = tileMapEditingContext() ? EditorIcon::TileMap
+                    : mixedSelection ? EditorIcon::Duplicate
+                    : pathNode ? pathNode->icon : EditorIcon::Scene;
+    if (auto status = tree.setImage(inspectorIcon_, editorIconImage(icon)); !status) return status;
     if (auto status = tree.setText(
             inspectorMode_,
             tileMapEditingContext()

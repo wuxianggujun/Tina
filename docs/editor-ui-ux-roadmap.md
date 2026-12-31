@@ -307,14 +307,14 @@ Recent Projects
 
 ### 7.3 Inspector
 
-Inspector 顶部增加对象摘要：图标、名称、Node kind 或 asset kind。属性行增加：
+Inspector 已用两行摘要并排显示类型图标与名称、类型，路径单独占一行。Transform 的 X/Y/Z 拖动区沿用
+视口红、绿、蓝的顺序，数值框随分栏宽度伸缩。Sprite 颜色数值旁显示各自的通道字母。后续逐项完善属性行交互。
 
 - Modified/dirty indicator；
 - Mixed value 专用显示；
 - hover 时出现的 Reset action；
 - 错误输入的下一行 helper/error text；
-- AssetId、路径等技术值的等宽字体；
-- X/Y/Z 轴的克制颜色，并与 Viewport gizmo 保持一致。
+- AssetId、路径等技术值的等宽字体。
 
 无选择时使用 `UIEmptyState`；不再保留大量空白或无上下文的 Identity 行。PropertyRow 仍是 Editor 私有固定预算组合，不新增
 通用 Form/Card 层级。

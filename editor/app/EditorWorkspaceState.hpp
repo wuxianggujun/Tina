@@ -5759,6 +5759,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Status refreshSaveActions(Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status refreshPlaySessionUi(
         Tina::PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] static EditorIcon projectAssetIcon(Tina::AssetFormat::AssetKind kind) noexcept;
     [[nodiscard]] const Tina::Editor::ProjectAssetDescriptor*
     inspectedProjectAsset() const noexcept;
     [[nodiscard]] const Tina::EditorApp::Detail::EditorSourceImportUnit*
@@ -6110,6 +6111,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId inspectorMode_{};
     UI::UINodeId inspectorDirtyBadge_{};
     UI::UILayoutStyle inspectorDirtyBadgeLayout_{};
+    UI::UINodeId inspectorIcon_{};
     UI::UINodeId inspectorName_{};
     UI::UINodeId inspectorKind_{};
     EditorBreadcrumb inspectorPath_{};
