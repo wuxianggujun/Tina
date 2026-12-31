@@ -28,6 +28,9 @@ void UIPaintSnapshotBuilder::publish(std::pmr::vector<UICommittedPaintEntry>& pu
 {
     if (patch_)
     {
+        // Both buffers were reserved to the preflight limit at context creation.
+        // Keep aligned gaps in place even when the final dirty block changed size.
+        if (published.size() != emittedCount_) { published.resize(emittedCount_); }
         usize read = 0;
         usize write = patchOffset_;
         for (usize i = patchBegin_; i < patchEnd_; ++i)
@@ -39,6 +42,11 @@ void UIPaintSnapshotBuilder::publish(std::pmr::vector<UICommittedPaintEntry>& pu
                 read += block.emitted;
             }
             write += block.emitted;
+        }
+        // Only a length change appends the shifted suffix to a sparse candidate.
+        if (read < candidate.size())
+        {
+            std::copy_n(candidate.data() + read, candidate.size() - read, published.data() + write);
         }
     }
     else
@@ -178,48 +186,25 @@ Core::Status UIPaintSnapshotBuilder::build(std::pmr::vector<UICommittedPaintEntr
     }
     if (patch_ && nextOffset != previousOffset)
     {
-        // Expand the compact candidate only when the final length changed.
-        // Work backwards so restoring a gap never overwrites unread entries.
-        // Appending a source twice would also repeat its caret side effects.
-        patch_ = false;
-        const auto head = previous.first(prefix);
-        const auto tail = previous.last(suffix);
+        // A contiguous edit can still swap a full candidate. For disjoint
+        // edits leave aligned gaps untouched and stage only the shifted tail.
+        // Neither path calls a source (including caret effects) a second time.
         if (nextOffset == prefix + output.size())
         {
+            patch_ = false;
+            const auto head = previous.first(prefix);
             output.insert(output.begin(), head.begin(), head.end());
         }
-        else
-        {
-            usize read = output.size();
-            usize write = nextOffset;
-            output.resize(write);
-            for (usize i = patchEnd_; i > patchBegin_ && read != write; --i)
-            {
-                const Block& block = blocks_[i - 1];
-                if (block.emitted == 0) { continue; }
-                write -= block.emitted;
-                if (block.staged)
-                {
-                    read -= block.emitted;
-                    std::move_backward(output.data() + read, output.data() + read + block.emitted,
-                                       output.data() + write + block.emitted);
-                }
-                else
-                {
-                    std::copy_n(previous.data() + write, block.emitted, output.data() + write);
-                }
-            }
-            std::copy(head.begin(), head.end(), output.begin());
-        }
+        const auto tail = previous.last(suffix);
         const usize tailStart = output.size();
         output.insert(output.end(), tail.begin(), tail.end());
         for (usize pos = tailStart; pos < output.size(); ++pos)
         {
-            output[pos].paintOrdinal = static_cast<u32>(pos + 1);
+            output[pos].paintOrdinal = static_cast<u32>(nextOffset + (pos - tailStart) + 1);
         }
     }
     layoutCount_ = layoutEntries.size();
-    emittedCount_ = patch_ ? previous.size() : output.size();
+    emittedCount_ = patch_ ? nextOffset + suffix : output.size();
     return Core::success();
 }
 

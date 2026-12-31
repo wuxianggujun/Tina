@@ -234,9 +234,28 @@ TEST(UIPaintSnapshotBuilderTests, DistantChangesStageOnlyTheirOwnEntriesAndPubli
     builder.publish(published, candidate);
     EXPECT_EQ(published.front().worldRect.x, 42.0F);
     EXPECT_EQ(published.back().worldRect.x, 44.0F);
+
+    // Toggle the final quad alongside an edit at the opposite end of the HUD.
+    const auto* storage = published.data();
+    for (const usize count : {0U, 1U})
+    {
+        layout.front().worldRect.x += 1.0F;
+        layout.back().worldRect.width = static_cast<float>(count);
+        builder.invalidateEntry(0);
+        builder.invalidateEntry(256);
+        ASSERT_TRUE(build());
+        EXPECT_EQ(candidate.size(), 32U + count);
+        EXPECT_EQ(published.size(), 257U - count);
+        EXPECT_EQ(published.front().worldRect.x, layout.front().worldRect.x - 1.0F);
+        builder.publish(published, candidate);
+        EXPECT_EQ(published.data(), storage);
+        ASSERT_EQ(published.size(), 256U + count);
+        EXPECT_EQ(published.back().paintOrdinal, published.size());
+        EXPECT_EQ(published.back().worldRect.x, layout[published.size() - 1].worldRect.x);
+    }
 }
 
-TEST(UIPaintSnapshotBuilderTests, DisjointUpdatesRestoreGapsWhenClippingChangesTheActualLength)
+TEST(UIPaintSnapshotBuilderTests, DisjointUpdatesKeepGapsWhenClippingChangesTheActualLength)
 {
     std::array<UI::UICommittedLayoutEntry, 385> layout{};
     for (usize i = 0; i < layout.size(); i += 32) { layout[i].worldRect = {.x = static_cast<float>(i), .width = 1.0F}; }
@@ -268,6 +287,7 @@ TEST(UIPaintSnapshotBuilderTests, DisjointUpdatesRestoreGapsWhenClippingChangesT
     };
     ASSERT_TRUE(build());
     builder.publish(published, candidate);
+    const auto* storage = published.data();
     // A shifted block between the first two edits, then two untouched gaps.
     for (const float width : {1.0F, 3.0F, 0.0F, 1.0F})
     {
@@ -277,10 +297,15 @@ TEST(UIPaintSnapshotBuilderTests, DisjointUpdatesRestoreGapsWhenClippingChangesT
         layout[320].worldRect.width = width;
         for (const u32 i : {32U, 96U, 224U, 320U}) { builder.invalidateEntry(i); }
         source = {};
+        const usize oldSize = published.size();
         ASSERT_TRUE(build());
         EXPECT_EQ(source.appendCallCount, 4U);
-        EXPECT_EQ(candidate.size(), width == 1.0F && published.size() == 13U ? 5U : 12U + static_cast<usize>(width));
+        // The first edit stages one shifted middle entry. Later edits shift
+        // the two suffix entries instead. Aligned gaps are never staged.
+        EXPECT_EQ(candidate.size(), oldSize == 13U ? 5U : 5U + static_cast<usize>(width));
+        EXPECT_EQ(published.size(), oldSize);
         builder.publish(published, candidate);
+        EXPECT_EQ(published.data(), storage);
         check();
     }
 }
