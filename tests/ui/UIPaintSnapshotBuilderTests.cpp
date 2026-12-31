@@ -288,8 +288,11 @@ TEST(UIPaintSnapshotBuilderTests, DisjointUpdatesKeepGapsWhenClippingChangesTheA
     ASSERT_TRUE(build());
     builder.publish(published, candidate);
     const auto* storage = published.data();
-    // A shifted block between the first two edits, then two untouched gaps.
-    for (const float width : {1.0F, 3.0F, 0.0F, 1.0F})
+    // The first edit shifts one middle entry. Later edits shift the two
+    // suffix entries instead. The two aligned gaps never need staging.
+    struct Change final { float width; usize staged; };
+    constexpr std::array changes{Change{1.0F, 5}, Change{3.0F, 8}, Change{0.0F, 5}, Change{1.0F, 6}};
+    for (const auto [width, staged] : changes)
     {
         layout[32].worldRect.width = 2.0F;
         layout[96].worldRect.width = 0.0F;
@@ -300,9 +303,7 @@ TEST(UIPaintSnapshotBuilderTests, DisjointUpdatesKeepGapsWhenClippingChangesTheA
         const usize oldSize = published.size();
         ASSERT_TRUE(build());
         EXPECT_EQ(source.appendCallCount, 4U);
-        // The first edit stages one shifted middle entry. Later edits shift
-        // the two suffix entries instead. Aligned gaps are never staged.
-        EXPECT_EQ(candidate.size(), oldSize == 13U ? 5U : 5U + static_cast<usize>(width));
+        EXPECT_EQ(candidate.size(), staged);
         EXPECT_EQ(published.size(), oldSize);
         builder.publish(published, candidate);
         EXPECT_EQ(published.data(), storage);
