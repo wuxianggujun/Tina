@@ -456,8 +456,14 @@ TEST(FreeTypeTextMeasurementTests, UsesTheConfiguredFallbackChain)
     ASSERT_TRUE(raster);
     EXPECT_EQ(*measured, raster->metrics);
     EXPECT_EQ(raster->missingGlyphCount, 0U);
-    EXPECT_TRUE(std::any_of(raster->glyphs.begin(), raster->glyphs.end(),
-                           [&](const auto& glyph) { return glyph.face == fallback; }));
+    ASSERT_FALSE(raster->glyphs.empty());
+    const auto last = raster->glyphs.back();
+    ASSERT_EQ(last.face, fallback);
+    const auto direct = reference->raster(fallback, "文", style);
+    ASSERT_TRUE(direct);
+    ASSERT_EQ(direct->glyphs.size(), 1U);
+    EXPECT_EQ(last.nominalAdvance, direct->glyphs.front().nominalAdvance);
+    EXPECT_FLOAT_EQ(last.nominalAdvance, direct->glyphs.front().advance);
     EXPECT_EQ(context->liveNodeCount(), 0U);
     EXPECT_TRUE(context->publication().committedPaint().empty());
 }
@@ -802,13 +808,37 @@ TEST(FreeTypeTextRasterizerTests, MsdfPixelsAreSharedAcrossFontSizesAndAnisotrop
     EXPECT_EQ(std::vector<u8>(highDpi->coverage.begin(), highDpi->coverage.end()), pixels);
     EXPECT_EQ(highDpi->metrics, firstMetrics);
     EXPECT_EQ(highDpi->glyphs.front().rasterSize, firstGlyph.rasterSize);
+    EXPECT_EQ(highDpi->glyphs.front().nominalAdvance, firstGlyph.nominalAdvance);
     EXPECT_FLOAT_EQ(highDpi->glyphs.front().logicalWidth, firstGlyph.logicalWidth);
     style.logicalSize = 48.0F;
     auto large = rasterizer->raster(face, "Ag中文", style);
     ASSERT_TRUE(large);
     EXPECT_EQ(std::vector<u8>(large->coverage.begin(), large->coverage.end()), pixels);
     EXPECT_FLOAT_EQ(large->glyphs.front().logicalWidth, 2.0F * firstGlyph.logicalWidth);
+    EXPECT_EQ(large->glyphs.front().nominalAdvance, 2.0F * firstGlyph.nominalAdvance);
     EXPECT_FLOAT_EQ(large->metrics.measuredSize.width, 2.0F * firstMetrics.measuredSize.width);
+}
+
+TEST(FreeTypeTextRasterizerTests, CachedSpaceKeepsNominalAdvanceSeparateFromTabAndFontSize)
+{
+    const auto font = loadFontBytes(resolveOptionalFontPath());
+    if (font.empty()) { GTEST_SKIP() << "No outline font fixture"; }
+    auto rasterizer = UI::createFreeTypeTextRasterizer({.glyphImageCapacity = 1}).value();
+    const auto face = rasterizer->openFace(font).value();
+    for (const float size : {13.25F, 22.75F, 13.25F})
+    {
+        // A tab uses the space image with a fourfold positioned advance, even on a cold miss.
+        const auto batch = rasterizer->raster(face, "\t ", {.logicalSize = size});
+        ASSERT_TRUE(batch) << batch.error().message;
+        ASSERT_EQ(batch->glyphs.size(), 2U);
+        const auto& tab = batch->glyphs[0];
+        const auto& space = batch->glyphs[1];
+        ASSERT_EQ(tab.glyphIndex, space.glyphIndex);
+        EXPECT_GT(space.nominalAdvance, 0.0F);
+        EXPECT_EQ(tab.nominalAdvance, space.nominalAdvance);
+        EXPECT_FLOAT_EQ(space.nominalAdvance, space.advance);
+        EXPECT_FLOAT_EQ(tab.advance, 4.0F * space.advance);
+    }
 }
 
 TEST(TextShaperTests, LatinLigaturesAndCombiningMarksKeepLogicalScalarClusters)
@@ -997,8 +1027,17 @@ TEST(FreeTypeTextRasterizerTests, BakedSeedRoundTripsAndRejectsStaleOrTruncatedD
     ASSERT_TRUE(destination->primeGlyphCache(target, seed));
     auto restored = destination->raster(target, "A", {.logicalSize = 24.0F});
     ASSERT_TRUE(restored);
+    ASSERT_EQ(restored->glyphs.size(), 1U);
+    EXPECT_EQ(restored->glyphs.front().nominalAdvance, batch->glyphs.front().nominalAdvance);
     EXPECT_EQ(std::vector<u8>(restored->coverage.begin(), restored->coverage.end()),
               std::vector<u8>(view->pixels.begin(), view->pixels.end()));
+    const auto resized = destination->raster(target, "A", {.logicalSize = 13.25F});
+    const auto dynamic = source->raster(face, "A", {.logicalSize = 13.25F});
+    ASSERT_TRUE(resized);
+    ASSERT_TRUE(dynamic);
+    ASSERT_EQ(resized->glyphs.size(), 1U);
+    ASSERT_EQ(dynamic->glyphs.size(), 1U);
+    EXPECT_EQ(resized->glyphs.front().nominalAdvance, dynamic->glyphs.front().nominalAdvance);
     EXPECT_FALSE(destination->raster(target, "B", {}));
     seed[16] ^= std::byte{1};
     EXPECT_FALSE(destination->primeGlyphCache(target, seed));
