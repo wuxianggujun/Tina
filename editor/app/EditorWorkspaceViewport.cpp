@@ -14,6 +14,7 @@ auto EditorWorkspaceState::resetViewportInteractionState() noexcept -> void{
     viewportNavigationDrag_ = {};
     viewportMarquee_ = {};
     tileStroke_ = {};
+    tileRegion_ = {};
     hoveredTileCell_.reset();
     if (viewportSelectedEntityCount_ != 0U) {
         ++viewportSelectionRevision_;
@@ -710,7 +711,7 @@ auto EditorWorkspaceState::handleViewportPointerDown(UI::UIRoutedPointerEvent& e
         event.preventDefaultAction();
         return;
     }
-    if (beginViewportTileStroke(input.pointer, input.position)) {
+    if (beginViewportTileStroke(input.pointer, input.position, input.modifiers.shift)) {
         viewportPreselectionStableId_ = 0U;
         event.capturePointer();
         (void)event.claimPointerButton(Tina::Platform::PointerButton::Primary);
@@ -718,6 +719,8 @@ auto EditorWorkspaceState::handleViewportPointerDown(UI::UIRoutedPointerEvent& e
         event.preventDefaultAction();
         return;
     }
+    // A click outside the map cannot start a scene marquee behind it.
+    if (tileMapEditingContext()) return;
     const bool began = beginViewportGizmo(input.pointer, input.position);
     const bool marqueeBegan = !began &&
                               beginViewportMarquee(input.pointer,
@@ -769,7 +772,8 @@ auto EditorWorkspaceState::handleViewportPointerMove(UI::UIRoutedPointerEvent& e
         event.preventDefaultAction();
         return;
     }
-    if (viewportToolMode_ == ViewportToolMode::TilePaint ||
+    if ((viewportToolMode_ == ViewportToolMode::Select && tileMapEditingContext()) ||
+        viewportToolMode_ == ViewportToolMode::TilePaint ||
         viewportToolMode_ == ViewportToolMode::TileErase) {
         // Hover tracking runs whether or not a stroke is active: the cursor must
         // follow the pointer before the first press, which is how the user aims.
@@ -839,7 +843,7 @@ auto EditorWorkspaceState::handleViewportPointerUp(UI::UIRoutedPointerEvent& eve
         (void)updateViewportTileStroke(input.pointer, hoveredTileCell_);
         // The key can change again before frame actions are mapped. The
         // release event decides which of the two previews is committed.
-        tileStroke_.rectangle = input.modifiers.shift;
+        tileStroke_.rectangle = tileStroke_.gesture == TileGesture::Brush && input.modifiers.shift;
         // Release only requests the commit; the document edit happens in
         // updateUI, where a failure can still be reported through the authoring
         // path rather than from inside a noexcept pointer callback.
@@ -967,7 +971,14 @@ auto EditorWorkspaceState::refreshViewportSnapTooltip(
 
 auto EditorWorkspaceState::refreshViewportToolUi(Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status{
     const bool authoring = authoringEnabled();
-    const bool tileToolsAvailable = authoring && tileMapEditingContext();
+    const bool tileContext = tileMapEditingContext();
+    const bool tileToolsAvailable = authoring && tileContext && activeTileMapLayerId_ != 0U;
+    if (tileContext && (viewportToolMode_ == ViewportToolMode::Translate ||
+                        viewportToolMode_ == ViewportToolMode::Rotate ||
+                        viewportToolMode_ == ViewportToolMode::Scale)) {
+        viewportToolMode_ = ViewportToolMode::Select;
+        viewportViewModeRefreshPending_ = true;
+    }
     if (!tileToolsAvailable &&
         (viewportToolMode_ == ViewportToolMode::TilePaint ||
          viewportToolMode_ == ViewportToolMode::TileErase)) {
@@ -990,17 +1001,17 @@ auto EditorWorkspaceState::refreshViewportToolUi(Tina::PrimaryWindowUITreeUpdate
         return status;
     }
     if (auto status = refreshToolButtons(
-            translateToolButtons_, viewportToolMode_ == ViewportToolMode::Translate, authoring);
+            translateToolButtons_, viewportToolMode_ == ViewportToolMode::Translate, authoring && !tileContext);
         !status) {
         return status;
     }
     if (auto status = refreshToolButtons(
-            rotateToolButtons_, viewportToolMode_ == ViewportToolMode::Rotate, authoring);
+            rotateToolButtons_, viewportToolMode_ == ViewportToolMode::Rotate, authoring && !tileContext);
         !status) {
         return status;
     }
     if (auto status = refreshToolButtons(
-            scaleToolButtons_, viewportToolMode_ == ViewportToolMode::Scale, authoring);
+            scaleToolButtons_, viewportToolMode_ == ViewportToolMode::Scale, authoring && !tileContext);
         !status) {
         return status;
     }
@@ -1054,14 +1065,25 @@ auto EditorWorkspaceState::refreshViewportToolUi(Tina::PrimaryWindowUITreeUpdate
         Tina::Editor::EditorMarqueeSelectionMode::Add,
         Tina::Editor::EditorMarqueeSelectionMode::Toggle,
     };
+    const bool regionEnabled = tileToolsAvailable && selectActive && !interactionActive && !tileRegion_.placing;
+    const std::array regionAvailable{tileRegion_.selection.has_value(), !tileRegion_.clipboard.empty(),
+                                     tileRegion_.selection.has_value()};
     for (Tina::Core::usize index = 0; index < marqueeModeButtons_.size();
          ++index) {
+        marqueeModeLayouts_[index].visibility = tileContext ? UI::UIVisibility::Collapsed : UI::UIVisibility::Visible;
+        tileRegionLayouts_[index].visibility = tileContext ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
+        if (auto status = tree.setLayoutStyle(marqueeModeButtons_[index], marqueeModeLayouts_[index]);
+            !status) return status;
+        if (auto status = tree.setLayoutStyle(tileRegionButtons_[index], tileRegionLayouts_[index]);
+            !status) return status;
+        if (auto status = tree.setEnabled(tileRegionButtons_[index], regionEnabled && regionAvailable[index]);
+            !status) return status;
         const bool active = marqueeSelectionMode_ == marqueeModes[index];
         if (auto status = tree.setRadioButtonSelected(marqueeModeButtons_[index], active); !status) {
             return status;
         }
         if (auto status = tree.setEnabled(
-                marqueeModeButtons_[index], selectActive && !interactionActive); !status) {
+                marqueeModeButtons_[index], !tileContext && selectActive && !interactionActive); !status) {
             return status;
         }
     }
@@ -1709,6 +1731,18 @@ auto EditorWorkspaceState::refreshViewportViewModeUi(Tina::PrimaryWindowUITreeUp
     }
     if (!viewportStatusText_.hasValue()) {
         return Tina::Core::success();
+    }
+    if (tileMapEditingContext() && viewportToolMode_ == ViewportToolMode::Select) {
+        if (tileRegion_.placing) {
+            return tree.setText(viewportStatusText_, std::format("Paste {} x {}  |  Click to place  |  Esc cancel",
+                                                               tileRegion_.clipboardWidth, tileRegion_.clipboardHeight));
+        }
+        if (tileRegion_.selection) {
+            const auto& region = *tileRegion_.selection;
+            return tree.setText(viewportStatusText_, std::format("{} x {}  |  Drag to move  |  Shift: reselect",
+                                                               region.width, region.height));
+        }
+        return tree.setText(viewportStatusText_, "Drag to select tiles  |  Ctrl+C / Ctrl+V");
     }
     std::string statusText = world2D ? "World2D | Camera2D | Zoom "
                                      : "World3D | ";

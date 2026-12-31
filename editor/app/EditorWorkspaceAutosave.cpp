@@ -824,6 +824,7 @@ auto EditorWorkspaceState::confirmAutosaveRestore(
         if (target == &tileMapDocument_) {
             if (target->tilesetId() != previousTileset) tileMapUsesPlaceholderTileset_ = false;
             tileStroke_ = {};
+            tileRegion_ = {};
             hoveredTileCell_.reset();
             lastPaintedTile_.reset();
             refreshPreview = workspaceMode_ == WorkspaceMode::World2D;

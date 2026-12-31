@@ -201,6 +201,25 @@ GoogleTest、sample、smoke、Visual 或平台 gate。大功能的交互、状�
 smoke。统一 gate 的失败集中修复后只重跑失败或直接受影响项，不按每个小修复重复整套验证。详细命令与证据边界
 见[测试与验证](testing.md#editor-开发与验证节奏)。
 
+### TileMap 区域编辑
+
+在 2D 视口切到 TileMap，使用 Select 在当前瓦片层拖出矩形。蓝框表示选区，状态栏显示图层、尺寸和起点。
+从框内拖动可以移动整块，按住 Shift 起拖可以在框内重新选取。拖动时保留抓取点与选区起点的偏移。
+
+| 工具栏 | 快捷键 | 操作 |
+| --- | --- | --- |
+| Copy | Ctrl+C | 复制选区快照。完全空白的选区不会替换上一次复制的内容。 |
+| Paste | Ctrl+V | 先预览，在目标格单击或拖到目标格再松开。该格对应选区的最小 X、Y 坐标。 |
+| Clear | Delete | 清空选区中的瓦片，保留选区。 |
+
+绿色轮廓表示移动或粘贴的目标。**目标矩形会被完整替换，包括选区内部的空格。** 移动时只清空没有被目标覆盖的源格，
+完全空白的区域不能移动。选区最多 4096 格，超限或放置越界会显示橙色提示，松开时整次拒绝。粘贴越界后可重新定位。
+按 Esc 取消当前拖动或粘贴预览，再按一次解除选区。切换工具或图层、撤销和重做会解除选区。
+剪贴板只在当前地图内使用，切换文档、恢复备份或重新加载不同的 Tileset 时清空，不影响系统剪贴板。
+
+框选、复制和预览不写入地图。移动、粘贴和清空各自最多产生一条撤销记录。跨区块移动按最终非空区块数校验容量，
+超限时保留原图。撤销新增图层后，若当前图层已不存在，画刷和框选会回到地图中的第一个瓦片层。
+
 ### Tile Palette、设置与最近项目
 
 在 2D 视口切换到 TileMap 后，可从 Inspector 的 Tile Palette 选择画刷。使用绘制或擦除工具时，按住 Alt 单击
@@ -499,10 +518,10 @@ Project Assets 中 Enter 按稳定 AssetId 打开选中资源。三个搜索对�
 不放宽 EngineConfig 的同一 physical control 只能绑定一次的校验。
 不绑定裸 `Q/W/E/R`，避免 Inspector TextEdit 输入期间误触 viewport tool。
 
-2D workspace 通过 Viewport Header 的 `TileMap` context 激活内建 TileMap session 后，开放 viewport `Tile Paint` / `Tile Erase`
+2D workspace 通过 Viewport Header 的 `TileMap` context 激活内建 TileMap session 后，开放 viewport `Select` / `Tile Paint` / `Tile Erase`
 和 Inspector 的 Paint、Erase、Toggle Layer、
 Add Tile Layer、Add Object Layer、Cook Preview、Generate Gameplay 与 Bake Navigation。Pointer 坐标通过 committed viewport rect 和 Camera2D 投影换算到
-真实 cell；每次点击只发布一个完整 root/chunk revision，空 chunk 自动删除。TileMap Undo/Redo 与 World2D document
+真实 cell。每次有效修改只发布一个完整 root/chunk revision，空 chunk 自动删除。TileMap Undo/Redo 与 World2D document
 history 相互独立；切到 3D 或离开 TileMap document 会关闭 tile tools。新增 Tile layer 会立即成为 active brush layer，
 preview 按 root authoring order 提取全部可见 Tile layer，而不是只渲染第一层。Bake Navigation 从当前 resident TileMap
 派生 `NavigationGrid2D` v1 canonical payload 和 Cooked artifact；TileMap revision 变化会把 bake 标为 dirty，成功发布通过

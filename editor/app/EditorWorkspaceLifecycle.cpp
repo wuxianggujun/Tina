@@ -1571,9 +1571,6 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     if (auto status = updateViewportPreselectionVisual(*tree); !status) {
         return status;
     }
-    if (auto status = updateViewportTileCursorVisual(*tree); !status) {
-        return status;
-    }
     if (pendingAnimationTimelineRefresh_) {
         pendingAnimationTimelineRefresh_ = false;
         if (auto status = refreshAnimationTimelineUi(*tree); !status) {
@@ -1769,6 +1766,9 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
                 return status;
             }
         }
+        if (viewportToolMode_ != requestedMode && tileMapEditingContext()) {
+            tileRegion_.cancelSelection();
+        }
         viewportToolMode_ = requestedMode;
         if (requestedMode != ViewportToolMode::TilePaint &&
             requestedMode != ViewportToolMode::TileErase) {
@@ -1790,7 +1790,9 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
                 Tina::Editor::EditorErrorCode::InvalidConfiguration,
                 "editor could not change transform gizmo mode");
         }
-        if (auto status = refreshViewportToolUi(*tree); !status) {
+        if (tileMapEditingContext()) {
+            if (auto status = refreshAuthoringUi(*tree); !status) return status;
+        } else if (auto status = refreshViewportToolUi(*tree); !status) {
             return status;
         }
     }
@@ -1941,6 +1943,8 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     if (auto status = processPendingAutosaveRestore(*tree); !status) {
         return status;
     }
+    // Draw only the final selection after gestures, Undo and document switches.
+    if (auto status = updateViewportTileCursorVisual(*tree); !status) return status;
     counters_.finalSelectionKey = selection->key;
     counters_.finalSelectionIndex = selection->logicalIndex;
     UI::UITreeViewItemDescriptor descriptor{};
@@ -2328,7 +2332,7 @@ auto EditorWorkspaceState::processEditorShortcuts(
     // Shift alone can toggle the preview while the pointer is stationary.
     // Once released, the stroke already holds the exact routed modifier.
     if (tileStroke_.captured && !tileStroke_.commitRequested) {
-        tileStroke_.rectangle = shift;
+        tileStroke_.rectangle = tileStroke_.gesture == TileGesture::Brush && shift;
     }
     const auto queue = [this](EditorCommand command) noexcept {
         queueEditorCommand(command);
@@ -2399,6 +2403,21 @@ auto EditorWorkspaceState::processEditorShortcuts(
     if (inspectorTools_.gesture && editorShortcutStarted(actions, EditorShortcutActions::Escape)) {
         inspectorTools_.gesture->cancelled = true;
         return Tina::Core::success();
+    }
+
+    // TextEdit owns its clipboard and deletion keys. Only unconsumed frame
+    // actions may operate on a tile selection, and never during a drag.
+    if (tileMapEditingContext() && authoringEnabled() && viewportToolMode_ == ViewportToolMode::Select &&
+        !tileStroke_.captured && !viewportNavigationDrag_.captured && !workspaceShortcutsBlocked() &&
+        !inspectorFieldEdit_.field.hasValue() && !shift && !alt) {
+        if (control && editorShortcutStarted(actions, EditorShortcutActions::CopySelection)) {
+            tileRegion_.pending = TileRegionAction::Copy;
+        } else if (control && editorShortcutStarted(actions, EditorShortcutActions::PasteSelection)) {
+            tileRegion_.pending = TileRegionAction::Paste;
+        } else if (!control && editorShortcutStarted(actions, EditorShortcutActions::DeleteSelection)) {
+            tileRegion_.pending = TileRegionAction::Clear;
+        }
+        if (tileRegion_.pending) return Core::success();
     }
 
     // Chords are intentionally limited to control/function keys so text
@@ -2484,6 +2503,8 @@ auto EditorWorkspaceState::processEditorShortcuts(
             }
             if (tileStroke_.captured) {
                 tileStroke_.cancelRequested = true;
+            } else if (!viewportNavigationDrag_.captured && (tileRegion_.placing || tileRegion_.selection)) {
+                tileRegion_.pending = TileRegionAction::Cancel;
             }
             viewportNavigationDrag_ = {};
         }

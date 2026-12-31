@@ -833,9 +833,47 @@ struct ViewportMarqueeTransaction final {
     bool commitRequested = false;
     bool cancelRequested = false;
 };
+// All bounds come from validated map cells. The far edges are exclusive.
+struct TileRegion final {
+    u32 x = 0;
+    u32 y = 0;
+    u32 width = 0;
+    u32 height = 0;
+
+    [[nodiscard]] bool contains(u32 column, u32 row) const noexcept {
+        return column >= x && column < x + width && row >= y && row < y + height;
+    }
+    [[nodiscard]] bool fits(u32 columns, u32 rows) const noexcept {
+        return width && height && x + width <= columns && y + height <= rows &&
+               width * height <= TileBrushStrokeCellCapacity;
+    }
+};
+
+enum class TileRegionAction : u8 { Copy, Paste, Clear, Cancel };
+enum class TileGesture : u8 { Brush, Select, Move, Paste };
+
+struct TileRegionState final {
+    u64 revision = 0;
+    std::optional<TileRegion> selection{};
+    std::optional<TileRegionAction> pending{};
+    bool placing = false;
+    // Owned row-major data, including empty cells. Never borrow a revision
+    // across an edit or send local tile ids to the system clipboard.
+    std::vector<Core::u16> clipboard{};
+    u32 clipboardWidth = 0;
+    u32 clipboardHeight = 0;
+
+    void cancelSelection() noexcept {
+        selection.reset();
+        pending.reset();
+        placing = false;
+    }
+};
+
 // One pointer gesture publishes at most one revision. Keep the freehand path
 // while Shift previews a rectangle so switching back never bakes in a fill.
 struct ViewportTileBrushStroke final {
+    TileGesture gesture = TileGesture::Brush;
     Tina::Platform::PointerId pointer = Tina::Platform::PrimaryPointerId;
     Tina::AssetFormat::TileMapLayerId layerId = 0;
     Tina::Core::u64 revision = 0;
@@ -4794,11 +4832,17 @@ class EditorWorkspaceState final : public Tina::IGameState {
     viewportTileCellAtPosition(UI::UILogicalPoint position) const noexcept;
     [[nodiscard]] bool beginViewportTileStroke(
         Tina::Platform::PointerId pointer,
-        UI::UILogicalPoint position) noexcept;
+        UI::UILogicalPoint position, bool forceSelection) noexcept;
     [[nodiscard]] bool updateViewportTileStroke(
         Tina::Platform::PointerId pointer,
         const std::optional<Tina::Editor::TileMapAuthoringCellEdit>& cell) noexcept;
     void appendViewportTileStrokeCell(Tina::Core::u32 x, Tina::Core::u32 y) noexcept;
+    [[nodiscard]] std::optional<TileRegion> tileRegionTarget() const noexcept;
+    [[nodiscard]] Core::Result<std::vector<Core::u16>> readTileRegion(TileRegion region) const;
+    [[nodiscard]] Core::Status processTileRegionAction(Tina::PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Core::Status commitTileRegion(Tina::PrimaryWindowUITreeUpdater& tree,
+                                                TileRegion target, std::span<const Core::u16> cells,
+                                                std::optional<TileRegion> source = std::nullopt);
     [[nodiscard]] Tina::Core::Status processViewportTileStroke(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status updateViewportTileCursorVisual(
@@ -6316,6 +6360,9 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId snapButton_{};
     UI::UINodeId snapTooltip_{};
     std::array<UI::UINodeId, 3> marqueeModeButtons_{};
+    std::array<UI::UILayoutStyle, 3> marqueeModeLayouts_{};
+    std::array<UI::UINodeId, 3> tileRegionButtons_{};
+    std::array<UI::UILayoutStyle, 3> tileRegionLayouts_{};
     UI::UINodeId addEntityButton_{};
     UI::UINodeId duplicateEntityButton_{};
     UI::UINodeId deleteEntityButton_{};
@@ -6527,6 +6574,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::string_view pendingTilePickFeedback_{};
     std::optional<Tina::Editor::TileMapAuthoringCellEdit> lastPaintedTile_{};
     ViewportTileBrushStroke tileStroke_{};
+    TileRegionState tileRegion_{};
     // Reuse scratch storage across gestures. Pointer callbacks never allocate,
     // and consuming or cancelling a stroke only resets its small descriptor.
     std::array<Tina::Editor::TileMapAuthoringCellEdit, TileBrushStrokeCellCapacity>

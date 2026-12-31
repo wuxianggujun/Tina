@@ -683,6 +683,7 @@ Core::Status TileMapAuthoringDocument::setCells(
                                  "TileMap cells can only be edited on tile layers");
         }
 
+        Core::usize addedChunks = 0;
         auto chunk = layer->chunks.end();
         ChunkExtent extent{};
         for (const TileMapAuthoringCellEdit& edit : edits)
@@ -714,7 +715,10 @@ Core::Status TileMapAuthoringDocument::setCells(
             }
             if (chunk == layer->chunks.end())
             {
-                if (current().chunks.size() + 1U > m_config.chunkCapacity)
+                // A move can empty an old chunk and populate a different one
+                // in this batch. Bound scratch growth here. buildRevision checks
+                // the final count after empty chunks have been removed.
+                if (++addedChunks > m_config.chunkCapacity)
                 {
                     return Core::failure(EditorErrorCode::DocumentCapacityExceeded,
                                          "TileMap authoring chunk capacity is exhausted");
