@@ -3209,7 +3209,7 @@ auto EditorWorkspaceState::buildInspectorUi(
     reparentEntityButton_ = applyParentButton->button;
 
     if (auto status = appendInspectorSectionHeader(
-            "TileMap", &inspectorTileMapHeaderUi_.root,
+            "TileMap Layers", &inspectorTileMapHeaderUi_.root,
             &inspectorTileMapHeaderUi_.layout);
         !status) {
         return status;
@@ -3223,6 +3223,57 @@ auto EditorWorkspaceState::buildInspectorUi(
         return status;
     }
     inspectorTileMapStatusUi_.root = tileMapStatus_;
+    const auto rowHeight = ui.productTheme.controls.listRowHeight;
+    tileLayerList_.layout = fillWidth(4.0F * rowHeight);
+    tileLayerList_.layout.flexItem.shrink = 0.0F;
+    if (auto status = storeNode(ui.tree.createElement(inspectorContent,
+            UI::makeListViewElement({.materializedItemCapacity = 10}, tileLayerList_.layout)),
+            tileLayerList_.root); !status) return status;
+    if (auto status = ui.tree.setListViewStyle(tileLayerList_.root, {
+            .rowHeight = rowHeight, .overscanRows = 2,
+            .scrollBarVisibility = UI::UIScrollBarVisibility::Auto,
+            .wheelStep = rowHeight, .rowTextOverflow = UI::UITextOverflow::Ellipsis,
+        }); !status) return status;
+    if (auto status = ui.tree.setListViewPaint(tileLayerList_.root,
+            UI::makeListViewPaint(ui.productTheme)); !status) return status;
+    tileLayerRowsRevision_ = 0;
+    tileLayerRows_.clear();
+
+    const auto height = ui.productTheme.controls.buttonHeight;
+    const auto createTileMapActionRow = [&](InspectorLayoutNodeUi& row) -> Core::Status {
+        row.layout = fillWidth(height);
+        row.layout.flexItem.shrink = 0.0F;
+        row.layout.flexContainer.direction = UI::UIFlexDirection::Row;
+        row.layout.flexContainer.alignItems = UI::UIAxisAlignment::Center;
+        row.layout.flexContainer.gap.column = ui.productTheme.spacing.space2;
+        return storeNode(ui.createPanel(inspectorContent, row.layout), row.root);
+    };
+    auto control = growingRegion();
+    control.size.height = UI::UILayoutLength::Px(height);
+    auto& layerNameRow = inspectorTileMapActionRows_[0];
+    if (auto status = createTileMapActionRow(layerNameRow); !status) return status;
+    UI::UINodeId nameLabel{};
+    if (auto status = storeNode(ui.createLabel(layerNameRow.root, "Name", fixedSize(46.0F, height),
+            ui.secondaryText), nameLabel); !status) return status;
+    if (auto status = storeNode(ui.createTextEdit(layerNameRow.root, {}, control, true),
+            tileLayerName_); !status) return status;
+    auto& layerRow = inspectorTileMapActionRows_[1];
+    if (auto status = createTileMapActionRow(layerRow); !status) return status;
+    if (auto status = storeNode(ui.createButton(layerRow.root, "Hide", control),
+            toggleTileLayerButton_); !status) return status;
+    if (auto status = storeNode(ui.createButton(layerRow.root, "Lock", control),
+            lockTileLayerButton_); !status) return status;
+    if (auto status = storeNode(ui.createButton(layerRow.root, "Up", control),
+            raiseTileLayerButton_); !status) return status;
+    if (auto status = storeNode(ui.createButton(layerRow.root, "Down", control),
+            lowerTileLayerButton_); !status) return status;
+    auto& addRow = inspectorTileMapActionRows_[2];
+    if (auto status = createTileMapActionRow(addRow); !status) return status;
+    if (auto status = storeNode(ui.createButton(addRow.root, "+ Tile Layer", control),
+            addTileLayerButton_); !status) return status;
+    if (auto status = storeNode(ui.createButton(addRow.root, "+ Object Layer", control),
+            addObjectLayerButton_); !status) return status;
+
     // The Inspector scrolls vertically. Growing to its content height would
     // expand the palette on every layout and exhaust the virtual item pool.
     constexpr float tileStride = TilePaletteItemHeight + UI::UIVirtualGridViewStyle{}.rowGap;
@@ -3257,15 +3308,7 @@ auto EditorWorkspaceState::buildInspectorUi(
             tilePaletteGrid_, tilePaletteDataSource()); !status) {
         return status;
     }
-    const auto createTileMapActionRow = [&](InspectorLayoutNodeUi& row)
-        -> Tina::Core::Status {
-        row.layout = fillWidth(ui.productTheme.controls.buttonHeight);
-        row.layout.flexContainer.direction = UI::UIFlexDirection::Row;
-        row.layout.flexContainer.alignItems = UI::UIAxisAlignment::Center;
-        row.layout.flexContainer.gap.column = ui.productTheme.spacing.space3;
-        return storeNode(ui.createPanel(inspectorContent, row.layout), row.root);
-    };
-    auto& tileMapBrushRow = inspectorTileMapActionRows_[0];
+    auto& tileMapBrushRow = inspectorTileMapActionRows_[3];
     if (auto status = createTileMapActionRow(tileMapBrushRow); !status) {
         return status;
     }
@@ -3283,43 +3326,14 @@ auto EditorWorkspaceState::buildInspectorUi(
         !status) {
         return status;
     }
-    auto& tileMapLayerRow = inspectorTileMapActionRows_[1];
-    if (auto status = createTileMapActionRow(tileMapLayerRow); !status) {
-        return status;
-    }
     if (auto status = storeNode(ui.createIconButton(
-                                    tileMapLayerRow.root, EditorIcon::World,
-                                    "Toggle tile layer"),
-                                toggleTileLayerButton_);
-        !status) {
-        return status;
-    }
-    if (auto status = storeNode(ui.createIconButton(
-                                    tileMapLayerRow.root, EditorIcon::Cook,
+                                    tileMapBrushRow.root, EditorIcon::Cook,
                                     "Cook tile map preview"),
                                 cookTileMapButton_);
         !status) {
         return status;
     }
-    auto& tileMapAddRow = inspectorTileMapActionRows_[2];
-    if (auto status = createTileMapActionRow(tileMapAddRow); !status) {
-        return status;
-    }
-    if (auto status = storeNode(ui.createIconButton(
-                                    tileMapAddRow.root, EditorIcon::Add,
-                                    "Add tile layer"),
-                                addTileLayerButton_);
-        !status) {
-        return status;
-    }
-    if (auto status = storeNode(ui.createIconButton(
-                                    tileMapAddRow.root, EditorIcon::Add,
-                                    "Add object layer"),
-                                addObjectLayerButton_);
-        !status) {
-        return status;
-    }
-    auto& tileMapGameplayRow = inspectorTileMapActionRows_[3];
+    auto& tileMapGameplayRow = inspectorTileMapActionRows_[4];
     if (auto status = createTileMapActionRow(tileMapGameplayRow); !status) {
         return status;
     }
@@ -5656,7 +5670,7 @@ auto EditorWorkspaceState::registerUiCallbacks(
     for (const auto field : inspectorTools_.fields) {
         if (auto status = bindInspectorField(field); !status) return status;
     }
-    for (const auto field : {inspectorParentStableId_, pointLightColorField_.textEdit}) {
+    for (const auto field : {inspectorParentStableId_, pointLightColorField_.textEdit, tileLayerName_}) {
         if (auto status = bindInspectorField(field); !status) return status;
     }
     // Pointer-down can already have committed the field on blur. A release
@@ -6117,20 +6131,9 @@ auto EditorWorkspaceState::registerUiCallbacks(
             return status;
         }
     }
-    if (auto status = bindEditorCommand(paintTileButton_, EditorCommand::PaintTile); !status) {
-        return status;
-    }
-    if (auto status = bindEditorCommand(eraseTileButton_, EditorCommand::EraseTile); !status) {
-        return status;
-    }
-    if (auto status = bindEditorCommand(toggleTileLayerButton_, EditorCommand::ToggleTileLayer); !status) {
-        return status;
-    }
-    if (auto status = bindEditorCommand(addTileLayerButton_, EditorCommand::AddTileLayer); !status) {
-        return status;
-    }
-    if (auto status = bindEditorCommand(addObjectLayerButton_, EditorCommand::AddObjectLayer); !status) {
-        return status;
+    for (const auto& [button, command] : tileLayerControls()) {
+        if (button == tileLayerName_) continue; // Bound as an Inspector text field.
+        if (auto status = bindEditorCommand(button, command); !status) return status;
     }
     if (auto status = bindEditorCommand(cookTileMapButton_, EditorCommand::CookTileMapPreview); !status) {
         return status;

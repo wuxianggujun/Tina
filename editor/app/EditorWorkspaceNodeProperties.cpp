@@ -200,6 +200,7 @@ auto EditorWorkspaceState::inspectorFieldCommitCommand(
         return std::nullopt;
     }
     if (field == inspectorParentStableId_) return EditorCommand::SceneReparent;
+    if (field == tileLayerName_) return EditorCommand::RenameTileLayer;
     for (const auto axis : inspectorTools_.fields) {
         if (axis == field) return EditorCommand::ApplyTransform;
     }
@@ -258,8 +259,7 @@ auto EditorWorkspaceState::inspectorFieldIsBeingEdited(
     if (!field.hasValue() || edit.field != field || !authoringEnabled()) return false;
     // A successful submit refreshes the Inspector with a new revision before
     // returning. Preserve the focused text and caret through that refresh only.
-    const bool fx = edit.command == EditorCommand::FxApplyProperties;
-    if (fx ? !fxEditingContext() : (!sceneDocumentActive() || assetInspectorActive_)) return false;
+    if (!inspectorCommandInContext(edit.command)) return false;
     auto current = inspectorFieldTarget(edit.command);
     if (edit.phase == InspectorFieldCommitState::Phase::Submitting) current.revision = edit.target.revision;
     return current == edit.target;
@@ -268,7 +268,19 @@ auto EditorWorkspaceState::inspectorFieldIsBeingEdited(
 InspectorTarget EditorWorkspaceState::inspectorFieldTarget(EditorCommand command) const noexcept
 {
     const auto target = inspectorTarget();
+    if (command == EditorCommand::RenameTileLayer) {
+        auto owner = target.documentOnly();
+        owner.selection = tileLayers_.active;
+        return owner;
+    }
     return command == EditorCommand::FxApplyProperties ? target.documentOnly() : target;
+}
+
+bool EditorWorkspaceState::inspectorCommandInContext(EditorCommand command) const noexcept
+{
+    if (command == EditorCommand::RenameTileLayer) return tileMapEditingContext();
+    if (command == EditorCommand::FxApplyProperties) return fxEditingContext();
+    return sceneDocumentActive() && !assetInspectorActive_;
 }
 
 void EditorWorkspaceState::noteInspectorFieldChange(
@@ -309,7 +321,8 @@ auto EditorWorkspaceState::processInspectorFieldCommit(
     const auto submitted = std::exchange(pendingInspectorFieldSubmit_, UI::UINodeId{});
     const auto previous = std::exchange(pendingInspectorBlur_, std::nullopt);
     auto& edit = inspectorFieldEdit_;
-    if (!authoringEnabled() || (!fxEditingContext() && (assetInspectorActive_ || !sceneDocumentActive()))) {
+    if (!authoringEnabled() || (!fxEditingContext() && !tileMapEditingContext() &&
+                               (assetInspectorActive_ || !sceneDocumentActive()))) {
         if (edit.changed) saveActionsRefreshPending_ = true;
         edit = {};
         return Tina::Core::success();
@@ -343,7 +356,7 @@ auto EditorWorkspaceState::processInspectorFieldCommit(
             if (!pressed) return Tina::Core::failure(std::move(pressed.error()));
             if (!*pressed) continue;
             const auto command = inspectorFieldCommitCommand(focused);
-            if (command && (*command == EditorCommand::FxApplyProperties) == fxEditingContext()) {
+            if (command && inspectorCommandInContext(*command)) {
                 const auto available = saveActionAvailability();
                 if (shift ? available.saveAs : available.save) {
                     queueEditorCommand(shift ? EditorCommand::SaveAs : EditorCommand::Save);
@@ -358,7 +371,7 @@ auto EditorWorkspaceState::processInspectorFieldCommit(
         // Another document, revision or selection now owns the same UI nodes.
         if (edit.changed) saveActionsRefreshPending_ = true;
         edit = {};
-    } else if (previous) {
+    } else if (previous && inspectorCommandInContext(*previous)) {
         // The previous group's canonical refresh must not replace the paste.
         if (commandPending(*previous)) pendingEditorCommand_.reset();
         edit.phase = Phase::Submitting;
@@ -381,6 +394,7 @@ auto EditorWorkspaceState::processInspectorFieldCommit(
         }
         if (!discarded.changed) return Tina::Core::success();
         if (discarded.baselineTextUtf8) return tree.setText(discarded.field, *discarded.baselineTextUtf8);
+        if (discarded.command == EditorCommand::RenameTileLayer) return refreshTileLayerUi(tree);
         // Focus and the first paste can arrive together, before a baseline
         // exists. Re-read the owning group, including multi-selection "Mixed".
         return discarded.command == EditorCommand::ApplyTransform || discarded.command == EditorCommand::SceneReparent
@@ -442,7 +456,7 @@ auto EditorWorkspaceState::processInspectorFieldCommit(
         lastNonInspectorFocus_ = focused;
         return Tina::Core::success();
     }
-    if ((*command == EditorCommand::FxApplyProperties) != fxEditingContext()) return Tina::Core::success();
+    if (!inspectorCommandInContext(*command)) return Tina::Core::success();
     auto text = tree.text(focused);
     if (!text) return Tina::Core::failure(std::move(text.error()));
     try {

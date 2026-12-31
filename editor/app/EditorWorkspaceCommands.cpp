@@ -1127,9 +1127,17 @@ namespace {
     case EditorCommand::EraseTile:
         return "Erase";
     case EditorCommand::AddTileLayer:
+        return "Add tile layer";
     case EditorCommand::AddObjectLayer:
+        return "Add object layer";
     case EditorCommand::ToggleTileLayer:
-        return "Tile";
+        return "Toggle layer visibility";
+    case EditorCommand::RenameTileLayer:
+        return "Rename layer";
+    case EditorCommand::RaiseTileLayer:
+        return "Move layer up";
+    case EditorCommand::LowerTileLayer:
+        return "Move layer down";
     case EditorCommand::GenerateTileMapGameplay:
         return "Gameplay";
     case EditorCommand::AnimationAddFrame:
@@ -2286,50 +2294,29 @@ auto EditorWorkspaceState::executeEditorCommand(
         break;
     }
     case EditorCommand::PaintTile:
-        status = editTileMapBrushCell(false);
-        if (status) {
-            ++counters_.authoringEdits;
-            ++counters_.tileMapEdits;
-            requiresPreviewValidation = true;
-            authoringFeedback_ = "Tile painted as one root/chunk revision";
-        }
-        break;
     case EditorCommand::EraseTile:
-        status = editTileMapBrushCell(true);
-        if (status) {
-            ++counters_.authoringEdits;
-            ++counters_.tileMapEdits;
-            requiresPreviewValidation = true;
-            authoringFeedback_ = "Tile erased as one root/chunk revision";
-        }
-        break;
     case EditorCommand::ToggleTileLayer:
-        status = toggleActiveTileMapLayer();
-        if (status) {
-            ++counters_.authoringEdits;
-            ++counters_.tileMapEdits;
-            requiresPreviewValidation = true;
-            authoringFeedback_ = "Tile layer visibility committed";
-        }
-        break;
+    case EditorCommand::ToggleTileLayerLock:
+    case EditorCommand::RenameTileLayer:
+    case EditorCommand::RaiseTileLayer:
+    case EditorCommand::LowerTileLayer:
     case EditorCommand::AddTileLayer:
-        status = addTileMapLayer(Tina::AssetFormat::TileMapLayerKind::Tile);
-        if (status) {
+    case EditorCommand::AddObjectLayer: {
+        const auto before = tileMapDocument_.revision();
+        status = editTileLayer(tree, command);
+        if (!status) {
+            if (status.error().code == Core::CoreErrorCode::OutOfMemory ||
+                status.error().code == Core::CoreErrorCode::Internal) return status;
+            if (command == EditorCommand::RenameTileLayer) recordInspectorRejection();
+            status = reportAuthoringFailure("Layer unchanged. ", status.error());
+        } else if (before != tileMapDocument_.revision()) {
             ++counters_.authoringEdits;
             ++counters_.tileMapEdits;
             requiresPreviewValidation = true;
-            authoringFeedback_ = "Tile layer added to the TileMap document";
+            authoringFeedback_ = std::format("{} · Layer #{}", historyLabelForCommand(command), tileLayers_.active);
         }
         break;
-    case EditorCommand::AddObjectLayer:
-        status = addTileMapLayer(Tina::AssetFormat::TileMapLayerKind::Object);
-        if (status) {
-            ++counters_.authoringEdits;
-            ++counters_.tileMapEdits;
-            requiresPreviewValidation = true;
-            authoringFeedback_ = "Object layer added to the TileMap document";
-        }
-        break;
+    }
     case EditorCommand::CookTileMapPreview: {
         if (!tileMapEditingContext()) {
             status = Tina::Core::failure(

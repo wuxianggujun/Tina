@@ -1200,19 +1200,14 @@ auto EditorWorkspaceState::validateRuntimePreview() -> Tina::Core::Status{
     previewTileMap_.reset();
     previewTileMapLayerIds_.clear();
     previewTilesetAsset_ = {};
-    // The layer is an authoring property, even when no Tileset is resident.
-    // Undoing Add Layer must not leave the brush writing to a retired id.
+    // Drawing order follows the payload. The inspector also includes object
+    // and hidden layers, so its active id cannot be inferred from this list.
     previewTileMapLayerIds_.reserve(tileMapRoot->layerCount);
     for (Core::u16 i = 0; i < tileMapRoot->layerCount; ++i) {
         const auto layer = tileMapRoot->layerAt(i);
-        if (layer && layer->kind == AssetFormat::TileMapLayerKind::Tile) {
+        if (layer && layer->kind == AssetFormat::TileMapLayerKind::Tile && layer->visible) {
             previewTileMapLayerIds_.push_back(layer->stableLayerId);
         }
-    }
-    if (std::ranges::find(previewTileMapLayerIds_, activeTileMapLayerId_) == previewTileMapLayerIds_.end()) {
-        activeTileMapLayerId_ = previewTileMapLayerIds_.empty() ? 0U : previewTileMapLayerIds_.front();
-        lastPaintedTile_.reset();
-        tileRegion_.cancelSelection();
     }
     if (tilesetAsset && spriteBindings_ && spriteBindings_->resolveTileset(tilesetAsset) != 0U &&
         assetResources_.system.has_value()) {

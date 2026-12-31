@@ -2,6 +2,151 @@
 
 namespace Tina::EditorApp::WorkspaceInternal {
 
+auto EditorWorkspaceState::activeTileLayer() const noexcept -> const TileLayerRow* {
+    const auto row = std::ranges::find(tileLayerRows_, tileLayers_.active, &TileLayerRow::id);
+    return row == tileLayerRows_.end() ? nullptr : &*row;
+}
+
+bool EditorWorkspaceState::canReadActiveTiles() const noexcept {
+    const auto* row = activeTileLayer();
+    return row && row->visible && row->kind == AssetFormat::TileMapLayerKind::Tile;
+}
+
+bool EditorWorkspaceState::canWriteActiveTiles() const noexcept {
+    const auto* row = activeTileLayer();
+    return row && row->visible && !row->locked && row->kind == AssetFormat::TileMapLayerKind::Tile;
+}
+
+void EditorWorkspaceState::selectTileLayer(AssetFormat::TileMapLayerId id) noexcept {
+    tileLayers_.active = id;
+    tileStroke_ = {};
+    tileRegion_.cancelSelection();
+    hoveredTileCell_.reset();
+    lastPaintedTile_.reset();
+    pendingTilePickFeedback_ = {};
+    tileLayerRevealPending_ = true;
+    viewportViewModeRefreshPending_ = true;
+}
+
+auto EditorWorkspaceState::refreshTileLayerUi(Tina::PrimaryWindowUITreeUpdater& tree) -> Core::Status
+try {
+    if (!tileMapEditingContext()) return Core::success();
+    const auto list = tileLayerList_.root;
+    if (tileLayerRowsRevision_ != tileMapDocument_.revision()) {
+        // Compare only the root metadata. A stroke changes the revision, but
+        // shouldn't allocate row strings, reset scroll or decode any chunks.
+        auto root = AssetFormat::parseTileMapPayload(tileMapDocument_.rootPayloadBytes());
+        if (!root) return Core::failure(std::move(root.error()));
+        // The tab owner can change before its runtime preview is rebuilt.
+        tileMapWidthCells_ = root->widthCells;
+        tileMapHeightCells_ = root->heightCells;
+        tileMapChunkSizeCells_ = root->chunkSizeCells;
+        bool rebuild = tileLayerRows_.size() != root->layerCount;
+        for (Core::u16 i = 0; !rebuild && i < root->layerCount; ++i) {
+            const auto layer = root->layerAt(i);
+            const auto& row = tileLayerRows_[i];
+            rebuild = !layer || row.id != layer->stableLayerId || row.kind != layer->kind ||
+                      row.visible != layer->visible || row.name != layer->name ||
+                      row.locked != std::ranges::contains(tileLayers_.locked, row.id);
+        }
+        if (rebuild) {
+            // ListView borrows labels. End the old borrow before replacing rows.
+            if (!tileLayerRows_.empty()) {
+                if (auto status = tree.clearListViewDataSource(list); !status) return status;
+            }
+            tileLayerRows_.clear();
+            tileLayerRows_.reserve(root->layerCount);
+            for (Core::u16 i = 0; i < root->layerCount; ++i) {
+                const auto layer = root->layerAt(i);
+                if (!layer) return Core::failure(Core::CoreErrorCode::Internal, "Missing TileMap layer");
+                const bool locked = std::ranges::contains(tileLayers_.locked, layer->stableLayerId);
+                const bool tile = layer->kind == AssetFormat::TileMapLayerKind::Tile;
+                tileLayerRows_.push_back({
+                    .id = layer->stableLayerId, .kind = layer->kind,
+                    .visible = layer->visible, .locked = locked, .name = std::string(layer->name),
+                    .label = std::format("{}{}{} #{}  {}", locked ? "Locked  " : "",
+                        layer->visible ? "" : "Hidden  ", tile ? "Tile" : "Object",
+                        layer->stableLayerId, layer->name),
+                });
+            }
+            // Undoing Add can retire an id. A different layer added on a new
+            // history branch may reuse that id and must start unlocked.
+            std::erase_if(tileLayers_.locked, [this](auto id) {
+                return std::ranges::find(tileLayerRows_, id, &TileLayerRow::id) == tileLayerRows_.end();
+            });
+            if (auto status = tree.setListViewDataSource(list, {
+                    .state = &tileLayerRows_,
+                    .itemCount = [](const void* state) noexcept -> u64 {
+                        return static_cast<const std::vector<TileLayerRow>*>(state)->size();
+                    },
+                    .resolveItem = [](const void* state, u64 index, UI::UIListViewItemDescriptor& out) noexcept {
+                        const auto& rows = *static_cast<const std::vector<TileLayerRow>*>(state);
+                        if (index >= rows.size()) return false;
+                        // Last rendered layer is the topmost row.
+                        const auto& row = rows[rows.size() - 1U - index];
+                        out = {.key = row.id, .label = row.label};
+                        return true;
+                    },
+                }); !status) return status;
+            tileLayerRevealPending_ = true;
+            viewportViewModeRefreshPending_ = true;
+        }
+        tileLayerRowsRevision_ = tileMapDocument_.revision();
+    }
+    if (tileLayerRows_.empty()) return Core::failure(Core::CoreErrorCode::Internal, "TileMap has no layers");
+    const auto summary = std::format("{} x {}  |  {} layers  |  {} cells\n{} chunks  |  Rev {}  |  Nav {}",
+        tileMapWidthCells_, tileMapHeightCells_, tileLayerRows_.size(), tileMapDocument_.nonEmptyCellCount(),
+        tileMapDocument_.chunkCount(), tileMapDocument_.revision(),
+        navigationDocument_.isDirtyFor(tileMapDocument_.revision()) ? "Dirty" : "Current");
+    if (auto status = tree.setText(tileMapStatus_, summary); !status) return status;
+    if (!activeTileLayer()) {
+        const auto tile = std::ranges::find(tileLayerRows_, AssetFormat::TileMapLayerKind::Tile, &TileLayerRow::kind);
+        selectTileLayer(tile == tileLayerRows_.end() ? tileLayerRows_.front().id : tile->id);
+    }
+    const auto& row = *activeTileLayer();
+    if (tileLayerRevealPending_) {
+        const auto index = static_cast<Core::usize>(&tileLayerRows_.back() - &row);
+        if (auto status = tree.setListViewSelectedIndex(list, index); !status) return status;
+    }
+    if (!inspectorFieldIsBeingEdited(tileLayerName_)) {
+        if (auto status = tree.setText(tileLayerName_, row.name); !status) return status;
+    }
+    if (auto status = tree.setText(toggleTileLayerButton_, row.visible ? "Hide" : "Show"); !status) return status;
+    return tree.setText(lockTileLayerButton_, row.locked ? "Unlock" : "Lock");
+} catch (const std::bad_alloc&) {
+    return Core::failure(Core::CoreErrorCode::OutOfMemory, "TileMap layer list allocation failed");
+}
+
+auto EditorWorkspaceState::processTileLayerInput(Tina::PrimaryWindowUITreeUpdater& tree,
+                                                 const Tina::UIUpdateContext& context) -> Core::Status {
+    const auto list = tileLayerList_.root;
+    auto selection = tree.listViewSelection(list);
+    if (!selection) return Core::failure(std::move(selection.error()));
+    // Blur can commit a rename and rebuild the list. Snapshot the clicked key
+    // first and finish the draft against the layer which owned the field.
+    if (auto status = processInspectorFieldCommit(tree, context); !status) return status;
+    if (selection->hasValue() && selection->key != tileLayers_.active && authoringEnabled() &&
+        std::ranges::contains(tileLayerRows_, selection->key, &TileLayerRow::id)) {
+        if (pendingEditorCommand_ && pendingEditorCommand_->command >= EditorCommand::PaintTile &&
+            pendingEditorCommand_->command <= EditorCommand::LowerTileLayer) pendingEditorCommand_.reset();
+        selectTileLayer(static_cast<AssetFormat::TileMapLayerId>(selection->key));
+        if (auto status = refreshAuthoringUi(tree); !status) return status;
+    }
+    if (tileLayerRevealPending_) {
+        auto metrics = tree.listViewMetrics(list);
+        if (!metrics) return Core::failure(std::move(metrics.error()));
+        if (metrics->viewportSize.height > 0.0F && metrics->logicalItemCount == tileLayerRows_.size()) {
+            auto current = tree.listViewSelection(list);
+            if (!current) return Core::failure(std::move(current.error()));
+            if (current->hasValue()) {
+                if (auto status = tree.scrollListViewToIndex(list, current->logicalIndex); !status) return status;
+                tileLayerRevealPending_ = false;
+            }
+        }
+    }
+    return Core::success();
+}
+
 auto EditorWorkspaceState::bakeAndPublishNavigation2D() -> Tina::Core::Status{
     if (projectCatalogOperationPending()) {
         authoringFeedback_ = "Finish the current Catalog update before baking navigation";
@@ -117,7 +262,7 @@ auto EditorWorkspaceState::authoredTileAt(u32 x, u32 y) const noexcept
     const u32 chunkY = y / size;
     for (Core::usize i = 0; i < tileMapDocument_.chunkCount(); ++i) {
         const auto chunk = tileMapDocument_.chunkPayloadAt(i);
-        if (!chunk || chunk->layerId != activeTileMapLayerId_ ||
+        if (!chunk || chunk->layerId != tileLayers_.active ||
             chunk->chunkX != chunkX || chunk->chunkY != chunkY) {
             continue;
         }
@@ -150,7 +295,7 @@ auto EditorWorkspaceState::beginViewportTileStroke(
     Tina::Platform::PointerId pointer,
     UI::UILogicalPoint position, bool forceSelection) noexcept -> bool{
     if (!authoringEnabled() || !tileMapEditingContext() ||
-        activeTileMapLayerId_ == 0U ||
+        !canReadActiveTiles() || (viewportToolMode_ != ViewportToolMode::Select && !canWriteActiveTiles()) ||
         (viewportToolMode_ != ViewportToolMode::Select &&
          viewportToolMode_ != ViewportToolMode::TilePaint &&
          viewportToolMode_ != ViewportToolMode::TileErase) ||
@@ -167,13 +312,13 @@ auto EditorWorkspaceState::beginViewportTileStroke(
     TileGesture gesture = TileGesture::Brush;
     if (viewportToolMode_ == ViewportToolMode::Select) {
         const bool inside = tileRegion_.selection && tileRegion_.selection->contains(cell->x, cell->y);
-        gesture = tileRegion_.placing ? TileGesture::Paste :
-                  inside && !forceSelection ? TileGesture::Move : TileGesture::Select;
+        gesture = tileRegion_.placing && canWriteActiveTiles() ? TileGesture::Paste :
+                  inside && !forceSelection && canWriteActiveTiles() ? TileGesture::Move : TileGesture::Select;
     }
     tileStroke_ = ViewportTileBrushStroke{
         .gesture = gesture,
         .pointer = pointer,
-        .layerId = activeTileMapLayerId_,
+        .layerId = tileLayers_.active,
         .revision = tileMapDocument_.revision(),
         .localTileId = erase ? Tina::AssetFormat::TileMapWire::EmptyTileId
                              : selectedTileId_,
@@ -264,7 +409,7 @@ auto EditorWorkspaceState::readTileRegion(TileRegion region) const
     std::vector<Core::u16> cells(region.width * region.height, AssetFormat::TileMapWire::EmptyTileId);
     for (Core::usize i = 0; i < tileMapDocument_.chunkCount(); ++i) {
         const auto chunk = tileMapDocument_.chunkPayloadAt(i);
-        if (!chunk || chunk->layerId != activeTileMapLayerId_) continue;
+        if (!chunk || chunk->layerId != tileLayers_.active) continue;
         const u32 x0 = chunk->chunkX * tileMapChunkSizeCells_;
         const u32 y0 = chunk->chunkY * tileMapChunkSizeCells_;
         const u32 left = (std::max)(x0, region.x);
@@ -385,7 +530,7 @@ auto EditorWorkspaceState::syncTilePalette(Tina::PrimaryWindowUITreeUpdater& tre
 
 auto EditorWorkspaceState::pickViewportTileUnderCursor(
     UI::UILogicalPoint position) noexcept -> bool{
-    if (!authoringEnabled() || !tileMapEditingContext()) {
+    if (!authoringEnabled() || !tileMapEditingContext() || !canReadActiveTiles()) {
         return false;
     }
     const auto cell = viewportTileCellAtPosition(position);
@@ -416,7 +561,9 @@ auto EditorWorkspaceState::processTileRegionAction(Tina::PrimaryWindowUITreeUpda
     const auto action = std::exchange(tileRegion_.pending, std::nullopt);
     if (!action || !tileMapEditingContext() || !authoringEnabled() || workspaceShortcutsBlocked() ||
         viewportToolMode_ != ViewportToolMode::Select || viewportNavigationDrag_.captured ||
-        activeTileMapLayerId_ == 0U) return Core::success();
+        !canReadActiveTiles()) return Core::success();
+    if ((*action == TileRegionAction::Paste || *action == TileRegionAction::Clear) &&
+        !canWriteActiveTiles()) return Core::success();
     auto dialogOpen = hasOpenWorkspaceDialog(tree);
     if (!dialogOpen) return Core::failure(std::move(dialogOpen.error()));
     if (*dialogOpen) return Core::success();
@@ -457,6 +604,7 @@ auto EditorWorkspaceState::processTileRegionAction(Tina::PrimaryWindowUITreeUpda
 auto EditorWorkspaceState::commitTileRegion(Tina::PrimaryWindowUITreeUpdater& tree,
                                              TileRegion target, std::span<const Core::u16> cells,
                                              std::optional<TileRegion> source) -> Core::Status{
+    if (!canWriteActiveTiles()) return Core::success();
     const bool clear = cells.empty();
     const auto count = target.width * target.height;
     if (!target.fits(tileMapWidthCells_, tileMapHeightCells_) || (!clear && cells.size() != count)) {
@@ -483,7 +631,7 @@ auto EditorWorkspaceState::commitTileRegion(Tina::PrimaryWindowUITreeUpdater& tr
     const auto before = tileMapDocument_.revision();
     const auto label = clear ? "Clear tiles" : source ? "Move tiles" : "Paste tiles";
     stageActiveDocumentHistoryLabel(label);
-    if (auto status = tileMapDocument_.setCells(activeTileMapLayerId_, edits); !status) {
+    if (auto status = tileMapDocument_.setCells(tileLayers_.active, edits); !status) {
         tileMapDocument_.clearPendingHistoryLabel();
         if (status.error().code != Editor::EditorErrorCode::DocumentCapacityExceeded &&
             status.error().code != Editor::EditorErrorCode::HistoryCapacityExceeded) return status;
@@ -516,7 +664,8 @@ auto EditorWorkspaceState::processViewportTileStroke(
     // cancelled gesture on the same revision, clear the previous paint result.
     const bool sameDocument = tileMapEditingContext() && authoringEnabled() &&
                               tileStroke_.revision == tileMapDocument_.revision();
-    if (tileStroke_.cancelRequested || !sameDocument || tileStroke_.layerId != activeTileMapLayerId_) {
+    const bool allowed = tileStroke_.gesture == TileGesture::Select ? canReadActiveTiles() : canWriteActiveTiles();
+    if (tileStroke_.cancelRequested || !sameDocument || !allowed || tileStroke_.layerId != tileLayers_.active) {
         const bool brush = tileStroke_.gesture == TileGesture::Brush;
         tileStroke_ = {};
         tileRegion_.placing = false;
@@ -624,74 +773,46 @@ auto EditorWorkspaceState::processViewportTileStroke(
         "Editor tile brush commit allocation failed");
 }
 
-auto EditorWorkspaceState::editTileMapBrushCell(bool erase) -> Tina::Core::Status{
-    if (!tileMapEditingContext()) {
-        return Tina::Core::failure(
-            Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
-            "TileMap brush requires the 2D TileMap selection");
+auto EditorWorkspaceState::editTileMapBrushCell(bool erase) -> Core::Status {
+    if (!tileMapEditingContext() || !canWriteActiveTiles() || !tileMapWidthCells_ || !tileMapHeightCells_) {
+        return Core::failure(Editor::EditorErrorCode::InvalidAuthoringOperation,
+                             "Select a visible, unlocked tile layer");
     }
-    auto authored = tileMapDocument_.snapshot();
-    if (!authored) {
-        return Tina::Core::failure(std::move(authored.error()));
-    }
-    auto layer = std::find_if(
-        authored->layers.begin(), authored->layers.end(), [this](const auto& candidate) {
-            return candidate.stableLayerId == activeTileMapLayerId_ &&
-                   candidate.kind == Tina::AssetFormat::TileMapLayerKind::Tile;
-        });
-    if (layer == authored->layers.end()) {
-        layer = std::find_if(authored->layers.begin(), authored->layers.end(),
-                             [](const auto& candidate) {
-                                 return candidate.kind ==
-                                        Tina::AssetFormat::TileMapLayerKind::Tile;
-                             });
-    }
-    if (layer == authored->layers.end()) {
-        return Tina::Core::failure(Tina::Editor::EditorErrorCode::LayerNotFound,
-                                   "TileMap document has no tile layer for the brush");
-    }
-    activeTileMapLayerId_ = layer->stableLayerId;
-
-    u32 x = tileBrushX_ % authored->widthCells;
-    u32 y = tileBrushY_ % authored->heightCells;
-    if (erase && lastPaintedTile_.has_value()) {
+    u32 x = tileBrushX_ % tileMapWidthCells_;
+    u32 y = tileBrushY_ % tileMapHeightCells_;
+    if (erase && lastPaintedTile_ && authoredTileAt(lastPaintedTile_->x, lastPaintedTile_->y) !=
+                                       AssetFormat::TileMapWire::EmptyTileId) {
         x = lastPaintedTile_->x;
         y = lastPaintedTile_->y;
-        // authoredTileAt reads the active layer, which the line above just set to
-        // this layer, so the lookup matches the layer being edited here.
     } else if (erase && authoredTileAt(x, y) ==
                             Tina::AssetFormat::TileMapWire::EmptyTileId) {
-        bool found = false;
-        for (const auto& chunk : layer->chunks) {
-            const u32 originX = chunk.chunkX * authored->chunkSizeCells;
-            const u32 originY = chunk.chunkY * authored->chunkSizeCells;
-            const u32 width = (std::min)(
-                static_cast<u32>(authored->chunkSizeCells), authored->widthCells - originX);
-            for (Tina::Core::usize index = 0; index < chunk.cells.size(); ++index) {
-                if (chunk.cells[index] == 0U) {
-                    continue;
+        // Canonical chunks are non-empty. Only inspect the first chunk on
+        // this layer instead of materializing the entire map for one cell.
+        for (Core::usize i = 0; i < tileMapDocument_.chunkCount(); ++i) {
+            const auto chunk = tileMapDocument_.chunkPayloadAt(i);
+            if (!chunk || chunk->layerId != tileLayers_.active) continue;
+            auto payload = AssetFormat::parseTileMapChunkPayload(chunk->payloadBytes);
+            if (!payload) return Core::failure(std::move(payload.error()));
+            for (Core::u16 cy = 0; cy < chunk->heightCells; ++cy) {
+                for (Core::u16 cx = 0; cx < chunk->widthCells; ++cx) {
+                    if (!payload->cellAt(cx, cy).value_or(0U)) continue;
+                    lastPaintedTile_.reset();
+                    return tileMapDocument_.paintCell(tileLayers_.active, chunk->chunkX * tileMapChunkSizeCells_ + cx,
+                                                      chunk->chunkY * tileMapChunkSizeCells_ + cy, 0U);
                 }
-                x = originX + static_cast<u32>(index % width);
-                y = originY + static_cast<u32>(index / width);
-                found = true;
-                break;
-            }
-            if (found) {
-                break;
             }
         }
+        return Core::success();
     }
 
     Tina::Core::u16 tileId = erase ? 0U : selectedTileId_;
     const auto revisionBefore = tileMapDocument_.revision();
-    if (auto status = tileMapDocument_.paintCell(layer->stableLayerId, x, y, tileId);
+    if (auto status = tileMapDocument_.paintCell(tileLayers_.active, x, y, tileId);
         !status) {
         return status;
     }
     if (tileMapDocument_.revision() == revisionBefore) {
-        return Tina::Core::failure(
-            Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
-            "TileMap brush operation did not change the selected cell");
+        return Core::success();
     }
     if (erase) {
         lastPaintedTile_.reset();
@@ -702,76 +823,104 @@ auto EditorWorkspaceState::editTileMapBrushCell(bool erase) -> Tina::Core::Statu
             .localTileId = tileId,
         };
         selectedTileId_ = tileId;
-        tileBrushX_ = (x + 1U) % authored->widthCells;
+        tileBrushX_ = (x + 1U) % tileMapWidthCells_;
         tileBrushY_ = y + (tileBrushX_ == 0U ? 1U : 0U);
-        tileBrushY_ %= authored->heightCells;
+        tileBrushY_ %= tileMapHeightCells_;
     }
     return Tina::Core::success();
 }
 
-auto EditorWorkspaceState::toggleActiveTileMapLayer() -> Tina::Core::Status{
-    if (!tileMapEditingContext()) {
-        return Tina::Core::failure(
-            Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
-            "TileMap layer controls require the 2D TileMap selection");
+auto EditorWorkspaceState::tileLayerCommandAvailability(EditorCommand command) const noexcept
+    -> CommandAvailability {
+    if (!authoringEnabled() || !tileMapEditingContext() || tileLayerRowsRevision_ != tileMapDocument_.revision()) {
+        return {.reason = "Requires TileMap editing"};
     }
-    auto authored = tileMapDocument_.snapshot();
-    if (!authored) {
-        return Tina::Core::failure(std::move(authored.error()));
+    if (command == EditorCommand::AddTileLayer || command == EditorCommand::AddObjectLayer) {
+        if (tileMapDocument_.layerCount() >= tileMapDocument_.config().layerCapacity)
+            return {.reason = "Layer limit reached"};
+        return {.enabled = true};
     }
-    auto layer = std::find_if(
-        authored->layers.begin(), authored->layers.end(), [this](const auto& candidate) {
-            return candidate.stableLayerId == activeTileMapLayerId_ &&
-                   candidate.kind == Tina::AssetFormat::TileMapLayerKind::Tile;
-        });
-    if (layer == authored->layers.end()) {
-        layer = std::find_if(authored->layers.begin(), authored->layers.end(),
-                             [](const auto& candidate) {
-                                 return candidate.kind ==
-                                        Tina::AssetFormat::TileMapLayerKind::Tile;
-                             });
+    const auto* row = activeTileLayer();
+    if (!row) return {.reason = "Select a layer"};
+    if (command == EditorCommand::ToggleTileLayerLock) return {.enabled = true};
+    if (row->locked) return {.reason = "Unlock the selected layer first"};
+    if (command == EditorCommand::RaiseTileLayer && row == &tileLayerRows_.back())
+        return {.reason = "Already at the top"};
+    if (command == EditorCommand::LowerTileLayer && row == &tileLayerRows_.front())
+        return {.reason = "Already at the bottom"};
+    if (command == EditorCommand::PaintTile || command == EditorCommand::EraseTile) {
+        if (!canWriteActiveTiles()) return {.reason = "Select a visible tile layer"};
+        if (command == EditorCommand::PaintTile && !tilePaletteTileCount_)
+            return {.reason = "No tiles available"};
     }
-    if (layer == authored->layers.end()) {
-        return Tina::Core::failure(Tina::Editor::EditorErrorCode::LayerNotFound,
-                                   "TileMap document has no tile layer to toggle");
-    }
-    activeTileMapLayerId_ = layer->stableLayerId;
-    return tileMapDocument_.setLayerVisibility(layer->stableLayerId, !layer->visible);
+    return {.enabled = true};
 }
 
-auto EditorWorkspaceState::addTileMapLayer(Tina::AssetFormat::TileMapLayerKind kind) -> Tina::Core::Status{
-    if (!tileMapEditingContext()) {
-        return Tina::Core::failure(
-            Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
-            "TileMap layer controls require the 2D TileMap selection");
+auto EditorWorkspaceState::editTileLayer(Tina::PrimaryWindowUITreeUpdater& tree,
+                                          EditorCommand command) -> Core::Status try {
+    const auto available = tileLayerCommandAvailability(command);
+    if (!available.enabled) {
+        authoringFeedback_ = available.reason;
+        return Core::success();
     }
-    auto authored = tileMapDocument_.snapshot();
-    if (!authored) {
-        return Tina::Core::failure(std::move(authored.error()));
+    if (command == EditorCommand::AddTileLayer) return addTileMapLayer(AssetFormat::TileMapLayerKind::Tile);
+    if (command == EditorCommand::AddObjectLayer) return addTileMapLayer(AssetFormat::TileMapLayerKind::Object);
+    const auto& row = *activeTileLayer();
+    switch (command) {
+    case EditorCommand::PaintTile:
+    case EditorCommand::EraseTile:
+        return editTileMapBrushCell(command == EditorCommand::EraseTile);
+    case EditorCommand::ToggleTileLayerLock:
+        if (row.locked) std::erase(tileLayers_.locked, row.id);
+        else tileLayers_.locked.push_back(row.id);
+        tileLayerRowsRevision_ = 0;
+        tileStroke_ = {};
+        tileRegion_.placing = false;
+        tileRegion_.pending.reset();
+        hoveredTileCell_.reset();
+        authoringFeedback_ = row.locked ? "Layer unlocked" : "Layer locked";
+        return Core::success();
+    case EditorCommand::ToggleTileLayer:
+        return tileMapDocument_.setLayerVisibility(row.id, !row.visible);
+    case EditorCommand::RenameTileLayer: {
+        auto name = tree.text(tileLayerName_);
+        if (!name) return Core::failure(std::move(name.error()));
+        if (name->size() > AssetFormat::TileMapWire::MaxStringBytes ||
+            name->find_first_not_of(' ') == std::string_view::npos ||
+            std::ranges::any_of(*name, [](unsigned char c) { return c < 0x20U || c == 0x7FU; })) {
+            return Core::failure(Editor::EditorErrorCode::InvalidAuthoringOperation,
+                                 "Enter a non-blank, single-line layer name of at most 1024 UTF-8 bytes");
+        }
+        if (*name == row.name) return Core::success();
+        return tileMapDocument_.renameLayer(row.id, std::string(*name));
     }
+    case EditorCommand::RaiseTileLayer:
+    case EditorCommand::LowerTileLayer: {
+        auto map = tileMapDocument_.snapshot();
+        if (!map) return Core::failure(std::move(map.error()));
+        const auto index = static_cast<Core::usize>(&row - tileLayerRows_.data());
+        const auto other = command == EditorCommand::RaiseTileLayer ? index + 1U : index - 1U;
+        if (index >= map->layers.size() || other >= map->layers.size() || map->layers[index].stableLayerId != row.id)
+            return Core::failure(Editor::EditorErrorCode::LayerNotFound, "TileMap layer order changed");
+        // Move the entire layer, preserving object ids, chunk identities and properties.
+        std::swap(map->layers[index], map->layers[other]);
+        return tileMapDocument_.replace(*map);
+    }
+    default:
+        return Core::failure(Core::CoreErrorCode::Internal, "Unexpected TileMap layer command");
+    }
+} catch (const std::bad_alloc&) {
+    return Core::failure(Core::CoreErrorCode::OutOfMemory, "TileMap layer edit allocation failed");
+}
+
+auto EditorWorkspaceState::addTileMapLayer(AssetFormat::TileMapLayerKind kind) -> Core::Status {
     u32 layerId = 1U;
-    while (std::any_of(authored->layers.begin(), authored->layers.end(),
-                       [layerId](const auto& candidate) {
-                           return candidate.stableLayerId == layerId;
-                       })) {
-        if (layerId == (std::numeric_limits<u32>::max)()) {
-            return Tina::Core::failure(
-                Tina::Editor::EditorErrorCode::DocumentCapacityExceeded,
-                "TileMap layer identity space is exhausted");
-        }
-        ++layerId;
-    }
-    if (kind == Tina::AssetFormat::TileMapLayerKind::Tile) {
-        if (auto status = tileMapDocument_.addTileLayer(
-                layerId, "Tile Layer " + std::to_string(layerId)); !status) {
-            return status;
-        }
-        activeTileMapLayerId_ = layerId;
-        lastPaintedTile_.reset();
-        return Tina::Core::success();
-    }
-    return tileMapDocument_.addObjectLayer(
-        layerId, "Object Layer " + std::to_string(layerId));
+    while (std::ranges::contains(tileLayerRows_, layerId, &TileLayerRow::id)) ++layerId;
+    auto status = kind == AssetFormat::TileMapLayerKind::Tile
+        ? tileMapDocument_.addTileLayer(layerId, std::format("Tile Layer {}", layerId))
+        : tileMapDocument_.addObjectLayer(layerId, std::format("Object Layer {}", layerId));
+    if (status) selectTileLayer(layerId);
+    return status;
 }
 
 auto EditorWorkspaceState::updateViewportTileCursorVisual(
@@ -796,7 +945,7 @@ auto EditorWorkspaceState::updateViewportTileCursorVisual(
     const bool tileTool = viewportToolMode_ == ViewportToolMode::TilePaint ||
                           viewportToolMode_ == ViewportToolMode::TileErase;
     const bool select = viewportToolMode_ == ViewportToolMode::Select;
-    if ((!tileTool && !select) || !tileMapEditingContext() || activeTileMapLayerId_ == 0U ||
+    if ((!tileTool && !select) || !tileMapEditingContext() || !canReadActiveTiles() ||
         (tileTool && !hoveredTileCell_) ||
         tileMapWidthCells_ == 0U || tileMapHeightCells_ == 0U ||
         !previewWorld_.has_value() ||

@@ -2639,6 +2639,10 @@ enum class EditorCommand : u32 {
     PaintTile,
     EraseTile,
     ToggleTileLayer,
+    ToggleTileLayerLock,
+    RenameTileLayer,
+    RaiseTileLayer,
+    LowerTileLayer,
     AddTileLayer,
     AddObjectLayer,
     CookTileMapPreview,
@@ -3634,12 +3638,19 @@ struct LoadedProjectAssetDocument final {
     Tina::AssetFormat::TargetPlatform targetPlatform =
         Tina::AssetFormat::TargetPlatform::WindowsX64;
 };
+// Editing preferences travel with the tab, outside cooked content and undo.
+struct TileLayerSession final {
+    AssetFormat::TileMapLayerId active = 0;
+    std::vector<AssetFormat::TileMapLayerId> locked{};
+};
+
 struct SuspendedTabAuthoringDocument final {
     Tina::Editor::EditorDocumentKey key{};
     TabAuthoringDocument document;
     // Catalog tabs start with authored references. A suspended blank document
     // must recover its unassigned binding when it becomes the owner again.
     bool usesPlaceholderBinding = false;
+    TileLayerSession tileLayers{};
 };
 
 // Owner of every document save session (the two pinned workspace sessions plus
@@ -5014,7 +5025,23 @@ class EditorWorkspaceState final : public Tina::IGameState {
     updateViewportOrientationCompass(Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status updateGpuViewport(Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status editTileMapBrushCell(bool erase);
-    [[nodiscard]] Tina::Core::Status toggleActiveTileMapLayer();
+    struct TileLayerRow final {
+        AssetFormat::TileMapLayerId id{};
+        AssetFormat::TileMapLayerKind kind{};
+        bool visible{};
+        bool locked{};
+        std::string name{};
+        std::string label{};
+    };
+    [[nodiscard]] const TileLayerRow* activeTileLayer() const noexcept;
+    [[nodiscard]] bool canReadActiveTiles() const noexcept;
+    [[nodiscard]] bool canWriteActiveTiles() const noexcept;
+    void selectTileLayer(AssetFormat::TileMapLayerId id) noexcept;
+    [[nodiscard]] Core::Status refreshTileLayerUi(Tina::PrimaryWindowUITreeUpdater& tree);
+    [[nodiscard]] Core::Status processTileLayerInput(Tina::PrimaryWindowUITreeUpdater& tree,
+                                                    const Tina::UIUpdateContext& context);
+    [[nodiscard]] Core::Status editTileLayer(Tina::PrimaryWindowUITreeUpdater& tree,
+                                            EditorCommand command);
     [[nodiscard]] Tina::Core::Status
     addTileMapLayer(Tina::AssetFormat::TileMapLayerKind kind);
     [[nodiscard]] Tina::Core::Status refreshProjectAssetUi(
@@ -5295,6 +5322,20 @@ class EditorWorkspaceState final : public Tina::IGameState {
     }
     [[nodiscard]] CommandAvailability commandPaletteAvailability(
         EditorCommand command) const noexcept;
+    [[nodiscard]] CommandAvailability tileLayerCommandAvailability(EditorCommand command) const noexcept;
+    [[nodiscard]] auto tileLayerControls() const noexcept {
+        return std::array{
+            std::pair{paintTileButton_, EditorCommand::PaintTile},
+            std::pair{eraseTileButton_, EditorCommand::EraseTile},
+            std::pair{tileLayerName_, EditorCommand::RenameTileLayer},
+            std::pair{toggleTileLayerButton_, EditorCommand::ToggleTileLayer},
+            std::pair{lockTileLayerButton_, EditorCommand::ToggleTileLayerLock},
+            std::pair{raiseTileLayerButton_, EditorCommand::RaiseTileLayer},
+            std::pair{lowerTileLayerButton_, EditorCommand::LowerTileLayer},
+            std::pair{addTileLayerButton_, EditorCommand::AddTileLayer},
+            std::pair{addObjectLayerButton_, EditorCommand::AddObjectLayer},
+        };
+    }
     [[nodiscard]] std::string_view commandPaletteRowLabel(
         Tina::Core::usize catalogIndex, std::string_view reason);
     [[nodiscard]] Tina::Core::Status showCommandPalette(
@@ -5506,6 +5547,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
         bool composing = false;
     };
     [[nodiscard]] InspectorTarget inspectorFieldTarget(EditorCommand command) const noexcept;
+    [[nodiscard]] bool inspectorCommandInContext(EditorCommand command) const noexcept;
     void noteInspectorFieldChange(const UI::UITextChangedEvent& event, EditorCommand command) noexcept;
     void recordInspectorRejection() noexcept;
     [[nodiscard]] std::optional<EditorCommand>
@@ -5983,7 +6025,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     InspectorLayoutNodeUi inspectorHierarchyApplyParentUi_{};
     InspectorLayoutNodeUi inspectorTileMapHeaderUi_{};
     InspectorLayoutNodeUi inspectorTileMapStatusUi_{};
-    std::array<InspectorLayoutNodeUi, 4> inspectorTileMapActionRows_{};
+    InspectorLayoutNodeUi tileLayerList_{};
+    std::array<InspectorLayoutNodeUi, 5> inspectorTileMapActionRows_{};
     UI::UINodeId tileMapStatus_{};
     UI::UINodeId leftDockSplitView_{};
     UI::UINodeId leftDock_{};
@@ -6391,6 +6434,10 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId paintTileButton_{};
     UI::UINodeId eraseTileButton_{};
     UI::UINodeId toggleTileLayerButton_{};
+    UI::UINodeId tileLayerName_{};
+    UI::UINodeId lockTileLayerButton_{};
+    UI::UINodeId raiseTileLayerButton_{};
+    UI::UINodeId lowerTileLayerButton_{};
     UI::UINodeId addTileLayerButton_{};
     UI::UINodeId addObjectLayerButton_{};
     UI::UINodeId cookTileMapButton_{};
@@ -6553,7 +6600,10 @@ class EditorWorkspaceState final : public Tina::IGameState {
     u32 tileMapWidthCells_ = 0;
     u32 tileMapHeightCells_ = 0;
     u32 tileMapChunkSizeCells_ = 0;
-    Tina::AssetFormat::TileMapLayerId activeTileMapLayerId_ = InitialTileMapLayerId;
+    TileLayerSession tileLayers_{};
+    std::vector<TileLayerRow> tileLayerRows_{};
+    u64 tileLayerRowsRevision_ = 0;
+    bool tileLayerRevealPending_ = false;
     u32 tileBrushX_ = 2;
     u32 tileBrushY_ = 2;
     Tina::Core::u16 selectedTileId_ = 1;

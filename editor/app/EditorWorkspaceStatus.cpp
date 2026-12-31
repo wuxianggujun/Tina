@@ -1285,6 +1285,7 @@ auto EditorWorkspaceState::refreshHierarchyContextMenuUi(PrimaryWindowUITreeUpda
 }
 
 auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status{
+    if (auto status = refreshTileLayerUi(tree); !status) return status;
     publishWorkspaceSessionCounters();
     const bool dirty = counters_.documentDirty;
     const bool pathConfigured = counters_.documentPathConfigured;
@@ -1381,7 +1382,7 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     }
     std::string statusSelection = "Selected: ";
     if (tileMapEditingContext()) {
-        statusSelection = std::format("Tile layer {}", activeTileMapLayerId_);
+        if (const auto* layer = activeTileLayer()) statusSelection = layer->label;
         if (tileRegion_.selection) {
             const auto& region = *tileRegion_.selection;
             statusSelection += std::format("  |  {} x {} at ({}, {})", region.width, region.height, region.x, region.y);
@@ -1403,29 +1404,6 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
         }
     }
     if (auto status = tree.setText(statusSelection_, statusSelection); !status) {
-        return status;
-    }
-    auto tileMapRoot = Tina::AssetFormat::parseTileMapPayload(
-        tileMapDocument_.rootPayloadBytes());
-    if (!tileMapRoot) {
-        return Tina::Core::failure(std::move(tileMapRoot.error()));
-    }
-    std::string tileMapStatus = std::to_string(tileMapRoot->widthCells);
-    tileMapStatus += " x ";
-    tileMapStatus += std::to_string(tileMapRoot->heightCells);
-    tileMapStatus += " | Layers ";
-    tileMapStatus += std::to_string(tileMapDocument_.layerCount());
-    tileMapStatus += " | Chunks ";
-    tileMapStatus += std::to_string(tileMapDocument_.chunkCount());
-    tileMapStatus += " | Cells ";
-    tileMapStatus += std::to_string(tileMapDocument_.nonEmptyCellCount());
-    tileMapStatus += " | Rev ";
-    tileMapStatus += std::to_string(tileMapDocument_.revision());
-    tileMapStatus += " | Nav ";
-    tileMapStatus += navigationDocument_.isDirtyFor(tileMapDocument_.revision())
-                         ? "Dirty"
-                         : "Current";
-    if (auto status = tree.setText(tileMapStatus_, tileMapStatus); !status) {
         return status;
     }
     const u32 selectedStableId = stableEntityIdForHierarchyItem(selectionKey_);
@@ -1470,6 +1448,7 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
         !status) {
         return status;
     }
+    if (auto status = publishContextVisibility(tileLayerList_, tileMapContextVisible); !status) return status;
     for (auto& row : inspectorTileMapActionRows_) {
         if (auto status = publishContextVisibility(row, tileMapContextVisible);
             !status) {
@@ -1610,21 +1589,9 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
     if (auto status = tree.setEnabled(projectAssetContextMenu_,
             authoringEnabled() && projectAssets_.visibleItemCount() != 0U); !status) return status;
     const bool tileMapControlsEnabled = authoringEnabled() && tileMapEditingContext();
-    const bool tilePaletteAvailable = tileMapControlsEnabled && tilePaletteTileCount_ != 0U;
-    if (auto status = tree.setEnabled(paintTileButton_, tilePaletteAvailable); !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(eraseTileButton_, tileMapControlsEnabled); !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(toggleTileLayerButton_, tileMapControlsEnabled); !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(addTileLayerButton_, tileMapControlsEnabled); !status) {
-        return status;
-    }
-    if (auto status = tree.setEnabled(addObjectLayerButton_, tileMapControlsEnabled); !status) {
-        return status;
+    if (auto status = tree.setEnabled(tileLayerList_.root, tileMapControlsEnabled); !status) return status;
+    for (const auto& [control, command] : tileLayerControls()) {
+        if (auto status = tree.setEnabled(control, tileLayerCommandAvailability(command).enabled); !status) return status;
     }
     if (auto status = tree.setEnabled(cookTileMapButton_, tileMapControlsEnabled); !status) {
         return status;

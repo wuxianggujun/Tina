@@ -972,7 +972,7 @@ auto EditorWorkspaceState::refreshViewportSnapTooltip(
 auto EditorWorkspaceState::refreshViewportToolUi(Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status{
     const bool authoring = authoringEnabled();
     const bool tileContext = tileMapEditingContext();
-    const bool tileToolsAvailable = authoring && tileContext && activeTileMapLayerId_ != 0U;
+    const bool tileToolsAvailable = authoring && tileContext && canWriteActiveTiles();
     if (tileContext && (viewportToolMode_ == ViewportToolMode::Translate ||
                         viewportToolMode_ == ViewportToolMode::Rotate ||
                         viewportToolMode_ == ViewportToolMode::Scale)) {
@@ -983,6 +983,7 @@ auto EditorWorkspaceState::refreshViewportToolUi(Tina::PrimaryWindowUITreeUpdate
         (viewportToolMode_ == ViewportToolMode::TilePaint ||
          viewportToolMode_ == ViewportToolMode::TileErase)) {
         viewportToolMode_ = ViewportToolMode::Select;
+        viewportViewModeRefreshPending_ = true;
     }
     const bool selectActive = viewportToolMode_ == ViewportToolMode::Select;
     const auto refreshToolButtons = [&tree](const auto& buttons, bool selected,
@@ -1065,9 +1066,11 @@ auto EditorWorkspaceState::refreshViewportToolUi(Tina::PrimaryWindowUITreeUpdate
         Tina::Editor::EditorMarqueeSelectionMode::Add,
         Tina::Editor::EditorMarqueeSelectionMode::Toggle,
     };
-    const bool regionEnabled = tileToolsAvailable && selectActive && !interactionActive && !tileRegion_.placing;
-    const std::array regionAvailable{tileRegion_.selection.has_value(), !tileRegion_.clipboard.empty(),
-                                     tileRegion_.selection.has_value()};
+    const bool regionEnabled = authoring && tileContext && canReadActiveTiles() && selectActive &&
+                               !interactionActive && !tileRegion_.placing;
+    const std::array regionAvailable{tileRegion_.selection.has_value(),
+                                     tileToolsAvailable && !tileRegion_.clipboard.empty(),
+                                     tileToolsAvailable && tileRegion_.selection.has_value()};
     for (Tina::Core::usize index = 0; index < marqueeModeButtons_.size();
          ++index) {
         marqueeModeLayouts_[index].visibility = tileContext ? UI::UIVisibility::Collapsed : UI::UIVisibility::Visible;
@@ -1733,6 +1736,12 @@ auto EditorWorkspaceState::refreshViewportViewModeUi(Tina::PrimaryWindowUITreeUp
         return Tina::Core::success();
     }
     if (tileMapEditingContext() && viewportToolMode_ == ViewportToolMode::Select) {
+        if (const auto* layer = activeTileLayer()) {
+            if (!layer->visible) return tree.setText(viewportStatusText_, "Hidden layer  |  Show it to edit");
+            if (layer->kind == AssetFormat::TileMapLayerKind::Object)
+                return tree.setText(viewportStatusText_, "Object layer  |  Select a tile layer to paint");
+            if (layer->locked) return tree.setText(viewportStatusText_, "Locked layer  |  Select and copy only");
+        }
         if (tileRegion_.placing) {
             return tree.setText(viewportStatusText_, std::format("Paste {} x {} incl. blanks  |  Click / Esc",
                                                                tileRegion_.clipboardWidth, tileRegion_.clipboardHeight));

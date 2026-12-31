@@ -1732,6 +1732,9 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     if (pendingDocumentTabActivation_.has_value()) {
         const u32 index = *pendingDocumentTabActivation_;
         pendingDocumentTabActivation_.reset();
+        if (index != documentTabs_.activeIndex() && pendingEditorCommand_ &&
+            pendingEditorCommand_->command >= EditorCommand::PaintTile &&
+            pendingEditorCommand_->command <= EditorCommand::AddObjectLayer) pendingEditorCommand_.reset();
         if (playSessionActive()) {
             authoringFeedback_ =
                 "Stop the isolated play session before switching documents";
@@ -1860,13 +1863,16 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     if (auto status = processViewportGizmo(*tree); !status) {
         return status;
     }
+    if (tileMapEditingContext()) {
+        if (auto status = processTileLayerInput(*tree, context); !status) return status;
+    }
     if (auto status = processViewportTileStroke(*tree); !status) {
         return status;
     }
     // Resolve the document, hierarchy and viewport selection before checking
     // the draft's owner. A Save from the same click must see the submitted edit.
-    if (auto status = processInspectorFieldCommit(*tree, context); !status) {
-        return status;
+    if (!tileMapEditingContext()) {
+        if (auto status = processInspectorFieldCommit(*tree, context); !status) return status;
     }
     if (saveActionsRefreshPending_) {
         if (auto status = refreshSaveActions(*tree); !status) return status;

@@ -236,10 +236,14 @@ auto EditorWorkspaceState::switchActiveAuthoringDocument(Tina::Editor::EditorDoc
                                        "TileMap tab state has the wrong document kind");
         }
         std::swap(tileMapDocument_, *target);
+        std::swap(tileLayers_, suspended->tileLayers);
+        tileLayerRowsRevision_ = 0;
+        tileLayerRevealPending_ = true;
         tileRegion_ = {};
         tileStroke_ = {};
+        hoveredTileCell_.reset();
+        pendingTilePickFeedback_ = {};
         lastPaintedTile_.reset();
-        activeTileMapLayerId_ = InitialTileMapLayerId;
         std::swap(tileMapUsesPlaceholderTileset_, suspended->usesPlaceholderBinding);
         break;
     }
