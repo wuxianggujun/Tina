@@ -1,4 +1,5 @@
 #include "EditorWorkspaceState.hpp"
+#include "EditorStatusBarLayout.hpp"
 
 namespace Tina::EditorApp::WorkspaceInternal {
 namespace {
@@ -4239,11 +4240,6 @@ auto EditorWorkspaceState::buildStatusBarUi(UiBuildContext& ui, UI::UINodeId par
     publishedTaskText_ = {};
     publishedCatalogText_ = {};
     publishedFrameMetrics_.reset();
-    const auto collapseBelow = [](float width) {
-        return UI::UIResponsiveLayoutRuleList::Of({
-            {.maxParentWidth = width, .overrides = {.visibility = UI::UIVisibility::Collapsed}},
-        });
-    };
     UI::UINodeId statusBar{};
     UI::UILayoutStyle statusBarStyle = fillWidth(ui.productTheme.controls.statusBarHeight);
     statusBarStyle.flexItem.shrink = 0.0F;
@@ -4263,71 +4259,23 @@ auto EditorWorkspaceState::buildStatusBarUi(UiBuildContext& ui, UI::UINodeId par
         !status) {
         return status;
     }
-    UI::UILayoutStyle statusDocumentStyle = fixedSize(0.0F, 20.0F);
-    statusDocumentStyle.size.width = UI::UILayoutLength::Auto();
-    statusDocumentStyle.flexItem.grow = 2.0F;
-    statusDocumentStyle.flexItem.shrink = 1.0F;
-    statusDocumentStyle.flexItem.basis = UI::UILayoutLength::Px(0.0F);
-    if (auto status = storeNode(ui.createLabel(statusBar, {}, statusDocumentStyle, ui.compactText),
-                                statusDocument_);
-        !status) {
-        return status;
-    }
-    if (auto status = setSingleLineEllipsis(ui.tree, statusDocument_);
-        !status) {
-        return status;
-    }
-    UI::UILayoutStyle statusPreviewStyle = statusDocumentStyle;
-    statusPreviewStyle.flexItem.grow = 1.0F;
-    statusPreviewStyle.responsiveRules = collapseBelow(660.0F);
-    if (auto status = storeNode(ui.createLabel(statusBar, {}, statusPreviewStyle, ui.secondaryText),
-                                statusPreview_);
-        !status) {
-        return status;
-    }
-    UI::UILayoutStyle statusTaskStyle = statusDocumentStyle;
-    statusTaskStyle.flexItem.grow = 1.2F;
-    statusTaskStyle.responsiveRules = collapseBelow(960.0F);
-    if (auto status = storeNode(ui.createLabel(statusBar, {}, statusTaskStyle, ui.secondaryText),
-                                statusTask_);
-        !status) {
-        return status;
-    }
-    if (auto status = setSingleLineEllipsis(ui.tree, statusTask_);
-        !status) {
-        return status;
-    }
-    UI::UILayoutStyle statusCatalogStyle = statusDocumentStyle;
-    statusCatalogStyle.flexItem.grow = 0.8F;
-    statusCatalogStyle.responsiveRules = collapseBelow(1320.0F);
-    if (auto status = storeNode(ui.createLabel(statusBar, {}, statusCatalogStyle, ui.secondaryText),
-                                statusCatalog_);
-        !status) {
-        return status;
-    }
-    if (auto status = setSingleLineEllipsis(ui.tree, statusCatalog_);
-        !status) {
-        return status;
-    }
-    if (auto status = setSingleLineEllipsis(ui.tree, statusPreview_);
-        !status) {
-        return status;
-    }
-    UI::UILayoutStyle statusActivityStyle = statusDocumentStyle;
-    statusActivityStyle.flexItem.grow = 0.0F;
-    statusActivityStyle.flexItem.shrink = 0.0F;
-    statusActivityStyle.flexItem.basis = UI::UILayoutLength::Px(132.0F);
-    statusActivityStyle.responsiveRules = collapseBelow(872.0F);
-    if (auto status = storeNode(ui.createLabel(statusBar, {}, statusActivityStyle,
-                                               ui.secondaryText),
-                                statusActivity_);
-        !status) {
-        return status;
-    }
-    if (auto status = setSingleLineEllipsis(ui.tree, statusActivity_);
-        !status) {
-        return status;
-    }
+    const EditorStatusBarLayout layout{};
+    const auto addField = [&](UI::UINodeId& node, const UI::UILayoutStyle& style,
+                              const UI::UITextStyle& text) -> Tina::Core::Status {
+        if (auto status = storeNode(ui.createLabel(statusBar, {}, style, text), node); !status) {
+            return status;
+        }
+        return setSingleLineEllipsis(ui.tree, node);
+    };
+    auto taskText = ui.secondaryText;
+    taskText.color = ui.productTheme.colors.primary;
+    if (auto status = addField(statusDocument_, layout.document(), ui.compactText); !status) return status;
+    if (auto status = addField(statusSelection_, layout.selection(), ui.secondaryText); !status) return status;
+    if (auto status = addField(statusTask_, layout.task(), taskText); !status) return status;
+    if (auto status = addField(statusCatalog_, layout.catalog(), ui.secondaryText); !status) return status;
+    if (auto status = addField(statusPreview_, layout.preview(), ui.secondaryText); !status) return status;
+    if (auto status = addField(statusActivity_, layout.activity(), ui.secondaryText); !status) return status;
+
     UI::UINodeId statusPanelControls{};
     UI::UILayoutStyle statusPanelControlsStyle{};
     statusPanelControlsStyle.size.height = UI::UILayoutLength::Px(24.0F);
@@ -4343,38 +4291,22 @@ auto EditorWorkspaceState::buildStatusBarUi(UiBuildContext& ui, UI::UINodeId par
     }
     constexpr std::array<std::string_view, BottomPanels.size()> BottomPanelLabels{
         "Animation", "Output", "History", "Performance"};
-    constexpr std::array<float, BottomPanels.size()> BottomPanelButtonWidths{82.0F, 72.0F, 72.0F, 108.0F};
+    constexpr std::array<float, BottomPanels.size()> BottomPanelButtonWidths{76.0F, 58.0F, 58.0F, 96.0F};
+    const auto addPanelButton = [&](UI::UINodeId& node, std::string_view text, float width) {
+        auto button = UI::makeRadioButtonElement(text, fixedSize(width, 24.0F));
+        button.contentAlignment.horizontal = UI::UIAxisAlignment::Center;
+        button.visual.styleRole = UI::UIStyleRoleId::SegmentedButton;
+        // Keep themed selection, hover and keyboard focus without five idle outlines.
+        button.visual.boxPaint = UI::makeSolidBox(UI::rgb(0, 0));
+        return storeNode(ui.tree.createElement(statusPanelControls, button), node);
+    };
     for (u32 index = 0; index < bottomPanelButtons_.size(); ++index) {
-        if (auto status = storeNode(
-                ui.createSegmentedButton(
-                    statusPanelControls, BottomPanelLabels[index],
-                    fixedSize(BottomPanelButtonWidths[index], 24.0F)),
-                bottomPanelButtons_[index]);
-            !status) {
+        if (auto status = addPanelButton(bottomPanelButtons_[index], BottomPanelLabels[index],
+                                         BottomPanelButtonWidths[index]); !status) {
             return status;
         }
     }
-    if (auto status = storeNode(
-            ui.createSegmentedButton(
-                statusPanelControls, "Layout",
-                fixedSize(72.0F, 24.0F)),
-            layoutDebugStatusButton_);
-        !status) {
-        return status;
-    }
-    auto selectionStyle = fixedSize(220.0F, 20.0F);
-    selectionStyle.responsiveRules = collapseBelow(1580.0F);
-    if (auto status = storeNode(ui.createLabel(statusBar, {}, selectionStyle, ui.secondaryText),
-                                statusSelection_);
-        !status) {
-        return status;
-    }
-    if (auto status = setSingleLineEllipsis(ui.tree, statusSelection_);
-        !status) {
-        return status;
-    }
-
-    return Tina::Core::success();
+    return addPanelButton(layoutDebugStatusButton_, "Layout", 56.0F);
 }
 
 auto EditorWorkspaceState::buildMenuOverlaysUi(

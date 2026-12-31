@@ -1,4 +1,5 @@
 ﻿#include "EditorWorkspaceState.hpp"
+#include "EditorStatusBarLayout.hpp"
 
 #include <tina/asset_format/Fx2DPayload.hpp>
 #include <tina/asset_format/SpriteAnimationClipPayload.hpp>
@@ -657,6 +658,7 @@ auto EditorWorkspaceState::refreshStatusBar(
     using ImportState = Tina::EditorApp::Detail::EditorSourceImportServiceState;
     using ImportPhase = Tina::EditorApp::Detail::EditorSourceImportPhase;
     const auto importState = sourceImportState();
+    constexpr std::string_view importFailed = "Import: failed";
     std::string_view taskText{};
     if (temporaryProjectCopy_.valid()) {
         taskText = "Project: saving";
@@ -689,16 +691,10 @@ auto EditorWorkspaceState::refreshStatusBar(
     } else if (importState == ImportState::Ready) {
         taskText = sourceImportDirtyGateReported_ ? "Import waiting for unsaved edits" : "Import: ready to commit";
     } else if (sourceImportLastFailed_) {
-        taskText = "Import: failed";
+        taskText = importFailed;
     } else if (sourceImportStartPending_ || retrySourceImportPending_ ||
                !pendingSourceImportFiles_.pathsUtf8.empty()) {
         taskText = "Import: queued";
-    }
-    if (taskText != publishedTaskText_) {
-        if (auto status = tree.setText(statusTask_, taskText); !status) {
-            return status;
-        }
-        publishedTaskText_ = taskText;
     }
     // Compare at display precision. The Performance panel keeps the raw sample.
     if (statusFrameMetricValid_ && statusActivity_.hasValue()) {
@@ -721,6 +717,30 @@ auto EditorWorkspaceState::refreshStatusBar(
         catalogText = "Catalog: previous preserved";
     } else if (assetResources_.projectCatalogConfigured) {
         catalogText = "Catalog ready";
+    }
+    // Phase changes only need new text. Reallocate space when a field appears or disappears.
+    const EditorStatusBarLayout layout{!taskText.empty(), !catalogText.empty()};
+    const bool taskVisibilityChanged = taskText.empty() != publishedTaskText_.empty();
+    if (taskVisibilityChanged) {
+        if (auto status = tree.setLayoutStyle(statusDocument_, layout.document()); !status) return status;
+        if (auto status = tree.setLayoutStyle(statusSelection_, layout.selection()); !status) return status;
+        if (auto status = tree.setLayoutStyle(statusTask_, layout.task()); !status) return status;
+        if (auto status = tree.setLayoutStyle(statusPreview_, layout.preview()); !status) return status;
+        if (auto status = tree.setLayoutStyle(statusActivity_, layout.activity()); !status) return status;
+    }
+    if (taskVisibilityChanged || catalogText.empty() != publishedCatalogText_.empty()) {
+        if (auto status = tree.setLayoutStyle(statusCatalog_, layout.catalog()); !status) return status;
+    }
+    if (taskText != publishedTaskText_) {
+        if ((taskText == importFailed) != (publishedTaskText_ == importFailed)) {
+            const auto theme = tree.productTheme();
+            if (!theme) return Tina::Core::failure(theme.error());
+            auto style = UI::makeCaptionTextStyle(*theme);
+            style.color = taskText == importFailed ? theme->colors.error : theme->colors.primary;
+            if (auto status = tree.setTextStyle(statusTask_, style); !status) return status;
+        }
+        if (auto status = tree.setText(statusTask_, taskText); !status) return status;
+        publishedTaskText_ = taskText;
     }
     if (catalogText != publishedCatalogText_) {
         if (auto status = tree.setText(statusCatalog_, catalogText); !status) {
