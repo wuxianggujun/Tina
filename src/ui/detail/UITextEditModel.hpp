@@ -60,6 +60,11 @@ enum class UITextEditLayoutText : u8 {
     PendingLayout,
 };
 
+// Pass rows only when their byte offsets belong to the current document.
+[[nodiscard]] bool isTextEditSelectionAligned(
+    std::string_view text, UITextSelection selection,
+    std::span<const UITextEditVisualLine> currentLines = {}) noexcept;
+
 // Builds a fixed-capacity visual row layout. The output span is caller-owned;
 // false means invalid geometry, invalid UTF-8 accounting, or capacity exhaustion
 // and leaves no partially published layout for callers to consume.

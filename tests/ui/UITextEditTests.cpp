@@ -557,6 +557,66 @@ TEST_P(MultilineFailedPaintTest, KeepsPublishedPointerRowAndColumn)
 INSTANTIATE_TEST_SUITE_P(TextEdit, MultilineFailedPaintTest,
     ::testing::Values(UI::UITextEditWrapMode::SoftWrap, UI::UITextEditWrapMode::NoWrap));
 
+TEST_F(UITextEditTest, SelectionChecksBothEndsAcrossSoftWrapsEmptyRowsAndJoinedGraphemes)
+{
+    auto descriptor = UI::makeTextEditElement("中\n\nABe\u0301\U0001F469\u200D\U0001F680Z\n");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .advanceScale = 0.5F};
+    descriptor.textEditMultiline = {.enabled = true, .wrapMode = UI::UITextEditWrapMode::SoftWrap,
+                                    .maximumVisualLines = 8};
+    const auto edit = updater.createElement(root.rootNodeId(), descriptor).value();
+    assertOk(updater.setLayoutStyle(edit, fixedSize(10.0F, 90.0F)));
+    publishLayout();
+    const auto revision = context->statistics().layoutRevision;
+    for (const u32 position : {0U, 1U, 2U, 3U, 4U, 5U, 7U, 10U, 11U, 12U})
+    {
+        assertOk(updater.setTextSelection(edit, {position, position}));
+        EXPECT_EQ(updater.textSelection(edit).value(), (UI::UITextSelection{position, position}));
+    }
+    const UI::UITextSelection reversed{12, 2};
+    assertOk(updater.setTextSelection(edit, reversed));
+    for (const u32 interior : {6U, 8U, 9U})
+    {
+        for (const auto selection : {UI::UITextSelection{interior, interior}, UI::UITextSelection{2, interior},
+                                     UI::UITextSelection{interior, 12}})
+        {
+            const auto result = updater.setTextSelection(edit, selection);
+            ASSERT_FALSE(result);
+            EXPECT_EQ(result.error().code, UI::UIErrorCode::InvalidText);
+            EXPECT_EQ(updater.textSelection(edit).value(), reversed);
+        }
+    }
+    publishLayout();
+    EXPECT_EQ(context->statistics().layoutRevision, revision);
+}
+
+TEST_F(UITextEditTest, SelectionIgnoresStaleRowOffsetsBeforeAndAfterFailedPublication)
+{
+    auto descriptor = UI::makeTextEditElement("A\néB");
+    descriptor.textStyle = UI::UITextStyle{.logicalSize = 10.0F, .advanceScale = 0.5F};
+    descriptor.textEditMultiline = {.enabled = true, .wrapMode = UI::UITextEditWrapMode::SoftWrap,
+                                    .maximumVisualLines = 2};
+    const auto edit = updater.createElement(root.rootNodeId(), descriptor).value();
+    assertOk(updater.setLayoutStyle(edit, fixedSize(10.0F, 60.0F)));
+    assertOk(updater.setTextSelection(edit, {2, 2}));
+    publishLayout();
+
+    // The same five bytes and four scalars now put the old second row's
+    // start (byte 2, scalar 2) inside the accented grapheme.
+    assertOk(updater.setText(edit, "Ae\u0301B"));
+    assertOk(updater.setTextSelection(edit, {3, 1}));
+    EXPECT_FALSE(updater.setTextSelection(edit, {2, 2}));
+    assertOk(updater.setLayoutStyle(edit, fixedSize(5.0F, 60.0F)));
+    const auto failed = context->publication().commitLayout({320.0F, 120.0F});
+    ASSERT_FALSE(failed);
+    EXPECT_EQ(failed.error().code, UI::UIErrorCode::CapacityExceeded);
+    EXPECT_FALSE(updater.setTextSelection(edit, {2, 4}));
+    EXPECT_EQ(updater.textSelection(edit).value(), (UI::UITextSelection{3, 1}));
+    assertOk(updater.setLayoutStyle(edit, fixedSize(15.0F, 60.0F)));
+    publishLayout();
+    EXPECT_FALSE(updater.setTextSelection(edit, {4, 2}));
+    assertOk(updater.setTextSelection(edit, {4, 3}));
+}
+
 TEST_F(UITextEditTest, MultilinePointerUsesLiveGraphemeBoundariesBeforeRepublishingLayout)
 {
     auto descriptor = UI::makeTextEditElement("中\nAB");
