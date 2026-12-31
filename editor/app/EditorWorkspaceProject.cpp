@@ -1004,7 +1004,8 @@ auto EditorWorkspaceState::requireCleanProjectSwitchDocuments() -> Tina::Core::S
     return Tina::Core::success();
 }
 
-auto EditorWorkspaceState::stageCleanDocumentTabs() -> Tina::Core::Result<Tina::Editor::EditorDocumentTabs>
+auto EditorWorkspaceState::stageCleanDocumentTabs(CatalogDocumentChange change)
+    -> Tina::Core::Result<Tina::Editor::EditorDocumentTabs>
 {
     std::vector<Tina::Editor::EditorDocumentTabDesc> retainedTabs;
     try {
@@ -1031,13 +1032,19 @@ auto EditorWorkspaceState::stageCleanDocumentTabs() -> Tina::Core::Result<Tina::
                     ? Tina::Editor::EditorDocumentKind::World2D
                     : Tina::Editor::EditorDocumentKind::World3D,
     };
-    const auto fallback = candidate->find(fallbackKey);
-    if (!fallback.has_value()) {
+    // Importing an atlas keeps the pinned map in focus, including when the
+    // first Import Files creates a temporary project. Tab indices can change.
+    const auto* active = documentTabs_.activeTab();
+    const bool firstImport = !activeProjectWorkspace_ && !pendingSourceImportFiles_.pathsUtf8.empty();
+    const bool keepMap = (change == CatalogDocumentChange::SameProject || firstImport) &&
+                         tileMapEditingContext() && active && active->pinned;
+    const auto next = candidate->find(keepMap ? active->key : fallbackKey);
+    if (!next.has_value()) {
         return Tina::Core::failure(
             Tina::Core::CoreErrorCode::Internal,
-            "Editor project switch has no workspace document fallback");
+            "Editor Catalog update has no matching workspace tab");
     }
-    if (auto status = candidate->activate(*fallback); !status) {
+    if (auto status = candidate->activate(*next); !status) {
         return Tina::Core::failure(std::move(status.error()));
     }
     return std::move(*candidate);
@@ -1483,7 +1490,10 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     }
 
     // Do not allocate tabs or resolve the destination while waiting on the old preview.
-    auto candidateTabs = stageCleanDocumentTabs();
+    const auto change = activeProjectWorkspace_ &&
+                        activeProjectWorkspace_->projectRootUtf8() == workspace.projectRootUtf8()
+        ? CatalogDocumentChange::SameProject : CatalogDocumentChange::NewProject;
+    auto candidateTabs = stageCleanDocumentTabs(change);
     if (!candidateTabs) return Tina::Core::failure(std::move(candidateTabs.error()));
     const auto previousSelection = projectAssets_.selectedAssetId();
     const auto previousFilter = projectAssets_.typeFilter();
@@ -1573,9 +1583,6 @@ auto EditorWorkspaceState::switchLiveProjectCatalog(
     counters_.catalogEntryCount = assetResources_.catalogEntryCount;
     counters_.projectCatalogConfigured = true;
     counters_.testFixtureCatalog = false;
-    const auto change = activeProjectWorkspace_ &&
-                        activeProjectWorkspace_->projectRootUtf8() == workspace.projectRootUtf8()
-        ? CatalogDocumentChange::SameProject : CatalogDocumentChange::NewProject;
     if (auto status = refreshPinnedCatalogAuthoringDocuments(
             *candidateBrowser, change, std::move(successFeedback)); !status) {
         if (isFatalSourceImportError(status.error())) {
@@ -2070,7 +2077,7 @@ auto EditorWorkspaceState::refreshProjectCatalog() -> Tina::Core::Status{
         }
     }
     // Build the replacement tabs only when the refresh can attempt publication.
-    auto candidateTabs = stageCleanDocumentTabs();
+    auto candidateTabs = stageCleanDocumentTabs(CatalogDocumentChange::SameProject);
     if (!candidateTabs) return reportTabFailure(std::move(candidateTabs.error()));
 
     const Tina::Editor::ProjectAssetTypeFilter previousFilter =

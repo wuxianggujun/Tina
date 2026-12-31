@@ -913,7 +913,7 @@ auto EditorWorkspaceState::commitSourceImportCatalog(
         return false;
     }
     // Stopping a live voice can span frames. Build the tab model only after it stops.
-    auto candidateTabs = stageCleanDocumentTabs();
+    auto candidateTabs = stageCleanDocumentTabs(CatalogDocumentChange::SameProject);
     if (!candidateTabs) {
         return recoverReadyFailure("Source import could not prepare Catalog documents. ",
                                    std::move(candidateTabs.error()));

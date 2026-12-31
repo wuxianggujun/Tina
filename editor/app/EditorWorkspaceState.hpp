@@ -5140,8 +5140,9 @@ class EditorWorkspaceState final : public Tina::IGameState {
         std::string_view sourceRootUtf8 = {});
     [[nodiscard]] Tina::Core::Status requireCleanProjectSwitchDocuments();
     [[nodiscard]] Tina::Core::Result<bool> hasDirtyCatalogDocument();
-    [[nodiscard]] Tina::Core::Result<Tina::Editor::EditorDocumentTabs> stageCleanDocumentTabs();
     enum class CatalogDocumentChange { SameProject, NewProject };
+    [[nodiscard]] Tina::Core::Result<Tina::Editor::EditorDocumentTabs> stageCleanDocumentTabs(
+        CatalogDocumentChange change);
     [[nodiscard]] Tina::Core::Status refreshPinnedCatalogAuthoringDocuments(
         const Tina::Editor::ProjectAssetBrowserModel& browser,
         CatalogDocumentChange change,

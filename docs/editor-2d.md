@@ -223,7 +223,7 @@ smoke。统一 gate 的失败集中修复后只重跑失败或直接受影响项
 
 ### 用原图绘制空白 TileMap
 
-1. 在 Project Assets 导入图片。打开 **TileMap**，选中 **Ground** 或其他瓦片层，再在 Project Assets 单击导入的 **Texture2D**。双击会打开资源检查器。
+1. 用 **File > Import Files...** 导入图片。已打开项目时也可以把图片拖到 Project Assets。打开 **TileMap**，选中 **Ground** 或其他瓦片层，再在 Project Assets 单击导入的 **Texture2D**。双击会打开资源检查器。也可以先打开固定的 **TileMap** 标签再导入图片，导入完成后仍停留在地图上。
 2. 在地图检查器的 **Tile size (px)** 填每块瓦片的宽和高，默认 16 × 16。点击 **Slice & Bind**。例如 96 × 64 的图按 16 × 16 切分后得到 6 列、4 行，共 24 块。已有 **Tileset** 时可以直接选中它并点击 **Bind Tileset**。命令面板的 **Bind Tileset from Selected Texture or Tileset** 使用相同的选择和尺寸。
 3. 在调色板按缩略图选瓦片，用视口画笔或 **Paint cell** 绘制。按原有地图保存流程保存。编辑器自动处理图片和 Tileset，用户无需准备 Catalog 文件。
 
