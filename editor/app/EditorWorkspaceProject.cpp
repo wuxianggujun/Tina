@@ -582,12 +582,15 @@ auto EditorWorkspaceState::refreshProjectAssetUi(
     // Start Center until a project is opened or created.
     const bool hasActiveProject = activeProjectWorkspace_.has_value();
     const bool showProjectAssets = hasActiveProject || assetResources_.testFixtureCatalog;
-    projectCatalogRowLayout_.visibility = projectAssetToolsLayout_.visibility =
+    projectAssetToolsLayout_.visibility =
         showProjectAssets ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
-    if (auto status = tree.setLayoutStyle(projectCatalogRow_, projectCatalogRowLayout_); !status) return status;
     if (auto status = tree.setLayoutStyle(projectAssetTools_, projectAssetToolsLayout_); !status) return status;
     projectAssetStartCenterLayout_.visibility =
         showProjectAssets ? UI::UIVisibility::Collapsed : UI::UIVisibility::Visible;
+    // Leave spare height to Hierarchy when there is no recent list to scroll.
+    const bool hasRecent = editorSettings_.recentProjectCount != 0U;
+    projectAssetStartCenterLayout_.flexItem.grow = hasRecent ? 1.0F : 0.0F;
+    projectAssetStartCenterLayout_.minMax.minHeight = UI::UILayoutLength::Px(hasRecent ? 152.0F : 116.0F);
     if (auto status = tree.setLayoutStyle(
             projectAssetStartCenter_, projectAssetStartCenterLayout_);
         !status) {

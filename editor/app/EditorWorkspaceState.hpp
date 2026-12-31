@@ -6041,8 +6041,6 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UILayoutStyle tilePaletteGridLayout_{};
     UI::UINodeId projectAssetCount_{};
     UI::UINodeId projectAssetBreadcrumb_{};
-    UI::UINodeId projectCatalogRow_{};
-    UI::UILayoutStyle projectCatalogRowLayout_{};
     UI::UINodeId projectAssetTools_{};
     UI::UILayoutStyle projectAssetToolsLayout_{};
     UI::UINodeId projectAssetSummary_{};

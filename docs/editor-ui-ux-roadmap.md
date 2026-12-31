@@ -321,10 +321,10 @@ Inspector 顶部增加对象摘要：图标、名称、Node kind 或 asset kind�
 ### 7.4 Viewport
 
 - 右上角增加可点击的 3D View Gizmo，复用现有 Perspective/Top/Front/Right/Back/Left/Bottom view state。
-- 画布角落使用轻量 Surface 显示 workspace、camera、zoom、grid/snap 和 selection count；可由 View 菜单隐藏。
+- 画布下方用一行显示缩放、网格、吸附和选中数量。编辑 TileMap 时优先显示当前工具的操作提示。
 - Hover/Selected 对象使用预选/选中轮廓；gizmo、Inspector 轴色和 marquee 色保持一致。
 - Grid 随 zoom 分级淡出；拖入资源时显示可放置位置和轻量预览。
-- 不恢复永久 footer，不把诊断信息染满画布。
+- 详细诊断信息放在 Performance 面板，保持画布和右上角坐标轴可见。
 
 ### 7.5 Timeline、Output 与 Status Bar
 

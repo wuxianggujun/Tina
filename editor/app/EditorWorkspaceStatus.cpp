@@ -517,7 +517,7 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
         outputGridRefreshPending_ = false;
     }
 
-    // Selection and geometry can change without a new message or filter.
+    // Selection can change without a new message or filter.
     auto selection = tree.dataGridSelection(outputGrid_);
     if (!selection) {
         return Tina::Core::failure(std::move(selection.error()));
@@ -529,16 +529,6 @@ auto EditorWorkspaceState::refreshOutputAndStatusUi(
     } else {
         outputSelectedSequence_.reset();
     }
-    auto outputGridRect = tree.committedLayoutRect(outputGrid_);
-    if (!outputGridRect) {
-        return Tina::Core::failure(std::move(outputGridRect.error()));
-    }
-    outputGridRect_ = *outputGridRect;
-    auto outputGridMetrics = tree.dataGridMetrics(outputGrid_);
-    if (!outputGridMetrics) {
-        return Tina::Core::failure(std::move(outputGridMetrics.error()));
-    }
-    outputGridMetrics_ = *outputGridMetrics;
     if (auto status = refreshOutputDetails(tree, selectedEntry); !status) {
         return status;
     }

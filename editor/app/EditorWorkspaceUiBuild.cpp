@@ -3,7 +3,8 @@
 namespace Tina::EditorApp::WorkspaceInternal {
 namespace {
 
-inline constexpr float LeftDockMinWidth = 260.0F;
+// Allow two 116 px asset columns, their gap, the scrollbar and dock insets.
+inline constexpr float LeftDockMinWidth = 272.0F;
 inline constexpr float ViewportMinWidth = 480.0F;
 inline constexpr float InspectorMinWidth = 348.0F;
 inline constexpr float ViewportMinHeight = 320.0F;
@@ -11,9 +12,7 @@ inline constexpr float TimelineMinHeight = 160.0F;
 inline constexpr float AnimationModeButtonWidth = 120.0F;
 inline constexpr float AnimationFrameSlotWidth = 44.0F;
 inline constexpr float InspectorValueInputMaxWidth = 132.0F;
-inline constexpr float InspectorTransformLabelWidth = 52.0F;
 inline constexpr float InspectorTransformAxisMinWidth = 52.0F;
-inline constexpr float InspectorTransformAxisMaxWidth = 96.0F;
 inline constexpr float InspectorTransformAxisLabelWidth = 16.0F;
 
 struct InspectorNodePropertyFieldRow final {
@@ -102,6 +101,8 @@ struct InspectorNodePropertyToggleRow final {
         theme.controls.textEditHeight);
     layout.minMax.maxWidth = UI::UILayoutLength::Px(
         InspectorValueInputMaxWidth);
+    layout.padding = UI::UIEdgeSpacing::HorizontalVertical(
+        theme.spacing.space3, theme.spacing.space1);
     layout.flexItem.grow = 1.0F;
     layout.flexItem.shrink = 1.0F;
     layout.flexItem.basis = UI::UILayoutLength::Px(0.0F);
@@ -787,9 +788,16 @@ auto EditorWorkspaceState::buildLeftDockUi(
         return status;
     }
 
+    // The complete Assets header gives way to Projects until a catalog is open.
+    projectAssetToolsLayout_.size.width = UI::UILayoutLength::Percent(100.0F);
+    projectAssetToolsLayout_.flexItem.shrink = 0.0F;
+    projectAssetToolsLayout_.flexContainer.direction = UI::UIFlexDirection::Column;
+    projectAssetToolsLayout_.flexContainer.gap.row = ui.productTheme.spacing.space3;
+    if (auto status = storeNode(ui.createPanel(left, projectAssetToolsLayout_), projectAssetTools_);
+        !status) return status;
     UI::UILayoutStyle projectHeaderStyle = fillWidth(ui.productTheme.controls.buttonHeight);
     auto projectHeader = EditorPanelHeader::Build(
-        ui.tree, left, ui.productTheme, "Assets", ui.sectionText,
+        ui.tree, projectAssetTools_, ui.productTheme, "Assets", ui.sectionText,
         projectHeaderStyle);
     if (!projectHeader) {
         return Tina::Core::failure(std::move(projectHeader.error()));
@@ -811,12 +819,13 @@ auto EditorWorkspaceState::buildLeftDockUi(
         !status) {
         return status;
     }
-    projectCatalogRowLayout_ = fillWidth(ui.productTheme.controls.iconButtonExtent);
-    projectCatalogRowLayout_.flexItem.shrink = 0.0F;
-    projectCatalogRowLayout_.flexContainer.direction = UI::UIFlexDirection::Row;
-    projectCatalogRowLayout_.flexContainer.alignItems = UI::UIAxisAlignment::Center;
-    projectCatalogRowLayout_.flexContainer.gap.column = ui.productTheme.spacing.space1;
-    if (auto status = storeNode(ui.createPanel(left, projectCatalogRowLayout_), projectCatalogRow_);
+    UI::UINodeId catalogRow{};
+    auto catalogLayout = fillWidth(ui.productTheme.controls.iconButtonExtent);
+    catalogLayout.flexItem.shrink = 0.0F;
+    catalogLayout.flexContainer.direction = UI::UIFlexDirection::Row;
+    catalogLayout.flexContainer.alignItems = UI::UIAxisAlignment::Center;
+    catalogLayout.flexContainer.gap.column = ui.productTheme.spacing.space1;
+    if (auto status = storeNode(ui.createPanel(projectAssetTools_, catalogLayout), catalogRow);
         !status) return status;
     UI::UILayoutStyle projectBreadcrumbStyle = growingRegion();
     projectBreadcrumbStyle.size.height = UI::UILayoutLength::Px(20.0F);
@@ -828,7 +837,7 @@ auto EditorWorkspaceState::buildLeftDockUi(
                   : assetResources_.testFixtureCatalog ? "Test Data / Assets"
                                                        : "Project / Assets";
     if (auto status = storeNode(
-            ui.createLabel(projectCatalogRow_, initialProjectBreadcrumb,
+            ui.createLabel(catalogRow, initialProjectBreadcrumb,
                            projectBreadcrumbStyle, ui.secondaryText),
             projectAssetBreadcrumb_);
         !status) {
@@ -838,10 +847,10 @@ auto EditorWorkspaceState::buildLeftDockUi(
         !status) {
         return status;
     }
-    if (auto status = storeNode(ui.createIconButton(projectCatalogRow_, EditorIcon::MoveRight,
+    if (auto status = storeNode(ui.createIconButton(catalogRow, EditorIcon::MoveRight,
                                     "Open asset", {}, projectAssets_.visibleItemCount() != 0U),
                                 openProjectAssetButton_); !status) return status;
-    if (auto status = storeNode(ui.createIconButton(projectCatalogRow_, EditorIcon::Refresh,
+    if (auto status = storeNode(ui.createIconButton(catalogRow, EditorIcon::Refresh,
                                     "Refresh catalog", {}, assetResources_.projectCatalogConfigured),
                                 refreshProjectCatalogButton_); !status) return status;
     const float searchHeight = ui.productTheme.controls.textEditHeight;
@@ -849,15 +858,15 @@ auto EditorWorkspaceState::buildLeftDockUi(
     const float toolGap = ui.productTheme.spacing.space2;
     constexpr float viewButtonWidth = 46.0F;
     constexpr float filterWidth = 122.0F;
-    UI::UILayoutStyle projectAssetToolsStyle = fillWidth(filterHeight);
-    projectAssetToolsStyle.flexItem.shrink = 0.0F;
-    projectAssetToolsStyle.flexContainer.direction = UI::UIFlexDirection::Row;
-    projectAssetToolsStyle.flexContainer.alignItems = UI::UIAxisAlignment::Center;
-    projectAssetToolsStyle.flexContainer.gap.column = toolGap;
+    UI::UILayoutStyle assetFiltersStyle = fillWidth(filterHeight);
+    assetFiltersStyle.flexItem.shrink = 0.0F;
+    assetFiltersStyle.flexContainer.direction = UI::UIFlexDirection::Row;
+    assetFiltersStyle.flexContainer.alignItems = UI::UIAxisAlignment::Center;
+    assetFiltersStyle.flexContainer.gap.column = toolGap;
     // Reserve space for the text and the Clear action. Narrow docks use a
     // full-width search row and keep all filters available below it.
-    projectAssetToolsStyle.gridContainer.alignItems = UI::UIAxisAlignment::Center;
-    projectAssetToolsStyle.responsiveRules = UI::UIResponsiveLayoutRuleList::Of({
+    assetFiltersStyle.gridContainer.alignItems = UI::UIAxisAlignment::Center;
+    assetFiltersStyle.responsiveRules = UI::UIResponsiveLayoutRuleList::Of({
         {.maxParentWidth = filterWidth + viewButtonWidth * 2.0F + toolGap * 3.0F + 156.0F,
          .overrides = {
              .containerLayout = UI::UIContainerLayout::Grid,
@@ -870,10 +879,9 @@ auto EditorWorkspaceState::buildLeftDockUi(
                  .minHeight = UI::UILayoutLength::Px(searchHeight + filterHeight + toolGap)},
          }},
     });
-    auto& projectAssetTools = projectAssetTools_;
-    projectAssetToolsLayout_ = projectAssetToolsStyle;
+    UI::UINodeId assetFilters{};
     if (auto status = storeNode(
-            ui.createPanel(left, projectAssetToolsStyle), projectAssetTools);
+            ui.createPanel(projectAssetTools_, assetFiltersStyle), assetFilters);
         !status) {
         return status;
     }
@@ -885,7 +893,7 @@ auto EditorWorkspaceState::buildLeftDockUi(
     projectSearchStyle.flexItem.basis = UI::UILayoutLength::Px(0.0F);
     projectSearchStyle.gridItem = {.row = 0U, .column = 0U, .columnSpan = 3U};
     auto projectSearch = ui.tree.buildSearchField(
-        projectAssetTools, editorSearchFieldConfig(
+        assetFilters, editorSearchFieldConfig(
             "Search project assets", projectSearchStyle, projectAssets_.searchQuery()));
     if (!projectSearch) {
         return Tina::Core::failure(std::move(projectSearch.error()));
@@ -901,7 +909,7 @@ auto EditorWorkspaceState::buildLeftDockUi(
     typeFilterLayout.padding = UI::UIEdgeSpacing::HorizontalVertical(
         ui.productTheme.spacing.space3, ui.productTheme.spacing.space2);
     auto typeFilter = ui.tree.createElement(
-        projectAssetTools,
+        assetFilters,
         UI::makeDropdownElement(
             Tina::Editor::projectAssetTypeFilterLabel(projectAssets_.typeFilter()),
             typeFilterLayout));
@@ -998,7 +1006,7 @@ auto EditorWorkspaceState::buildLeftDockUi(
         auto viewLayout = fixedSize(viewButtonWidth, ui.productTheme.controls.buttonHeight);
         viewLayout.gridItem = {.row = 1U, .column = static_cast<Tina::Core::u8>(index + 1U)};
         if (auto status = storeNode(
-                ui.createSegmentedButton(projectAssetTools, projectAssetViewLabels[index], viewLayout),
+                ui.createSegmentedButton(assetFilters, projectAssetViewLabels[index], viewLayout),
                 projectAssetViewButtons_[index]);
             !status) {
             return status;
@@ -1012,7 +1020,6 @@ auto EditorWorkspaceState::buildLeftDockUi(
     }
 
     projectAssetStartCenterLayout_ = growingRegion();
-    projectAssetStartCenterLayout_.minMax.minHeight = UI::UILayoutLength::Px(152.0F);
     projectAssetStartCenterLayout_.flexContainer.direction =
         UI::UIFlexDirection::Column;
     projectAssetStartCenterLayout_.flexContainer.gap.row =
@@ -2297,7 +2304,7 @@ auto EditorWorkspaceState::buildInspectorUi(
     }
 
     if (auto status = appendInspectorSectionHeader(
-            "Transform   ·   Drag axis labels", &inspectorTransformHeader_,
+            "Transform  ·  Drag axes", &inspectorTransformHeader_,
             &inspectorTransformHeaderLayout_);
         !status) {
         return status;
@@ -2355,7 +2362,7 @@ auto EditorWorkspaceState::buildInspectorUi(
         }
         auto row = EditorPropertyRow::Build(
             ui.tree, inspectorTransformFields_, ui.productTheme, caption,
-            ui.secondaryText, rowLayout, InspectorTransformLabelWidth,
+            ui.secondaryText, rowLayout, EditorPropertyLabelWidth,
             valueColumns);
         if (!row) {
             return Tina::Core::failure(std::move(row.error()));
@@ -2376,7 +2383,7 @@ auto EditorWorkspaceState::buildInspectorUi(
             groupLayout.minMax.minWidth = UI::UILayoutLength::Px(
                 InspectorTransformAxisMinWidth);
             groupLayout.minMax.maxWidth = UI::UILayoutLength::Px(
-                InspectorTransformAxisMaxWidth);
+                InspectorValueInputMaxWidth);
             groupLayout.containerLayout = UI::UIContainerLayout::Grid;
             groupLayout.gridContainer.columns = UI::UIGridTrackList::Of({
                 UI::UIGridTrack::Px(InspectorTransformAxisLabelWidth),
@@ -2416,9 +2423,7 @@ auto EditorWorkspaceState::buildInspectorUi(
                 return Tina::Core::failure(std::move(axisLabelNode.error()));
             }
 
-            UI::UILayoutStyle inputLayout{};
-            inputLayout.size.height = UI::UILayoutLength::Px(
-                ui.productTheme.controls.textEditHeight);
+            auto inputLayout = inspectorValueInputLayout(ui.productTheme);
             inputLayout.gridItem.row = 0U;
             inputLayout.gridItem.column = 1U;
             inputLayout.gridItem.alignSelf = UI::UIAlignSelf::Stretch;
@@ -2508,7 +2513,9 @@ auto EditorWorkspaceState::buildInspectorUi(
         auto row = EditorPropertyRow::Build(ui.tree, parent, ui.productTheme, caption,
             ui.secondaryText, fillWidth(ui.productTheme.controls.textEditHeight));
         if (!row) return Tina::Core::failure(std::move(row.error()));
-        auto descriptor = UI::makeDropdownElement(labels.front(), fillWidth(ui.productTheme.controls.textEditHeight));
+        auto dropdownLayout = fillWidth(ui.productTheme.controls.textEditHeight);
+        dropdownLayout.padding = UI::UIEdgeSpacing::HorizontalVertical(ui.productTheme.spacing.space3, 0.0F);
+        auto descriptor = UI::makeDropdownElement(labels.front(), dropdownLayout);
         descriptor.semantics.name = caption;
         descriptor.semantics.useContentAsName = false;
         auto created = ui.tree.createElement(row->value, descriptor);
@@ -2538,6 +2545,10 @@ auto EditorWorkspaceState::buildInspectorUi(
         }
         if (auto status = ui.tree.setDropdownSelectedItem(dropdown, items.front()); !status) return status;
         return ui.tree.setDropdownOpen(dropdown, false);
+    };
+    const auto alignPropertyLabel = [&](UI::UINodeId node) -> Core::Status {
+        if (auto status = setSingleLineEllipsis(ui.tree, node); !status) return status;
+        return ui.tree.setContentAlignment(node, {.vertical = UI::UIAxisAlignment::Center});
     };
     const auto createNodePropertySection =
         [&](NodePropertySectionUi& section, std::string_view name,
@@ -2571,6 +2582,7 @@ auto EditorWorkspaceState::buildInspectorUi(
                 .collapsedIndicator = editorIconContent(EditorIcon::ChevronRight),
                 .expandedIndicator = editorIconContent(EditorIcon::ChevronDown),
                 .layout = section.rootLayout,
+                .headerLayout = fillWidth(ui.productTheme.controls.buttonHeight),
                 .indicatorLayout = section.indicatorLayout,
                 .contentLayout = section.contentLayout,
                 .expanded = section.expanded,
@@ -2579,6 +2591,12 @@ auto EditorWorkspaceState::buildInspectorUi(
             return Tina::Core::failure(std::move(collapsible.error()));
         }
         section.collapsible = *collapsible;
+        // Give the title the space left after the chevron, including when
+        // the header is first measured inside a collapsed section.
+        const auto title = section.collapsible.title;
+        if (auto status = ui.tree.setLayoutStyle(title, growingRegion()); !status) return status;
+        if (auto status = ui.tree.setTextStyle(title, ui.sectionText); !status) return status;
+        if (auto status = alignPropertyLabel(title); !status) return status;
 
         UI::UINodeId headerRow{};
         UI::UILayoutStyle headerRowStyle = fillWidth(ui.productTheme.controls.buttonHeight);
@@ -2598,6 +2616,7 @@ auto EditorWorkspaceState::buildInspectorUi(
             !status) {
             return status;
         }
+        if (auto status = alignPropertyLabel(activeLabel); !status) return status;
         UI::UIElementDescriptor switchDesc = UI::makeSwitchElement(
             {.accessibleName = activeCaption},
             UI::makeSwitchLayout(ui.productTheme));
@@ -2657,6 +2676,7 @@ auto EditorWorkspaceState::buildInspectorUi(
                 !status) {
                 return status;
             }
+            if (auto status = alignPropertyLabel(section.resourceLabel); !status) return status;
             if (auto status = storeNode(
                     ui.createIconButton(section.resourceSlot, EditorIcon::Apply,
                                         "Assign selected Project Asset", {}, false),
@@ -2693,11 +2713,11 @@ auto EditorWorkspaceState::buildInspectorUi(
                     {"Flip Y", &spriteFlipYSwitch_},
                 }};
             for (const auto& [caption, target] : flipToggles) {
-                auto label = ui.createLabel(*flipRow, caption, {},
-                                            ui.secondaryText);
+                auto label = ui.createLabel(*flipRow, caption, growingRegion(), ui.secondaryText);
                 if (!label) {
                     return Tina::Core::failure(std::move(label.error()));
                 }
+                if (auto status = alignPropertyLabel(*label); !status) return status;
                 UI::UIElementDescriptor flipSwitch = UI::makeSwitchElement(
                     {.accessibleName = caption},
                     UI::makeSwitchLayout(ui.productTheme));
@@ -2845,6 +2865,7 @@ auto EditorWorkspaceState::buildInspectorUi(
             if (!label) {
                 return Tina::Core::failure(std::move(label.error()));
             }
+            if (auto status = alignPropertyLabel(*label); !status) return status;
             UI::UIElementDescriptor toggle = UI::makeSwitchElement(
                 {.accessibleName = toggleRow.accessibleName},
                 UI::makeSwitchLayout(ui.productTheme));
@@ -7327,8 +7348,9 @@ auto EditorWorkspaceState::onEnter(Tina::GameStateEnterContext& context) -> Tina
     if (auto status = validateRuntimePreview(); !status) {
         return status;
     }
-    // Reopening a scene can finish without any authoring UI refresh.
-    publishWorkspaceSessionCounters();
+    // An empty or restored scene need not emit a selection change. Publish
+    // its tools, commands, Inspector and status before the first layout.
+    if (auto status = refreshAuthoringUi(*tree); !status) return status;
     counters_.finalSelectionKey = selectionKey_;
     counters_.finalSelectionIndex = initialSelection->logicalIndex;
     counters_.hierarchyLogicalItems = hierarchyItemCount(this);

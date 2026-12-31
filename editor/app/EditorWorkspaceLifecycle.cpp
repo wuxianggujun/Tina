@@ -1550,13 +1550,15 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     if (auto status = processViewportNavigation(); !status) {
         return status;
     }
-    if (std::exchange(viewportViewModeRefreshPending_, false)) {
+    const bool gridWasVisible = viewportGridVisibleNodeCount_ != 0U;
+    if (auto status = updateViewportGrid(*tree); !status) {
+        return status;
+    }
+    if (std::exchange(viewportViewModeRefreshPending_, false) ||
+        gridWasVisible != (viewportGridVisibleNodeCount_ != 0U)) {
         if (auto status = refreshViewportViewModeUi(*tree); !status) {
             return status;
         }
-    }
-    if (auto status = updateViewportGrid(*tree); !status) {
-        return status;
     }
     if (auto status = updateViewportOrientationCompass(*tree); !status) {
         return status;
@@ -2010,6 +2012,19 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
     }
     if (auto status = refreshWorkspacePanelsUi(*tree); !status) {
         return status;
+    }
+    // The initial authoring refresh runs before any committed geometry exists.
+    // Sample hit geometry once per frame and only for the open Output panel.
+    if (bottomPanel_ == BottomPanelKind::Output) {
+        auto gridRect = tree->committedLayoutRect(outputGrid_);
+        if (!gridRect) return Core::failure(std::move(gridRect.error()));
+        auto gridMetrics = tree->dataGridMetrics(outputGrid_);
+        if (!gridMetrics) return Core::failure(std::move(gridMetrics.error()));
+        outputGridRect_ = *gridRect;
+        outputGridMetrics_ = *gridMetrics;
+    } else {
+        outputGridRect_ = {};
+        outputClick_.reset();
     }
     if (auto status = refreshPerformancePanelUi(context, *tree); !status) { return status; }
     if (auto status = refreshLayoutDebuggerUi(context, *tree); !status) {

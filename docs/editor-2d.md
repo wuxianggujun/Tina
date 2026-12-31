@@ -2,7 +2,7 @@
 
 ## 工作区布局
 
-顶栏左侧放菜单、撤销、重做和保存，中间切换 2D / 3D，右侧控制播放。左栏的 Hierarchy 标题旁可添加节点，搜索框旁可复制、删除和定位。Assets 的路径行可打开资源和刷新目录。尚未打开项目时，资源筛选工具收起，可直接新建、打开、导入或滚动浏览最近项目。
+顶栏左侧放菜单、撤销、重做和保存，中间切换 2D / 3D，右侧控制播放。左栏的 Hierarchy 标题旁可添加节点，搜索框旁可复制、删除和定位。Assets 的路径行可打开资源和刷新目录。尚未打开项目时，Projects 替代资源标题和筛选工具，可直接新建、打开、导入或滚动浏览最近项目。没有最近项目时，空余高度留给 Hierarchy。
 
 场景选择时显示 Replace、Add、Toggle，变换时换为坐标系与吸附。TileMap 的瓦片层显示笔刷与橡皮，在选择时可复制、粘贴和清除区域。对象层收起瓦片工具。视口宽度不足约 492 个逻辑像素时，选项移到第二行。缩放、网格、吸附和操作提示在画布下方，右上角留给坐标轴。
 
@@ -344,8 +344,8 @@ Project Assets 中的 `Sprite` 或 `Texture2D` 可直接拖入 2D Viewport；释
 `AnimatedSprite2D` 或 Inspector 的 Sprite resource slot 则执行资源赋值；单击资源只改变检查选择，不修改场景。
 根使用四个连续 band；Workspace 由三个嵌套 `SplitView` 组成：`Left Dock | Main`、`Center | Inspector`、
 `Viewport | Bottom Panel Host`。三个 splitter 都使用第一方 Pointer Capture/RangeInput 状态机，可直接拖动调整 Left Dock、
-Inspector 与已打开的底部面板；Layout Debugger 为独立 Root Overlay，不参与 Bottom Panel Host；Editor Theme 让 10 logical px 命中区本身完整绘制为分隔条，不再在热区两侧保留
-透明边距。任一 pane 收起时，其 splitter 同步 `Collapsed`，SplitView fraction 同步落到 `0` 或 `1`，中央 Viewport
+Inspector 与已打开的底部面板。Layout Debugger 为独立 Root Overlay。左右栏的建议最小宽度分别为 272 和 348 个逻辑像素，
+窗口足够宽时左侧网格可并排显示两张资源卡。任一 pane 收起时，其 splitter 同步 `Collapsed`，SplitView fraction 同步落到 `0` 或 `1`，中央 Viewport
 立即获得全部释放空间；重新打开时恢复先前 fraction，pane 最小尺寸仍由 SplitView
 约束。Button、TextEdit、Tab、
 List/Tree row、Status Bar 和 spacing/padding 读取 `UITheme` metrics，不再由 Editor 局部颜色 token 和固定控件高度
@@ -353,9 +353,9 @@ List/Tree row、Status Bar 和 spacing/padding 读取 `UITheme` metrics，不再
 `RenderNormalizedViewport`，因此窗口变大时 viewport 与中间工作区共同增长，Dock/Timeline 由 SplitView 调整，
 world pass 下一帧跟随新的布局；首帧在 committed rect 可用前不提交 world，避免用 `1280×800` 写死区域或全屏闪烁。
 Windows GLFW 将原生 window/Pointer 坐标按 `contentScale` 归一为 logical pixel；Editor 字体层级固定为
-14–20 logical px，因此 200% DPI 最大化时布局、文字与命中使用同一缩放。Viewport 只保留一条 context toolbar
-与画布，不再发布 footer；当前工具由 toolbar 的选中态表达，缩放只由画布滚轮驱动，正常 Catalog/camera/grid
-状态不常驻占用画布高度。
+13–18 logical px，因此 200% DPI 最大化时布局、文字与命中使用同一缩放。Viewport 的工具栏位于画布上方，
+下方 24 个逻辑像素显示当前视图状态或操作提示。即使首次打开空场景，编辑器也会初始化工具选中态、文档和预览状态。
+网格可见性按实际绘制结果更新。
 2026-08-20 Tina Studio Compact 集中门禁通过：`tina_ui_tests` 771/771、`tina_ui_uia_tests` 14/14、
 `tina_runtime_ui_tests` 145/145、`tina_editor_tests` 114/114、`tina_editor_app_tests` 13/13；2D/3D workspace
 `--auto-demo --frames=70` 均 exit 0、`automaticAuthoringStage=57`、`selectionVerified=true`，且各自通过
@@ -368,8 +368,7 @@ Editor 视觉系统为 `Tina Studio Compact`：它从
 `makeModernDesktopTheme(UIColorScheme::Dark, UIDensity::Compact)` 派生 Editor 专属 product theme，并在
 `createRoot()` 前绑定，按桌面 authoring 工作台维持高密度控件，不照搬移动端 Material 组件尺寸。Theme 使用
 深灰蓝底色、蓝色选择和焦点、珊瑚色危险操作与低对比度分隔线。分隔线宽 1，拖动区域宽 8，单位为逻辑像素。
-普通命令默认 Tonal，Play 使用 Primary，Save 与 inline Delete/Remove 使用 Outlined，Undo/Redo/Cancel 使用
-Text，只有 Dialog 的最终 Delete/Discard 使用 Danger。2D/3D workspace、Scene/TileMap context、Select/Move/Rotate/Scale/Tile、
+顶栏的历史操作和保存采用简洁的图标按钮，Play 使用 Primary。2D/3D workspace、Scene/TileMap context、Select/Move/Rotate/Scale/Tile、
 marquee、Project filter 与 document tab 都使用 `SegmentedButton` role，并通过真实 `setRadioButtonSelected()` 表达 active selection；enabled 只表示
 命令是否可执行，不再兼作选中视觉。Segmented 仍复用 RadioButton 的互斥、Focus、Keyboard/Gamepad、UIA 和
 `Selected` pseudo-state，不建立 Editor 私有状态机或 backend paint 分支。
@@ -393,10 +392,9 @@ column 和 Search icon/TextEdit 统一密集工作台的对齐；SearchField 内
 点击 Scene 或父节点会选中并滚动到对应的 Hierarchy 行。一级节点只显示 Scene 与当前节点。
 切换文档、重设父节点或改变选择后，旧路径操作会失效。多选、资源和其他文档沿用普通说明行。
 Inspector 节点属性折叠 Header 使用同一私有 atlas 中的 ChevronRight/ChevronDown Icon node，并按 retained expanded state
-切换 visibility，不再显示文本伪箭头。
-Transform 使用 Position、Rotation、Scale 三行第一方 Grid：每行以52 logical px label track + `Fr` value track
-约束内容，value track 再按 workspace 发布一至三个等权 `Fr` axis cell；每个 axis cell 使用12 logical px 居中的
-X/Y/Z label + `Fr` TextEdit，并把整体限制在52..96 logical px。拖动 Inspector 只改变 track 分配，不切换
+切换 visibility。标题使用箭头右侧的剩余宽度，Flip X 和 Flip Y 均分开关之间的可用空间。标签单行显示，过长时省略。
+Transform 的 Position、Rotation、Scale 三行与其他属性共用 68 个逻辑像素的标签列。右侧分成一至三个等宽单元格。
+每格宽 52 到 132 个逻辑像素，包含 16 个逻辑像素宽的居中轴标签和留有内边距的数值输入框。拖动 Inspector 只改变 track 分配，不切换
 方向、不重建节点，也不使用宽度阈值。World2D entity 的 Position/Scale 发布 X/Y，Rotation 只发布 Z；
 World3D entity 发布完整九轴。Asset Inspector、TileMap document 或无 entity selection 时，Header、向量字段容器与
 Reset action 一并 `Collapsed`。旧的九行 `UINumberField`、逐轴减号/加号回调与延迟 step 状态已删除，数值由字段的
@@ -1002,8 +1000,8 @@ mutation；非法配置或容量失败保留上一份 publication。公共头不
   降低不透明度。整个控件建立独立 Pointer barrier，空白区域不会穿透到 viewport；3D 的正 X/Y/Z
   端点复用标准 Button 激活路径，分别切换 `Right` / `Top` / `Front` 视图，回调只排队 intent 并在合法
   `updateUI()` 阶段应用 preset。2D 坐标盘保持方向反馈，点击端点不改变固定 Orthographic 视角。
-- 画布滚轮直接进入 2D pointer-anchored zoom 或 3D dolly；Viewport 不保留 footer、缩放按钮、Slider 或
-  常驻百分比。`viewportZoomPercent` 仍作为内部状态与自动门禁证据。2D projection、TileMap visibility query、pointer-to-cell、gizmo delta
+- 画布滚轮直接进入 2D pointer-anchored zoom 或 3D dolly。场景视图在画布下方显示 `viewportZoomPercent`。
+  2D projection、TileMap visibility query、pointer-to-cell、gizmo delta
   和 grid 使用同一 world extent；3D 同步调整 perspective FOV，避免只缩放网格而场景内容不变。
 
 产品结果必须报告 `viewportGridRevision/Segments/MinorLines/MajorLines/AxisLines`、`viewportZoomPercent`、
