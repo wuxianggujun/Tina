@@ -4304,6 +4304,9 @@ try {
     return Tina::Core::failure(Tina::Core::CoreErrorCode::OutOfMemory,
                                "Initial SpriteAnimation allocation failed");
 }
+[[nodiscard]] std::string tilesetDisplayName(const Asset::CatalogSnapshot& catalog,
+                                             Core::AssetId tileset, std::string_view atlasName);
+
 [[nodiscard]] inline Tina::Core::Result<Tina::Editor::ProjectAssetBrowserModel>
 createProjectAssetBrowser(
     const Tina::Asset::CatalogSnapshot& catalog,
@@ -4403,8 +4406,9 @@ createProjectAssetBrowser(
                     displayName += Detail::sheetCellLabel(catalog, entry->assetId);
                 }
             }
-            if (sourcePathUtf8.empty() && !metadataByEntry.empty() && metadataByEntry[index]) {
-                const auto& record = *metadataByEntry[index];
+            const auto* assetMetadata = metadataByEntry.empty() ? nullptr : metadataByEntry[index];
+            if (sourcePathUtf8.empty() && assetMetadata) {
+                const auto& record = *assetMetadata;
                 if (!record.displayName.empty()) displayName = record.displayName;
                 folderPathUtf8 = record.folderPathUtf8;
             }
@@ -4418,6 +4422,20 @@ createProjectAssetBrowser(
                     return Tina::Core::failure(
                         Tina::Core::CoreErrorCode::Internal,
                         "Tina Editor Catalog dependency disappeared");
+                }
+                // A generated Tileset references the atlas but does not own its
+                // source file. Borrow only its name, never its import actions.
+                if (entry->assetKind == AssetFormat::AssetKind::Tileset && entry->dependencyCount == 1U &&
+                    dependency->expectedKind == AssetFormat::AssetKind::Texture2D && sourcePathUtf8.empty() &&
+                    (!assetMetadata || assetMetadata->displayName.empty())) {
+                    const auto atlas = dependency->targetEntryIndex;
+                    std::string_view atlasName;
+                    if (!sourceByEntry.empty() && sourceByEntry[atlas] != noSource) {
+                        atlasName = sources[sourceByEntry[atlas]].name;
+                    } else if (!metadataByEntry.empty() && metadataByEntry[atlas]) {
+                        atlasName = metadataByEntry[atlas]->displayName;
+                    }
+                    displayName = tilesetDisplayName(catalog, entry->assetId, atlasName);
                 }
                 dependencies.push_back(Tina::AssetFormat::AssetDependency{
                     .assetId = dependency->assetId,

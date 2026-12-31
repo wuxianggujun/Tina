@@ -2306,13 +2306,9 @@ auto EditorWorkspaceState::resolveProjectAssetItem(const void* state, u64 logica
     };
 
     const auto makeTextureSource = [&](Tina::Core::AssetId textureId,
-                                       Tina::Core::u32 left,
-                                       Tina::Core::u32 top,
-                                       Tina::Core::u32 width,
-                                       Tina::Core::u32 height)
+                                       std::optional<UI::UIImagePixelRect> crop = std::nullopt)
         -> std::optional<UI::UIImageSource> {
-        if (!textureId || width == 0U || height == 0U ||
-            !self->assetResources_.system.has_value()) {
+        if (!textureId || !self->assetResources_.system.has_value()) {
             return std::nullopt;
         }
         const Tina::Asset::AssetHandle textureHandle = self->loadedAsset(
@@ -2326,37 +2322,32 @@ auto EditorWorkspaceState::resolveProjectAssetItem(const void* state, u64 logica
             return std::nullopt;
         }
         const auto texture = Tina::Asset::parseTexture2DFromCooked(*textureFile);
-        if (!texture || texture->width == 0U || texture->height == 0U ||
-            left > texture->width || top > texture->height ||
-            width > texture->width - left || height > texture->height - top) {
+        if (!texture) return std::nullopt;
+        const auto pixels = crop.value_or(UI::UIImagePixelRect{.width = texture->width, .height = texture->height});
+        if (!pixels.width || !pixels.height || pixels.x > texture->width || pixels.y > texture->height ||
+            pixels.width > texture->width - pixels.x || pixels.height > texture->height - pixels.y) {
             return std::nullopt;
         }
         return UI::UIImageSource{
             .texture = textureId,
-            .sourcePixels = {.x = left, .y = top, .width = width, .height = height},
+            .sourcePixels = pixels,
             .texturePixelExtent = {.width = texture->width, .height = texture->height},
             .intrinsicLogicalSize = {
-                .width = static_cast<float>(width),
-                .height = static_cast<float>(height),
+                .width = static_cast<float>(pixels.width),
+                .height = static_cast<float>(pixels.height),
             },
         };
     };
 
+    auto thumbnailId = asset->assetId;
     if (asset->assetKind == Tina::AssetFormat::AssetKind::Texture2D) {
-        const Tina::Asset::AssetHandle textureHandle = self->loadedAsset(
-            asset->assetId, Tina::AssetFormat::AssetKind::Texture2D);
-        const Tina::Asset::CookedAssetFile* textureFile = textureHandle
-            ? self->assetResources_.system->tryGet(textureHandle)
-            : nullptr;
-        if (textureFile != nullptr) {
-            const auto texture = Tina::Asset::parseTexture2DFromCooked(*textureFile);
-            if (texture && texture->width != 0U && texture->height != 0U) {
-                presentation.preview = makeTextureSource(
-                    asset->assetId, 0U, 0U,
-                    static_cast<Tina::Core::u32>(texture->width),
-                    static_cast<Tina::Core::u32>(texture->height));
-            }
-        }
+        presentation.preview = makeTextureSource(thumbnailId);
+    } else if (asset->assetKind == Tina::AssetFormat::AssetKind::Tileset &&
+               asset->dependencies.size() == 1U &&
+               asset->dependencies.front().expectedKind == Tina::AssetFormat::AssetKind::Texture2D) {
+        // Share the atlas thumbnail already covered by the preview budget.
+        thumbnailId = asset->dependencies.front().assetId;
+        presentation.preview = makeTextureSource(thumbnailId);
     } else if (asset->assetKind == Tina::AssetFormat::AssetKind::Sprite &&
                self->assetResources_.system.has_value()) {
         const auto spriteHandle = self->resolvedPreviewSprite(asset->assetId);
@@ -2414,13 +2405,13 @@ auto EditorWorkspaceState::resolveProjectAssetItem(const void* state, u64 logica
                 const Tina::Core::u32 bottom = toPixel(sprite->v1, texture->height);
                 if (right > left && bottom > top &&
                     right <= texture->width && bottom <= texture->height) {
-                    presentation.preview = makeTextureSource(
-                        *textureId, left, top, right - left, bottom - top);
+                    presentation.preview = makeTextureSource(*textureId, UI::UIImagePixelRect{
+                        .x = left, .y = top, .width = right - left, .height = bottom - top});
                 }
             }
         }
     }
-    if (!presentation.preview && !assetImportPending && !assetImportError && self->thumbnailFailed(asset->assetId)) {
+    if (!presentation.preview && !assetImportPending && !assetImportError && self->thumbnailFailed(thumbnailId)) {
         presentation.status = UI::UIVirtualGridViewItemStatus::Missing;
         presentation.statusLabel = "Preview unavailable";
     }

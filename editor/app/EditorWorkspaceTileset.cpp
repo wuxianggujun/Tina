@@ -57,6 +57,21 @@ Core::Result<Asset::CatalogCookAssetSpec> gridTileset(Core::AssetId texture, u32
 
 } // namespace
 
+std::string tilesetDisplayName(const Asset::CatalogSnapshot& catalog, Core::AssetId tileset,
+                               std::string_view atlasName)
+{
+    // Resolve once per browser snapshot. Scrolling, filtering and selection
+    // can then use the same string without decoding the Tileset again.
+    auto file = Asset::loadCookedAssetFromCatalog(catalog, tileset,
+        {.memoryResource = std::pmr::new_delete_resource()});
+    if (!file) return "Tileset";
+    auto grid = Asset::parseTilesetFromCooked(*file);
+    if (!grid) return "Tileset";
+    const auto id = tileset.canonicalText();
+    if (atlasName.empty()) atlasName = std::string_view{id.data(), id.size()}.substr(0, 8);
+    return std::format("{}x{} · {}", grid->tilePixelWidth, grid->tilePixelHeight, atlasName);
+}
+
 bool EditorWorkspaceState::tilePaletteReady() const noexcept
 {
     return !tilesetUnassigned() && tilePaletteTileCount_ && previewTileMap_ &&

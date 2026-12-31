@@ -648,8 +648,8 @@ auto EditorWorkspaceState::publishInspector(Tina::PrimaryWindowUITreeUpdater& tr
         if (tilesetUnassigned()) {
             tileMapNote = "Choose a texture or Tileset in Project Assets.";
         } else if (tilePaletteReady()) {
-            const auto* atlas = projectAssets_.inspectorSnapshot(tilePaletteAtlas_.texture);
-            tileMapNote = std::format("{} tiles · {}", tilePaletteTileCount_, atlas ? atlas->displayName : "Tileset");
+            const auto* bound = projectAssets_.inspectorSnapshot(tileMapDocument_.tilesetId());
+            tileMapNote = std::format("{} tiles · {}", tilePaletteTileCount_, bound ? bound->displayName : "Tileset");
         } else {
             tileMapNote = "Tileset preview unavailable";
         }
