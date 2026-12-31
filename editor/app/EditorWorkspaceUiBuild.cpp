@@ -5215,8 +5215,8 @@ auto EditorWorkspaceState::buildProjectAssetRemoveDialogUi(
     auto dialog = ui.tree.buildDialog(
         parent,
         UI::UIDialogConfig{
-            .title = "Remove this import?",
-            .body = "All assets from this import will leave the project.\nThe source file will stay on disk.",
+            .title = RemoveImportTitle,
+            .body = RemoveImportBody,
             .actions = actions,
             .layout = editorDialogOverlayLayout(),
             .surfaceLayout = editorDialogSurfaceLayout(ui.productTheme),
@@ -6985,7 +6985,7 @@ auto EditorWorkspaceState::registerUiCallbacks(
         return status;
     }
     if (auto status = ui.tree.setButtonAction(
-            projectAssetRemoveDialog_.actions[SceneDeleteConfirmActionIndex],
+            projectAssetRemoveDialog_.actions[ProjectAssetDialogConfirmActionIndex],
             UI::UIButtonActionCallback{[this](const UI::UIButtonActionEvent&) noexcept {
                 queueEditorCommand(EditorCommand::ProjectAssetRemoveConfirm);
             }});
@@ -6993,7 +6993,7 @@ auto EditorWorkspaceState::registerUiCallbacks(
         return status;
     }
     if (auto status = ui.tree.setButtonAction(
-            projectAssetRemoveDialog_.actions[SceneDeleteCancelActionIndex],
+            projectAssetRemoveDialog_.actions[ProjectAssetDialogCancelActionIndex],
             UI::UIButtonActionCallback{[this](const UI::UIButtonActionEvent&) noexcept {
                 queueEditorCommand(EditorCommand::ProjectAssetRemoveCancel);
             }});

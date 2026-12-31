@@ -153,6 +153,8 @@ public:
     [[nodiscard]] Core::u64 revision() const noexcept { return m_revision; }
     [[nodiscard]] Core::AssetId tileMapId() const noexcept;
     [[nodiscard]] Core::AssetId tilesetId() const noexcept;
+    // Includes the current revision and both sides of the undo cursor.
+    [[nodiscard]] bool referencesTileset(Core::AssetId id) const noexcept;
     [[nodiscard]] Core::usize layerCount() const noexcept;
     [[nodiscard]] Core::usize chunkCount() const noexcept;
     [[nodiscard]] Core::usize nonEmptyCellCount() const noexcept;

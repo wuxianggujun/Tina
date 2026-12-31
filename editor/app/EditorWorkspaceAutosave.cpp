@@ -185,6 +185,28 @@ try {
                               "TileMap backup entry allocation failed");
 }
 
+// The view borrows the reader's immutable mapping. A reference check only
+// needs the root dependency table, even for a large map with many chunks.
+[[nodiscard]] Core::Result<AssetFormat::CookedAssetView> tileMapBackupRoot(
+    const Core::PackageReader& package, Core::AssetId mapId)
+{
+    using namespace Tina::AssetFormat;
+    auto path = makeCookedArtifactPath(AssetKind::TileMap, mapId);
+    if (!path) return Core::failure(std::move(path.error()));
+    auto bytes = package.viewFile(path->view(), autosaveMaximumBytes());
+    if (!bytes) return Core::failure(std::move(bytes.error()));
+    auto root = parseCookedAssetView(bytes->bytes());
+    if (!root) return root;
+    const auto& header = root->header();
+    if (header.assetKind != AssetKind::TileMap || header.assetId != mapId ||
+        header.assetTypeVersion != TileMapWire::SchemaVersion || header.dependencyCount == 0 ||
+        package.fileCount() != header.dependencyCount) {
+        return Core::failure(Editor::EditorErrorCode::InvalidAuthoringOperation,
+                             "TileMap backup has the wrong map identity, schema or entry count");
+    }
+    return root;
+}
+
 [[nodiscard]] Tina::Core::Status loadTileMapAutosave(
     const std::filesystem::path& path, Tina::Core::AssetId mapId,
     Tina::Editor::TileMapAuthoringDocument& document)
@@ -196,24 +218,11 @@ try {
     auto package = openAutosavePackage(path);
     if (!package) return Tina::Core::failure(std::move(package.error()));
 
-    const auto readArtifact = [&](AssetKind kind, Tina::Core::AssetId id)
-        -> Tina::Core::Result<Tina::Core::PackageFileView> {
-        auto artifactPath = makeCookedArtifactPath(kind, id);
-        if (!artifactPath) {
-            return Tina::Core::failure(std::move(artifactPath.error()));
-        }
-        return package->viewFile(artifactPath->view(), autosaveMaximumBytes());
-    };
-    auto rootBytes = readArtifact(AssetKind::TileMap, mapId);
-    if (!rootBytes) return Tina::Core::failure(std::move(rootBytes.error()));
-    auto root = parseCookedAssetView(rootBytes->bytes());
+    auto root = tileMapBackupRoot(*package, mapId);
     if (!root) return Tina::Core::failure(std::move(root.error()));
     const auto& header = root->header();
-    if (header.assetKind != AssetKind::TileMap || header.assetId != mapId ||
-        header.assetTypeVersion != TileMapWire::SchemaVersion || header.dependencyCount == 0 ||
-        header.dependencyCount - 1U > document.config().chunkCapacity ||
-        package->fileCount() != header.dependencyCount) {
-        return invalid("TileMap backup has the wrong map identity, schema or entry count");
+    if (header.dependencyCount - 1U > document.config().chunkCapacity) {
+        return invalid("TileMap backup exceeds the chunk limit");
     }
 
     Tina::Core::AssetId tilesetId{};
@@ -229,7 +238,9 @@ try {
         if (dependency->expectedKind != AssetKind::TileMapChunk) {
             return invalid("TileMap backup has an unexpected dependency kind");
         }
-        auto chunkBytes = readArtifact(AssetKind::TileMapChunk, dependency->assetId);
+        auto chunkPath = makeCookedArtifactPath(AssetKind::TileMapChunk, dependency->assetId);
+        if (!chunkPath) return Core::failure(std::move(chunkPath.error()));
+        auto chunkBytes = package->viewFile(chunkPath->view(), autosaveMaximumBytes());
         if (!chunkBytes) return Tina::Core::failure(std::move(chunkBytes.error()));
         auto chunk = parseCookedAssetView(chunkBytes->bytes());
         if (!chunk) return Tina::Core::failure(std::move(chunk.error()));
@@ -251,6 +262,44 @@ try {
 }
 
 } // namespace
+
+Core::Status EditorWorkspaceState::checkTilesetBackups(Core::AssetId id) const try
+{
+    std::error_code error;
+    const auto directory = resolveAutosaveDirectory(*activeProjectWorkspace_, error);
+    if (error) return Core::failure(Core::CoreErrorCode::Io, "Cannot check the project backup folder");
+    const std::filesystem::directory_iterator backups(directory, error);
+    if (error == std::errc::no_such_file_or_directory) return Core::success();
+    if (error) return Core::failure(Core::CoreErrorCode::Io, "Cannot list the project backups");
+    constexpr std::string_view prefix = "tilemap-";
+    for (const auto& backup : backups) {
+        const auto name = pathToUtf8(backup.path().filename());
+        if (!name.starts_with(prefix)) continue;
+        const auto mapId = Core::AssetId::parseCanonical(std::string_view{name}.substr(prefix.size()));
+        if (!mapId) continue;
+        if (!autosaveFileExists(backup.path(), error))
+            return Core::failure(Core::CoreErrorCode::Io, "Cannot check a TileMap backup");
+        auto package = openAutosavePackage(backup.path());
+        if (!package) return Core::failure(std::move(package.error()));
+        auto root = tileMapBackupRoot(*package, *mapId);
+        if (!root) return Core::failure(std::move(root.error()));
+        bool found = false;
+        for (u32 i = 0; i < root->header().dependencyCount; ++i) {
+            const auto dependency = root->dependency(i);
+            if (!dependency) return Core::failure(Core::CoreErrorCode::Io, "Invalid TileMap backup dependency");
+            if (dependency->expectedKind != AssetFormat::AssetKind::Tileset) continue;
+            if (dependency->assetId == id) return Core::failure(Editor::EditorErrorCode::InvalidAuthoringOperation,
+                "A TileMap backup uses this grid. Resolve the backup first");
+            found = true;
+        }
+        if (!found) return Core::failure(Core::CoreErrorCode::Io, "TileMap backup has no Tileset");
+    }
+    return Core::success();
+} catch (const std::filesystem::filesystem_error&) {
+    return Core::failure(Core::CoreErrorCode::Io, "Could not check the TileMap backups");
+} catch (const std::bad_alloc&) {
+    return Core::failure(Core::CoreErrorCode::OutOfMemory, "Could not check the TileMap backups");
+}
 
 auto EditorWorkspaceState::autosaveRecoveryPending() const noexcept -> bool
 {

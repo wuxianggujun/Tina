@@ -174,6 +174,13 @@ Core::AssetId TileMapAuthoringDocument::tilesetId() const noexcept
     return current().tilesetId;
 }
 
+bool TileMapAuthoringDocument::referencesTileset(Core::AssetId id) const noexcept
+{
+    return std::ranges::any_of(m_history, [id](const Revision& revision) {
+        return revision.tilesetId == id;
+    });
+}
+
 Core::usize TileMapAuthoringDocument::layerCount() const noexcept
 {
     return current().layerCount;

@@ -3399,9 +3399,15 @@ struct ProjectAssetDropRequest final {
     std::optional<Tina::Math::Vec3> worldPoint{};
 };
 
+inline constexpr std::string_view RemoveImportTitle = "Remove this import?";
+inline constexpr std::string_view RemoveImportBody =
+    "All assets from this import will leave the project.\nThe source file will stay on disk.";
+
 struct ProjectAssetRemoveConfirmation final {
     // The grid can also remove an intended unit with no Catalog output.
     Tina::Core::AssetId assetId{};
+    // A local grid has no import row. Pin its Catalog generation instead.
+    std::optional<u64> tilesetCatalog{};
     UI::UIDataGridRowKey rowKey{};
     std::string sourcePathUtf8{};
     bool confirming = false;
@@ -4833,6 +4839,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] bool tilePaletteReady() const noexcept;
     [[nodiscard]] Core::Status refreshTilesetUi(PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Core::Status bindTileset(PrimaryWindowUITreeUpdater& tree, Core::AssetId source);
+    [[nodiscard]] std::string_view tilesetRemovalBlocker(Core::AssetId id) const noexcept;
+    [[nodiscard]] Core::Status removeSlicedTileset(Core::AssetId id, u64 catalog);
     [[nodiscard]] bool playSessionActive() const noexcept;
     [[nodiscard]] bool authoringEnabled() const noexcept;
     [[nodiscard]] bool workspaceShortcutsBlocked() const noexcept;
@@ -5392,6 +5400,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
         bool hasSourcePath = false;
         bool mapped = false;
         bool renameable = false;
+        bool localTileset = false;
     };
     [[nodiscard]] Core::AssetId selectedProjectAssetTarget() const noexcept;
     [[nodiscard]] ProjectAssetCommandTarget projectAssetCommandTarget(Core::AssetId id) const noexcept;
@@ -5500,6 +5509,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] bool autosaveIdleFrameAvailable() const noexcept;
     [[nodiscard]] bool autosaveRecoveryPending() const noexcept;
+    [[nodiscard]] Core::Status checkTilesetBackups(Core::AssetId id) const;
     void tickDocumentAutosave() noexcept;
     [[nodiscard]] std::error_code clearDocumentAutosave(Tina::Editor::EditorDocumentKey key) noexcept;
     [[nodiscard]] bool tryCleanupDocumentAutosave(Tina::Editor::EditorDocumentKey key) noexcept;
@@ -5571,6 +5581,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     requestSubtreeTemplateOpenPath();
     [[nodiscard]] bool prefab2DEditingContext() const noexcept;
     [[nodiscard]] Core::Status publishAuthoringAsset(Asset::CatalogCookAssetSpec asset);
+    [[nodiscard]] Core::Status stageAuthoringChange(Core::AssetId target, const Asset::CatalogCookRequest& changes);
     [[nodiscard]] Tina::Core::Status publishPrefab2DToCatalog(
         Tina::Core::AssetId assetId,
         std::span<const Tina::AssetFormat::World2DEntityDesc> entities);

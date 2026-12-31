@@ -1508,8 +1508,9 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
         }
         pendingSceneDeleteDialogFocus_ = false;
     } else if (pendingProjectAssetRemoveDialogFocus_) {
-        if (auto status = tree->requestFocus(
-                projectAssetRemoveDialog_.actions[SceneDeleteConfirmActionIndex]);
+        const auto action = pendingProjectAssetRemoveConfirmation_ && pendingProjectAssetRemoveConfirmation_->tilesetCatalog
+            ? ProjectAssetDialogCancelActionIndex : ProjectAssetDialogConfirmActionIndex;
+        if (auto status = tree->requestFocus(projectAssetRemoveDialog_.actions[action]);
             !status) {
             return status;
         }
