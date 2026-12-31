@@ -50,6 +50,14 @@ try {
                       row.locked != std::ranges::contains(tileLayers_.locked, row.id);
         }
         if (rebuild) {
+            // Rebinding resets scroll. Keep the viewport anchored when a row
+            // changes in place, then reveal the selection only if necessary.
+            u64 firstVisible = 0;
+            if (!tileLayerRevealPending_ && tileLayerRows_.size() == root->layerCount) {
+                auto metrics = tree.listViewMetrics(list);
+                if (!metrics) return Core::failure(std::move(metrics.error()));
+                if (metrics->logicalItemCount == root->layerCount) firstVisible = metrics->firstVisibleIndex;
+            }
             // ListView borrows labels. End the old borrow before replacing rows.
             if (!tileLayerRows_.empty()) {
                 if (auto status = tree.clearListViewDataSource(list); !status) return status;
@@ -88,6 +96,10 @@ try {
                         return true;
                     },
                 }); !status) return status;
+            if (firstVisible && firstVisible < tileLayerRows_.size()) {
+                if (auto status = tree.scrollListViewToIndex(list, firstVisible,
+                        UI::UIListViewScrollAlignment::Start); !status) return status;
+            }
             tileLayerRevealPending_ = true;
             viewportViewModeRefreshPending_ = true;
         }
