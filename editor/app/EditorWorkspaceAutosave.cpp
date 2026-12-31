@@ -328,7 +328,7 @@ auto EditorWorkspaceState::autosaveIdleFrameAvailable() const noexcept -> bool
         pendingSceneAddRequest_.has_value() ||
         pendingSceneDeleteConfirmation_.has_value() ||
         pendingProjectAssetRemoveConfirmation_.has_value() ||
-        spriteAssetPickerVisible_ || preferencesOpen_ ||
+        spriteAssetPickerVisible_ || tileSolids_ || preferencesOpen_ ||
         autosaveRecoveryPending()) {
         return false;
     }

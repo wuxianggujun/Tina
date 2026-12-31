@@ -126,6 +126,29 @@ template <typename NodeResult>
     return tree.setTextOverflow(node, UI::UITextOverflow::Ellipsis);
 }
 
+constexpr float TileRowStride = TilePaletteItemHeight + UI::UIVirtualGridViewStyle{}.rowGap;
+
+[[nodiscard]] Core::Status buildTileGrid(PrimaryWindowUITreeUpdater& tree, const UI::UITheme& theme,
+                                         UI::UINodeId parent, UI::UILayoutStyle layout,
+                                         std::string_view name, UI::UINodeId& grid)
+{
+    auto descriptor = UI::makeVirtualGridViewElement(
+        {.materializedItemCapacity = TilePaletteMaterializedCapacity}, layout);
+    descriptor.semantics.name = name;
+    if (auto status = storeNode(tree.createElement(parent, descriptor), grid); !status) return status;
+    if (auto status = tree.setVirtualGridViewStyle(grid, {
+            .minimumItemWidth = TilePaletteMinimumItemWidth,
+            .itemHeight = TilePaletteItemHeight,
+            .maximumColumnCount = TilePaletteMaxColumns,
+            .stretchLastRow = false,
+            .overscanRows = TilePaletteOverscanRows,
+            .scrollBarVisibility = UI::UIScrollBarVisibility::Auto,
+            .wheelStep = TileRowStride,
+            .itemTextOverflow = UI::UITextOverflow::Ellipsis,
+        }); !status) return status;
+    return tree.setVirtualGridViewPaint(grid, UI::makeVirtualGridViewPaint(theme));
+}
+
 [[nodiscard]] Tina::Core::Status appendVerticalDivider(
     Tina::PrimaryWindowUITreeUpdater& tree, UI::UINodeId parent,
     float height)
@@ -3336,35 +3359,10 @@ auto EditorWorkspaceState::buildInspectorUi(
 
     // The Inspector scrolls vertically. Growing to its content height would
     // expand the palette on every layout and exhaust the virtual item pool.
-    constexpr float tileStride = TilePaletteItemHeight + UI::UIVirtualGridViewStyle{}.rowGap;
     tilePaletteGridLayout_ = fillWidth(
-        TilePaletteItemHeight + (TilePaletteVisibleRows - 1U) * tileStride);
-    auto tilePalette = ui.tree.createElement(
-        inspectorContent,
-        UI::makeVirtualGridViewElement(
-            {.materializedItemCapacity = TilePaletteMaterializedCapacity},
-            tilePaletteGridLayout_));
-    if (!tilePalette) {
-        return Tina::Core::failure(std::move(tilePalette.error()));
-    }
-    tilePaletteGrid_ = *tilePalette;
-    if (auto status = ui.tree.setVirtualGridViewStyle(
-            tilePaletteGrid_, UI::UIVirtualGridViewStyle{
-                .minimumItemWidth = TilePaletteMinimumItemWidth,
-                .itemHeight = TilePaletteItemHeight,
-                .maximumColumnCount = TilePaletteMaxColumns,
-                .stretchLastRow = false,
-                .overscanRows = TilePaletteOverscanRows,
-                .scrollBarVisibility = UI::UIScrollBarVisibility::Auto,
-                .wheelStep = tileStride,
-                .itemTextOverflow = UI::UITextOverflow::Ellipsis,
-            }); !status) {
-        return status;
-    }
-    if (auto status = ui.tree.setVirtualGridViewPaint(
-            tilePaletteGrid_, UI::makeVirtualGridViewPaint(ui.productTheme)); !status) {
-        return status;
-    }
+        TilePaletteItemHeight + (TilePaletteVisibleRows - 1U) * TileRowStride);
+    if (auto status = buildTileGrid(ui.tree, ui.productTheme, inspectorContent,
+            tilePaletteGridLayout_, "Tile palette", tilePaletteGrid_); !status) return status;
     if (auto status = ui.tree.setVirtualGridViewDataSource(
             tilePaletteGrid_, tilePaletteDataSource()); !status) {
         return status;
@@ -3394,6 +3392,8 @@ auto EditorWorkspaceState::buildInspectorUi(
         !status) {
         return status;
     }
+    if (auto status = storeNode(ui.createButton(tileMapBrushRow.root, "Edit solids...", control),
+            editTileSolidsButton_); !status) return status;
     auto& navigationRow = inspectorTileMapActionRows_[4];
     navigationRow.layout = fillWidth(rowHeight);
     navigationRow.layout.flexItem.shrink = 0.0F;
@@ -5199,6 +5199,39 @@ auto EditorWorkspaceState::buildSceneDeleteDialogUi(
     return Tina::Core::success();
 }
 
+Core::Status EditorWorkspaceState::buildTileSolidsDialogUi(UiBuildContext& ui, UI::UINodeId parent)
+{
+    constexpr std::array actions{
+        UI::UIDialogActionConfig{.text = "Mark solid", .variant = UI::UIButtonVariant::Tonal},
+        UI::UIDialogActionConfig{.text = "Cancel"},
+        UI::UIDialogActionConfig{.text = "Apply", .variant = UI::UIButtonVariant::Primary, .enabled = false},
+    };
+    auto surface = editorDialogSurfaceLayout(ui.productTheme);
+    surface.size.width = UI::UILayoutLength::Px(640.0F);
+    surface.padding = UI::UIEdgeSpacing::All(ui.productTheme.spacing.space5);
+    surface.flexContainer.gap = UI::UILayoutGap::All(ui.productTheme.spacing.space3);
+    auto dialog = ui.tree.buildDialog(parent, {
+        .title = "Edit solid tiles",
+        .body = "Applies to all maps using this Tileset. Press Enter on a tile to toggle it.",
+        .actions = actions,
+        .style = {.viewportMargin = 16.0F},
+        .layout = editorDialogOverlayLayout(), .surfaceLayout = surface,
+    });
+    if (!dialog) return Core::failure(std::move(dialog.error()));
+    tileSolidsDialog_ = *dialog;
+    if (auto status = ui.tree.setTextWrapMode(dialog->body, UI::UITextWrapMode::Words); !status) return status;
+    auto grid = fillWidth(TilePaletteItemHeight + (TilePaletteVisibleRows - 1U) * TileRowStride);
+    grid.flexItem.shrink = 1.0F;
+    grid.minMax.minHeight = UI::UILayoutLength::Px(0.0F);
+    if (auto status = buildTileGrid(ui.tree, ui.productTheme, dialog->content, grid,
+            "Tileset solids", tileSolidsGrid_); !status) return status;
+    auto caption = fillWidth(24.0F);
+    caption.flexItem.shrink = 0.0F;
+    if (auto status = storeNode(ui.createLabel(dialog->content, {}, caption, ui.secondaryText),
+            tileSolidsStatus_); !status) return status;
+    return setSingleLineEllipsis(ui.tree, tileSolidsStatus_);
+}
+
 auto EditorWorkspaceState::buildProjectAssetRemoveDialogUi(
     UiBuildContext& ui, UI::UINodeId parent) -> Tina::Core::Status
 {
@@ -6204,6 +6237,12 @@ auto EditorWorkspaceState::registerUiCallbacks(
         if (auto status = bindEditorCommand(button, command); !status) return status;
     }
     if (auto status = bindEditorCommand(bindTilesetButton_, EditorCommand::BindTileset); !status) return status;
+    if (auto status = bindEditorCommand(editTileSolidsButton_, EditorCommand::EditTileSolids); !status) return status;
+    constexpr std::array solidActions{EditorCommand::ToggleTileSolid, EditorCommand::CancelTileSolids,
+                                      EditorCommand::ApplyTileSolids};
+    for (Core::usize i = 0; i < solidActions.size(); ++i) {
+        if (auto status = bindEditorCommand(tileSolidsDialog_.actions[i], solidActions[i]); !status) return status;
+    }
     if (auto status = bindEditorCommand(cookTileMapButton_, EditorCommand::CookTileMapPreview); !status) {
         return status;
     }
@@ -7257,6 +7296,7 @@ auto EditorWorkspaceState::onEnter(Tina::GameStateEnterContext& context) -> Tina
     if (auto status = buildProjectAssetRemoveDialogUi(ui, rootNode); !status) {
         return status;
     }
+    if (auto status = buildTileSolidsDialogUi(ui, rootNode); !status) return status;
     if (auto status = buildProjectAssetRenameDialogUi(ui, rootNode); !status) {
         return status;
     }
