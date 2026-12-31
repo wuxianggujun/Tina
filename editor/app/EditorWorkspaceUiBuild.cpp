@@ -1346,10 +1346,15 @@ auto EditorWorkspaceState::buildLeftDockUi(
     if (auto status = storeNode(ui.createLabel(*summary, {}, growingRegion(), ui.secondaryText),
                                 projectAssetSummary_); !status) return status;
     UI::UILayoutStyle detailStyle{};
+    detailStyle.size.height = UI::UILayoutLength::Percent(100.0F);
     detailStyle.flexItem.shrink = 0.0F;
     if (auto status = storeNode(ui.createLabel(*summary, {}, detailStyle, ui.secondaryText),
                                 projectAssetSummaryDetail_); !status) return status;
     if (auto status = setSingleLineEllipsis(ui.tree, projectAssetSummaryDetail_); !status) return status;
+    for (const auto label : {projectAssetSummary_, projectAssetSummaryDetail_}) {
+        if (auto status = ui.tree.setContentAlignment(label, {.vertical = UI::UIAxisAlignment::Center});
+            !status) return status;
+    }
     if (auto status = storeNode(ui.createIconButton(
                                     hierarchyHeader->actions, EditorIcon::ChevronLeft,
                                     "Hide left dock"),

@@ -14,7 +14,7 @@ namespace {
 #include "EditorIconAtlas.generated.inc"
 
 using EditorIconAtlasPixels =
-    std::array<std::byte, EditorIconAtlasWidth * EditorIconAtlasHeight * 4U>;
+    std::array<std::byte, EditorIconSheet.width * EditorIconSheet.height * 4U>;
 
 // TreeView takes an image source with no per-row tint. Colour the dedicated
 // node glyphs once on upload. Commands stay white for the theme's state tint.
@@ -59,14 +59,16 @@ using EditorIconAtlasPixels =
     EditorIconAtlasPixels pixels{};
     for (Core::u32 i = 0; i < EditorIconCount; ++i) {
         const auto& rect = EditorIconAtlasRects[i];
+        const auto& dest = EditorIconSheet.glyphs[i];
         const auto ink = atlasInk(static_cast<EditorIcon>(i));
-        for (Core::u32 y = rect.y; y < rect.y + rect.height; ++y) {
-            for (Core::u32 x = rect.x; x < rect.x + rect.width; ++x) {
-                const Core::usize pixel = y * EditorIconAtlasWidth + x;
+        for (Core::u32 y = 0; y < rect.height; ++y) {
+            for (Core::u32 x = 0; x < rect.width; ++x) {
+                const Core::usize pixel = (dest.y + y) * EditorIconSheet.width + dest.x + x;
+                const Core::usize alpha = (rect.y + y) * EditorIconAtlasWidth + rect.x + x;
                 pixels[pixel * 4U] = std::byte{ink.red};
                 pixels[pixel * 4U + 1U] = std::byte{ink.green};
                 pixels[pixel * 4U + 2U] = std::byte{ink.blue};
-                pixels[pixel * 4U + 3U] = std::byte{EditorIconAtlasAlpha[pixel]};
+                pixels[pixel * 4U + 3U] = std::byte{EditorIconAtlasAlpha[alpha]};
             }
         }
     }
@@ -92,8 +94,8 @@ Core::Status EditorIconResources::initialize(Render::IRenderDevice& device)
     static const EditorIconAtlasPixels AtlasPixels =
         expandEditorIconAtlasRgba8();
     const std::array<Render::Texture2DUploadLevel, 1> levels{
-        Render::Texture2DUploadLevel{.width = static_cast<Core::u16>(EditorIconAtlasWidth),
-                                     .height = static_cast<Core::u16>(EditorIconAtlasHeight),
+        Render::Texture2DUploadLevel{.width = static_cast<Core::u16>(EditorIconSheet.width),
+                                     .height = static_cast<Core::u16>(EditorIconSheet.height),
                                      .bytes = AtlasPixels}};
     // UI is composited after scene colour conversion. Sample the palette bytes
     // unchanged so a node icon matches the same UI::rgb colour in the theme.
@@ -165,8 +167,8 @@ EditorIconResources::resolve(void* userData, Core::AssetId asset,
     return std::optional<Render::Texture2DFrameResourceResolution>{
         Render::Texture2DFrameResourceResolution{
             .resource = *frameResource,
-            .pixelWidth = EditorIconAtlasWidth,
-            .pixelHeight = EditorIconAtlasHeight,
+            .pixelWidth = EditorIconSheet.width,
+            .pixelHeight = EditorIconSheet.height,
         }};
 }
 

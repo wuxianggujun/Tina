@@ -26,23 +26,55 @@ namespace Tina::EditorApp::WorkspaceInternal {
     return *Core::AssetId::fromBytes(bytes);
 }
 
+// The generated strip contains 2x glyphs. Pack the upload in rows and leave
+// transparent space around asset symbols so the 48/40 px thumbnail slots
+// display a 24/20 px glyph. Toolbar and tree icons sample the inner rect.
+inline constexpr auto EditorIconSheet = [] {
+    constexpr Core::u32 columns = 10U;
+    constexpr Core::u32 cell = EditorIconRasterExtent;
+    constexpr std::array symbols{
+        EditorIcon::Sprite, EditorIcon::TileMap, EditorIcon::Mesh, EditorIcon::SkinnedMesh,
+        EditorIcon::Prefab, EditorIcon::AudioPlayer, EditorIcon::AnimatedSprite, EditorIcon::World,
+        EditorIcon::Navigation, EditorIcon::Emitter, EditorIcon::Paint, EditorIcon::Cook, EditorIcon::Scene};
+    struct Sheet {
+        Core::u32 width = columns * cell;
+        Core::u32 height = 0;
+        std::array<UI::UIImagePixelRect, EditorIconCount> glyphs{};
+        std::array<UI::UIImagePixelRect, EditorIconCount> previews{};
+    } sheet;
+    constexpr Core::u32 side = 2U * cell;
+    constexpr Core::u32 perRow = columns / 2U;
+    for (Core::u32 i = 0; i < symbols.size(); ++i) {
+        const auto index = static_cast<Core::u32>(symbols[i]);
+        const auto x = i % perRow * side;
+        const auto y = i / perRow * side;
+        sheet.previews[index] = {x, y, side, side};
+        sheet.glyphs[index] = {x + cell / 2U, y + cell / 2U, cell, cell};
+        sheet.height = y + side;
+    }
+    const auto start = sheet.height;
+    Core::u32 slot = 0;
+    for (Core::u32 i = 0; i < EditorIconCount; ++i) {
+        if (sheet.glyphs[i].width) continue;
+        const auto y = start + slot / columns * cell;
+        sheet.glyphs[i] = {slot % columns * cell, y, cell, cell};
+        sheet.previews[i] = sheet.glyphs[i];
+        sheet.height = y + cell;
+        ++slot;
+    }
+    return sheet;
+}();
+
 [[nodiscard]] inline constexpr UI::UIIconContent
 editorIconContent(EditorIcon icon) noexcept
 {
-    const EditorIconAtlasRect& source =
-        EditorIconAtlasRects[static_cast<Core::u32>(icon)];
     return UI::UIIconContent{
         .source = {
             .texture = editorIconAtlasAssetId(),
-            .sourcePixels = {
-                .x = source.x,
-                .y = source.y,
-                .width = source.width,
-                .height = source.height,
-            },
+            .sourcePixels = EditorIconSheet.glyphs[static_cast<Core::u32>(icon)],
             .texturePixelExtent = {
-                .width = EditorIconAtlasWidth,
-                .height = EditorIconAtlasHeight,
+                .width = EditorIconSheet.width,
+                .height = EditorIconSheet.height,
             },
             .intrinsicLogicalSize = {
                 .width = static_cast<float>(EditorIconLogicalExtent),
@@ -51,6 +83,15 @@ editorIconContent(EditorIcon icon) noexcept
         },
         .sampling = UI::UIImageSampling::Linear,
     };
+}
+
+[[nodiscard]] inline constexpr UI::UIImageSource editorAssetIconSource(EditorIcon icon) noexcept
+{
+    auto source = editorIconContent(icon).source;
+    source.sourcePixels = EditorIconSheet.previews[static_cast<Core::u32>(icon)];
+    const auto extent = static_cast<float>(source.sourcePixels.width) / EditorIconRasterScale;
+    source.intrinsicLogicalSize = {extent, extent};
+    return source;
 }
 
 } // namespace Tina::EditorApp::WorkspaceInternal

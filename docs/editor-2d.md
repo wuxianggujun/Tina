@@ -630,7 +630,7 @@ All/Images/Models/Scenes/Audio/Animation/Other 类型过滤、stable item key、
 指针按下时记录卡片节点和时间，UI 更新时用同一份已提交布局核对节点与矩形。双击的两次松开都必须落在同一资源上，拖放则始终使用按下时的 AssetId。键盘菜单沿用当前选中项。
 每个 materialized item 现在同时发布 primary label、kind secondary label、status label/status，以及 preview/icon metadata；Texture/Sprite 使用
 真实 cooked 缩略图，Grid 把 48 logical px 预览放在名称上方，List 把 40 logical px 预览放在名称左侧；选中背景先于
-图片绘制，不会再遮住预览。Mesh/Audio/World/Prefab/TileMap/Animation 使用稳定类型 icon fallback。缩略图 resolve 失败只把本项标为
+图片绘制，不会再遮住预览。没有缩略图时使用类型图标，在 Grid 和 List 中分别占 24 和 20 个逻辑像素。工具栏、场景树和资源区共用一张纹理，资源图标取带透明留白的区域。缩略图 resolve 失败只把本项标为
 `Missing`，不改变 Catalog 或 authoring bytes；Importing/Ready/Error 状态现在按稳定 AssetId 保留导入历史：已知 source mapping 的资源逐项显示
 `Preparing`、`Copying`、`Cooking`、`Ready` 或 `Error`。参与本批的资源共享一个阶段状态，其余已导入资源保持 Ready。等待切换时仍按旧来源查找，取消后直接恢复已提交状态。
 宽高都小于 40 像素的缩略图使用最近邻采样，其他预览沿用线性采样。网格下方左侧显示选中项名称和类型，名称与类型相同时只显示一次。右侧保留处理后的文件大小，完整 AssetId 见 Inspector。打开项目使用 FolderOpen，打开资源使用 ArrowRight。Project Assets 同时提供 Breadcrumb、Start Center、

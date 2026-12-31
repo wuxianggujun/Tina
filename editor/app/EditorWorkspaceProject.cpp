@@ -2276,7 +2276,7 @@ auto EditorWorkspaceState::resolveProjectAssetItem(const void* state, u64 logica
     if (asset == nullptr) {
         return false;
     }
-    const auto iconSource = editorIconContent(projectAssetIcon(asset->assetKind)).source;
+    const auto iconSource = editorAssetIconSource(projectAssetIcon(asset->assetKind));
     const EditorAssetImportStatus assetImportStatus =
         self->projectAssetImportStatus(asset->assetId);
     const bool assetImportPending =
