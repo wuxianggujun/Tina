@@ -6644,7 +6644,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::array<UI::UINodeId, AnimationVisibleFrameSlots> animationFrameButtons_{};
     std::array<UI::UINodeId, AnimationVisibleFrameSlots> animationEventMarkerButtons_{};
     std::optional<u32> animationHoveredFrameSlot_{};
-    UI::UIRoutedPointerListenerToken animationTimelinePointerListener_{};
+    UI::UIRoutedPointerListenerToken workspaceHoverListener_{};
     UI::UITreeViewItemKey selectionKey_ = UI::InvalidUITreeViewItemKey;
     std::vector<EditorHierarchyRow> hierarchyRows_{};
     // One index in stable ID order and one in visible tree order. No per-row allocations.

@@ -6384,22 +6384,31 @@ auto EditorWorkspaceState::registerUiCallbacks(
             return status;
         }
     }
-    auto animationTimelinePointerListener = ui.tree.addRoutedPointerListener(
+    // Headers and gaps have no hit target of their own. Route those moves
+    // to the background, behind all controls, so hover can end there too.
+    if (auto status = ui.tree.setPointerHitPolicy(rootNode, UI::UIPointerHitPolicy::Targetable);
+        !status) {
+        return status;
+    }
+    auto workspaceHoverListener = ui.tree.addRoutedPointerListener(
         {
             .node = rootNode,
             .kind = UI::UIRoutedPointerEventKind::Move,
-            .phases = UI::UIEventPhaseMask::Capture,
+            .phases = UI::UIEventPhaseMask::Capture | UI::UIEventPhaseMask::Target,
         },
         UI::UIRoutedPointerCallback{
             [this](UI::UIRoutedPointerEvent& event) noexcept {
+                // The tree receives no leave event. Clear the previous hover
+                // before the hit row or captured asset drag supplies its target.
+                if (!projectAssetCapture_ || event.input().pointer == projectAssetCapture_->pointer) {
+                    hierarchyPreselectionStableId_ = 0U;
+                }
                 handleAnimationTimelinePointerMove(event);
             }});
-    if (!animationTimelinePointerListener) {
-        return Tina::Core::failure(
-            std::move(animationTimelinePointerListener.error()));
+    if (!workspaceHoverListener) {
+        return Tina::Core::failure(std::move(workspaceHoverListener.error()));
     }
-    animationTimelinePointerListener_ =
-        std::move(*animationTimelinePointerListener);
+    workspaceHoverListener_ = std::move(*workspaceHoverListener);
     for (const UI::UINodeId button : selectToolButtons_) {
         if (auto status = ui.tree.setButtonAction(
                 button, UI::UIButtonActionCallback{[this](const UI::UIButtonActionEvent&) noexcept {
