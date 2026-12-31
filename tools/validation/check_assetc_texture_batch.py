@@ -1,4 +1,4 @@
-"""Exercise incremental PNG batch imports with the SDK command-line tools."""
+"""Exercise incremental PNG batch imports and sprite grids with the SDK command-line tools."""
 
 import argparse
 import json
@@ -69,6 +69,11 @@ def texture_sizes(validator, root, count=2):
     return sizes
 
 
+def snapshot(root, import_state):
+    files = (root / "catalog.pck", import_state)
+    return [(path.read_bytes(), path.stat().st_mtime_ns) for path in files]
+
+
 def run_check(assetc, validator, work):
     source, baseline, candidate = (work / name for name in ("source", "baseline", "candidate"))
     source.mkdir()
@@ -99,10 +104,6 @@ def run_check(assetc, validator, work):
             "importStateCommitted": recooked > 0 or removed > 0,
         }.items():
             expect(report[field], expected, f"{mode}: {field}")
-
-    def snapshot(root, import_state):
-        files = (root / "catalog.pck", import_state)
-        return [(path.read_bytes(), path.stat().st_mtime_ns) for path in files]
 
     cook(baseline, state, "bc3", "full-recook", 2, 0)
     baseline_snapshot = snapshot(baseline, state)
@@ -151,6 +152,70 @@ def run_check(assetc, validator, work):
            "clean reuse leaves the reduced package and state unchanged")
 
 
+def run_atlas_check(assetc, validator, work):
+    source, baseline, candidate = (work / name for name in ("source", "baseline", "candidate"))
+    source.mkdir(parents=True)
+    atlas, standalone = source / "atlas.png", source / "standalone.png"
+    state, candidate_state = work / "baseline.tmeta", work / "candidate.tmeta"
+    write_png(atlas, 8, 8, (140, 100, 210, 255))
+    write_png(standalone, 4, 4, (20, 100, 180, 255))
+
+    def cook(root, import_state, grid, mode, recooked, cooked, reused, sprites, *extra):
+        report = run_json(
+            assetc, "--out", root, "--source-root", source, "--import-state", import_state,
+            "--texture", atlas, "--texture-filter", "point", "--texture-wrap", "clamp",
+            "--texture-mips", "off", "--texture-grid", grid,
+            "--texture", standalone, "--texture-mips", "off", *extra,
+        )
+        for field, expected in {
+            "cookMode": mode,
+            "unitsTotal": 2,
+            "unitsRecooked": recooked,
+            "unitsRemoved": 0,
+            "objectsCooked": cooked,
+            "objectsReused": reused,
+            "entries": 2 + sprites,
+            "dependencies": sprites,
+            "importStateCommitted": recooked > 0,
+        }.items():
+            expect(report[field], expected, f"atlas {grid} {mode}: {field}")
+
+    def inspect_atlas(root, sprites):
+        report = run_json(validator, "--root", root, "--typed-payloads", "--list-entries", "--load-assets")
+        expect(report["validated"], True, "atlas catalog validated")
+        expect(report["contentHash"], True, "atlas catalog content verified")
+        expect(report["entries"], 2 + sprites, "atlas catalog entries")
+        expect(report["dependencies"], sprites, "atlas catalog dependencies")
+        expect(report["loadedAssets"], 2 + sprites, "atlas loaded assets")
+        items = {row["id"]: (row["kind"], row["dependencyCount"]) for row in report["items"]}
+        loaded = {row["id"]: row for row in report["loaded"]}
+        expect(len(items), 2 + sprites, "distinct atlas AssetIds")
+        expect({asset_id: row["kind"] for asset_id, row in loaded.items()},
+               {asset_id: kind for asset_id, (kind, _) in items.items()}, "loaded atlas AssetIds and kinds")
+        expect(sorted(items.values()), [(1, 0)] * 2 + [(4, 1)] * sprites,
+               "two textures and one texture dependency per Sprite")
+        textures = {asset_id: row["payloadBytes"] for asset_id, row in loaded.items() if row["kind"] == 1}
+        expect(sorted(textures.values()), sorted((payload_size(8, 8, mips=False), payload_size(4, 4, mips=False))),
+               "atlas and standalone texture payload sizes")
+        return textures, {asset_id for asset_id, (kind, _) in items.items() if kind == 4}
+
+    cook(baseline, state, "2x2", "full-recook", 2, 6, 0, 4)
+    original = snapshot(baseline, state)
+    original_textures, original_sprites = inspect_atlas(baseline, 4)
+
+    cook(baseline, state, "1x2", "incremental-recook", 1, 3, 1, 2,
+         "--stage-out", candidate, "--stage-import-state", candidate_state)
+    expect(snapshot(baseline, state), original, "atlas staging leaves the baseline unchanged")
+    current_textures, current_sprites = inspect_atlas(candidate, 2)
+    expect(current_textures, original_textures, "reslicing preserves both texture AssetIds and payload sizes")
+    expect(current_sprites <= original_sprites, True, "reslicing retains two Sprite AssetIds without replacements")
+    expect(len(original_sprites - current_sprites), 2, "reslicing removes two old Sprite AssetIds")
+
+    staged = snapshot(candidate, candidate_state)
+    cook(candidate, candidate_state, "1x2", "clean-reuse", 0, 0, 4, 2)
+    expect(snapshot(candidate, candidate_state), staged, "clean reuse leaves the staged atlas unchanged")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assetc", type=Path, required=True, help="path to tina_assetc")
@@ -159,12 +224,15 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="tina-assetc-texture-batch-") as directory:
             work = Path(directory)
-            run_check(args.assetc.resolve(strict=True), args.validator.resolve(strict=True), work)
+            assetc, validator = args.assetc.resolve(strict=True), args.validator.resolve(strict=True)
+            run_check(assetc, validator, work)
+            run_atlas_check(assetc, validator, work / "atlas")
             generated_bytes = sum(path.stat().st_size for path in work.rglob("*") if path.is_file())
         expect(work.exists(), False, "temporary directory removed")
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"assetc texture batch check failed: {error}\n")
-    print("assetc texture batch check passed (full, clean, failed staging, retry, staged removal, reduced clean)"
+    print("assetc texture batch check passed (full, clean, failed staging, retry, staged removal, reduced clean,"
+          " staged atlas reslice, atlas clean reuse)"
           f"; temporary files: {generated_bytes} -> 0 bytes")
 
 
