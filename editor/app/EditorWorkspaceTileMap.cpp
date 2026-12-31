@@ -148,9 +148,11 @@ void EditorWorkspaceState::appendViewportTileStrokeCell(u32 x, u32 y) noexcept {
 
 auto EditorWorkspaceState::beginViewportTileStroke(
     Tina::Platform::PointerId pointer,
-    UI::UILogicalPoint position) noexcept -> bool{
+    UI::UILogicalPoint position, bool forceSelection) noexcept -> bool{
     if (!authoringEnabled() || !tileMapEditingContext() ||
-        (viewportToolMode_ != ViewportToolMode::TilePaint &&
+        activeTileMapLayerId_ == 0U ||
+        (viewportToolMode_ != ViewportToolMode::Select &&
+         viewportToolMode_ != ViewportToolMode::TilePaint &&
          viewportToolMode_ != ViewportToolMode::TileErase) ||
         tileStroke_.captured || viewportNavigationDrag_.captured ||
         viewportGizmo_.captured || viewportMarquee_.captured) {
@@ -162,8 +164,14 @@ auto EditorWorkspaceState::beginViewportTileStroke(
     }
     const bool erase = viewportToolMode_ == ViewportToolMode::TileErase;
     hoveredTileCell_ = cell;
-    tileStrokeVisited_.reset();
+    TileGesture gesture = TileGesture::Brush;
+    if (viewportToolMode_ == ViewportToolMode::Select) {
+        const bool inside = tileRegion_.selection && tileRegion_.selection->contains(cell->x, cell->y);
+        gesture = tileRegion_.placing ? TileGesture::Paste :
+                  inside && !forceSelection ? TileGesture::Move : TileGesture::Select;
+    }
     tileStroke_ = ViewportTileBrushStroke{
+        .gesture = gesture,
         .pointer = pointer,
         .layerId = activeTileMapLayerId_,
         .revision = tileMapDocument_.revision(),
@@ -175,7 +183,10 @@ auto EditorWorkspaceState::beginViewportTileStroke(
         .currentY = cell->y,
         .captured = true,
     };
-    appendViewportTileStrokeCell(cell->x, cell->y);
+    if (gesture == TileGesture::Brush) {
+        tileStrokeVisited_.reset();
+        appendViewportTileStrokeCell(cell->x, cell->y);
+    }
     return true;
 }
 
@@ -194,6 +205,10 @@ auto EditorWorkspaceState::updateViewportTileStroke(
     }
     const u32 fromX = std::exchange(tileStroke_.currentX, cell->x);
     const u32 fromY = std::exchange(tileStroke_.currentY, cell->y);
+    if (tileStroke_.gesture != TileGesture::Brush) {
+        tileStroke_.continuous = true;
+        return true;
+    }
     if (tileStroke_.freehandOverflow) return true;
     if (!tileStroke_.continuous) {
         tileStroke_.continuous = true;
@@ -213,6 +228,63 @@ auto EditorWorkspaceState::updateViewportTileStroke(
         appendViewportTileStrokeCell(interpolate(fromX, cell->x), interpolate(fromY, cell->y));
     }
     return true;
+}
+
+auto EditorWorkspaceState::tileRegionTarget() const noexcept -> std::optional<TileRegion>{
+    // A release and a subsequent pointer move may be routed in one frame.
+    // Only the free-floating paste preview follows hover after release.
+    if (!tileStroke_.captured) {
+        if (!tileRegion_.placing || !hoveredTileCell_) return std::nullopt;
+        return TileRegion{hoveredTileCell_->x, hoveredTileCell_->y,
+                          tileRegion_.clipboardWidth, tileRegion_.clipboardHeight};
+    }
+    const auto& drag = tileStroke_;
+    if (!drag.continuous) return std::nullopt;
+    if (drag.gesture == TileGesture::Paste) {
+        return TileRegion{drag.currentX, drag.currentY,
+                          tileRegion_.clipboardWidth, tileRegion_.clipboardHeight};
+    }
+    if (drag.gesture == TileGesture::Move) {
+        if (!tileRegion_.selection) return std::nullopt;
+        const auto& source = *tileRegion_.selection;
+        const u32 dx = drag.anchorX - source.x;
+        const u32 dy = drag.anchorY - source.y;
+        if (drag.currentX < dx || drag.currentY < dy) return std::nullopt;
+        return TileRegion{drag.currentX - dx, drag.currentY - dy, source.width, source.height};
+    }
+    const auto [left, right] = (std::minmax)(drag.anchorX, drag.currentX);
+    const auto [bottom, top] = (std::minmax)(drag.anchorY, drag.currentY);
+    return TileRegion{left, bottom, right - left + 1U, top - bottom + 1U};
+}
+
+auto EditorWorkspaceState::readTileRegion(TileRegion region) const
+    -> Core::Result<std::vector<Core::u16>>{
+    // Missing chunks are empty. Decode each intersecting chunk once, even for
+    // a 64 x 64 selection. Edge chunks use their stored dimensions.
+    std::vector<Core::u16> cells(region.width * region.height, AssetFormat::TileMapWire::EmptyTileId);
+    for (Core::usize i = 0; i < tileMapDocument_.chunkCount(); ++i) {
+        const auto chunk = tileMapDocument_.chunkPayloadAt(i);
+        if (!chunk || chunk->layerId != activeTileMapLayerId_) continue;
+        const u32 x0 = chunk->chunkX * tileMapChunkSizeCells_;
+        const u32 y0 = chunk->chunkY * tileMapChunkSizeCells_;
+        const u32 left = (std::max)(x0, region.x);
+        const u32 bottom = (std::max)(y0, region.y);
+        const u32 right = (std::min)(x0 + chunk->widthCells, region.x + region.width);
+        const u32 top = (std::min)(y0 + chunk->heightCells, region.y + region.height);
+        if (left >= right || bottom >= top) continue;
+        auto payload = AssetFormat::parseTileMapChunkPayload(chunk->payloadBytes);
+        if (!payload) return Core::failure(std::move(payload.error()));
+        for (u32 y = bottom; y < top; ++y) {
+            for (u32 x = left; x < right; ++x) {
+                const auto cell = payload->cellAt(static_cast<Core::u16>(x - x0),
+                                                  static_cast<Core::u16>(y - y0));
+                if (!cell) return Core::failure(Core::CoreErrorCode::Internal,
+                                                "Tile region exceeded its authored chunk");
+                cells[(y - region.y) * region.width + x - region.x] = *cell;
+            }
+        }
+    }
+    return cells;
 }
 
 auto EditorWorkspaceState::tilePaletteIndex(Core::u16 localId) const noexcept
@@ -239,6 +311,14 @@ auto EditorWorkspaceState::syncTilePalette(Tina::PrimaryWindowUITreeUpdater& tre
     // Changing tabs changes whether rows are enabled, but does not require
     // decoding the tileset or formatting all its labels again.
     if (changed) {
+        if (tilePaletteProjectionInitialized_ && !tileRegion_.clipboard.empty()) {
+            // Tile ids are local to one version of a Tileset.
+            if (tileStroke_.gesture == TileGesture::Paste) tileStroke_.cancelRequested = true;
+            tileRegion_.clipboard.clear();
+            tileRegion_.placing = false;
+            if (auto status = refreshViewportToolUi(tree); !status) return status;
+            viewportViewModeRefreshPending_ = true;
+        }
         tilePaletteTileCount_ = 0U;
         if (file) {
             auto payload = Tina::AssetFormat::parseTilesetPayload(file->payload());
@@ -331,24 +411,151 @@ auto EditorWorkspaceState::pickViewportTileUnderCursor(
     return true;
 }
 
+auto EditorWorkspaceState::processTileRegionAction(Tina::PrimaryWindowUITreeUpdater& tree)
+    -> Core::Status{
+    const auto action = std::exchange(tileRegion_.pending, std::nullopt);
+    if (!action || !tileMapEditingContext() || !authoringEnabled() || workspaceShortcutsBlocked() ||
+        viewportToolMode_ != ViewportToolMode::Select || viewportNavigationDrag_.captured ||
+        activeTileMapLayerId_ == 0U) return Core::success();
+    auto dialogOpen = hasOpenWorkspaceDialog(tree);
+    if (!dialogOpen) return Core::failure(std::move(dialogOpen.error()));
+    if (*dialogOpen) return Core::success();
+
+    if (*action == TileRegionAction::Cancel) {
+        if (tileRegion_.placing) {
+            tileRegion_.placing = false;
+            authoringFeedback_ = "Tile paste cancelled. Map unchanged.";
+        } else {
+            tileRegion_.selection.reset();
+            authoringFeedback_ = "Tile selection dismissed";
+        }
+    } else if (tileRegion_.placing) {
+        return Core::success();
+    } else if (*action == TileRegionAction::Paste) {
+        if (tileRegion_.clipboard.empty()) return Core::success();
+        tileRegion_.revision = tileMapDocument_.revision();
+        tileRegion_.placing = true;
+        authoringFeedback_ = "Click to paste tiles, including empty cells. Esc cancels.";
+    } else if (tileRegion_.selection) {
+        const auto region = *tileRegion_.selection;
+        if (*action == TileRegionAction::Clear) return commitTileRegion(tree, region, {});
+        auto cells = readTileRegion(region);
+        if (!cells) return Core::failure(std::move(cells.error()));
+        if (std::ranges::all_of(*cells, [](auto id) { return id == AssetFormat::TileMapWire::EmptyTileId; })) {
+            authoringFeedback_ = "Empty tile selection. Clipboard unchanged.";
+        } else {
+            tileRegion_.clipboard = std::move(*cells);
+            tileRegion_.clipboardWidth = region.width;
+            tileRegion_.clipboardHeight = region.height;
+            authoringFeedback_ = std::format("Copied {} x {} tiles. Ctrl+V to place.", region.width, region.height);
+        }
+    } else {
+        return Core::success();
+    }
+    return refreshAuthoringUi(tree);
+}
+
+auto EditorWorkspaceState::commitTileRegion(Tina::PrimaryWindowUITreeUpdater& tree,
+                                             TileRegion target, std::span<const Core::u16> cells,
+                                             std::optional<TileRegion> source) -> Core::Status{
+    const bool clear = cells.empty();
+    const auto count = target.width * target.height;
+    if (!target.fits(tileMapWidthCells_, tileMapHeightCells_) || (!clear && cells.size() != count)) {
+        return Core::failure(Core::CoreErrorCode::Internal, "Invalid TileMap region edit");
+    }
+    std::vector<Editor::TileMapAuthoringCellEdit> edits;
+    edits.reserve(source ? count * 2U : count);
+    if (source) {
+        // Only clear the part left behind. All intersections are owned by the
+        // destination, so the transaction never contains duplicate coordinates.
+        for (u32 y = source->y; y < source->y + source->height; ++y) {
+            for (u32 x = source->x; x < source->x + source->width; ++x) {
+                if (!target.contains(x, y)) edits.push_back({.x = x, .y = y});
+            }
+        }
+    }
+    for (u32 y = 0; y < target.height; ++y) {
+        for (u32 x = 0; x < target.width; ++x) {
+            edits.push_back({.x = target.x + x, .y = target.y + y,
+                             .localTileId = clear ? AssetFormat::TileMapWire::EmptyTileId
+                                                  : cells[y * target.width + x]});
+        }
+    }
+    const auto before = tileMapDocument_.revision();
+    const auto label = clear ? "Clear tiles" : source ? "Move tiles" : "Paste tiles";
+    stageActiveDocumentHistoryLabel(label);
+    if (auto status = tileMapDocument_.setCells(activeTileMapLayerId_, edits); !status) {
+        tileMapDocument_.clearPendingHistoryLabel();
+        if (status.error().code != Editor::EditorErrorCode::DocumentCapacityExceeded &&
+            status.error().code != Editor::EditorErrorCode::HistoryCapacityExceeded) return status;
+        if (auto feedback = reportAuthoringFailure("Tile region unchanged. ", status.error());
+            !feedback) return feedback;
+        return refreshAuthoringUi(tree);
+    }
+    if (tileMapDocument_.revision() != before) {
+        lastPaintedTile_.reset();
+        ++counters_.authoringEdits;
+        ++counters_.tileMapEdits;
+        if (auto status = validateRuntimePreview(); !status) return status;
+        authoringFeedback_ = std::format("{} ({} x {})", label, target.width, target.height);
+        if (auto status = stageUndoableFeedback(); !status) return status;
+    } else {
+        authoringFeedback_ = "Tile region already matches. Map unchanged.";
+    }
+    tileRegion_.placing = false;
+    tileRegion_.selection = target;
+    return refreshAuthoringUi(tree);
+}
+
 auto EditorWorkspaceState::processViewportTileStroke(
     Tina::PrimaryWindowUITreeUpdater& tree) -> Tina::Core::Status try {
     if (!tileStroke_.captured) {
-        return Tina::Core::success();
+        return processTileRegionAction(tree);
     }
+    tileRegion_.pending.reset();
     // A document change owns its own feedback (for example Undo). For a
     // cancelled gesture on the same revision, clear the previous paint result.
     const bool sameDocument = tileMapEditingContext() && authoringEnabled() &&
                               tileStroke_.revision == tileMapDocument_.revision();
     if (tileStroke_.cancelRequested || !sameDocument || tileStroke_.layerId != activeTileMapLayerId_) {
+        const bool brush = tileStroke_.gesture == TileGesture::Brush;
         tileStroke_ = {};
-        if (sameDocument) authoringFeedback_ = "Tile stroke cancelled. Map unchanged.";
+        tileRegion_.placing = false;
+        if (sameDocument) authoringFeedback_ = brush ? "Tile stroke cancelled. Map unchanged."
+                                                    : "Tile gesture cancelled. Map unchanged.";
         return refreshAuthoringUi(tree);
     }
     if (!tileStroke_.commitRequested) {
         return Tina::Core::success();
     }
 
+    if (tileStroke_.gesture != TileGesture::Brush) {
+        const auto target = tileRegionTarget();
+        const auto gesture = std::exchange(tileStroke_, {}).gesture;
+        if (!target || !target->fits(tileMapWidthCells_, tileMapHeightCells_)) {
+            authoringFeedback_ = target && target->width * target->height > TileBrushStrokeCellCapacity
+                ? std::format("Select at most {} tiles.", TileBrushStrokeCellCapacity)
+                : "Keep the entire tile region inside the map. Map unchanged.";
+        } else if (gesture == TileGesture::Select) {
+            tileRegion_.revision = tileMapDocument_.revision();
+            tileRegion_.selection = target;
+            authoringFeedback_ = std::format("{} x {} tiles selected. Drag to move or Ctrl+C to copy.",
+                                             target->width, target->height);
+        } else if (gesture == TileGesture::Paste) {
+            if (tileRegion_.clipboard.empty()) return refreshAuthoringUi(tree);
+            return commitTileRegion(tree, *target, tileRegion_.clipboard);
+        } else {
+            const auto source = *tileRegion_.selection;
+            if (source.x == target->x && source.y == target->y) return refreshViewportToolUi(tree);
+            auto cells = readTileRegion(source);
+            if (!cells) return Core::failure(std::move(cells.error()));
+            if (std::ranges::any_of(*cells, [](auto id) { return id != AssetFormat::TileMapWire::EmptyTileId; })) {
+                return commitTileRegion(tree, *target, *cells, source);
+            }
+            authoringFeedback_ = "Cannot move an empty tile selection. Map unchanged.";
+        }
+        return refreshAuthoringUi(tree);
+    }
     auto stroke = std::exchange(tileStroke_, {});
     if (stroke.exceedsCapacity()) {
         authoringFeedback_ = "Tile stroke cancelled. Limit each stroke to " +
@@ -563,6 +770,7 @@ auto EditorWorkspaceState::addTileMapLayer(Tina::AssetFormat::TileMapLayerKind k
             return status;
         }
         activeTileMapLayerId_ = layerId;
+        lastPaintedTile_.reset();
         return Tina::Core::success();
     }
     return tileMapDocument_.addObjectLayer(
@@ -590,7 +798,9 @@ auto EditorWorkspaceState::updateViewportTileCursorVisual(
 
     const bool tileTool = viewportToolMode_ == ViewportToolMode::TilePaint ||
                           viewportToolMode_ == ViewportToolMode::TileErase;
-    if (!tileTool || !tileMapEditingContext() || !hoveredTileCell_.has_value() ||
+    const bool select = viewportToolMode_ == ViewportToolMode::Select;
+    if ((!tileTool && !select) || !tileMapEditingContext() || activeTileMapLayerId_ == 0U ||
+        (tileTool && !hoveredTileCell_) ||
         tileMapWidthCells_ == 0U || tileMapHeightCells_ == 0U ||
         !previewWorld_.has_value() ||
         viewportLogicalRect_.width <= 0.0F ||
@@ -602,14 +812,11 @@ auto EditorWorkspaceState::updateViewportTileCursorVisual(
     if (cameraTransform == nullptr) {
         return hideRemaining();
     }
-    const bool erase = viewportToolMode_ == ViewportToolMode::TileErase;
-    const UI::UIStraightSrgba8Color edge = tileStroke_.captured && tileStroke_.exceedsCapacity()
-        ? UI::rgb(0xFFB444, 255)
-        : erase ? UI::rgb(0xFF9B91, 220) : UI::rgb(0x8BE8CC, 220);
     const float cellSize = previewTileMap_ ? previewTileMap_->cellSizeMeters() : 1.0F;
     // Project all four corners. An axis-aligned screen rectangle is not the
     // outline of a logical rectangle under an isometric basis.
-    const auto outline = [&](u32 minX, u32 minY, u32 maxX, u32 maxY) -> Tina::Core::Status {
+    const auto outline = [&](u32 minX, u32 minY, u32 maxX, u32 maxY,
+                             UI::UIStraightSrgba8Color edge) -> Tina::Core::Status {
         const float left = static_cast<float>(minX) * cellSize;
         const float bottom = static_cast<float>(minY) * cellSize;
         const float right = static_cast<float>(maxX + 1U) * cellSize;
@@ -646,8 +853,35 @@ auto EditorWorkspaceState::updateViewportTileCursorVisual(
         }
         return Tina::Core::success();
     };
+    const auto warning = UI::rgb(0xFFB444, 255);
+    const auto mint = UI::rgb(0x8BE8CC, 220);
+    if (select) {
+        const auto regionOutline = [&](const TileRegion& region, UI::UIStraightSrgba8Color color) {
+            return outline(region.x, region.y, region.x + region.width - 1U,
+                           region.y + region.height - 1U, color);
+        };
+        // Reuse the eight brush edges for the source and candidate destination.
+        // Project both independently, including under an isometric camera.
+        const auto target = tileRegionTarget();
+        const auto blue = UI::rgb(0x80BFFF, 255);
+        if (tileRegion_.selection && (!tileStroke_.captured || tileStroke_.gesture != TileGesture::Select)) {
+            if (auto status = regionOutline(*tileRegion_.selection, blue); !status) return status;
+        }
+        if (target) {
+            const auto color = !target->fits(tileMapWidthCells_, tileMapHeightCells_) ? warning :
+                               tileStroke_.captured && tileStroke_.gesture == TileGesture::Select ? blue : mint;
+            if (auto status = regionOutline(*target, color); !status) return status;
+        } else if (tileStroke_.captured && hoveredTileCell_) {
+            // The grab offset would place the origin below or left of the map.
+            if (auto status = regionOutline({hoveredTileCell_->x, hoveredTileCell_->y, 1U, 1U}, warning);
+                !status) return status;
+        }
+        return hideRemaining();
+    }
+    const auto edge = tileStroke_.captured && tileStroke_.exceedsCapacity() ? warning :
+                      viewportToolMode_ == ViewportToolMode::TileErase ? UI::rgb(0xFF9B91, 220) : mint;
     if (auto status = outline(hoveredTileCell_->x, hoveredTileCell_->y,
-                               hoveredTileCell_->x, hoveredTileCell_->y);
+                               hoveredTileCell_->x, hoveredTileCell_->y, edge);
         !status) {
         return status;
     }
@@ -659,7 +893,7 @@ auto EditorWorkspaceState::updateViewportTileCursorVisual(
             (std::min)(tileStroke_.anchorX, tileStroke_.currentX),
             (std::min)(tileStroke_.anchorY, tileStroke_.currentY),
             (std::max)(tileStroke_.anchorX, tileStroke_.currentX),
-            (std::max)(tileStroke_.anchorY, tileStroke_.currentY));
+            (std::max)(tileStroke_.anchorY, tileStroke_.currentY), edge);
             !status) {
             return status;
         }

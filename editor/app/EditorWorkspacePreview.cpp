@@ -1160,6 +1160,12 @@ auto EditorWorkspaceState::validateRuntimePreview() -> Tina::Core::Status{
     const Tina::Scene::LocalTransform* probeTransform =
         probe != bindings->end() ? world->localTransform(probe->entity) : nullptr;
 
+    if (tileRegion_.revision != tileMapDocument_.revision()) {
+        // Undo, redo or an external edit invalidates the coordinates targeted
+        // by the last gesture. A successful region edit selects its target later.
+        tileRegion_.cancelSelection();
+        tileRegion_.revision = tileMapDocument_.revision();
+    }
     counters_.tileMapDocumentRevision = tileMapDocument_.revision();
     counters_.tileMapLayerCount = tileMapDocument_.layerCount();
     counters_.tileMapChunkCount = tileMapDocument_.chunkCount();
@@ -1194,6 +1200,20 @@ auto EditorWorkspaceState::validateRuntimePreview() -> Tina::Core::Status{
     previewTileMap_.reset();
     previewTileMapLayerIds_.clear();
     previewTilesetAsset_ = {};
+    // The layer is an authoring property, even when no Tileset is resident.
+    // Undoing Add Layer must not leave the brush writing to a retired id.
+    previewTileMapLayerIds_.reserve(tileMapRoot->layerCount);
+    for (Core::u16 i = 0; i < tileMapRoot->layerCount; ++i) {
+        const auto layer = tileMapRoot->layerAt(i);
+        if (layer && layer->kind == AssetFormat::TileMapLayerKind::Tile) {
+            previewTileMapLayerIds_.push_back(layer->stableLayerId);
+        }
+    }
+    if (std::ranges::find(previewTileMapLayerIds_, activeTileMapLayerId_) == previewTileMapLayerIds_.end()) {
+        activeTileMapLayerId_ = previewTileMapLayerIds_.empty() ? 0U : previewTileMapLayerIds_.front();
+        lastPaintedTile_.reset();
+        tileRegion_.cancelSelection();
+    }
     if (tilesetAsset && spriteBindings_ && spriteBindings_->resolveTileset(tilesetAsset) != 0U &&
         assetResources_.system.has_value()) {
         const Tina::Asset::CookedAssetFile* tilesetFile =
@@ -1234,14 +1254,6 @@ auto EditorWorkspaceState::validateRuntimePreview() -> Tina::Core::Status{
                     chunkPayload->assetId, *chunk,
                     static_cast<u64>(chunkIndex + 1U)); !status) {
                 return status;
-            }
-        }
-        previewTileMapLayerIds_.reserve(tileMapRoot->layerCount);
-        for (Tina::Core::u16 layerIndex = 0; layerIndex < tileMapRoot->layerCount;
-             ++layerIndex) {
-            const auto layer = tileMapRoot->layerAt(layerIndex);
-            if (layer && layer->kind == Tina::AssetFormat::TileMapLayerKind::Tile) {
-                previewTileMapLayerIds_.push_back(layer->stableLayerId);
             }
         }
         previewTileMap_.emplace(std::move(*map));

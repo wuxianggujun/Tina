@@ -1601,26 +1601,21 @@ auto EditorWorkspaceState::buildViewportUi(
         !status) {
         return status;
     }
-    if (auto status = storeNode(ui.createSegmentedButton(
-                                    viewportToolbar, "Replace",
-                                    fixedSize(58.0F, ui.productTheme.controls.buttonHeight)),
-                                marqueeModeButtons_[0]);
-        !status) {
-        return status;
-    }
-    if (auto status = storeNode(ui.createSegmentedButton(
-                                    viewportToolbar, "Add",
-                                    fixedSize(40.0F, ui.productTheme.controls.buttonHeight)),
-                                marqueeModeButtons_[1]);
-        !status) {
-        return status;
-    }
-    if (auto status = storeNode(ui.createSegmentedButton(
-                                    viewportToolbar, "Toggle",
-                                    fixedSize(52.0F, ui.productTheme.controls.buttonHeight)),
-                                marqueeModeButtons_[2]);
-        !status) {
-        return status;
+    // The two contexts share the same toolbar space. Keep the region actions
+    // as push buttons so keyboard activation never changes scene radio state.
+    constexpr std::array marqueeLabels{"Replace", "Add", "Toggle"};
+    constexpr std::array marqueeWidths{58.0F, 40.0F, 52.0F};
+    constexpr std::array regionLabels{"Copy", "Paste", "Clear"};
+    for (Core::usize i = 0; i < marqueeModeButtons_.size(); ++i) {
+        marqueeModeLayouts_[i] = fixedSize(marqueeWidths[i], ui.productTheme.controls.buttonHeight);
+        if (auto status = storeNode(ui.createSegmentedButton(viewportToolbar, marqueeLabels[i],
+                                                             marqueeModeLayouts_[i]),
+                                    marqueeModeButtons_[i]); !status) return status;
+        tileRegionLayouts_[i] = fixedSize(50.0F, ui.productTheme.controls.buttonHeight);
+        tileRegionLayouts_[i].visibility = UI::UIVisibility::Collapsed;
+        if (auto status = storeNode(ui.createButton(viewportToolbar, regionLabels[i],
+                                                    tileRegionLayouts_[i], false, UI::UIStyleRoleId::ButtonText),
+                                    tileRegionButtons_[i]); !status) return status;
     }
     if (auto status = appendVerticalDivider(
             ui.tree, viewportToolbar, ui.productTheme.controls.iconButtonExtent);
@@ -1923,7 +1918,7 @@ auto EditorWorkspaceState::buildViewportUi(
         return status;
     }
 
-    // Tile brush hover cursor and rectangle-preview edges. Created collapsed and
+    // Tile brush, region selection and placement outlines. Created collapsed and
     // driven per frame by updateViewportTileCursorVisual, like the grid segments.
     for (auto& cursorNode : viewportTileCursorNodes_) {
         UI::UILayoutStyle cursorStyle = fixedSize(1.0F, 1.0F);
@@ -6535,7 +6530,14 @@ auto EditorWorkspaceState::registerUiCallbacks(
         Tina::Editor::EditorMarqueeSelectionMode::Add,
         Tina::Editor::EditorMarqueeSelectionMode::Toggle,
     };
+    constexpr std::array regionActions{TileRegionAction::Copy, TileRegionAction::Paste, TileRegionAction::Clear};
     for (u32 index = 0; index < marqueeModeButtons_.size(); ++index) {
+        if (auto status = ui.tree.setButtonAction(
+                tileRegionButtons_[index],
+                UI::UIButtonActionCallback{[this, action = regionActions[index]](
+                    const UI::UIButtonActionEvent&) noexcept {
+                    tileRegion_.pending = action;
+                }}); !status) return status;
         if (auto status = ui.tree.setButtonAction(
                 marqueeModeButtons_[index],
                 UI::UIButtonActionCallback{

@@ -1373,7 +1373,13 @@ auto EditorWorkspaceState::refreshAuthoringUi(Tina::PrimaryWindowUITreeUpdater& 
         return status;
     }
     std::string statusSelection = "Selected: ";
-    if (fxEditingContext()) {
+    if (tileMapEditingContext()) {
+        statusSelection = std::format("Tile layer {}", activeTileMapLayerId_);
+        if (tileRegion_.selection) {
+            const auto& region = *tileRegion_.selection;
+            statusSelection += std::format("  |  {} x {} at ({}, {})", region.width, region.height, region.x, region.y);
+        }
+    } else if (fxEditingContext()) {
         const auto* tab = documentTabs_.activeTab();
         statusSelection += tab != nullptr ? tab->title : "Fx2D";
     } else if (assetInspectorActive_) {
