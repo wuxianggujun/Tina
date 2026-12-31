@@ -549,6 +549,16 @@ struct NavigationRows final {
 
 } // namespace
 
+bool isTextEditSelectionAligned(std::string_view text, UITextSelection selection,
+                                std::span<const UITextEditVisualLine> currentLines) noexcept
+{
+    const auto aligned = [&](u32 position) noexcept {
+        if (currentLines.empty()) { return isGraphemeBoundary(text, position); }
+        return navigationTextAt(text, currentLines, UITextEditLayoutText::MatchesLayout, position).has_value();
+    };
+    return aligned(selection.anchorCodepoint) && (selection.isCollapsed() || aligned(selection.caretCodepoint));
+}
+
 Core::Result<UITextEditCommandPlan> planTextEditVisualCommand(
     std::string_view text, UITextSelection currentSelection, UITextEditCommand command,
     bool extendSelection, UITextEditLayoutText textState,
@@ -708,8 +718,7 @@ std::optional<UITextEditCommandPlan> planTextEditCommand(
         text, (std::numeric_limits<u32>::max)());
     if (currentSelection.anchorCodepoint > textEnd ||
         currentSelection.caretCodepoint > textEnd ||
-        !isGraphemeBoundary(text, currentSelection.anchorCodepoint) ||
-        !isGraphemeBoundary(text, currentSelection.caretCodepoint))
+        !isTextEditSelectionAligned(text, currentSelection))
     {
         return std::nullopt;
     }

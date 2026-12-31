@@ -1019,9 +1019,16 @@ UIContext::Impl::textLineClampFromUpdater(
     {
         return fail(UIErrorCode::InvalidText, "UI TextEdit selection exceeds the text length");
     }
-    const std::string_view text = textViewFor(textEdit.index());
-    if (!Detail::isGraphemeBoundary(text, selection.anchorCodepoint) ||
-        !Detail::isGraphemeBoundary(text, selection.caretCodepoint))
+    // A replacement can keep the same byte and scalar counts but move a
+    // grapheme across an old row boundary. Only use fully published rows.
+    const u32 index = textEdit.index();
+    std::span<const Detail::UITextEditVisualLine> currentLines{};
+    if (textEditMultilineByNodeIndex[index].enabled &&
+        !hasDirty(dirtyQueueStorage.flags(index), UIDirty::Measure) && committedLayoutEntryFor(textEdit))
+    {
+        currentLines = textEditVisualLinesByNodeIndex[index];
+    }
+    if (!Detail::isTextEditSelectionAligned(textViewFor(index), selection, currentLines))
     {
         return fail(UIErrorCode::InvalidText,
                     "UI TextEdit selection must align to grapheme boundaries");
