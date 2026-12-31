@@ -54,16 +54,16 @@ def payload_size(width, height, *, mips, bc3=False):
         width, height = max(width // 2, 1), max(height // 2, 1)
 
 
-def texture_sizes(validator, root):
+def texture_sizes(validator, root, count=2):
     report = run_json(validator, "--root", root, "--typed-payloads", "--list-entries", "--load-assets")
     expect(report["validated"], True, "catalog validated")
     expect(report["contentHash"], True, "catalog content verified")
-    expect(report["entries"], 2, "catalog entries")
-    expect(report["loadedAssets"], 2, "loaded textures")
+    expect(report["entries"], count, "catalog entries")
+    expect(report["loadedAssets"], count, "loaded textures")
     items, loaded = report["items"], report["loaded"]
-    expect([row["kind"] for row in loaded], [1, 1], "loaded asset kinds (Texture2D)")
+    expect([row["kind"] for row in loaded], [1] * count, "loaded asset kinds (Texture2D)")
     sizes = {row["id"]: row["payloadBytes"] for row in loaded}
-    expect(len(sizes), 2, "distinct AssetIds")
+    expect(len(sizes), count, "distinct AssetIds")
     expect(set(sizes), {row["id"] for row in items}, "loaded and catalog AssetIds")
     return sizes
 
@@ -76,21 +76,23 @@ def run_check(assetc, validator, work):
     write_png(terrain, 16, 8, (80, 230, 120, 255))
     write_png(pixels, 8, 8, (200, 150, 230, 184))
 
-    def cook(root, import_state, compression, mode, recooked, reused, *extra):
+    def cook(root, import_state, compression, mode, recooked, reused, *extra,
+             include_pixels=True, removed=0):
+        pixels_options = ("--texture", pixels, "--texture-filter", "point", "--texture-mips", "off")
         report = run_json(
             assetc, "--out", root, "--source-root", source, "--import-state", import_state,
             "--texture", terrain, "--texture-filter", "anisotropic", "--texture-wrap", "repeat",
             "--texture-compression", compression,
-            "--texture", pixels, "--texture-filter", "point", "--texture-mips", "off", *extra,
+            *(pixels_options if include_pixels else ()), *extra,
         )
         for field, expected in {
             "cookMode": mode,
-            "unitsTotal": 2,
+            "unitsTotal": 2 if include_pixels else 1,
             "unitsRecooked": recooked,
-            "unitsRemoved": 0,
+            "unitsRemoved": removed,
             "objectsCooked": recooked,
             "objectsReused": reused,
-            "importStateCommitted": recooked > 0,
+            "importStateCommitted": recooked > 0 or removed > 0,
         }.items():
             expect(report[field], expected, f"{mode}: {field}")
 
@@ -118,6 +120,20 @@ def run_check(assetc, validator, work):
     cook(candidate, candidate_state, "rgba8", "clean-reuse", 0, 2)
     expect(snapshot(candidate, candidate_state) == candidate_snapshot, True, "candidate package and state are reusable")
 
+    reduced, reduced_state = work / "reduced", work / "reduced.tmeta"
+    cook(candidate, candidate_state, "rgba8", "incremental-recook", 0, 1,
+         "--stage-out", reduced, "--stage-import-state", reduced_state,
+         include_pixels=False, removed=1)
+    expect(snapshot(candidate, candidate_state) == candidate_snapshot, True,
+           "staged removal leaves the candidate package and state unchanged")
+    expect(texture_sizes(validator, reduced, count=1), {terrain_id: sizes[terrain_id]},
+           "reduced catalog contains only the original terrain AssetId and payload size")
+
+    reduced_snapshot = snapshot(reduced, reduced_state)
+    cook(reduced, reduced_state, "rgba8", "clean-reuse", 0, 1, include_pixels=False)
+    expect(snapshot(reduced, reduced_state) == reduced_snapshot, True,
+           "clean reuse leaves the reduced package and state unchanged")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -132,7 +148,7 @@ def main():
         expect(work.exists(), False, "temporary directory removed")
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"assetc texture batch check failed: {error}\n")
-    print(f"assetc texture batch check passed (full, clean, incremental, staged clean)"
+    print("assetc texture batch check passed (full, clean, incremental, staged removal, reduced clean)"
           f"; temporary files: {generated_bytes} -> 0 bytes")
 
 
