@@ -257,9 +257,13 @@ buffer 与 bufferView image 不制造伪外部 source。每个 authoring documen
 产生 canonical root-relative path；request-only 产品入口只是同一内部实现的薄投影，不保留第二套旧读取链。
 
 `tina_assetc --source-root <root> --import-state <state>` 为完整 Source Import batch 启用该链路；`--recipe`、
-`--gltf` 与 `--texture` 可重复并混合。独立 PNG/JPEG 必须通过 `--texture` 进入既有 MediaCook，生成带完整
-sRGB mip chain 的单一 Texture2D；它不扩展 recipe 的内联像素语法，也不公开 stb_image decoder。省略
-`--import-state` 时仍可 stateless full cook，但 `--texture` 继续要求显式 `--source-root`，使默认 AssetId 只由
+`--gltf` 与 `--texture` 可重复并混合。独立 PNG/JPEG 通过 `--texture` 进入 MediaCook，默认生成带完整
+sRGB mip chain 的单一 Texture2D，使用 Linear 过滤和双轴 Clamp。每张纹理的可选参数紧跟各自的 `--texture <path>`。
+像素图集可用 `--texture hero.png --texture-filter point --texture-wrap clamp --texture-mips off --texture-grid 4x2`，
+并为整批指定 `--source-root <root>`。网格必须整除源图且最多 1024 格，每格生成一个依赖该 Texture2D 的 Sprite。
+消费时通过 `SpritePayload.hpp` 的公开解码入口读取 UV，将对应 Sprite 资产绑定到 `SpriteRenderer2D`。
+`--texture-color-space linear` 适用于已经采用线性编码的数据，不转换源像素。改变导入设置会使对应单元重新导入。
+省略 `--import-state` 时仍可 stateless full cook，但 `--texture` 继续要求显式 `--source-root`，使默认 AssetId 只由
 canonical root-relative locator 派生，不受 checkout 绝对路径影响。执行 Cooker 前，工具先核对现有 manifest revision、完整 output ownership，以及每个预期
 import unit 的 current importer contract、primary locator 与所有已记录 source fingerprint：
 `WholeFile` 要求完整 size/hash 一致，`Prefix` 只重读先前实际消费的 byte 数。全部 clean 时返回 `cookMode=clean-reuse`，

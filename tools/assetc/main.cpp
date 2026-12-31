@@ -18,6 +18,7 @@
 #include <tina/core/io/ReadFile.hpp>
 #include <tina/core/text/ArgParser.hpp>
 #include <tina/core/text/JsonWriter.hpp>
+#include <tina/core/text/ParseInteger.hpp>
 
 #include <algorithm>
 #include <array>
@@ -47,6 +48,7 @@ struct ImportOption final {
     std::string path{};
     Tina::AssetFormat::AudioClipStorage audioStorage =
         Tina::AssetFormat::AudioClipStorage::MemoryPcm;
+    Tina::Asset::TextureImportSettings texture{};
 };
 
 struct Options final {
@@ -182,7 +184,14 @@ void printUsage()
         << "  Catalog cooker for recipes and source assets.\n"
         << "  --recipe <path>   cook from line recipe\n"
         << "  --gltf <path>     cook glTF/GLB -> meshes, materials, textures and prefab\n"
-        << "  --texture <path>  cook PNG/JPEG -> mipped Texture2D\n"
+        << "  --texture <path>  cook PNG/JPEG -> Texture2D, optionally with grid Sprites\n"
+        << "      Follow each --texture immediately with its optional settings:\n"
+        << "      --texture-filter <point|linear>        default: linear\n"
+        << "      --texture-wrap <clamp|repeat|mirror>    default: clamp, both axes\n"
+        << "      --texture-mips <on|off>                 default: on\n"
+        << "      --texture-color-space <srgb|linear>   default: srgb\n"
+        << "      --texture-grid <columns>x<rows>        default: 1x1, max 1024 cells\n"
+        << "      Multi-cell grids require --texture-mips off and must divide the image exactly.\n"
         << "  --audio <path>    cook WAV/FLAC/MP3/Ogg Vorbis/Opus -> MemoryPcm AudioClip\n"
         << "  --audio-stream <path>  cook the same formats -> EncodedStream AudioClip\n"
         << "                    import options may be repeated to form one batch\n"
@@ -221,11 +230,89 @@ void printUsage()
         << "      MeshRenderer3D::shader still overrides it per instance.\n";
 }
 
+constexpr std::array<std::string_view, 5> TextureOptionNames{
+    "--texture-filter", "--texture-wrap", "--texture-mips", "--texture-color-space", "--texture-grid"};
+
+[[nodiscard]] bool setTextureOption(Tina::Asset::TextureImportSettings& settings,
+                                    std::string_view name, std::string_view value)
+{
+    using namespace Tina::AssetFormat;
+    if (name == "--texture-filter")
+    {
+        if (value == "point") settings.filter = Texture2DFilterMode::Point;
+        else if (value == "linear") settings.filter = Texture2DFilterMode::Linear;
+        else return false;
+    }
+    else if (name == "--texture-wrap")
+    {
+        if (value == "clamp") settings.wrap = Texture2DWrapMode::Clamp;
+        else if (value == "repeat") settings.wrap = Texture2DWrapMode::Repeat;
+        else if (value == "mirror") settings.wrap = Texture2DWrapMode::Mirror;
+        else return false;
+    }
+    else if (name == "--texture-mips")
+    {
+        if (value != "on" && value != "off") return false;
+        settings.mipmaps = value == "on";
+    }
+    else if (name == "--texture-color-space")
+    {
+        if (value == "srgb") settings.colorSpace = Texture2DColorSpace::Srgb;
+        else if (value == "linear") settings.colorSpace = Texture2DColorSpace::Linear;
+        else return false;
+    }
+    else if (name == "--texture-grid")
+    {
+        const auto separator = value.find('x');
+        Tina::Core::u16 columns = 0;
+        Tina::Core::u16 rows = 0;
+        if (separator == std::string_view::npos ||
+            !Tina::Core::parseUnsigned(value.substr(0, separator), columns) ||
+            !Tina::Core::parseUnsigned(value.substr(separator + 1), rows) ||
+            columns == 0 || rows == 0 ||
+            static_cast<Tina::Core::u32>(columns) * rows > settings.MaxCells)
+        {
+            return false;
+        }
+        settings.columns = columns;
+        settings.rows = rows;
+    }
+    else
+    {
+        return false;
+    }
+    return true;
+}
+
 [[nodiscard]] int parseArgs(int argc, char** argv, Options& options)
 {
     Tina::Core::ArgScanner scanner(argc, argv);
+    bool textureOptionsOpen = false;
     while (scanner.next())
     {
+        const auto token = scanner.token();
+        const auto name = token.substr(0, token.find('='));
+        if (std::ranges::find(TextureOptionNames, name) != TextureOptionNames.end())
+        {
+            if (!textureOptionsOpen)
+            {
+                std::cerr << name << " must follow its --texture input\n";
+                return 2;
+            }
+            const auto value = scanner.value(name);
+            if (!value || value->empty() || value->starts_with('-'))
+            {
+                std::cerr << "missing value for " << name << '\n';
+                return 2;
+            }
+            if (!setTextureOption(options.imports.back().texture, name, *value))
+            {
+                std::cerr << "invalid value for " << name << ": " << *value << '\n';
+                return 2;
+            }
+            continue;
+        }
+        textureOptionsOpen = false;
         if (scanner.flag("--help") || scanner.flag("-h"))
         {
             printUsage();
@@ -250,8 +337,14 @@ void printUsage()
         }
         if (const auto value = scanner.value("--texture"))
         {
+            if (value->empty() || value->starts_with("--"))
+            {
+                std::cerr << "missing value for --texture\n";
+                return 2;
+            }
             options.imports.push_back(ImportOption{.kind = ImportKind::Texture,
                                                    .path = std::string(*value)});
+            textureOptionsOpen = true;
             continue;
         }
         if (const auto value = scanner.value("--audio"))
@@ -337,6 +430,15 @@ void printUsage()
         std::cerr << "unknown argument: " << scanner.token() << '\n';
         printUsage();
         return 2;
+    }
+    for (const auto& input : options.imports)
+    {
+        if (input.kind == ImportKind::Texture && input.texture.mipmaps &&
+            (input.texture.columns > 1 || input.texture.rows > 1))
+        {
+            std::cerr << "multi-cell --texture-grid requires --texture-mips off: " << input.path << '\n';
+            return 2;
+        }
     }
     const bool anyShaderOption =
         !options.shaderSource.empty() || !options.shaderOutput.empty() ||
@@ -691,7 +793,8 @@ cookImportRequest(const ImportOption& input,
         if (auto cooked = input.kind == ImportKind::Audio
                               ? Tina::Asset::cookAudioFileToCatalogSourceResult(
                                     input.path, targetPlatform, capture, {}, input.audioStorage)
-                              : Tina::Asset::cookTextureFileToCatalogSourceResult(input.path, targetPlatform, capture))
+                              : Tina::Asset::cookTextureFileToCatalogSourceResult(
+                                    input.path, targetPlatform, capture, {}, input.texture))
         {
             return std::move(cooked->request);
         }
@@ -950,6 +1053,7 @@ int main(int argc, char** argv)
             .kind = pipelineUnitKind(input.kind),
             .sourceUtf8Path = input.path,
             .audioStorage = input.audioStorage,
+            .texture = input.texture,
         });
     }
     const auto executePipeline = [&](Tina::AssetFormat::TargetPlatform targetPlatform) {

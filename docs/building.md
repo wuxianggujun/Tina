@@ -505,6 +505,10 @@ out\build\windows-msvc-vnext\bin\Debug\tina_assetc.exe --out <catalogRoot> --rec
 # 独立 PNG/JPEG 走同一 MediaCook；--source-root 保证默认 AssetId 由稳定相对路径派生
 out\build\windows-msvc-vnext\bin\Debug\tina_assetc.exe --out <catalogRoot> `
   --texture <authoringRoot>\textures\hero.png --source-root <authoringRoot>
+# 安装版工具也可直接烹制无 mip 的像素图集，各设置紧跟所属纹理
+& "D:/ProgramData/Tina/bin/tina_assetc.exe" --out <pixelCatalogRoot> --source-root <authoringRoot> `
+  --texture <authoringRoot>\textures\hero.png --texture-filter point --texture-wrap clamp `
+  --texture-mips off --texture-grid 4x2
 # dirty/added/removed batch：--out 只读作为 baseline，候选写入 fresh stage
 out\build\windows-msvc-vnext\bin\Debug\tina_assetc.exe --out <catalogRoot> `
   --recipe <recipeA> --gltf <sceneB> --texture <imageC> --source-root <authoringRoot> `
