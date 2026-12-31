@@ -1509,7 +1509,7 @@ auto EditorWorkspaceState::buildViewportUi(
     // Reserve the same space across tools so switching modes never moves the canvas.
     // Compact row: 120 context + 121 tools + 148 options + 28 frame + 20 spacing.
     constexpr float contextWidth = 120.0F;
-    constexpr float singleRowWidth = 440.0F;
+    constexpr float singleRowWidth = 438.0F;
     viewportToolbarStyle.gridContainer.alignItems = UI::UIAxisAlignment::Center;
     viewportToolbarStyle.responsiveRules = UI::UIResponsiveLayoutRuleList::Of({
         {.maxParentWidth = singleRowWidth, .overrides = {
