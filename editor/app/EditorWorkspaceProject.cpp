@@ -1245,7 +1245,7 @@ auto EditorWorkspaceState::rebuildLiveCatalogPreview(
         return Tina::Core::failure(std::move(error));
     }
     ++counters_.previewAssetBindingRefreshes;
-    authoringFeedback_.swap(successFeedback);
+    if (!successFeedback.empty()) authoringFeedback_.swap(successFeedback);
     return Tina::Core::success();
 }
 

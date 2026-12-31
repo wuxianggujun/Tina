@@ -568,9 +568,8 @@ auto EditorWorkspaceState::updateFrame(Tina::FrameUpdateContext& context) -> Tin
         }
     }
     if (previewAssetBindingsRefreshPending_ && !publishedProjectCatalog_ && !catalogRefreshPublished_) {
-        if (auto status = rebuildLiveCatalogPreview(
-                "Catalog preview bindings refreshed at the frame boundary");
-            !status) {
+        // Keep the initiating command's feedback when a deferred refresh succeeds.
+        if (auto status = rebuildLiveCatalogPreview({}); !status) {
             if (status.error().code ==
                 Tina::Asset::AssetErrorCode::CatalogReloadBusy) {
                 return Tina::Core::success();
