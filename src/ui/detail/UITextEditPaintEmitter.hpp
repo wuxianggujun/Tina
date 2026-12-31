@@ -25,6 +25,9 @@ struct UITextEditPaintState final {
     UITextEditCaretAffinity caretAffinity = UITextEditCaretAffinity::Downstream;
     std::string_view preeditText{};
     u32 preeditCursorCodepoint = 0;
+    // Identifies the document and its layout inputs. Zero disables reuse for
+    // callers without UIContext's layout publication and rollback guarantees.
+    u64 layoutRevision = 0;
     UITextStyle style{};
     UIContentAlignment alignment{};
     UIPremultipliedRgba8Color textColor{};
@@ -69,12 +72,15 @@ struct UITextEditPaintResult final {
 // Scratch belongs to UIContext, never to the stack or a process-global cache.
 // Capacity grows with actual text and is reused by measurement/count/paint.
 struct UITextEditPaintScratch final {
-    // One focused edit per UIContext. The two paint passes may share the
-    // composition and visualLines below, never rasterizer-owned scalar views.
-    struct CountedPreedit final {
+    // One focused edit per UIContext. Only the owned composition and rows
+    // survive a paint pass, never rasterizer views or a previous caret.
+    struct PreeditLayout final {
         UINodeId node{};
+        u64 layoutRevision = 0;
+        UITextSelection selection{};
+        float width = 0.0F;
+        UITextRasterScale scale{};
         UITextPaintRangeTint tint{};
-        u32 caret = 0;
         usize lineCount = 0;
     };
 
@@ -85,7 +91,7 @@ struct UITextEditPaintScratch final {
     UITextTruncationScratch truncation;
     std::pmr::vector<char> composition;
     std::pmr::vector<UITextEditVisualLine> visualLines;
-    std::optional<CountedPreedit> countedPreedit;
+    std::optional<PreeditLayout> preeditLayout;
 };
 
 class UITextEditPaintEmitter final {
@@ -97,7 +103,7 @@ class UITextEditPaintEmitter final {
     [[nodiscard]] static Core::Result<UITextEditPaintResult>
     append(UITextEditPaintScratch& scratch, std::pmr::vector<UICommittedPaintEntry>& output,
            const UICommittedLayoutEntry& layoutEntry, u32& nextPaintOrdinal,
-           const UITextEditPaintState& state, bool reuseCountedPreedit = false) noexcept;
+           const UITextEditPaintState& state) noexcept;
 };
 
 } // namespace Tina::UI::Detail

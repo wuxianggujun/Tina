@@ -766,11 +766,12 @@ TEST_F(UITextEditPaintEmitterTests, ClippedPreeditKeepsAbsoluteTintOffsetsAndBot
     EXPECT_EQ(result->caret->effectiveClip, layout.effectiveClip);
 }
 
-TEST_F(UITextEditPaintEmitterTests, CountedPreeditReplacesUtf8SelectionAndSurvivesScratchReuse)
+TEST_F(UITextEditPaintEmitterTests, CachedPreeditReplacesUtf8SelectionAndSurvivesScratchReuse)
 {
-    const UI::Detail::UITextEditPaintState state{
+    UI::Detail::UITextEditPaintState state{
         .focused = true, .preeditActive = true, .committedText = "中A原文B",
         .selection = {4, 2}, .preeditText = "你好", .preeditCursorCodepoint = 1,
+        .layoutRevision = 1,
         .style = testStyle(), .textColor = textColor(), .availableWidth = 10.0F,
         .multilineEnabled = true, .wrapMode = UI::UITextEditWrapMode::SoftWrap,
     };
@@ -791,7 +792,7 @@ TEST_F(UITextEditPaintEmitterTests, CountedPreeditReplacesUtf8SelectionAndSurviv
         output.reserve(*count);
         u32 ordinal = 0;
         const auto result = UI::Detail::UITextEditPaintEmitter::append(
-            scratch, output, layout, ordinal, state, /*reuseCountedPreedit=*/true);
+            scratch, output, layout, ordinal, state);
         ASSERT_TRUE(result && result->caret);
         ASSERT_EQ(output.size(), *count);
         EXPECT_EQ(std::string_view(scratch.composition.data(), scratch.composition.size()), "中A你好B");
@@ -802,6 +803,18 @@ TEST_F(UITextEditPaintEmitterTests, CountedPreeditReplacesUtf8SelectionAndSurviv
         EXPECT_FLOAT_EQ(result->caret->worldRect.x, output[3].worldRect.x);
         EXPECT_FLOAT_EQ(result->caret->worldRect.y, output[3].worldRect.y);
     }
+    // Moving the replacement range need not change the document layout.
+    state.selection = {0, 2};
+    ASSERT_TRUE(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, layout, state));
+    EXPECT_EQ(std::string_view(scratch.composition.data(), scratch.composition.size()), "你好原文B");
+    EXPECT_EQ(scratch.visualLines.front().endCodepoint, 2U);
+    state.availableWidth = layout.contentPlacement.contentBox.width = 15.0F;
+    ASSERT_TRUE(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, layout, state));
+    EXPECT_EQ(scratch.visualLines.front().endCodepoint, 3U);
+    state.style.logicalSize = 15.0F;
+    ++state.layoutRevision;
+    ASSERT_TRUE(UI::Detail::UITextEditPaintEmitter::countEntries(scratch, layout, state));
+    EXPECT_EQ(scratch.visualLines.front().endCodepoint, 2U);
 }
 
 TEST_F(UITextEditPaintEmitterTests, TransparentCommittedTextOnlyBudgetsVisiblePreeditAndCaret)

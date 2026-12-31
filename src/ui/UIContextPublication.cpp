@@ -548,6 +548,9 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
         activePointerState = previousActivePointerState;
         restorePointerInteractionState(pointerInteractionStates[activePointerState]);
         imeComposition = previousImeComposition;
+        // A rejected layout can be retried with different text or metrics
+        // under the same candidate revision. Never reuse its scratch rows.
+        textPaintScratch.preeditLayout.reset();
         for (usize saved = 0; saved < focusRestoreRollbackCount; ++saved)
         {
             const FocusRestoreRollbackEntry& entry = focusRestoreRollbackEntries[saved];

@@ -136,6 +136,53 @@ TEST(UITextLayoutMemoryTests, PreeditBeyond64KiBGrowsAndReusesScratchWithoutASta
     EXPECT_EQ(resource.allocations, allocations);
 }
 
+TEST(UITextLayoutMemoryTests, WrappedCjkPreeditFollowsCursorAtDocumentEndWithoutGrowingScratch)
+{
+    TextScratchResource resource;
+    UI::Detail::UITextEditPaintScratch scratch(resource);
+    std::string document;
+    for (usize i = 0; i < 12000; ++i) { document += "中文"; }
+    document += "背包装备";
+    UI::Detail::UITextEditPaintState state{
+        .focused = true, .preeditActive = true, .committedText = document,
+        .selection = {24002, 24000}, .preeditText = "技能书页", .layoutRevision = 1,
+        .style = {.logicalSize = 10.0F, .advanceScale = 0.5F, .lineHeightScale = 1.5F},
+        .textColor = UI::premultiply(UI::rgb(0xFFFFFF)), .availableWidth = 10.0F,
+        .multilineEnabled = true, .wrapMode = UI::UITextEditWrapMode::SoftWrap, .followCaretY = true};
+    UI::UICommittedLayoutEntry layout;
+    layout.contentPlacement.contentBox = layout.effectiveClip = {0, 0, 10, 15};
+    std::pmr::vector<UI::UICommittedPaintEntry> output{&resource};
+    output.reserve(3);
+    const auto paint = [&](u32 cursor, u32 row, float x, bool tinted) {
+        state.preeditCursorCodepoint = cursor;
+        const auto count = UI::Detail::UITextEditPaintEmitter::countEntries(scratch, layout, state);
+        ASSERT_EQ(count, 3U);
+        output.clear();
+        u32 ordinal = 0;
+        const auto result = UI::Detail::UITextEditPaintEmitter::append(scratch, output, layout, ordinal, state);
+        ASSERT_TRUE(result && result->caret);
+        ASSERT_EQ(output.size(), *count);
+        EXPECT_FLOAT_EQ(result->scrollY, row * 15.0F);
+        EXPECT_FLOAT_EQ(result->caret->worldRect.x, x);
+        EXPECT_FLOAT_EQ(result->caret->worldRect.y, 0.0F);
+        EXPECT_EQ(output[0].solidFill != state.textColor, tinted);
+        EXPECT_EQ(output[1].solidFill, output[0].solidFill);
+    };
+    paint(1, 12000, 5, true);
+    const auto allocations = resource.allocations;
+    resource.reject = true;
+    paint(2, 12001, 0, true);
+    paint(4, 12002, 0, false);
+    paint(1, 12000, 5, true);
+    // A new layout can reuse the same backing storage and byte length.
+    document.replace(0, 3, "字");
+    state.committedText = document;
+    ++state.layoutRevision;
+    paint(3, 12001, 5, true);
+    EXPECT_TRUE(std::string_view(scratch.composition.data(), scratch.composition.size()).starts_with("字文"));
+    EXPECT_EQ(resource.allocations, allocations);
+}
+
 TEST(UITextLayoutMemoryTests, FailedWrappedCommitPreservesPreviousLayoutAndPaint)
 {
     TextScratchResource resource;

@@ -426,7 +426,7 @@ TEST_F(UITextEditTest, PaintOnlyCommitsReuseMultilineRowsUntilLayoutChanges)
     EXPECT_FLOAT_EQ(local->publication().committedTextInputCaretRect()->x, 12.0F);
 }
 
-TEST_F(UITextEditTest, MultilinePreeditShapesTheCompositionOncePerPaintAttempt)
+TEST_F(UITextEditTest, MultilinePreeditShapesOnlyTheCaretRowWhileMovingAcrossWraps)
 {
     auto rasterizer = std::make_unique<VariableAdvanceTextRasterizer>();
     auto* probe = rasterizer.get();
@@ -458,27 +458,46 @@ TEST_F(UITextEditTest, MultilinePreeditShapesTheCompositionOncePerPaintAttempt)
         ASSERT_TRUE(result && result->applied);
         probe->shapeCalls = probe->shapedBytes = 0;
     };
-    const auto publish = [&](usize bytes, float x) {
+    const auto publish = [&](usize compositionBytes, usize rowBytes, float x) {
         assertOk(local->publication().commitLayout(viewport));
-        EXPECT_EQ(probe->shapeCalls, 2U); // Whole composition plus the caret row.
-        EXPECT_EQ(probe->shapedBytes, bytes);
+        EXPECT_EQ(probe->shapeCalls, compositionBytes == 0 ? 1U : 2U);
+        EXPECT_EQ(probe->shapedBytes, compositionBytes + rowBytes);
         const auto caret = local->publication().committedTextInputCaretRect();
         ASSERT_TRUE(caret);
         EXPECT_FLOAT_EQ(caret->x, x);
         EXPECT_FLOAT_EQ(caret->y, 0.0F);
         EXPECT_EQ(tree.text(edit).value(), value);
     };
-    compose(1, "ni", 1, Platform::TextCompositionStage::Started);
-    publish(65 + 2, 4.0F);
+    using Stage = Platform::TextCompositionStage;
+    // The first 63 rows each contain a W. The preedit wraps after six letters.
+    compose(1, "abcdefgh", 1, Stage::Started);
+    publish(71, 6, 4.0F);
+    compose(2, "abcdefgh", 6, Stage::Updated);
+    publish(0, 2, 0.0F);
+    compose(3, "abcdefgh", 8, Stage::Updated);
+    publish(0, 2, 8.0F);
+    compose(4, "abcdefgh", 5, Stage::Updated);
+    publish(0, 6, 20.0F);
+    // Identical byte count, different advances and wrap boundary.
+    compose(5, "Wbcdefgh", 6, Stage::Updated);
+    publish(71, 6, 20.0F);
+    assertOk(local->text().setRasterScale({2.0F, 2.0F}));
+    compose(6, "Wbcdefgh", 7, Stage::Updated);
+    publish(71, 1, 0.0F);
     const auto revision = local->statistics().paintRevision;
-    compose(2, "nin", 3, Platform::TextCompositionStage::Updated);
+    compose(7, "nin", 3, Stage::Updated);
     probe->failRasterAfterShape = "label";
     EXPECT_FALSE(local->publication().commitLayout(viewport));
     EXPECT_EQ(local->statistics().paintRevision, revision);
+    ASSERT_TRUE(local->publication().committedTextInputCaretRect());
+    EXPECT_FLOAT_EQ(local->publication().committedTextInputCaretRect()->x, 0.0F);
     probe->failRasterAfterShape.reset();
-    compose(3, "hao", 2, Platform::TextCompositionStage::Updated);
-    publish(66 + 3, 8.0F);
-    compose(4, "", 0, Platform::TextCompositionStage::Cancelled);
+    compose(8, "nin", 2, Stage::Updated);
+    publish(66, 3, 8.0F);
+    compose(9, "", 0, Stage::Cancelled);
+    compose(10, "nin", 1, Stage::Started);
+    publish(66, 3, 4.0F);
+    compose(11, "", 0, Stage::Cancelled);
     assertOk(local->publication().commitLayout(viewport));
     EXPECT_EQ(tree.text(edit).value(), value);
     EXPECT_EQ(tree.textSelection(edit).value(), (UI::UITextSelection{64, 63}));

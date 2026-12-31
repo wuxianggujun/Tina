@@ -47,7 +47,8 @@ Core::Result<UITextTruncationPlan> textPlan(
                                 state.overflow, state.availableWidth, state.intrinsicWidth);
 }
 
-Core::Status prepareDisplay(const UITextEditPaintState& state, UITextEditPaintScratch& scratch, DisplayText& display)
+Core::Status prepareDisplay(UINodeId node, const UITextEditPaintState& state,
+                            UITextEditPaintScratch& scratch, DisplayText& display)
 try
 {
     display.text = state.committedText;
@@ -56,18 +57,41 @@ try
     if (state.multilineEnabled && !state.preeditActive && state.visualLayout.lineCount != 0 &&
         state.visualLayout.lineCount <= state.visualLines.size())
     {
-        // Committed rows are immutable and leave any counted preedit intact.
+        // Committed rows are immutable and leave the focused edit's scratch intact.
         display.lines = state.visualLines.first(state.visualLayout.lineCount);
         display.lineCount = display.lines.size();
         return Core::success();
     }
 
-    // All paths below can overwrite the shared composition or visual rows.
-    scratch.countedPreedit.reset();
+    const auto [begin, end] = std::minmax(state.selection.anchorCodepoint, state.selection.caretCodepoint);
     if (state.preeditActive)
     {
-        const u32 begin = (std::min)(state.selection.anchorCodepoint, state.selection.caretCodepoint);
-        const u32 end = (std::max)(state.selection.anchorCodepoint, state.selection.caretCodepoint);
+        display.caret = begin + state.preeditCursorCodepoint;
+        display.selection = {display.caret, display.caret};
+        // Layout publication covers document bytes, font, style and wrapping.
+        // Compare just the preedit slice, never scan the document on a cursor move.
+        if (const auto& cached = scratch.preeditLayout;
+            cached && cached->node == node && cached->layoutRevision == state.layoutRevision &&
+            cached->selection == state.selection && cached->width == state.availableWidth &&
+            cached->scale == state.rasterSource.scale)
+        {
+            const std::string_view text{scratch.composition.data(), scratch.composition.size()};
+            const auto& tint = cached->tint;
+            if (text.substr(tint.byteBegin, tint.byteEnd - tint.byteBegin) == state.preeditText)
+            {
+                display.text = text;
+                display.tint = tint;
+                display.lineCount = cached->lineCount;
+                display.lines = std::span<const UITextEditVisualLine>(scratch.visualLines).first(display.lineCount);
+                return Core::success();
+            }
+        }
+    }
+
+    // Invalidate before either shared buffer can change, even on failure.
+    scratch.preeditLayout.reset();
+    if (state.preeditActive)
+    {
         const usize beginByte = utf8ByteOffsetForCodepoint(state.committedText, begin);
         const usize endByte = beginByte + utf8ByteOffsetForCodepoint(state.committedText.substr(beginByte), end - begin);
         const usize retainedBytes = state.committedText.size() - (endByte - beginByte);
@@ -85,8 +109,6 @@ try
         std::copy(state.committedText.begin() + endByte, state.committedText.end(),
                   scratch.composition.data() + beginByte + state.preeditText.size());
         display.text = {scratch.composition.data(), bytes};
-        display.caret = begin + state.preeditCursorCodepoint;
-        display.selection = {display.caret, display.caret};
         display.tint = {beginByte, beginByte + state.preeditText.size(), premultiply(rgba8(0, 180, 255))};
     }
     if (display.text.size() > (std::numeric_limits<u32>::max)())
@@ -121,6 +143,12 @@ try
         display.lineCount = 1;
     }
     display.lines = std::span<const UITextEditVisualLine>(scratch.visualLines).first(display.lineCount);
+    if (state.preeditActive && state.layoutRevision != 0)
+    {
+        scratch.preeditLayout = UITextEditPaintScratch::PreeditLayout{
+            node, state.layoutRevision, state.selection, state.availableWidth, state.rasterSource.scale,
+            display.tint, display.lineCount};
+    }
     return Core::success();
 }
 catch (const std::bad_alloc&)
@@ -281,7 +309,7 @@ Core::Result<usize> UITextEditPaintEmitter::countEntries(
         return *count;
     }
     DisplayText display;
-    if (auto status = prepareDisplay(state, scratch, display); !status) { return Core::failure(status.error()); }
+    if (auto status = prepareDisplay(layoutEntry.node, state, scratch, display); !status) { return Core::failure(status.error()); }
     const auto clip = intersectRects(layoutEntry.effectiveClip, layoutEntry.contentPlacement.contentBox);
     const auto rows = resolvePaintRows(state, display, layoutEntry, clip);
     usize count = rows.first <= rows.caret && rows.caret < rows.end ? 1U : 0U;
@@ -334,17 +362,12 @@ Core::Result<usize> UITextEditPaintEmitter::countEntries(
         selectionRanges(text, line, display.selection, scalars, state.style.logicalSize * state.style.advanceScale,
                         [&](float, float) { ++count; });
     }
-    if (state.preeditActive)
-    {
-        scratch.countedPreedit = UITextEditPaintScratch::CountedPreedit{
-            layoutEntry.node, display.tint, display.caret, display.lineCount};
-    }
     return count;
 }
 
 Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
     UITextEditPaintScratch& scratch, std::pmr::vector<UICommittedPaintEntry>& output, const UICommittedLayoutEntry& layoutEntry,
-    u32& ordinal, const UITextEditPaintState& state, bool reuseCountedPreedit) noexcept
+    u32& ordinal, const UITextEditPaintState& state) noexcept
 {
     UICommittedLayoutEntry layout = layoutEntry;
     layout.effectiveClip = intersectRects(layout.effectiveClip, layout.contentPlacement.contentBox);
@@ -377,19 +400,7 @@ Core::Result<UITextEditPaintResult> UITextEditPaintEmitter::append(
         return UITextEditPaintResult{};
     }
     DisplayText display;
-    if (reuseCountedPreedit && state.preeditActive && scratch.countedPreedit &&
-        scratch.countedPreedit->node == layoutEntry.node)
-    {
-        const auto& counted = *scratch.countedPreedit;
-        display.lines = std::span<const UITextEditVisualLine>(scratch.visualLines).first(counted.lineCount);
-        display.lineCount = counted.lineCount;
-        display.text = {scratch.composition.data(), scratch.composition.size()};
-        display.tint = counted.tint;
-        display.caret = counted.caret;
-        display.selection = {counted.caret, counted.caret};
-        scratch.countedPreedit.reset();
-    }
-    else if (auto status = prepareDisplay(state, scratch, display); !status) { return Core::failure(status.error()); }
+    if (auto status = prepareDisplay(layoutEntry.node, state, scratch, display); !status) { return Core::failure(status.error()); }
     const float height = state.style.logicalSize * state.style.lineHeightScale;
     const float fallback = state.style.logicalSize * state.style.advanceScale;
     const auto rows = resolvePaintRows(state, display, layout, layout.effectiveClip);
