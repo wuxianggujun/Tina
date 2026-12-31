@@ -289,8 +289,9 @@ class EditorApplication final : public Tina::IGameApplication {
     config.primaryWindowUICapacities.componentStates.tooltipCapacity = 128U;
     config.primaryWindowUICapacities.paintSnapshotCapacity = EditorPaintSnapshotCapacity;
     // Grid items retain the full UTF-8 file name even when paint elides it.
-    // Allow three bytes per UTF-16 code unit for a 255-unit Windows name.
-    constexpr usize AssetFileNameBytes = 255U * 3U;
+    // Allow three bytes per UTF-16 code unit for a 255-unit Windows name,
+    // plus a duplicate ordinal, separator and sprite sheet coordinates.
+    constexpr usize AssetFileNameBytes = 255U * 3U + 32U;
     config.primaryWindowUICapacities.textByteCapacity =
         UI::UIContextCapacityConfig::DefaultTextByteCapacity +
         AssetFileNameBytes * projectAssetMaterializedCapacity();

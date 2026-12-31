@@ -112,6 +112,9 @@ public:
     }
     [[nodiscard]] const ProjectAssetDescriptor*
     visibleItem(Core::usize visibleIndex) const noexcept;
+    // Identical names get a short prefix in AssetId order, independent of the
+    // active filter. The view expires on rename or model replacement.
+    [[nodiscard]] std::string_view visibleItemLabel(Core::usize visibleIndex) const noexcept;
     // Stable within one sorted Catalog snapshot. Returns zero for an invalid
     // visible index; valid keys are the owned sorted asset index plus one.
     [[nodiscard]] Core::u64 visibleItemStableKey(Core::usize visibleIndex) const noexcept;
@@ -145,6 +148,8 @@ private:
 
     ProjectAssetBrowserConfig m_config{};
     std::vector<ProjectAssetDescriptor> m_assets{};
+    // Overrides for the browser only. Never saved as authoring names.
+    std::vector<std::string> m_duplicateLabels{};
     // Subsequence of m_assets in AssetId order, also used for selection lookup.
     std::vector<Core::usize> m_visibleIndices{};
     ProjectAssetTypeFilter m_typeFilter = ProjectAssetTypeFilter::All;

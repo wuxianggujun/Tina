@@ -3358,16 +3358,20 @@ enum class ProjectAssetViewMode : u8 {
 inline constexpr float ProjectAssetMaxViewportHeight = 1080.0F;
 
 [[nodiscard]] constexpr UI::UIVirtualGridViewStyle projectAssetViewStyle(
-    ProjectAssetViewMode mode, float wheelStep = UI::UIVirtualGridViewStyle{}.wheelStep) noexcept
+    ProjectAssetViewMode mode) noexcept
 {
     const bool grid = mode == ProjectAssetViewMode::Grid;
+    const float height = grid ? 84.0F : 48.0F;
+    const float gap = grid ? 6.0F : 4.0F;
     return {
-        .minimumItemWidth = grid ? 116.0F : 320.0F,
-        .itemHeight = grid ? 84.0F : 60.0F,
+        .minimumItemWidth = grid ? 92.0F : 320.0F,
+        .itemHeight = height,
+        .columnGap = gap,
+        .rowGap = gap,
         .maximumColumnCount = grid ? 12U : 1U,
         .stretchLastRow = !grid,
         .overscanRows = 1U,
-        .wheelStep = wheelStep,
+        .wheelStep = height + gap,
         .itemTextOverflow = UI::UITextOverflow::Ellipsis,
     };
 }
@@ -6048,6 +6052,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId projectAssetTools_{};
     UI::UILayoutStyle projectAssetToolsLayout_{};
     UI::UINodeId projectAssetSummary_{};
+    UI::UINodeId projectAssetSummaryDetail_{};
     UI::UINodeId projectAssetSearchInput_{};
     UI::UINodeId projectAssetTypeDropdown_{};
     UI::UINodeId projectAssetTypeDropdownPopup_{};
@@ -6678,6 +6683,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UILogicalRect projectAssetDropTargetRect_{};
     UI::UILayoutStyle projectAssetListLayout_{};
     UI::UIVirtualGridViewStyle projectAssetListStyle_{};
+    bool projectAssetViewRevealPending_ = false;
     EditorDoubleClick<u32> hierarchyClick_{};
     Tina::Platform::PointerId hierarchyDragPointer_ = Tina::Platform::PrimaryPointerId;
     u32 hierarchyDragStableId_ = 0;

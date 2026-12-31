@@ -3,7 +3,7 @@
 namespace Tina::EditorApp::WorkspaceInternal {
 namespace {
 
-// Allow two 116 px asset columns, their gap, the scrollbar and dock insets.
+// The splitter may compress both sidebars below their preferred widths.
 inline constexpr float LeftDockMinWidth = 272.0F;
 inline constexpr float ViewportMinWidth = 480.0F;
 inline constexpr float InspectorMinWidth = 348.0F;
@@ -816,12 +816,10 @@ auto EditorWorkspaceState::buildLeftDockUi(
     if (!projectHeader) {
         return Tina::Core::failure(std::move(projectHeader.error()));
     }
-    std::string initialProjectCount = std::to_string(projectAssets_.visibleItemCount());
-    initialProjectCount += " / ";
-    initialProjectCount += std::to_string(projectAssets_.itemCount());
+    projectAssetBreadcrumb_ = projectHeader->title;
     if (auto status = storeNode(ui.createBadge(
-                                    projectHeader->actions, initialProjectCount,
-                                    fixedSize(58.0F, 20.0F)),
+                                    projectHeader->actions, std::to_string(projectAssets_.itemCount()),
+                                    fixedSize(72.0F, 20.0F)),
                                 projectAssetCount_);
         !status) {
         return status;
@@ -833,40 +831,6 @@ auto EditorWorkspaceState::buildLeftDockUi(
         !status) {
         return status;
     }
-    UI::UINodeId catalogRow{};
-    auto catalogLayout = fillWidth(ui.productTheme.controls.iconButtonExtent);
-    catalogLayout.flexItem.shrink = 0.0F;
-    catalogLayout.flexContainer.direction = UI::UIFlexDirection::Row;
-    catalogLayout.flexContainer.alignItems = UI::UIAxisAlignment::Center;
-    catalogLayout.flexContainer.gap.column = ui.productTheme.spacing.space1;
-    if (auto status = storeNode(ui.createPanel(projectAssetTools_, catalogLayout), catalogRow);
-        !status) return status;
-    UI::UILayoutStyle projectBreadcrumbStyle = growingRegion();
-    projectBreadcrumbStyle.size.height = UI::UILayoutLength::Px(20.0F);
-    const std::string_view initialProjectBreadcrumb =
-        temporaryProjectActive()
-            ? "Temporary Project / Assets"
-            : assetResources_.projectCatalogConfigured
-                  ? "Project / Assets"
-                  : assetResources_.testFixtureCatalog ? "Test Data / Assets"
-                                                       : "Project / Assets";
-    if (auto status = storeNode(
-            ui.createLabel(catalogRow, initialProjectBreadcrumb,
-                           projectBreadcrumbStyle, ui.secondaryText),
-            projectAssetBreadcrumb_);
-        !status) {
-        return status;
-    }
-    if (auto status = setSingleLineEllipsis(ui.tree, projectAssetBreadcrumb_);
-        !status) {
-        return status;
-    }
-    if (auto status = storeNode(ui.createIconButton(catalogRow, EditorIcon::MoveRight,
-                                    "Open asset", {}, projectAssets_.visibleItemCount() != 0U),
-                                openProjectAssetButton_); !status) return status;
-    if (auto status = storeNode(ui.createIconButton(catalogRow, EditorIcon::Refresh,
-                                    "Refresh catalog", {}, assetResources_.projectCatalogConfigured),
-                                refreshProjectCatalogButton_); !status) return status;
     const float searchHeight = ui.productTheme.controls.textEditHeight;
     const float filterHeight = (std::max)(searchHeight, ui.productTheme.controls.buttonHeight);
     const float toolGap = ui.productTheme.spacing.space2;
@@ -877,11 +841,11 @@ auto EditorWorkspaceState::buildLeftDockUi(
     assetFiltersStyle.flexContainer.direction = UI::UIFlexDirection::Row;
     assetFiltersStyle.flexContainer.alignItems = UI::UIAxisAlignment::Center;
     assetFiltersStyle.flexContainer.gap.column = toolGap;
-    // Reserve space for the text and the Clear action. Narrow docks use a
-    // full-width search row and keep all filters available below it.
+    // Keep the search and its actions together, including the Clear slot.
+    const float searchRowWidth = 156.0F + 2.0F * (ui.productTheme.controls.iconButtonExtent + ui.productTheme.spacing.space1);
     assetFiltersStyle.gridContainer.alignItems = UI::UIAxisAlignment::Center;
     assetFiltersStyle.responsiveRules = UI::UIResponsiveLayoutRuleList::Of({
-        {.maxParentWidth = filterWidth + viewButtonWidth * 2.0F + toolGap * 3.0F + 156.0F,
+        {.maxParentWidth = filterWidth + viewButtonWidth * 2.0F + toolGap * 3.0F + searchRowWidth,
          .overrides = {
              .containerLayout = UI::UIContainerLayout::Grid,
              .gridColumns = UI::UIGridTrackList::Of({UI::UIGridTrack::Fr(),
@@ -899,21 +863,34 @@ auto EditorWorkspaceState::buildLeftDockUi(
         !status) {
         return status;
     }
-    UI::UILayoutStyle projectSearchStyle{};
-    projectSearchStyle.size.height = UI::UILayoutLength::Px(
-        ui.productTheme.controls.textEditHeight);
-    projectSearchStyle.flexItem.grow = 1.0F;
-    projectSearchStyle.flexItem.shrink = 1.0F;
-    projectSearchStyle.flexItem.basis = UI::UILayoutLength::Px(0.0F);
-    projectSearchStyle.gridItem = {.row = 0U, .column = 0U, .columnSpan = 3U};
+    auto searchRowStyle = growingRegion();
+    searchRowStyle.size.height = UI::UILayoutLength::Px(searchHeight);
+    searchRowStyle.gridItem = {.row = 0U, .column = 0U, .columnSpan = 3U};
+    searchRowStyle.flexContainer.direction = UI::UIFlexDirection::Row;
+    searchRowStyle.flexContainer.alignItems = UI::UIAxisAlignment::Center;
+    searchRowStyle.flexContainer.gap.column = ui.productTheme.spacing.space1;
+    auto searchRow = ui.createPanel(assetFilters, searchRowStyle);
+    if (!searchRow) return Core::failure(std::move(searchRow.error()));
+    auto projectSearchStyle = growingRegion();
+    projectSearchStyle.size.height = UI::UILayoutLength::Px(searchHeight);
     auto projectSearch = ui.tree.buildSearchField(
-        assetFilters, editorSearchFieldConfig(
+        *searchRow, editorSearchFieldConfig(
             "Search project assets", projectSearchStyle, projectAssets_.searchQuery()));
     if (!projectSearch) {
         return Tina::Core::failure(std::move(projectSearch.error()));
     }
     projectAssetSearchInput_ = projectSearch->textEdit;
     searchFields_[ProjectAssetSearchField] = *projectSearch;
+    auto searchPaint = ui.tree.textEditPaint(projectAssetSearchInput_);
+    if (!searchPaint) return Core::failure(std::move(searchPaint.error()));
+    searchPaint->selectionBackgroundColor = hierarchyPaint.focusedSelectedItemBackgroundColor;
+    if (auto status = ui.tree.setTextEditPaint(projectAssetSearchInput_, *searchPaint); !status) return status;
+    if (auto status = storeNode(ui.createIconButton(*searchRow, EditorIcon::MoveRight,
+                                    "Open asset", {}, projectAssets_.visibleItemCount() != 0U),
+                                openProjectAssetButton_); !status) return status;
+    if (auto status = storeNode(ui.createIconButton(*searchRow, EditorIcon::Refresh,
+                                    "Refresh catalog", {}, assetResources_.projectCatalogConfigured),
+                                refreshProjectCatalogButton_); !status) return status;
 
     UI::UILayoutStyle typeFilterLayout{};
     typeFilterLayout.size.height = UI::UILayoutLength::Px(searchHeight);
@@ -1142,6 +1119,10 @@ auto EditorWorkspaceState::buildLeftDockUi(
     }
 
     UI::UILayoutStyle projectListStyle = growingRegion();
+    // Prefer two complete rows, but allow import feedback to borrow space.
+    constexpr auto cards = projectAssetViewStyle(ProjectAssetViewMode::Grid);
+    projectListStyle.flexItem.basis = UI::UILayoutLength::Px(2.0F * cards.itemHeight + cards.rowGap);
+    projectListStyle.flexItem.grow = 0.8F;
     projectListStyle.minMax.minHeight = UI::UILayoutLength::Px(96.0F);
     projectListStyle.minMax.maxHeight = UI::UILayoutLength::Px(ProjectAssetMaxViewportHeight);
     projectAssetListLayout_ = projectListStyle;
@@ -1157,15 +1138,18 @@ auto EditorWorkspaceState::buildLeftDockUi(
         !status) {
         return status;
     }
-    projectAssetListStyle_ = projectAssetViewStyle(
-        projectAssetViewMode_, ui.productTheme.controls.listRowHeight);
+    projectAssetListStyle_ = projectAssetViewStyle(projectAssetViewMode_);
     if (auto status = ui.tree.setVirtualGridViewStyle(
             projectAssetList_, projectAssetListStyle_);
         !status) {
         return status;
     }
-    if (auto status = ui.tree.setVirtualGridViewPaint(projectAssetList_,
-                                             UI::makeVirtualGridViewPaint(ui.productTheme));
+    auto assetPaint = UI::makeVirtualGridViewPaint(ui.productTheme);
+    assetPaint.selectedItemBackgroundColor = hierarchyPaint.selectedItemBackgroundColor;
+    assetPaint.focusedSelectedItemBackgroundColor = hierarchyPaint.focusedSelectedItemBackgroundColor;
+    assetPaint.hoveredSelectedItemBackgroundColor = hierarchyPaint.hoveredSelectedItemBackgroundColor;
+    assetPaint.pressedSelectedItemBackgroundColor = hierarchyPaint.pressedSelectedItemBackgroundColor;
+    if (auto status = ui.tree.setVirtualGridViewPaint(projectAssetList_, assetPaint);
         !status) {
         return status;
     }
@@ -1352,23 +1336,20 @@ auto EditorWorkspaceState::buildLeftDockUi(
         return status;
     }
 
-    UI::UILayoutStyle projectAssetSummaryStyle = fillWidth(22.0F);
-    projectAssetSummaryStyle.flexItem.shrink = 0.0F;
-    const std::string_view initialProjectAssetSummary =
-        projectAssets_.selectedItem() != nullptr
-            ? "Selected project asset"
-            : (assetResources_.projectCatalogConfigured
-                   ? "No assets match this filter"
-                   : (assetResources_.testFixtureCatalog
-                          ? "No test assets match this filter"
-                          : "No project open"));
-    if (auto status = storeNode(
-            ui.createLabel(left, initialProjectAssetSummary,
-                           projectAssetSummaryStyle, ui.secondaryText),
-            projectAssetSummary_);
-        !status) {
-        return status;
-    }
+    auto summaryStyle = fillWidth(22.0F);
+    summaryStyle.flexItem.shrink = 0.0F;
+    summaryStyle.flexContainer.direction = UI::UIFlexDirection::Row;
+    summaryStyle.flexContainer.alignItems = UI::UIAxisAlignment::Center;
+    summaryStyle.flexContainer.gap.column = ui.productTheme.spacing.space3;
+    auto summary = ui.createPanel(left, summaryStyle);
+    if (!summary) return Core::failure(std::move(summary.error()));
+    if (auto status = storeNode(ui.createLabel(*summary, {}, growingRegion(), ui.secondaryText),
+                                projectAssetSummary_); !status) return status;
+    UI::UILayoutStyle detailStyle{};
+    detailStyle.flexItem.shrink = 0.0F;
+    if (auto status = storeNode(ui.createLabel(*summary, {}, detailStyle, ui.secondaryText),
+                                projectAssetSummaryDetail_); !status) return status;
+    if (auto status = setSingleLineEllipsis(ui.tree, projectAssetSummaryDetail_); !status) return status;
     if (auto status = storeNode(ui.createIconButton(
                                     hierarchyHeader->actions, EditorIcon::ChevronLeft,
                                     "Hide left dock"),
