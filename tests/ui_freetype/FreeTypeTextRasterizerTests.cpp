@@ -841,7 +841,7 @@ TEST(FreeTypeTextRasterizerTests, PaintReusesInterleavedRunsWithCurrentScalarsAn
     const usize currentBytes = second.coverage.size();
     EXPECT_GT(currentBytes, firstBytes);
 
-    const auto paint = rasterizer->raster(face, "A中", {}).value();
+    const auto paint = rasterizer->raster(face, "A中", {}, {2.0F, 1.5F}).value();
     ASSERT_EQ(paint.glyphs.size(), 2U);
     ASSERT_EQ(paint.scalars.size(), 2U);
     EXPECT_EQ(paint.glyphs.front().glyphIndex, latin.glyphIndex);
@@ -1079,6 +1079,12 @@ TEST(FreeTypeTextRasterizerTests, ColorEmojiFallbackPreservesZwjLigatureAndPremu
     EXPECT_TRUE(hasColor);
     // A different device scale must recheck the color strike budget even on a shape hit.
     EXPECT_FALSE(rasterizer->raster(primary, "😀👩‍💻", {.logicalSize = 32.0F}, {32.0F, 1.0F}));
+    // A preceding outline must not make the entire mixed run scale independent.
+    const auto mixed = rasterizer->raster(primary, "A😀", {.logicalSize = 32.0F}).value();
+    ASSERT_EQ(mixed.glyphs.size(), 2U);
+    EXPECT_EQ(mixed.glyphs[0].imageKind, UI::UIGlyphImageKind::Msdf);
+    EXPECT_EQ(mixed.glyphs[1].imageKind, UI::UIGlyphImageKind::Color);
+    EXPECT_FALSE(rasterizer->raster(primary, "A😀", {.logicalSize = 32.0F}, {1.0F, 32.0F}));
     ASSERT_TRUE(rasterizer->setFallbackChain({}));
     const auto noFallback = rasterizer->raster(primary, "😀👩‍💻", {.logicalSize = 32.0F}).value();
     ASSERT_FALSE(noFallback.glyphs.empty());

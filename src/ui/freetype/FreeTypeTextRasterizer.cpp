@@ -227,12 +227,13 @@ class FreeTypeTextRasterizer final : public IUITextRasterizer {
                 std::span<const UITextGlyphRaster>(m_glyphs).subspan(offset, count),
                 run->scalars, {m_pixels.data(), m_pixelBytes}, run->missingGlyphCount};
         };
-        if (slice != nullptr && slice->scale == scale) { return batchAt(slice->offset); }
+        if (slice != nullptr && (slice->msdfOnly || slice->scale == scale)) { return batchAt(slice->offset); }
 
         // Recycle only the existing per-call scratch. Never retain borrowed
         // shaping spans, grow the glyph budget, or publish a partially built run.
         if (count > m_capacity.maxGlyphsPerRaster - m_glyphs.size()) { clearRasterRuns(); }
         const usize first = m_glyphs.size();
+        bool msdfOnly = true;
         try
         {
             for (const ShapedGlyph& shaped : run->glyphs)
@@ -245,6 +246,7 @@ class FreeTypeTextRasterizer final : public IUITextRasterizer {
                 }
                 CachedImage& entry = **image;
                 const UIBakedGlyph& cached = entry.glyph;
+                msdfOnly = msdfOnly && cached.imageKind == UIGlyphImageKind::Msdf;
                 // Resolve even seeded images on first use. Zero is a valid glyph advance,
                 // but a live face always has a nonzero em size and an immutable HB scale.
                 if (entry.unitsPerEm == 0.0F)
@@ -269,7 +271,7 @@ class FreeTypeTextRasterizer final : public IUITextRasterizer {
                     .nominalAdvance = entry.nominalAdvanceUnits * style.logicalSize / entry.unitsPerEm,
                 });
             }
-            if (slice != nullptr) { *slice = {scale, static_cast<u32>(first)}; }
+            if (slice != nullptr) { *slice = {scale, static_cast<u32>(first), msdfOnly}; }
             return batchAt(first);
         }
         catch (const std::bad_alloc&)
@@ -285,6 +287,7 @@ class FreeTypeTextRasterizer final : public IUITextRasterizer {
     struct RasterSlice final {
         UITextRasterScale scale{0.0F, 0.0F}; // Validated scales are strictly positive.
         u32 offset = 0;
+        bool msdfOnly = false;
     };
 
     void clearRasterRuns() noexcept
