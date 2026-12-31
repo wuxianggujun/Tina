@@ -4,6 +4,7 @@ namespace Tina::EditorApp::WorkspaceInternal {
 namespace {
 using ObjectKind = AssetFormat::TileMapObjectKind;
 using ObjectId = AssetFormat::TileMapObjectId;
+constexpr Asset::TileMapNavigation2DDataBuildConfig NavigationDefaults{};
 
 bool nearMarker(UI::UILogicalPoint pointer, UI::UILogicalPoint marker, float radius) noexcept {
     const float dx = pointer.x - marker.x;
@@ -102,6 +103,10 @@ Core::Status EditorWorkspaceState::rebuildTileObjects(PrimaryWindowUITreeUpdater
         if (!object) return Core::failure(Core::CoreErrorCode::Internal, "Missing TileMap object");
         const auto archetype = object->findProperty("archetype");
         const auto value = archetype ? archetype->value : std::string_view{};
+        const auto property = object->findProperty(NavigationDefaults.blockerPropertyKey);
+        const auto navigation = !property ? NavigationProperty::Unset
+            : property->value == NavigationDefaults.blockerPropertyValue ? NavigationProperty::Blocked
+                                                                         : NavigationProperty::Custom;
         const TileObjectShape shape{object->kind, object->x, object->y, object->width, object->height};
         if (!rebind) {
             auto& old = tileObjectRows_[i];
@@ -110,12 +115,14 @@ Core::Status EditorWorkspaceState::rebuildTileObjects(PrimaryWindowUITreeUpdater
             if (!rebind) {
                 old.shape = shape;
                 old.archetype = value;
+                old.navigation = navigation;
                 continue;
             }
             rows.reserve(active->objectCount);
             rows.assign(tileObjectRows_.begin(), tileObjectRows_.begin() + i);
         }
         rows.push_back({.id = object->stableObjectId, .shape = shape, .visible = object->visible,
+            .navigation = navigation,
             .name = std::string(object->name), .archetype = std::string(value),
             .label = std::format("{}{} #{}  {}", object->visible ? "" : "Hidden  ",
                 shape.kind == ObjectKind::Point ? "Point" : "Rect", object->stableObjectId, object->name)});
@@ -160,6 +167,11 @@ Core::Status EditorWorkspaceState::refreshTileObjectUi(PrimaryWindowUITreeUpdate
         if (auto status = tree.setText(tileObjectArchetype_, row ? std::string_view(row->archetype) : std::string_view{});
             !status) return status;
     }
+    const auto blockerLabel = !row || tileObjectPlacement_ ? "Select a rectangle"
+        : row->navigation == NavigationProperty::Blocked ? "Clear blocker"
+        : row->navigation == NavigationProperty::Custom ? "Custom value"
+        : row->shape.kind == ObjectKind::Rectangle ? "Mark as blocker" : "Rectangle only";
+    if (auto status = tree.setText(tileObjectBlockerButton_, blockerLabel); !status) return status;
     if (auto status = tree.setText(toggleTileObjectButton_, row && !row->visible ? "Show" : "Hide"); !status) return status;
     if (auto status = tree.setText(tilePointButton_, tileObjectPlacement_ == ObjectKind::Point ? "Cancel" : "+ Point");
         !status) return status;
@@ -185,6 +197,21 @@ Core::Status EditorWorkspaceState::editTileObject(PrimaryWindowUITreeUpdater& tr
     if (!object) return Core::failure(Editor::EditorErrorCode::ObjectNotFound, "Select an object first");
     if (command == EditorCommand::ToggleTileObject) {
         object->visible = !object->visible;
+    } else if (command == EditorCommand::ToggleTileObjectBlocker) {
+        auto& properties = object->properties;
+        const auto found = std::ranges::find(properties, NavigationDefaults.blockerPropertyKey,
+                                             &Editor::TileMapAuthoringProperty::key);
+        // Never overwrite an imported game-specific value. An invalid marker
+        // on an imported point can be cleared, but cannot be added here.
+        if (found == properties.end() && object->kind == ObjectKind::Rectangle) {
+            properties.push_back({.key = std::string(NavigationDefaults.blockerPropertyKey),
+                                  .value = std::string(NavigationDefaults.blockerPropertyValue)});
+        } else if (found != properties.end() && found->value == NavigationDefaults.blockerPropertyValue) {
+            properties.erase(found);
+        } else {
+            return Core::failure(Editor::EditorErrorCode::InvalidAuthoringOperation,
+                                 "Select a rectangle without a custom navigation value");
+        }
     } else {
         const bool name = command == EditorCommand::RenameTileObject;
         auto text = tree.text(name ? tileObjectName_ : tileObjectArchetype_);

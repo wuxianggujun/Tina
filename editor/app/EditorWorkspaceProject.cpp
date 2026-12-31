@@ -1144,6 +1144,13 @@ auto EditorWorkspaceState::refreshPinnedCatalogAuthoringDocuments(
             return status;
         }
     }
+    // Pinned replacements can reuse both the previous ids and revision.
+    if (map.candidate) {
+        tileLayers_ = {};
+        tileLayerRowsRevision_ = 0;
+        tileLayerRevealPending_ = true;
+    }
+    navigationDocument_.markCatalogDirty();
     restoreOwners.release();
     return Tina::Core::success();
 }

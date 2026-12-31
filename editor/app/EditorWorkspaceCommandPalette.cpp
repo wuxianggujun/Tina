@@ -65,6 +65,7 @@ inline constexpr std::array kCommandPaletteCatalog{
     CommandPaletteCatalogEntry{EditorCommand::PlaceTileRectangle, "Place TileMap Rectangle", {}},
     CommandPaletteCatalogEntry{EditorCommand::CookTileMapPreview, "Cook TileMap Preview", {}},
     CommandPaletteCatalogEntry{EditorCommand::BakeNavigation2D, "Bake Navigation 2D", {}},
+    CommandPaletteCatalogEntry{EditorCommand::ToggleTileObjectBlocker, "Toggle Navigation Blocker", {}},
     CommandPaletteCatalogEntry{
         EditorCommand::GenerateTileMapGameplay, "Generate TileMap Gameplay", {}},
     CommandPaletteCatalogEntry{
@@ -273,12 +274,14 @@ auto EditorWorkspaceState::commandPaletteAvailability(EditorCommand command) con
     case EditorCommand::AddObjectLayer:
     case EditorCommand::PlaceTilePoint:
     case EditorCommand::PlaceTileRectangle:
+    case EditorCommand::ToggleTileObjectBlocker:
         return tileLayerCommandAvailability(command);
     case EditorCommand::GenerateTileMapGameplay:
         return gameplaySourceLayer() ? CommandAvailability{.enabled = true}
             : CommandAvailability{.reason = "Select a visible object layer"};
-    case EditorCommand::CookTileMapPreview:
     case EditorCommand::BakeNavigation2D:
+        return navigationBakeAvailability();
+    case EditorCommand::CookTileMapPreview:
         return tileMapEditingContext()
                    ? CommandAvailability{.enabled = true}
                    : CommandAvailability{

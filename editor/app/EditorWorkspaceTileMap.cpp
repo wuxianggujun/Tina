@@ -112,14 +112,16 @@ try {
             const auto tile = std::ranges::find(tileLayerRows_, AssetFormat::TileMapLayerKind::Tile, &TileLayerRow::kind);
             selectTileLayer(tile == tileLayerRows_.end() ? tileLayerRows_.front().id : tile->id);
         }
+        resolveNavigationLayers();
         if (auto status = rebuildTileObjects(tree, *root); !status) return status;
         tileLayerRowsRevision_ = tileMapDocument_.revision();
     }
     const auto summary = std::format("{} x {}  |  {} layers  |  {} cells\n{} chunks  |  Rev {}  |  Nav {}",
         tileMapWidthCells_, tileMapHeightCells_, tileLayerRows_.size(), tileMapDocument_.nonEmptyCellCount(),
         tileMapDocument_.chunkCount(), tileMapDocument_.revision(),
-        navigationDocument_.isDirtyFor(tileMapDocument_.revision()) ? "Dirty" : "Current");
+        navigationBakeDirty() ? "Dirty" : "Current");
     if (auto status = tree.setText(tileMapStatus_, summary); !status) return status;
+    if (auto status = refreshNavigationUi(tree); !status) return status;
     if (auto status = refreshTileObjectUi(tree); !status) return status;
     const auto& row = *activeTileLayer();
     if (tileLayerRevealPending_) {
@@ -154,7 +156,8 @@ auto EditorWorkspaceState::processTileLayerInput(Tina::PrimaryWindowUITreeUpdate
         std::ranges::contains(tileLayerRows_, selection->key, &TileLayerRow::id)) {
         if (pendingEditorCommand_ && ((pendingEditorCommand_->command >= EditorCommand::PaintTile &&
             pendingEditorCommand_->command <= EditorCommand::DeleteTileObject) ||
-            commandPending(EditorCommand::GenerateTileMapGameplay))) pendingEditorCommand_.reset();
+            commandPending(EditorCommand::GenerateTileMapGameplay) ||
+            commandPending(EditorCommand::BakeNavigation2D))) pendingEditorCommand_.reset();
         selectTileLayer(static_cast<AssetFormat::TileMapLayerId>(selection->key));
         if (auto status = refreshAuthoringUi(tree); !status) return status;
     } else if (clickedObject && tileObject(clickedObject) && authoringEnabled()) {
@@ -164,6 +167,10 @@ auto EditorWorkspaceState::processTileLayerInput(Tina::PrimaryWindowUITreeUpdate
         tileRegion_.pending.reset();
         selectTileObject(clickedObject);
         if (auto status = refreshAuthoringUi(tree); !status) return status;
+    }
+    // Catalog work and preview rebinds can finish without a document edit.
+    if (navigationBakeAvailability().reason != navigationUnavailableReason_) {
+        if (auto status = refreshNavigationUi(tree); !status) return status;
     }
     if (tileObjectRevealPending_ && objectLayerActive()) {
         auto metrics = tree.listViewMetrics(tileObjectList_.root);
@@ -191,15 +198,69 @@ auto EditorWorkspaceState::processTileLayerInput(Tina::PrimaryWindowUITreeUpdate
     return Core::success();
 }
 
+void EditorWorkspaceState::resolveNavigationLayers() noexcept {
+    // The layer list is also the source picker. Selecting a tile layer keeps
+    // the object choice and vice versa. Never infer a source from draw order.
+    using Kind = AssetFormat::TileMapLayerKind;
+    auto& sources = tileLayers_.navigation;
+    const auto resolve = [this](Kind kind, AssetFormat::TileMapLayerId& id) {
+        AssetFormat::TileMapLayerId only = 0;
+        bool multiple = false;
+        bool retained = false;
+        for (const auto& row : tileLayerRows_) {
+            if (row.kind != kind || !row.visible) continue;
+            if (only) multiple = true;
+            only = row.id;
+            if (row.id == tileLayers_.active) id = row.id;
+            if (row.id == id) retained = true;
+        }
+        if (!retained) id = multiple ? 0U : only;
+        return multiple;
+    };
+    resolve(Kind::Tile, sources.solid);
+    multipleBlockerLayers_ = resolve(Kind::Object, sources.blockers);
+}
+
+bool EditorWorkspaceState::navigationBakeDirty() const noexcept {
+    return navigationDocument_.isDirtyFor(tileMapDocument_.revision()) ||
+           tileLayers_.navigationPublication != navigationDocument_.revision() ||
+           tileLayers_.navigation != publishedNavigation_;
+}
+
+auto EditorWorkspaceState::navigationBakeAvailability() const noexcept -> CommandAvailability {
+    if (!authoringEnabled() || !tileMapEditingContext() || tileLayerRowsRevision_ != tileMapDocument_.revision())
+        return {.reason = "Requires TileMap editing"};
+    if (!tileLayers_.navigation.solid) return {.reason = "Select a visible tile layer"};
+    if (multipleBlockerLayers_ && !tileLayers_.navigation.blockers)
+        return {.reason = "Select a visible object layer"};
+    if (tileMapUsesPlaceholderTileset_) return {.reason = "Open a map with a Tileset"};
+    if (projectCatalogOperationPending() || publishedProjectCatalog_ || catalogRefreshPublished_)
+        return {.reason = "Waiting for Catalog update"};
+    if (previewAssetBindingsRefreshPending_ || !counters_.runtimePreviewValid || !previewTileMap_ ||
+        counters_.tileMapDocumentRevision != tileMapDocument_.revision() ||
+        previewTileMap_->tileMapAssetId() != tileMapDocument_.tileMapId() ||
+        previewTileMap_->tilesetAssetId() != tileMapDocument_.tilesetId())
+        return {.reason = "Waiting for TileMap preview"};
+    return {.enabled = true};
+}
+
+Core::Status EditorWorkspaceState::refreshNavigationUi(PrimaryWindowUITreeUpdater& tree) {
+    const auto available = navigationBakeAvailability();
+    const auto layers = tileLayers_.navigation;
+    if (auto status = tree.setEnabled(bakeNavigationButton_, available.enabled); !status) return status;
+    const auto hint = !available.enabled ? std::format("Nav · {}", available.reason)
+        : layers.blockers ? std::format("Solids #{}  ·  Blockers #{}", layers.solid, layers.blockers)
+                          : std::format("Solids #{}  ·  No blockers", layers.solid);
+    if (auto status = tree.setText(tileNavigationStatus_, hint); !status) return status;
+    navigationUnavailableReason_ = available.reason;
+    return Core::success();
+}
+
 auto EditorWorkspaceState::bakeAndPublishNavigation2D() -> Tina::Core::Status{
-    if (projectCatalogOperationPending()) {
-        authoringFeedback_ = "Finish the current Catalog update before baking navigation";
+    const auto available = navigationBakeAvailability();
+    if (!available.enabled) {
+        authoringFeedback_ = available.reason;
         return Tina::Core::success();
-    }
-    if (!tileMapEditingContext() || !previewTileMap_.has_value()) {
-        return Tina::Core::failure(
-            Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
-            "Navigation bake requires a resident 2D TileMap preview");
     }
     if (!assetResources_.system.has_value() ||
         assetResources_.system->catalog() == nullptr) {
@@ -208,13 +269,12 @@ auto EditorWorkspaceState::bakeAndPublishNavigation2D() -> Tina::Core::Status{
             "Navigation bake requires an open Editor Catalog");
     }
 
+    const auto layers = tileLayers_.navigation;
     if (auto status = navigationDocument_.bakeFromTileMap(
             *previewTileMap_,
             Tina::Asset::TileMapNavigation2DDataBuildConfig{
-                .solidTileLayerId = InitialTileMapLayerId,
-                .blockerObjectLayerId = InitialGameplayObjectLayerId,
-                .blockerPropertyKey = "navigation",
-                .blockerPropertyValue = "blocked",
+                .solidTileLayerId = layers.solid,
+                .blockerObjectLayerId = layers.blockers,
             },
             editorAssetId(NavigationPreviewAssetMarker),
             tileMapDocument_.revision(), editorTargetPlatform());
@@ -246,13 +306,15 @@ auto EditorWorkspaceState::bakeAndPublishNavigation2D() -> Tina::Core::Status{
     cleanupStage.release();
     if (auto status = commitAuthoringCatalog(*stageParent, std::move(catalogRootUtf8), std::move(*staged));
         !status) {
-        if (isFatalSourceImportError(status.error())) return status;
-        return reportAuthoringFailure("Navigation bake not published: ", status.error());
+        return status;
     }
     navigationDocument_.markCatalogPublished();
+    publishedNavigation_ = layers;
+    tileLayers_.navigationPublication = navigationDocument_.revision();
     ++counters_.navigationCatalogPublishes;
-    authoringFeedback_ =
-        "Navigation2D baked and published; preview rebuild scheduled";
+    authoringFeedback_ = layers.blockers
+        ? std::format("Navigation published · Tiles #{} · Objects #{}", layers.solid, layers.blockers)
+        : std::format("Navigation published · Tiles #{} only", layers.solid);
     return Tina::Core::success();
 }
 
@@ -908,8 +970,13 @@ auto EditorWorkspaceState::tileLayerCommandAvailability(EditorCommand command) c
         if (!row->visible || !objectLayerActive()) return {.reason = "Select a visible object layer"};
         if (command == EditorCommand::PlaceTilePoint || command == EditorCommand::PlaceTileRectangle) {
             if (tileMapObjectCount_ >= tileMapDocument_.config().objectCapacity) return {.reason = "Object limit reached"};
-        } else if (tileObjectPlacement_ || !tileObject(tileLayers_.selectedObject)) {
+        } else if (const auto* object = tileObject(tileLayers_.selectedObject); tileObjectPlacement_ || !object) {
             return {.reason = "Select an object first"};
+        } else if (command == EditorCommand::ToggleTileObjectBlocker) {
+            if (object->navigation == NavigationProperty::Custom) return {.reason = "Custom navigation value"};
+            if (object->navigation != NavigationProperty::Blocked &&
+                object->shape.kind != AssetFormat::TileMapObjectKind::Rectangle)
+                return {.reason = "Select a rectangle"};
         }
         return {.enabled = true};
     }

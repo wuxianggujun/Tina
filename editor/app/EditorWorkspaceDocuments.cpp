@@ -1268,15 +1268,15 @@ auto EditorWorkspaceState::publishWorkspaceSessionCounters() noexcept -> void{
                               !counters_.documentDirty;
     counters_.savedSnapshotBytes =
         active != nullptr ? active->savedBaseline.byteCount() : 0U;
+    const bool ownsGrid = navigationDocument_.hasBake() &&
+                          tileLayers_.navigationPublication == navigationDocument_.revision();
     counters_.navigationBakeRevision = navigationDocument_.revision();
-    counters_.navigationSourceTileMapRevision =
-        navigationDocument_.sourceTileMapRevision();
-    counters_.navigationPayloadBytes = navigationDocument_.hasBake()
+    counters_.navigationSourceTileMapRevision = ownsGrid ? navigationDocument_.sourceTileMapRevision() : 0U;
+    counters_.navigationPayloadBytes = ownsGrid
         ? navigationDocument_.preview().payloadBytes.size()
         : 0U;
-    counters_.navigationBakeReady = navigationDocument_.hasBake();
-    counters_.navigationBakeDirty =
-        navigationDocument_.isDirtyFor(tileMapDocument_.revision());
+    counters_.navigationBakeReady = ownsGrid;
+    counters_.navigationBakeDirty = navigationBakeDirty();
 }
 
 auto EditorWorkspaceState::activeDocumentBytes() const noexcept -> std::span<const std::byte>{

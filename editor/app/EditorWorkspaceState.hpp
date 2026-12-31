@@ -281,7 +281,6 @@ inline constexpr u32 TileMapAuthoringObjectCapacity = 128;
 inline constexpr u32 InitialTileMapCellCount = 12;
 inline constexpr u32 InitialTileMapChunkCount = 2;
 inline constexpr Tina::AssetFormat::TileMapLayerId InitialTileMapLayerId = 1;
-inline constexpr Tina::AssetFormat::TileMapLayerId InitialGameplayObjectLayerId = 2;
 inline constexpr Tina::Core::u8 NavigationPreviewAssetMarker = 0x52U;
 inline constexpr u32 EditorGameplaySpawnSchema = 0x5453504EU;
 inline constexpr u32 EditorGameplaySpawnVersion = 1;
@@ -2670,6 +2669,7 @@ enum class EditorCommand : u32 {
     PlaceTileRectangle,
     RenameTileObject,
     SetTileObjectArchetype,
+    ToggleTileObjectBlocker,
     ToggleTileObject,
     DeleteTileObject,
     AddTileLayer,
@@ -3667,11 +3667,21 @@ struct LoadedProjectAssetDocument final {
     Tina::AssetFormat::TargetPlatform targetPlatform =
         Tina::AssetFormat::TargetPlatform::WindowsX64;
 };
+struct TileNavigationLayers final {
+    AssetFormat::TileMapLayerId solid = 0;
+    AssetFormat::TileMapLayerId blockers = 0;
+    bool operator==(const TileNavigationLayers&) const noexcept = default;
+};
+
 // Editing preferences travel with the tab, outside cooked content and undo.
 struct TileLayerSession final {
     AssetFormat::TileMapLayerId active = 0;
     AssetFormat::TileMapObjectId selectedObject = 0;
     std::vector<AssetFormat::TileMapLayerId> locked{};
+    TileNavigationLayers navigation{};
+    // A single published grid is shared by all tabs. Equal map revisions
+    // across tabs (or reopening a map) must not make another grid current.
+    u64 navigationPublication = 0;
 };
 
 struct SuspendedTabAuthoringDocument final {
@@ -5064,10 +5074,12 @@ class EditorWorkspaceState final : public Tina::IGameState {
         std::string label{};
     };
     [[nodiscard]] const TileLayerRow* activeTileLayer() const noexcept;
+    enum class NavigationProperty { Unset, Blocked, Custom };
     struct TileObjectRow final {
         AssetFormat::TileMapObjectId id{};
         TileObjectShape shape{};
         bool visible = false;
+        NavigationProperty navigation{};
         std::string name{}, archetype{}, label{};
     };
     [[nodiscard]] bool objectLayerActive() const noexcept;
@@ -5276,6 +5288,9 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] Tina::Core::Status processPendingFileDrops(
         Tina::PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status refreshProjectCatalog();
+    void resolveNavigationLayers() noexcept;
+    [[nodiscard]] bool navigationBakeDirty() const noexcept;
+    [[nodiscard]] Tina::Core::Status refreshNavigationUi(PrimaryWindowUITreeUpdater& tree);
     [[nodiscard]] Tina::Core::Status bakeAndPublishNavigation2D();
     [[nodiscard]] Tina::Core::Status refreshDocumentTabsUi(
         Tina::PrimaryWindowUITreeUpdater& tree);
@@ -5371,6 +5386,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] CommandAvailability commandPaletteAvailability(
         EditorCommand command) const noexcept;
     [[nodiscard]] CommandAvailability tileLayerCommandAvailability(EditorCommand command) const noexcept;
+    [[nodiscard]] CommandAvailability navigationBakeAvailability() const noexcept;
     [[nodiscard]] auto tileLayerControls() const noexcept {
         return std::array{
             std::pair{paintTileButton_, EditorCommand::PaintTile},
@@ -5384,6 +5400,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
             std::pair{tileRectangleButton_, EditorCommand::PlaceTileRectangle},
             std::pair{tileObjectName_, EditorCommand::RenameTileObject},
             std::pair{tileObjectArchetype_, EditorCommand::SetTileObjectArchetype},
+            std::pair{tileObjectBlockerButton_, EditorCommand::ToggleTileObjectBlocker},
             std::pair{toggleTileObjectButton_, EditorCommand::ToggleTileObject},
             std::pair{deleteTileObjectButton_, EditorCommand::DeleteTileObject},
             std::pair{addTileLayerButton_, EditorCommand::AddTileLayer},
@@ -6081,11 +6098,11 @@ class EditorWorkspaceState final : public Tina::IGameState {
     InspectorLayoutNodeUi inspectorTileMapStatusUi_{};
     InspectorLayoutNodeUi tileLayerList_{};
     InspectorLayoutNodeUi tileObjectList_{};
-    std::array<InspectorLayoutNodeUi, 3> tileObjectRowsUi_{};
+    std::array<InspectorLayoutNodeUi, 4> tileObjectRowsUi_{};
     UI::UINodeId tilePointButton_{}, tileRectangleButton_{}, deleteTileObjectButton_{};
     UI::UINodeId tileObjectName_{}, tileObjectArchetype_{}, toggleTileObjectButton_{};
     UI::UINodeId tileObjectOverlay_{};
-    std::array<InspectorLayoutNodeUi, 5> inspectorTileMapActionRows_{};
+    std::array<InspectorLayoutNodeUi, 6> inspectorTileMapActionRows_{};
     UI::UINodeId tileMapStatus_{};
     UI::UINodeId leftDockSplitView_{};
     UI::UINodeId leftDock_{};
@@ -6501,6 +6518,8 @@ class EditorWorkspaceState final : public Tina::IGameState {
     UI::UINodeId addObjectLayerButton_{};
     UI::UINodeId cookTileMapButton_{};
     UI::UINodeId bakeNavigationButton_{};
+    UI::UINodeId tileObjectBlockerButton_{};
+    UI::UINodeId tileNavigationStatus_{};
     UI::UINodeId generateTileMapGameplayButton_{};
     UI::UINodeId animationModeButton_{};
     struct AnimationPlaybackButtonsUi final {
@@ -6660,6 +6679,9 @@ class EditorWorkspaceState final : public Tina::IGameState {
     u32 tileMapHeightCells_ = 0;
     u32 tileMapChunkSizeCells_ = 0;
     TileLayerSession tileLayers_{};
+    TileNavigationLayers publishedNavigation_{};
+    std::string_view navigationUnavailableReason_{};
+    bool multipleBlockerLayers_ = false;
     float tileMapCellSize_ = 1.0F;
     u32 tileMapObjectCount_ = 0;
     std::vector<TileObjectRow> tileObjectRows_{};
