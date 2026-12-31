@@ -1734,7 +1734,7 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
         pendingDocumentTabActivation_.reset();
         if (index != documentTabs_.activeIndex() && pendingEditorCommand_ &&
             pendingEditorCommand_->command >= EditorCommand::PaintTile &&
-            pendingEditorCommand_->command <= EditorCommand::AddObjectLayer) pendingEditorCommand_.reset();
+            pendingEditorCommand_->command <= EditorCommand::GenerateTileMapGameplay) pendingEditorCommand_.reset();
         if (playSessionActive()) {
             authoringFeedback_ =
                 "Stop the isolated play session before switching documents";
@@ -1772,6 +1772,8 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
         if (viewportToolMode_ != requestedMode && tileMapEditingContext()) {
             tileRegion_.cancelSelection();
         }
+        tileObjectPlacement_.reset();
+        tileObjectProjection_.reset();
         viewportToolMode_ = requestedMode;
         if (requestedMode != ViewportToolMode::TilePaint &&
             requestedMode != ViewportToolMode::TileErase) {
@@ -1950,6 +1952,7 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
         return status;
     }
     // Draw only the final selection after gestures, Undo and document switches.
+    if (auto status = updateTileObjectOverlay(*tree); !status) return status;
     if (auto status = updateViewportTileCursorVisual(*tree); !status) return status;
     counters_.finalSelectionKey = selection->key;
     counters_.finalSelectionIndex = selection->logicalIndex;
@@ -2509,7 +2512,8 @@ auto EditorWorkspaceState::processEditorShortcuts(
             }
             if (tileStroke_.captured) {
                 tileStroke_.cancelRequested = true;
-            } else if (!viewportNavigationDrag_.captured && (tileRegion_.placing || tileRegion_.selection)) {
+            } else if (!viewportNavigationDrag_.captured && (tileRegion_.placing || tileRegion_.selection ||
+                       (objectLayerActive() && (tileObjectPlacement_ || tileLayers_.selectedObject)))) {
                 tileRegion_.pending = TileRegionAction::Cancel;
             }
             viewportNavigationDrag_ = {};

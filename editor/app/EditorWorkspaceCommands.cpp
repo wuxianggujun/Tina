@@ -1138,6 +1138,14 @@ namespace {
         return "Move layer up";
     case EditorCommand::LowerTileLayer:
         return "Move layer down";
+    case EditorCommand::RenameTileObject:
+        return "Rename object";
+    case EditorCommand::SetTileObjectArchetype:
+        return "Set object archetype";
+    case EditorCommand::ToggleTileObject:
+        return "Toggle object visibility";
+    case EditorCommand::DeleteTileObject:
+        return "Delete object";
     case EditorCommand::GenerateTileMapGameplay:
         return "Gameplay";
     case EditorCommand::AnimationAddFrame:
@@ -1233,6 +1241,9 @@ auto EditorWorkspaceState::executeEditorCommand(
             editOwner = spriteAnimationDocumentOwnerKey_;
             editRevision = spriteAnimationDocument_.revision();
             spriteAnimationDocument_.setPendingHistoryLabel(label);
+        } else if (command == EditorCommand::GenerateTileMapGameplay) {
+            // Generation publishes into the scene, never into the source map's history.
+            document_.setPendingHistoryLabel(label);
         } else if (const auto* tab = documentTabs_.activeTab()) {
             editOwner = tab->key;
             editRevision = activeDocumentRevision();
@@ -2300,6 +2311,12 @@ auto EditorWorkspaceState::executeEditorCommand(
     case EditorCommand::RenameTileLayer:
     case EditorCommand::RaiseTileLayer:
     case EditorCommand::LowerTileLayer:
+    case EditorCommand::PlaceTilePoint:
+    case EditorCommand::PlaceTileRectangle:
+    case EditorCommand::RenameTileObject:
+    case EditorCommand::SetTileObjectArchetype:
+    case EditorCommand::ToggleTileObject:
+    case EditorCommand::DeleteTileObject:
     case EditorCommand::AddTileLayer:
     case EditorCommand::AddObjectLayer: {
         const auto before = tileMapDocument_.revision();
@@ -2307,8 +2324,9 @@ auto EditorWorkspaceState::executeEditorCommand(
         if (!status) {
             if (status.error().code == Core::CoreErrorCode::OutOfMemory ||
                 status.error().code == Core::CoreErrorCode::Internal) return status;
-            if (command == EditorCommand::RenameTileLayer) recordInspectorRejection();
-            status = reportAuthoringFailure("Layer unchanged. ", status.error());
+            if (command == EditorCommand::RenameTileLayer || command == EditorCommand::RenameTileObject ||
+                command == EditorCommand::SetTileObjectArchetype) recordInspectorRejection();
+            status = reportAuthoringFailure("Map unchanged. ", status.error());
         } else if (before != tileMapDocument_.revision()) {
             ++counters_.authoringEdits;
             ++counters_.tileMapEdits;
@@ -2341,10 +2359,9 @@ auto EditorWorkspaceState::executeEditorCommand(
         status = bakeAndPublishNavigation2D();
         break;
     case EditorCommand::GenerateTileMapGameplay: {
-        if (!tileMapEditingContext()) {
-            status = Tina::Core::failure(
-                Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
-                "Gameplay generation requires the 2D TileMap selection");
+        const auto sourceLayer = gameplaySourceLayer();
+        if (!sourceLayer) {
+            authoringFeedback_ = "Select a visible object layer to generate gameplay";
             break;
         }
         constexpr std::array Archetypes{
@@ -2356,7 +2373,7 @@ auto EditorWorkspaceState::executeEditorCommand(
         auto generated = Tina::Editor::generateTileMapGameplay(
             tileMapDocument_, document_, Archetypes,
             {
-                .objectLayerId = InitialGameplayObjectLayerId,
+                .objectLayerId = sourceLayer,
                 .archetypePropertyKey = "archetype",
                 .recordCapacity = tileMapDocument_.config().objectCapacity,
             },
@@ -2366,7 +2383,9 @@ auto EditorWorkspaceState::executeEditorCommand(
             },
             encodeEditorGameplaySpawns);
         if (!generated) {
-            status = Tina::Core::failure(std::move(generated.error()));
+            if (generated.error().code == Core::CoreErrorCode::OutOfMemory ||
+                generated.error().code == Core::CoreErrorCode::Internal) return Core::failure(std::move(generated.error()));
+            status = reportAuthoringFailure("Gameplay unchanged. ", generated.error());
             break;
         }
         ++counters_.tileMapGameplayGenerations;
@@ -2375,7 +2394,8 @@ auto EditorWorkspaceState::executeEditorCommand(
         counters_.tileMapGameplaySourceRevision = generated->sourceDocumentRevision();
         ++counters_.authoringEdits;
         requiresPreviewValidation = true;
-        authoringFeedback_ = "Gameplay spawn plan generated as one World2D revision";
+        authoringFeedback_ = std::format("World2D gameplay from layer #{} · {} spawns", sourceLayer,
+                                         generated->records().size());
         break;
     }
     case EditorCommand::AnimationTogglePlayback:

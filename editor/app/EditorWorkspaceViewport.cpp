@@ -15,6 +15,8 @@ auto EditorWorkspaceState::resetViewportInteractionState() noexcept -> void{
     viewportMarquee_ = {};
     tileStroke_ = {};
     tileRegion_ = {};
+    tileObjectPlacement_.reset();
+    tileObjectProjection_.reset();
     hoveredTileCell_.reset();
     if (viewportSelectedEntityCount_ != 0U) {
         ++viewportSelectionRevision_;
@@ -778,7 +780,7 @@ auto EditorWorkspaceState::handleViewportPointerMove(UI::UIRoutedPointerEvent& e
         // Hover tracking runs whether or not a stroke is active: the cursor must
         // follow the pointer before the first press, which is how the user aims.
         hoveredTileCell_ = viewportTileCellAtPosition(input.position);
-        if (updateViewportTileStroke(input.pointer, hoveredTileCell_)) {
+        if (updateViewportTileStroke(input, hoveredTileCell_)) {
             viewportPreselectionStableId_ = 0U;
             (void)event.claimPointerButton(Tina::Platform::PointerButton::Primary);
             event.consumeInputTransition();
@@ -840,7 +842,7 @@ auto EditorWorkspaceState::handleViewportPointerUp(UI::UIRoutedPointerEvent& eve
     }
     if (tileStroke_.captured && input.pointer == tileStroke_.pointer) {
         hoveredTileCell_ = viewportTileCellAtPosition(input.position);
-        (void)updateViewportTileStroke(input.pointer, hoveredTileCell_);
+        (void)updateViewportTileStroke(input, hoveredTileCell_);
         // The key can change again before frame actions are mapped. The
         // release event decides which of the two previews is committed.
         tileStroke_.rectangle = tileStroke_.gesture == TileGesture::Brush && input.modifiers.shift;
@@ -1068,18 +1070,21 @@ auto EditorWorkspaceState::refreshViewportToolUi(Tina::PrimaryWindowUITreeUpdate
     };
     const bool regionEnabled = authoring && tileContext && canReadActiveTiles() && selectActive &&
                                !interactionActive && !tileRegion_.placing;
+    const bool objects = objectLayerActive();
     const std::array regionAvailable{tileRegion_.selection.has_value(),
                                      tileToolsAvailable && !tileRegion_.clipboard.empty(),
                                      tileToolsAvailable && tileRegion_.selection.has_value()};
     for (Tina::Core::usize index = 0; index < marqueeModeButtons_.size();
          ++index) {
         marqueeModeLayouts_[index].visibility = tileContext ? UI::UIVisibility::Collapsed : UI::UIVisibility::Visible;
-        tileRegionLayouts_[index].visibility = tileContext ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
+        tileRegionLayouts_[index].visibility = tileContext && !objects ? UI::UIVisibility::Visible : UI::UIVisibility::Collapsed;
         if (auto status = tree.setLayoutStyle(marqueeModeButtons_[index], marqueeModeLayouts_[index]);
             !status) return status;
         if (auto status = tree.setLayoutStyle(tileRegionButtons_[index], tileRegionLayouts_[index]);
             !status) return status;
-        if (auto status = tree.setEnabled(tileRegionButtons_[index], regionEnabled && regionAvailable[index]);
+        const bool enabled = objects ? index == 2U && !interactionActive &&
+            tileLayerCommandAvailability(EditorCommand::DeleteTileObject).enabled : regionEnabled && regionAvailable[index];
+        if (auto status = tree.setEnabled(tileRegionButtons_[index], enabled);
             !status) return status;
         const bool active = marqueeSelectionMode_ == marqueeModes[index];
         if (auto status = tree.setRadioButtonSelected(marqueeModeButtons_[index], active); !status) {
@@ -1738,8 +1743,18 @@ auto EditorWorkspaceState::refreshViewportViewModeUi(Tina::PrimaryWindowUITreeUp
     if (tileMapEditingContext() && viewportToolMode_ == ViewportToolMode::Select) {
         if (const auto* layer = activeTileLayer()) {
             if (!layer->visible) return tree.setText(viewportStatusText_, "Hidden layer  |  Show it to edit");
-            if (layer->kind == AssetFormat::TileMapLayerKind::Object)
-                return tree.setText(viewportStatusText_, "Object layer  |  Select a tile layer to paint");
+            if (layer->kind == AssetFormat::TileMapLayerKind::Object) {
+                if (layer->locked) return tree.setText(viewportStatusText_, "Locked  |  Inspect objects only");
+                if (tileObjectPlacement_) return tree.setText(viewportStatusText_,
+                    *tileObjectPlacement_ == AssetFormat::TileMapObjectKind::Point
+                        ? "Click to place a point  |  Esc cancels" : "Drag a rectangle  |  Esc cancels");
+                if (const auto* row = tileObject(tileLayers_.selectedObject)) {
+                    if (!row->visible) return tree.setText(viewportStatusText_, "Hidden object  |  Show to move");
+                    return tree.setText(viewportStatusText_, row->shape.kind == AssetFormat::TileMapObjectKind::Point
+                        ? "Drag to move  |  Shift for fine moves" : "Drag corner to resize  |  Shift for fine");
+                }
+                return tree.setText(viewportStatusText_, "Select an object or add one in Inspector");
+            }
             if (layer->locked) return tree.setText(viewportStatusText_, "Locked layer  |  Select and copy only");
         }
         if (tileRegion_.placing) {
