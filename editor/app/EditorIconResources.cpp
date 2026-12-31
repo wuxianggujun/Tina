@@ -6,6 +6,8 @@
 #include <array>
 #include <cstddef>
 #include <exception>
+#include <memory>
+#include <new>
 #include <utility>
 
 namespace Tina::EditorApp::WorkspaceInternal {
@@ -54,9 +56,8 @@ using EditorIconAtlasPixels =
     }
 }
 
-[[nodiscard]] EditorIconAtlasPixels expandEditorIconAtlasRgba8() noexcept
+void expandEditorIconAtlasRgba8(EditorIconAtlasPixels& pixels) noexcept
 {
-    EditorIconAtlasPixels pixels{};
     for (Core::u32 i = 0; i < EditorIconCount; ++i) {
         const auto& rect = EditorIconAtlasRects[i];
         const auto& dest = EditorIconSheet.glyphs[i];
@@ -72,7 +73,6 @@ using EditorIconAtlasPixels =
             }
         }
     }
-    return pixels;
 }
 
 } // namespace
@@ -91,12 +91,18 @@ Core::Status EditorIconResources::initialize(Render::IRenderDevice& device)
         return Core::failure(Core::CoreErrorCode::InvalidArgument,
                              "Editor icon atlas is already initialized");
     }
-    static const EditorIconAtlasPixels AtlasPixels =
-        expandEditorIconAtlasRgba8();
+    // Keep the expanded atlas off the startup thread's stack. The render
+    // device consumes the upload bytes during createTexture2D().
+    auto pixels = std::unique_ptr<EditorIconAtlasPixels>{new (std::nothrow) EditorIconAtlasPixels{}};
+    if (!pixels) {
+        return Core::failure(Core::CoreErrorCode::OutOfMemory,
+                             "Editor icon atlas upload allocation failed");
+    }
+    expandEditorIconAtlasRgba8(*pixels);
     const std::array<Render::Texture2DUploadLevel, 1> levels{
         Render::Texture2DUploadLevel{.width = static_cast<Core::u16>(EditorIconSheet.width),
                                      .height = static_cast<Core::u16>(EditorIconSheet.height),
-                                     .bytes = AtlasPixels}};
+                                     .bytes = *pixels}};
     // UI is composited after scene colour conversion. Sample the palette bytes
     // unchanged so a node icon matches the same UI::rgb colour in the theme.
     auto uploaded = device.createTexture2D(Render::Texture2DUploadDesc{
