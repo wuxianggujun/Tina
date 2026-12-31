@@ -714,22 +714,28 @@ auto EditorWorkspaceState::buildLeftDockUi(
         !status) {
         return status;
     }
-    if (auto status = ui.tree.setTreeViewStyle(
-            hierarchyTree_,
-            UI::UITreeViewStyle{
-                .rowHeight = ui.productTheme.controls.treeRowHeight,
-                .overscanRows = 1,
-                .scrollBarVisibility = UI::UIScrollBarVisibility::Auto,
-                .wheelStep = ui.productTheme.controls.treeRowHeight,
-                .indentation = ui.productTheme.spacing.space6,
-                .disclosureExtent = 10.0F,
-                .disclosureGap = ui.productTheme.spacing.space2,
-            });
-        !status) {
+    hierarchyTreeStyle_ = {
+        .rowHeight = ui.productTheme.controls.treeRowHeight,
+        .overscanRows = 1,
+        .scrollBarVisibility = UI::UIScrollBarVisibility::Auto,
+        .wheelStep = ui.productTheme.controls.treeRowHeight,
+        .indentation = 14.0F,
+        .disclosureExtent = 10.0F,
+        .disclosureGap = 4.0F,
+        .rowTextOverflow = UI::UITextOverflow::Ellipsis,
+        .iconExtent = static_cast<float>(EditorIconLogicalExtent),
+        .iconGap = 6.0F,
+    };
+    if (auto status = ui.tree.setTreeViewStyle(hierarchyTree_, hierarchyTreeStyle_); !status) {
         return status;
     }
-    hierarchyTreeRowHeight_ = ui.productTheme.controls.treeRowHeight;
-    if (auto status = ui.tree.setTreeViewPaint(hierarchyTree_, UI::makeTreeViewPaint(ui.productTheme)); !status) {
+    auto hierarchyPaint = UI::makeTreeViewPaint(ui.productTheme);
+    hierarchyPaint.disclosureColor = UI::rgb(0x98A8BD);
+    hierarchyPaint.selectedItemBackgroundColor = UI::rgb(0x245284);
+    hierarchyPaint.focusedSelectedItemBackgroundColor = UI::rgb(0x2B6099);
+    hierarchyPaint.hoveredSelectedItemBackgroundColor = UI::rgb(0x3269A4);
+    hierarchyPaint.pressedSelectedItemBackgroundColor = UI::rgb(0x214973);
+    if (auto status = ui.tree.setTreeViewPaint(hierarchyTree_, hierarchyPaint); !status) {
         return status;
     }
     if (auto status = ui.tree.setTreeViewDataSource(hierarchyTree_, hierarchyDataSource()); !status) {

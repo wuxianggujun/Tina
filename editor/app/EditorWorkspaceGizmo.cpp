@@ -1957,7 +1957,7 @@ auto EditorWorkspaceState::processViewportMarquee(
     const std::optional<u64> hierarchyIndex =
         viewportSelectedEntityCount_ == 0U
             ? std::optional<u64>{0U}
-            : hierarchyIndexForStableId(viewportSelectedEntityIds_[0]);
+            : visibleHierarchyIndex(viewportSelectedEntityIds_[0]);
     if (hierarchyIndex.has_value()) {
         if (auto status = tree.setTreeViewSelectedIndex(
                 hierarchyTree_, *hierarchyIndex);

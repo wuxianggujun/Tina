@@ -141,7 +141,7 @@ opacity、短 visual offset 或既有 paint-only transition，不引入连续布
 | P1 | `UIEmptyState` | 组合 profile | `InProgress` | 统一空项目、无结果、无选择状态 |
 | P1 | `UIBreadcrumb` | Editor 私有组合 | `InProgress` | 展示资源路径、Prefab 层级和当前文档位置 |
 | P1 | Start Center | Editor 私有页面组合 | `InProgress` | 首屏提供新建、打开、最近项目和品牌识别 |
-| P1 | Hierarchy item presentation | Editor 私有组合，复用 TreeView | `InProgress` | 类型图标、状态角标、引导线和拖放插入反馈 |
+| P1 | Hierarchy item presentation | Editor 私有组合，复用 TreeView | `InProgress` | 已有类型图标、长名称省略和拖放插入反馈。待补状态角标、引导线和选中边条 |
 | P1 | Inspector object header / property state | Editor 私有组合 | `InProgress` | 让对象身份、Mixed、dirty 和 Reset 更容易扫描 |
 | P1 | Viewport overlay / View Gizmo | Editor 私有组合 + 现有 viewport state | `InProgress` | 强化画布定位、导航和选择反馈 |
 | P2 | Timeline visual pass | Editor 私有组合 | `InProgress` | 时间刻度、播放头、event marker 和轨道层级 |
@@ -298,7 +298,8 @@ Recent Projects
 
 ### 7.2 Hierarchy
 
-- 使用 Node kind icon、稳定的层级引导线和 selected accent edge。
+- 17 种 World2D 和 8 种 World3D 模板按注册表顺序取图标。共用编辑器 Lucide 图集，行内保留 18 个逻辑像素的图标和 6 个逻辑像素的间距。名称、搜索和行内改名使用相同的完整文本。搜索同时匹配模板类型。
+- 仍需增加稳定的层级引导线和选中边条。
 - Hover 时显示可见性/锁定等低频快捷入口，但不改变 TreeView row 的固定高度。
 - 拖放时绘制上插入、下插入、成为子节点三种明确 insertion indicator。
 - Prefab、只读节点、缺失资源和不可编辑状态使用 status icon/semantics，不仅改变文字颜色。

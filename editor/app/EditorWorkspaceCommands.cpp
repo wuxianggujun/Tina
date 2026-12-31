@@ -364,10 +364,6 @@ auto EditorWorkspaceState::refreshHierarchyRenameLayout(
         edit.phase = Phase::Revealing;
         return tree.scrollTreeViewToIndex(hierarchyTree_, *row->visibleIndex, UI::UITreeViewScrollAlignment::Nearest);
     }
-    auto treeStyle = tree.treeViewStyle(hierarchyTree_);
-    if (!treeStyle) {
-        return Tina::Core::failure(std::move(treeStyle.error()));
-    }
     auto dockRect = tree.committedLayoutRect(leftDock_);
     if (!dockRect) {
         return Tina::Core::failure(std::move(dockRect.error()));
@@ -380,15 +376,18 @@ auto EditorWorkspaceState::refreshHierarchyRenameLayout(
             !status) return status;
         edit.phase = Phase::Focusing;
     }
-    // Deeply indented nodes still need a usable edit width inside the dock.
+    // Put the editor's padding in the icon gap so the caret and the original
+    // label start at the same x. Keep room to edit even in a very deep branch.
     const auto& rect = **bounds;
-    constexpr float rowPadding = 8.0F;
-    const float labelInset = rowPadding + static_cast<float>(row->level) * treeStyle->indentation +
-                             treeStyle->disclosureExtent + treeStyle->disclosureGap;
-    const float available = (std::max)(0.0F, rect.width - rowPadding);
-    const float inset = (std::min)(labelInset, (std::max)(0.0F, available - 64.0F));
+    const auto& style = hierarchyTreeStyle_;
+    constexpr float textPadding = 4.0F;
+    const float labelInset = hierarchyDisclosureInset(style, row->level) + style.disclosureExtent +
+                             style.disclosureGap + style.iconExtent + style.iconGap;
+    const float available = (std::max)(0.0F, rect.width - 2.0F);
+    const float inset = (std::min)(labelInset - textPadding, (std::max)(0.0F, available - 64.0F));
     auto layout = hierarchyRenameLayout(UI::UIVisibility::Visible,
         rect.x - dockRect->x + inset, rect.y - dockRect->y, available - inset, rect.height);
+    layout.padding = UI::UIEdgeSpacing::HorizontalVertical(textPadding, 0.0F);
     layout.overlay.anchorToBorderBox = true;
     return tree.setLayoutStyle(hierarchyRenameInput_, layout);
 }

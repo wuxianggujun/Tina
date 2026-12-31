@@ -942,6 +942,11 @@ struct ViewportOrientationCompassVisualState final {
 };
 inline constexpr UI::UITreeViewItemKey HierarchyDocumentRootKey =
     (std::numeric_limits<UI::UITreeViewItemKey>::max)();
+// TreeView reserves 8 logical pixels before the disclosure in every row.
+[[nodiscard]] inline float hierarchyDisclosureInset(const UI::UITreeViewStyle& style, u32 level) noexcept
+{
+    return 8.0F + static_cast<float>(level) * style.indentation;
+}
 struct EditorLaunchOptions final {
     u64 targetFrameCount = DefaultFrameCount;
     u32 frameDelayMilliseconds = DefaultFrameDelayMilliseconds;
@@ -3302,6 +3307,7 @@ struct EditorHierarchyRow final {
     bool expandable = false;
     bool collapsed = false;
     bool filterVisible = false;
+    EditorIcon icon = EditorIcon::Scene;
     u32 parentRow = 0;
     std::optional<u32> visibleIndex{};
     std::string label{};
@@ -5088,8 +5094,6 @@ class EditorWorkspaceState final : public Tina::IGameState {
     void releasePlayAnimators() noexcept;
     [[nodiscard]] Tina::Core::Status updateHierarchyPreselectionVisual(
         Tina::PrimaryWindowUITreeUpdater& tree);
-    [[nodiscard]] std::optional<u64> hierarchyIndexForStableId(
-        u64 stableId) const noexcept;
     [[nodiscard]] std::optional<u32> automaticHierarchyStableId(
         bool preferLast) const noexcept;
     void synchronizeViewportSelectionFromHierarchy() noexcept;
@@ -5850,7 +5854,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     [[nodiscard]] std::string_view hierarchyDisplayNote(
         UI::UITreeViewItemKey key) const noexcept;
     [[nodiscard]] std::optional<u64>
-    visibleHierarchyIndex(u32 stableId) const noexcept;
+    visibleHierarchyIndex(u64 stableId) const noexcept;
     [[nodiscard]] static std::string hierarchyEntityLabel(
         std::string_view kindName, u32 stableId);
     [[nodiscard]] std::string hierarchyLabelForStableId(
@@ -6669,7 +6673,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::string sceneAddDescriptionUtf8_{};
     UI::UILogicalRect hierarchyTreeRect_{};
     UI::UITreeViewMetrics hierarchyTreeMetrics_{};
-    float hierarchyTreeRowHeight_ = 28.0F;
+    UI::UITreeViewStyle hierarchyTreeStyle_{};
     UI::UILogicalRect projectAssetListRect_{};
     UI::UILogicalRect projectAssetDropTargetRect_{};
     UI::UILayoutStyle projectAssetListLayout_{};

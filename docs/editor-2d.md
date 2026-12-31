@@ -513,7 +513,9 @@ World2D、World3D、TileMap、SpriteAnimation 和 Fx2D 已备份或恢复的修�
 
 Editor 不再设置独立的 128 个 entity/node 上限；document 数量由当前 AssetFormat schema 校验，Hierarchy 状态按实际
 行数准备。Hierarchy 为已发布的先序行维护按 stable ID 排序的索引和单独的可见行索引。TreeView 读取行数与按位置取行均为常数时间。
-搜索保留命中节点及其祖先，计数只包含直接命中的节点。清空搜索恢复此前的折叠状态，切换项目后清除原项目的折叠状态。
+Hierarchy 按节点模板显示图标。图标位于展开按钮与名称之间，点击图标可选中节点。长名称在行尾显示省略号，按 `F2` 可编辑完整名称。展开按钮和滚动条不会开始改名或拖动节点。
+搜索可按名称或节点类型匹配，例如把相机改名为“主视角”后仍能搜索 `Camera2D`。搜索保留命中节点及其祖先，同一节点只计一次。清空搜索恢复此前的折叠状态，切换项目后清除原项目的折叠状态。
+视口框选和 TreeView 按键反查共用 stable ID 索引，折叠或筛掉的节点没有可见行号。
 64 项 materialized window 只是可滚动的 UI 呈现窗口，不限制文档节点数。schema、history 预算或分配失败
 只拒绝当前创建事务并保留已发布的 document/hierarchy。
 `Add` 打开 Create Node 对话框，从当前工作区的注册表读取 17 种 World2D 或 8 种 World3D 模板。

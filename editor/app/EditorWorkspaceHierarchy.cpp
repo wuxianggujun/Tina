@@ -59,53 +59,45 @@ namespace {
     return false;
 }
 
-[[nodiscard]] Tina::Core::Result<std::string_view> world2DHierarchyKindName(
-    const Tina::AssetFormat::World2DEntityDesc& entity)
-{
-    const auto registry = Tina::Editor::world2DNodeTemplateRegistry();
-    auto nodeKind = Tina::Editor::classifyWorld2DNodeTemplate(entity);
-    if (!nodeKind) {
-        return Tina::Core::failure(std::move(nodeKind.error()));
-    }
-    const auto index = static_cast<Tina::Core::usize>(*nodeKind);
-    if (index >= registry.size()) {
-        return Tina::Core::failure(
-            Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
-            "World2D node kind is outside the creation registry");
-    }
-    return registry[index].displayName;
-}
+// Same indexing as the creation registries. The display name and icon must
+// follow the template even when the user gives a node an unrelated name.
+constexpr std::array World2DIcons{
+    EditorIcon::Node2D, EditorIcon::Marker, EditorIcon::Sprite, EditorIcon::AnimatedSprite,
+    EditorIcon::TileMap, EditorIcon::Emitter, EditorIcon::Camera, EditorIcon::PointLight,
+    EditorIcon::Occluder, EditorIcon::StaticBody, EditorIcon::RigidBody, EditorIcon::CharacterBody,
+    EditorIcon::Area, EditorIcon::CollisionShape, EditorIcon::Navigation, EditorIcon::AudioPlayer,
+    EditorIcon::Prefab,
+};
+constexpr std::array World3DIcons{
+    EditorIcon::Node3D, EditorIcon::Marker, EditorIcon::Mesh, EditorIcon::SkinnedMesh,
+    EditorIcon::Camera, EditorIcon::DirectionalLight, EditorIcon::PointLight, EditorIcon::SpotLight,
+};
+static_assert(World2DIcons.size() == Editor::World2DNodeTemplateCount);
+static_assert(World3DIcons.size() == Editor::World3DNodeTemplateCount);
 
-[[nodiscard]] Tina::Core::Result<std::string_view> world3DHierarchyKindName(
-    const Tina::AssetFormat::PrefabNodeView& node)
+struct HierarchyKind final {
+    std::string_view name;
+    EditorIcon icon;
+};
+
+template <typename Kind>
+[[nodiscard]] Core::Result<HierarchyKind> hierarchyKind(
+    Core::Result<Kind> nodeKind, std::span<const Editor::EditorNodeTemplateInfo> registry,
+    std::span<const EditorIcon> icons)
 {
-    const auto registry = Tina::Editor::world3DNodeTemplateRegistry();
-    auto nodeKind = Tina::Editor::classifyWorld3DNodeTemplate(node);
     if (!nodeKind) {
         return Tina::Core::failure(std::move(nodeKind.error()));
     }
     const auto index = static_cast<Tina::Core::usize>(*nodeKind);
-    if (index >= registry.size()) {
+    if (index >= registry.size() || index >= icons.size()) {
         return Tina::Core::failure(
             Tina::Editor::EditorErrorCode::InvalidAuthoringOperation,
-            "World3D node kind is outside the creation registry");
+            "Hierarchy node kind is outside the creation registry");
     }
-    return registry[index].displayName;
+    return HierarchyKind{registry[index].displayName, icons[index]};
 }
 
 } // namespace
-
-auto EditorWorkspaceState::hierarchyIndexForStableId(
-    u64 stableId) const noexcept -> std::optional<u64>{
-    for (u64 index = 0; index < hierarchyItemCount(this); ++index) {
-        UI::UITreeViewItemDescriptor descriptor{};
-        if (resolveHierarchyItem(this, index, descriptor) &&
-            stableEntityIdForHierarchyItem(descriptor.key) == stableId) {
-            return index;
-        }
-    }
-    return std::nullopt;
-}
 
 auto EditorWorkspaceState::automaticHierarchyStableId(
     bool preferLast) const noexcept -> std::optional<u32>{
@@ -232,7 +224,9 @@ void EditorWorkspaceState::updateHierarchyVisibility() noexcept
     const bool filtered = !hierarchyFilterUtf8_.empty();
     if (filtered) {
         for (auto& row : hierarchyRows_) {
-            row.filterVisible = row.stableId != 0U && hierarchyLabelContains(row.label, hierarchyFilterUtf8_);
+            row.filterVisible = row.stableId != 0U &&
+                (hierarchyLabelContains(row.label, hierarchyFilterUtf8_) ||
+                 hierarchyLabelContains(row.kindName, hierarchyFilterUtf8_));
             if (row.filterVisible) {
                 if (hierarchyMatchCount_ == 0U) {
                     hierarchyFirstMatchStableId_ = row.stableId;
@@ -264,13 +258,17 @@ void EditorWorkspaceState::updateHierarchyVisibility() noexcept
 
 auto EditorWorkspaceState::hierarchyCountText() const -> std::string
 {
-    if (!hierarchyFilterUtf8_.empty()) return std::to_string(hierarchyMatchCount_) + " matches";
-    return std::to_string(hierarchyRows_.empty() ? 0U : hierarchyRows_.size() - 1U) + " nodes";
+    if (!hierarchyFilterUtf8_.empty()) {
+        return std::to_string(hierarchyMatchCount_) + (hierarchyMatchCount_ == 1U ? " match" : " matches");
+    }
+    const auto count = hierarchyRows_.empty() ? 0U : hierarchyRows_.size() - 1U;
+    return std::to_string(count) + (count == 1U ? " node" : " nodes");
 }
 
-auto EditorWorkspaceState::visibleHierarchyIndex(u32 stableId) const noexcept -> std::optional<u64>
+auto EditorWorkspaceState::visibleHierarchyIndex(u64 stableId) const noexcept -> std::optional<u64>
 {
-    const auto* row = hierarchyRow(stableId);
+    if (stableId > (std::numeric_limits<u32>::max)()) return std::nullopt;
+    const auto* row = hierarchyRow(static_cast<u32>(stableId));
     if (!row || !row->visibleIndex) return std::nullopt;
     return *row->visibleIndex;
 }
@@ -374,9 +372,10 @@ auto EditorWorkspaceState::rebuildHierarchyModel() -> Tina::Core::Status{
                 published[current.index] = 1U;
                 ++publishedCount;
                 const auto& entity = entities[current.index];
-                auto kindName = world2DHierarchyKindName(entity);
-                if (!kindName) {
-                    return Tina::Core::failure(std::move(kindName.error()));
+                auto kind = hierarchyKind(Editor::classifyWorld2DNodeTemplate(entity),
+                                          Editor::world2DNodeTemplateRegistry(), World2DIcons);
+                if (!kind) {
+                    return Tina::Core::failure(std::move(kind.error()));
                 }
                 candidate.push_back({
                     .key = entity.stableEntityId,
@@ -384,11 +383,12 @@ auto EditorWorkspaceState::rebuildHierarchyModel() -> Tina::Core::Status{
                     .parentStableId = entity.parentStableEntityId,
                     .level = current.level,
                     .expandable = !children[current.index].empty(),
+                    .icon = kind->icon,
                     .parentRow = current.parentRow,
-                    .label = hierarchyLabelForStableId(*kindName,
+                    .label = hierarchyLabelForStableId(kind->name,
                                                        entity.stableEntityId,
                                                        entity.name),
-                    .kindName = *kindName,
+                    .kindName = kind->name,
                 });
                 for (auto child = children[current.index].rbegin();
                      child != children[current.index].rend(); ++child) {
@@ -454,9 +454,10 @@ auto EditorWorkspaceState::rebuildHierarchyModel() -> Tina::Core::Status{
                     ? 0U
                     : nodes[static_cast<Tina::Core::usize>(node.parentIndex)]
                           .stableNodeId;
-                auto kindName = world3DHierarchyKindName(node);
-                if (!kindName) {
-                    return Tina::Core::failure(std::move(kindName.error()));
+                auto kind = hierarchyKind(Editor::classifyWorld3DNodeTemplate(node),
+                                          Editor::world3DNodeTemplateRegistry(), World3DIcons);
+                if (!kind) {
+                    return Tina::Core::failure(std::move(kind.error()));
                 }
                 candidate.push_back({
                     .key = node.stableNodeId,
@@ -464,10 +465,11 @@ auto EditorWorkspaceState::rebuildHierarchyModel() -> Tina::Core::Status{
                     .parentStableId = parentStableId,
                     .level = current.level,
                     .expandable = !children[current.index].empty(),
+                    .icon = kind->icon,
                     .parentRow = current.parentRow,
-                    .label = hierarchyLabelForStableId(*kindName, node.stableNodeId,
+                    .label = hierarchyLabelForStableId(kind->name, node.stableNodeId,
                                                        node.name),
-                    .kindName = *kindName,
+                    .kindName = kind->name,
                 });
                 for (auto child = children[current.index].rbegin();
                      child != children[current.index].rend(); ++child) {
@@ -606,6 +608,11 @@ auto EditorWorkspaceState::hierarchyDataSource() noexcept -> UI::UITreeViewDataS
         .itemCount = &EditorWorkspaceState::hierarchyItemCount,
         .resolveItem = &EditorWorkspaceState::resolveHierarchyItem,
         .setItemExpanded = &EditorWorkspaceState::setHierarchyExpanded,
+        .findVisibleIndex = [](const void* state, UI::UITreeViewItemKey key) noexcept -> std::optional<u64> {
+            const auto* self = static_cast<const EditorWorkspaceState*>(state);
+            if (!self || key == UI::InvalidUITreeViewItemKey) return std::nullopt;
+            return self->visibleHierarchyIndex(key == HierarchyDocumentRootKey ? 0U : key);
+        },
     };
 }
 
@@ -630,6 +637,7 @@ auto EditorWorkspaceState::resolveHierarchyItem(const void* state, u64 logicalIn
         .enabled = true,
         .expandable = row.expandable,
         .expanded = row.expandable && (!self->hierarchyFilterUtf8_.empty() || !row.collapsed),
+        .icon = editorIconContent(row.icon).source,
     };
     return true;
 }
@@ -653,10 +661,10 @@ auto EditorWorkspaceState::setHierarchyExpanded(void* state, UI::UITreeViewItemK
 auto EditorWorkspaceState::hierarchyStableIdAtPosition(
     UI::UILogicalPoint position) const noexcept -> std::optional<u32>
 {
-    if (hierarchyTreeRect_.width <= 0.0F || hierarchyTreeRect_.height <= 0.0F ||
-        position.x < hierarchyTreeRect_.x || position.x >= hierarchyTreeRect_.right() ||
-        position.y < hierarchyTreeRect_.y || position.y >= hierarchyTreeRect_.bottom() ||
-        hierarchyTreeRowHeight_ <= 0.0F) {
+    // The scroll bar is part of the tree bounds, outside the row viewport.
+    if (!pointInRect(hierarchyTreeRect_, position) ||
+        position.x >= hierarchyTreeRect_.x + hierarchyTreeMetrics_.viewportSize.width ||
+        hierarchyTreeStyle_.rowHeight <= 0.0F) {
         return std::nullopt;
     }
     const float localY = position.y - hierarchyTreeRect_.y +
@@ -664,15 +672,11 @@ auto EditorWorkspaceState::hierarchyStableIdAtPosition(
     if (localY < 0.0F) {
         return std::nullopt;
     }
-    const u64 logicalIndex = static_cast<u64>(localY / hierarchyTreeRowHeight_);
-    if (logicalIndex >= hierarchyTreeMetrics_.logicalItemCount) {
+    const u64 logicalIndex = static_cast<u64>(localY / hierarchyTreeStyle_.rowHeight);
+    if (logicalIndex >= hierarchyTreeMetrics_.logicalItemCount || logicalIndex >= visibleHierarchyRows_.size()) {
         return std::nullopt;
     }
-    UI::UITreeViewItemDescriptor descriptor{};
-    if (!resolveHierarchyItem(this, logicalIndex, descriptor)) {
-        return std::nullopt;
-    }
-    return stableEntityIdForHierarchyItem(descriptor.key);
+    return hierarchyRows_[visibleHierarchyRows_[static_cast<Core::usize>(logicalIndex)]].stableId;
 }
 
 auto EditorWorkspaceState::hierarchyDropRequestAtPosition(
@@ -688,10 +692,8 @@ auto EditorWorkspaceState::hierarchyDropRequestAtPosition(
     }
     const float localY = position.y - hierarchyTreeRect_.y +
                          hierarchyTreeMetrics_.scrollOffset;
-    const float rowOffset = std::fmod(localY, hierarchyTreeRowHeight_);
-    const float rowFraction = hierarchyTreeRowHeight_ > 0.0F
-                                  ? rowOffset / hierarchyTreeRowHeight_
-                                  : 0.5F;
+    const float rowHeight = hierarchyTreeStyle_.rowHeight;
+    const float rowFraction = std::fmod(localY, rowHeight) / rowHeight;
     HierarchyDropIntent intent = HierarchyDropIntent::Reparent;
     if (*targetStableId != 0U && rowFraction < 0.25F) {
         intent = HierarchyDropIntent::ReorderBefore;
@@ -902,6 +904,23 @@ void EditorWorkspaceState::handleHierarchyPointerDown(
     if (!stableId.has_value() || *stableId == 0U ||
         (hierarchyDragStableId_ != 0U && input.pointer != hierarchyDragPointer_)) {
         return;
+    }
+    // Let TreeView own the expand/collapse button. Repeated clicks there
+    // must never arm the editor's double-click rename or drag gesture.
+    if (const auto* row = hierarchyRow(*stableId); row && row->expandable && row->visibleIndex) {
+        const auto& style = hierarchyTreeStyle_;
+        const float top = hierarchyTreeRect_.y + static_cast<float>(*row->visibleIndex) * style.rowHeight -
+                          hierarchyTreeMetrics_.scrollOffset;
+        const UI::UILogicalRect disclosure{
+            .x = hierarchyTreeRect_.x + hierarchyDisclosureInset(style, row->level),
+            .y = top + (style.rowHeight - style.disclosureExtent) * 0.5F,
+            .width = style.disclosureExtent,
+            .height = style.disclosureExtent,
+        };
+        if (pointInRect(disclosure, input.position)) {
+            hierarchyClick_.reset();
+            return;
+        }
     }
     hierarchyClick_.press(input, *stableId);
     hierarchyDragPointer_ = input.pointer;
