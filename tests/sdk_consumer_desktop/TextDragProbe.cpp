@@ -28,7 +28,15 @@ constexpr UI::UITextStyle Style{.logicalSize = Advance, .color = UI::rgb(0xFF000
                                 .pixelSnap = UI::UITextPixelSnap::RunOrigin};
 constexpr std::string_view Document = "生命魔法背包装备";
 constexpr std::u32string_view Original = U"生命魔法背包装备";
-constexpr std::u32string_view Reference = U"生命魔法背包装备技能书";
+constexpr std::u32string_view SingleReference = U"生命魔法背包装备技能书";
+constexpr std::u32string_view Reference = U"生命魔法背包装备技能书页";
+static_assert(Reference.starts_with(SingleReference) && SingleReference.starts_with(Original));
+// Exactly two full-width glyphs per row. The line stride and viewport edges
+// project to whole pixels at all five scales, independent of baseline snapping.
+constexpr u32 Columns = 2;
+constexpr float WrapWidth = 24, RowHeight = 20;
+static_assert(Columns * Advance <= WrapWidth && WrapWidth < (Columns + 1) * Advance);
+enum class Mode { Drag, Ime, Multiline };
 
 // Absolute times on the UI clock. Unchanged positions emit no move event.
 // caret and first are the expected insertion point and first visible character
@@ -79,14 +87,42 @@ constexpr ImeStep ImeSteps[]{
     {{}, {}, 0, View::Blurred, 0, 0},
 };
 
+// first is the document index at the top left. The original bottom rows are
+// 背包 / 装备. At the end of the preview they are 书页 / 装备, with the
+// insertion point on the downstream side of the wrap, just before 装.
+constexpr ImeStep WrappedSteps[]{
+    {{}, {}, 0, View::Wide, 0, 0},
+    {{}, {}, 0, View::Selected, 6, 4},
+    {Stage::Started, "技", 1, View::ShortPreview, 5, 4},
+    {Stage::Updated, "技能书页", 1, View::Preview, 5, 4},
+    {Stage::Updated, "技能书页", 2, View::Preview, 6, 4},
+    {Stage::Updated, "技能书页", 3, View::Preview, 7, 4},
+    {Stage::Updated, "技能书页", 4, View::Preview, 8, 6},
+    {Stage::Updated, "技能书页", 1, View::Preview, 5, 4},
+    {Stage::Updated, "技能书页", 4, View::Preview, 8, 6},
+    {Stage::Cancelled, {}, 0, View::Selected, 6, 4},
+    {Stage::Started, "技能书页", 3, View::Preview, 7, 4},
+    {Stage::Updated, "技能书页", 4, View::Preview, 8, 6},
+    {Stage::Ended, "技能书页", 0, View::Committed, 8, 6},
+    {{}, {}, 0, View::Committed, 8, 6},
+    {{}, {}, 0, View::Blurred, 8, 6}, // Keep vertical scroll after focus leaves.
+};
+
 struct Probe final : Core::IMonotonicClock {
-    bool ime = false;
+    Mode mode = Mode::Drag;
     P::WindowMetricsSnapshot metrics{};
     std::optional<P::TextInputPlacement> placement;
     usize step = 0, checked = 0;
 
-    usize frameCount() const { return ime ? std::size(ImeSteps) : std::size(Steps); }
-    int elapsedMs() const noexcept { return ime ? static_cast<int>(step) * 16 : Steps[step].ms; }
+    bool ime() const noexcept { return mode != Mode::Drag; }
+    bool wrapped() const noexcept { return mode == Mode::Multiline; }
+    const ImeStep& imeStep() const { return wrapped() ? WrappedSteps[step] : ImeSteps[step]; }
+    usize frameCount() const
+    {
+        if (!ime()) return std::size(Steps);
+        return wrapped() ? std::size(WrappedSteps) : std::size(ImeSteps);
+    }
+    int elapsedMs() const noexcept { return ime() ? static_cast<int>(step) * 16 : Steps[step].ms; }
     Core::MonotonicTimePoint now() const noexcept override
     {
         return Core::MonotonicTimePoint{} + std::chrono::milliseconds{elapsedMs()};
@@ -113,7 +149,7 @@ class InputBackend final : public P::IPlatformBackend {
         const auto& metrics = probe_.metrics;
         if (auto s = builder_.beginFrame({i + 1}); !s) return Core::failure(s.error());
         P::WindowInputSnapshot input{.window = metrics.window, .sourceMetricsRevision = metrics.revision};
-        if (auto s = probe_.ime ? appendIme(input, ImeSteps[i]) : appendPointer(input, i); !s)
+        if (auto s = probe_.ime() ? appendIme(input, probe_.imeStep()) : appendPointer(input, i); !s)
             return Core::failure(s.error());
         auto frame = builder_.finishFrame();
         if (!frame) return Core::failure(frame.error());
@@ -185,18 +221,25 @@ class EditState final : public IGameState {
         root_ = std::move(*root);
         auto ui = builder->treeUpdater(root_);
         if (!ui) return Core::failure(ui.error());
-        auto field = UI::makeTextEditElement(probe_.ime ? "生命魔法背包装备技能书" : Document);
+        const auto reference = probe_.wrapped() ? "生命魔法背包装备技能书页" : "生命魔法背包装备技能书";
+        auto field = UI::makeTextEditElement(probe_.ime() ? reference : Document);
         field.contentAlignment = {};
         field.visual = {.boxPaint = UI::makeSolidBox(UI::rgb(0))};
         field.textStyle = Style;
         field.layout.margin = {.left = Left, .top = Top};
-        field.layout.size.width = UI::UILayoutLength::Px(132);
-        field.layout.size.height = UI::UILayoutLength::Px(32);
+        field.layout.size.width = UI::UILayoutLength::Px(probe_.wrapped() ? 144 : 132);
+        field.layout.size.height = UI::UILayoutLength::Px(probe_.wrapped() ? 2 * RowHeight : 32);
+        if (probe_.wrapped())
+        {
+            field.textStyle->lineHeightScale = RowHeight / Advance;
+            field.textEditMultiline = {.enabled = true, .wrapMode = UI::UITextEditWrapMode::SoftWrap,
+                                       .maximumVisualLines = 5};
+        }
         auto edit = ui->createElement(root_.rootNodeId(), field);
         if (!edit) return Core::failure(edit.error());
         edit_ = *edit;
         narrow_ = field.layout;
-        narrow_.size.width = UI::UILayoutLength::Px(Visible * Advance + Stroke);
+        narrow_.size.width = UI::UILayoutLength::Px(probe_.wrapped() ? WrapWidth : Visible * Advance + Stroke);
         return ui->setTextEditPaint(edit_, {.selectionBackgroundColor = UI::rgb(0x00FF00),
                                            .caretColor = UI::rgb(0x0000FF)});
     }
@@ -209,22 +252,24 @@ class EditState final : public IGameState {
         if (i == 1)
         {
             if (auto s = ui->setLayoutStyle(edit_, narrow_); !s) return s;
-            if (!probe_.ime) return Core::success();
+            if (!probe_.ime()) return Core::success();
             if (auto s = ui->setText(edit_, Document); !s) return s;
             if (auto s = ui->requestFocus(edit_); !s) return s;
             if (auto s = ui->setTextSelection(edit_, {4, 6}); !s) return s;
         }
-        if (probe_.ime)
+        if (probe_.ime())
         {
-            const View view = ImeSteps[i].view;
+            const View view = probe_.imeStep().view;
             const bool committed = view == View::Committed || view == View::Blurred;
+            const auto replacement = probe_.wrapped() ? "生命魔法技能书页装备" : "生命魔法技能书装备";
+            const u32 end = probe_.wrapped() ? 8 : 7;
             auto text = ui->text(edit_);
             if (!text) return Core::failure(text.error());
-            if (*text != (committed ? "生命魔法技能书装备" : Document))
+            if (*text != (committed ? replacement : Document))
                 return Core::failure(probe_.error("Incorrect committed document during IME input"));
             auto selection = ui->textSelection(edit_);
             if (!selection) return Core::failure(selection.error());
-            if (*selection != (committed ? UI::UITextSelection{7, 7} : UI::UITextSelection{4, 6}))
+            if (*selection != (committed ? UI::UITextSelection{end, end} : UI::UITextSelection{4, 6}))
                 return Core::failure(probe_.error("Incorrect document selection during IME input"));
             return view == View::Blurred ? ui->clearFocus() : Core::success();
         }
@@ -246,6 +291,21 @@ class EditState final : public IGameState {
 };
 
 bool nearPixel(double a, double b) { return std::abs(a - b) < .001; }
+
+bool clippedToViewport(Render::UIDisplayListView list, const Render::UIDrawCommand& cmd,
+                       const Render::UIPixelRect& viewport)
+{
+    if (cmd.clip)
+    {
+        const auto* clip = list.resolveClip(cmd.clip);
+        return clip && *clip == viewport;
+    }
+    // The renderer elides redundant scissors for fully contained commands.
+    const auto& b = cmd.bounds;
+    return b.x >= viewport.x && b.y >= viewport.y &&
+           i64{b.x} + b.width <= i64{viewport.x} + viewport.width &&
+           i64{b.y} + b.height <= i64{viewport.y} + viewport.height;
+}
 
 class EditDevice final : public Render::IRenderDevice {
   public:
@@ -270,23 +330,24 @@ class EditDevice final : public Render::IRenderDevice {
                 glyphs_[index] = cmd.atlasUv;
                 origins_[index++] = cmd.vertices->topLeft;
             }
-            if (index != (probe_.ime ? Reference.size() : Original.size()))
+            const auto reference = probe_.wrapped() ? Reference : probe_.ime() ? SingleReference : Original;
+            if (index != reference.size())
                 return Core::failure(probe_.error("Incomplete wide reference"));
         }
-        else if (probe_.ime)
+        else if (probe_.ime())
         {
-            const auto& step = ImeSteps[i];
-            std::u32string_view line = U"生命魔法技能书装备";
-            if (step.view == View::Selected) line = Original;
-            if (step.view == View::ShortPreview) line = U"生命魔法技装备";
+            const auto& step = probe_.imeStep();
+            std::u32string_view text = probe_.wrapped() ? U"生命魔法技能书页装备" : U"生命魔法技能书装备";
+            if (step.view == View::Selected) text = Original;
+            if (step.view == View::ShortPreview) text = U"生命魔法技装备";
             const u32 anchor = step.view == View::Selected ? 4 : step.caret;
-            if (auto s = checkLine(list, line, step.first, step.caret, anchor, step.view); !s)
+            if (auto s = checkText(list, text, step.first, step.caret, anchor, step.view); !s)
                 return Core::failure(s.error());
         }
         else if (i >= 2)
         {
             const auto& step = Steps[i];
-            if (auto s = checkLine(list, Original, step.first, step.caret, Anchor, View::Selected); !s)
+            if (auto s = checkText(list, Original, step.first, step.caret, Anchor, View::Selected); !s)
                 return Core::failure(s.error());
         }
         ++probe_.checked;
@@ -297,73 +358,92 @@ class EditDevice final : public Render::IRenderDevice {
     void shutdown() noexcept override {}
 
   private:
-    Core::Status checkLine(Render::UIDisplayListView list, std::u32string_view line,
+    Core::Status checkText(Render::UIDisplayListView list, std::u32string_view text,
                            u32 first, u32 caretIndex, u32 anchorIndex, View view)
     {
         const bool focused = view != View::Blurred;
         const bool preview = view == View::ShortPreview || view == View::Preview;
-        const float logical = Left - first * Advance;
+        const bool wrapped = probe_.wrapped();
+        const float logical = wrapped ? Left : Left - first * Advance;
+        const float height = wrapped ? RowHeight : Advance * Style.lineHeightScale;
+        const auto offsetX = [=](usize slot) { return (wrapped ? slot % Columns : slot) * Advance; };
+        const auto offsetY = [=](usize slot) {
+            // Glyphs with overhang can be submitted from above the clip, too.
+            return wrapped ? (static_cast<float>(slot / Columns) - first / Columns) * height : 0.F;
+        };
         const auto& placement = probe_.placement;
         if (placement.has_value() != focused) return Core::failure(probe_.error("Missing or stale placement"));
-        const float height = Advance * Style.lineHeightScale;
         if (placement && (placement->window != probe_.metrics.window ||
-            !nearPixel(placement->caret.x, logical + caretIndex * Advance) || !nearPixel(placement->caret.y, Top) ||
+            !nearPixel(placement->caret.x, logical + offsetX(caretIndex)) ||
+            !nearPixel(placement->caret.y, Top + offsetY(caretIndex)) ||
             !nearPixel(placement->caret.width, Stroke) || !nearPixel(placement->caret.height, height)))
             return Core::failure(probe_.error("Incorrect logical text input placement"));
 
         const float scale = static_cast<float>(probe_.metrics.framebufferExtent.width) / probe_.metrics.logicalExtent.width;
         const float origin = std::round(logical * scale);
         const float shift = origin - std::round(Left * scale);
-        const float caret = origin + caretIndex * Advance * scale;
-        const float anchor = origin + anchorIndex * Advance * scale;
+        const float caret = origin + offsetX(caretIndex) * scale;
+        const float anchor = origin + offsetX(anchorIndex) * scale;
+        // The selection covers 背包 to the end of its row. The caret starts the next row.
+        const float selectionEnd = wrapped ? origin + Columns * Advance * scale : caret;
+        const Render::UIPixelRect viewport{static_cast<i32>(Left * scale), static_cast<i32>(Top * scale),
+            static_cast<u32>(WrapWidth * scale), static_cast<u32>(2 * RowHeight * scale)};
         std::array<bool, Reference.size()> seen{};
-        bool selected = false, cursor = false;
+        std::optional<float> selectionY;
+        bool cursor = false;
         for (const auto& cmd : list.commands())
         {
+            constexpr Render::UIPremultipliedRgba8 green{0, 255, 0, 255}, blue{0, 0, 255, 255};
+            if (wrapped && (cmd.kind == Render::UIDrawCommandKind::Glyph || cmd.color == green || cmd.color == blue) &&
+                !clippedToViewport(list, cmd, viewport))
+                return Core::failure(probe_.error("Incorrect wrapped text clip"));
             if (cmd.kind == Render::UIDrawCommandKind::Glyph)
             {
                 const auto it = std::ranges::find(glyphs_, cmd.atlasUv);
                 const auto index = static_cast<usize>(it - glyphs_.begin());
                 if (it == glyphs_.end()) return Core::failure(probe_.error("Unrecognized glyph"));
                 // A replacement can move the suffix as well as the viewport.
-                const auto slot = line.find(Reference[index]);
-                if (slot == line.npos || seen[slot] || !cmd.vertices || cursor ||
+                const auto slot = text.find(Reference[index]);
+                if (slot == text.npos || seen[slot] || !cmd.vertices || cursor ||
                     !nearPixel(cmd.vertices->topLeft.x, origins_[index].x + shift +
-                        (static_cast<float>(slot) - static_cast<float>(index)) * Advance * scale) ||
-                    !nearPixel(cmd.vertices->topLeft.y, origins_[index].y))
+                        (offsetX(slot) - static_cast<float>(index) * Advance) * scale) ||
+                    !nearPixel(cmd.vertices->topLeft.y, origins_[index].y + offsetY(slot) * scale))
                     return Core::failure(probe_.error("Glyph did not follow the scrolled run"));
-                const bool inPreedit = preview && slot >= 4 && slot < line.size() - 2;
+                const bool inPreedit = preview && slot >= 4 && slot < text.size() - 2;
                 constexpr Render::UIPremultipliedRgba8 body{255, 0, 0, 255};
                 const bool tinted = cmd.color != body;
-                if (probe_.ime && (cmd.color.transparent() || tinted != inPreedit))
+                if (probe_.ime() && (cmd.color.transparent() || tinted != inPreedit))
                     return Core::failure(probe_.error("Wrong preedit tint range"));
                 seen[slot] = true;
             }
-            else if (cmd.color == Render::UIPremultipliedRgba8{0, 255, 0, 255})
+            else if (cmd.color == green)
             {
-                if (selected || cursor || seen[first] || !cmd.vertices ||
-                    !nearPixel(cmd.vertices->topLeft.x, std::min(anchor, caret)) ||
-                    !nearPixel(cmd.vertices->topRight.x, std::max(anchor, caret)))
+                if (selectionY || cursor || seen[first] || !cmd.vertices ||
+                    !nearPixel(cmd.vertices->topLeft.x, std::min(anchor, selectionEnd)) ||
+                    !nearPixel(cmd.vertices->topRight.x, std::max(anchor, selectionEnd)) ||
+                    !nearPixel(cmd.vertices->bottomLeft.y, cmd.vertices->topLeft.y + height * scale))
                     return Core::failure(probe_.error("Selection did not follow the scrolled run"));
-                selected = true;
+                selectionY = cmd.vertices->topLeft.y;
             }
-            else if (cmd.color == Render::UIPremultipliedRgba8{0, 0, 255, 255})
+            else if (cmd.color == blue)
             {
                 if (cursor || !cmd.vertices || !nearPixel(cmd.vertices->topLeft.x, caret) ||
                     !nearPixel(cmd.vertices->topRight.x, caret + Stroke * scale))
                     return Core::failure(probe_.error("Caret did not follow the scrolled run"));
-                // The baseline can snap by half a pixel, but horizontal edits must not move it.
+                // Only the row changes. The snapped baseline offset must stay constant.
                 const float y = cmd.vertices->topLeft.y;
-                if (std::abs(y - Top * scale) > .501F || !nearPixel(cmd.vertices->bottomLeft.y, y + height * scale) ||
-                    (caretY_ && !nearPixel(y, *caretY_)))
-                    return Core::failure(probe_.error("Caret moved vertically or changed height"));
-                caretY_ = y;
+                const float top = y - offsetY(caretIndex) * scale;
+                if (std::abs(top - Top * scale) > .501F || !nearPixel(cmd.vertices->bottomLeft.y, y + height * scale) ||
+                    (selectionY && !nearPixel(*selectionY, top)) || (caretY_ && !nearPixel(top, *caretY_)))
+                    return Core::failure(probe_.error("Incorrect caret or selection row geometry"));
+                caretY_ = top;
                 cursor = true;
             }
         }
-        for (u32 j = first; j < first + Visible; ++j)
+        const usize end = std::min<usize>(text.size(), first + Visible);
+        for (usize j = first; j < end; ++j)
             if (!seen[j]) return Core::failure(probe_.error("Missing visible glyph"));
-        if (cursor != focused || selected != (caretIndex != anchorIndex))
+        if (cursor != focused || selectionY.has_value() != (caretIndex != anchorIndex))
             return Core::failure(probe_.error("Missing or stale selection/caret"));
         return Core::success();
     }
@@ -386,14 +466,14 @@ class Application final : public IGameApplication {
     const Probe& probe_;
 };
 
-Core::Status run(const Desktop::UiFontFile& font, u32 percent, bool ime)
+Core::Status run(const Desktop::UiFontFile& font, u32 percent, Mode mode)
 {
     auto pool = Core::GenerationPool<int, P::WindowRegistryTag>::Create(1);
     if (!pool) return Core::failure(pool.error());
     auto window = pool->tryEmplace(0);
     if (!window) return Core::failure(window.error());
     Probe probe;
-    probe.ime = ime;
+    probe.mode = mode;
     probe.metrics = {.window = *window, .logicalExtent = {160, 64},
                      .framebufferExtent = {160 * percent / 100, 64 * percent / 100},
                      .contentScale = {percent / 100.F, percent / 100.F},
@@ -435,17 +515,20 @@ Core::Status run(const Desktop::UiFontFile& font, u32 percent, bool ime)
     if (*exit != RunExitReason::PrimaryWindowRequestedClose || probe.checked != probe.frameCount())
         return Core::failure(probe.error("Incomplete input sequence"));
     std::cout << "scale=" << percent << "% frames=" << probe.checked
-              << (ime ? " imeFrames=" : " dragFrames=") << probe.checked - (ime ? 1 : 2) << '\n';
+              << (probe.wrapped() ? " wrappedImeFrames=" : probe.ime() ? " imeFrames=" : " dragFrames=")
+              << probe.checked - (probe.ime() ? 1 : 2) << '\n';
     return Core::success();
 }
 } // namespace
 
 int main(int argc, char** argv)
 {
-    const bool ime = argc == 2 && std::string_view{argv[1]} == "--ime";
-    if (argc != 1 && !ime)
+    Mode mode = Mode::Drag;
+    if (argc == 2 && std::string_view{argv[1]} == "--ime") mode = Mode::Ime;
+    else if (argc == 2 && std::string_view{argv[1]} == "--ime-multiline") mode = Mode::Multiline;
+    else if (argc != 1)
     {
-        std::cerr << "Usage: tina_sdk_text_drag_probe [--ime]\n";
+        std::cerr << "Usage: tina_sdk_text_drag_probe [--ime|--ime-multiline]\n";
         return 1;
     }
     auto font = Desktop::resolveUiFontBytes();
@@ -456,7 +539,7 @@ int main(int argc, char** argv)
     }
     for (const u32 percent : {100U, 125U, 150U, 175U, 200U})
     {
-        if (auto status = run(*font, percent, ime); !status)
+        if (auto status = run(*font, percent, mode); !status)
         {
             std::cerr << status.error().message << '\n';
             return 1;
