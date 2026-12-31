@@ -75,6 +75,11 @@ struct TextShaper::Impl final {
     std::pmr::vector<u32> clusterBoundaries;
     std::pmr::vector<ShapedGlyph> glyphs;
     std::pmr::vector<UITextScalarMetrics> scalars;
+    // A slot identifies the last successful shape only within this generation.
+    // Oversized runs use scratch alone and have no reusable slot.
+    static constexpr usize MaxInternedRuns = 128;
+    u64 internGeneration = 0;
+    usize lastInternedSlot = MaxInternedRuns;
     std::pmr::vector<InternedRun> interned;
     std::pmr::vector<char> internedText;
     std::pmr::vector<ShapedGlyph> internedGlyphs;

@@ -819,6 +819,76 @@ TEST(FreeTypeTextRasterizerTests, MsdfPixelsAreSharedAcrossFontSizesAndAnisotrop
     EXPECT_FLOAT_EQ(large->metrics.measuredSize.width, 2.0F * firstMetrics.measuredSize.width);
 }
 
+TEST(FreeTypeTextRasterizerTests, PaintReusesInterleavedRunsWithCurrentScalarsAndCoverage)
+{
+    const auto font = loadFontBytes(resolveOptionalFontPath());
+    if (font.empty()) { GTEST_SKIP() << "No outline font fixture"; }
+    auto rasterizer = UI::createFreeTypeTextRasterizer({.maxGlyphsPerRaster = 4, .maxTextBytes = 8}).value();
+    const auto face = rasterizer->openFace(font).value();
+    std::string label = "A中";
+    const auto first = rasterizer->raster(face, label, {}).value();
+    ASSERT_EQ(first.glyphs.size(), 2U);
+    ASSERT_EQ(first.scalars.size(), 2U);
+    const auto latin = first.glyphs.front();
+    const auto chinese = first.glyphs.back();
+    const auto caret = first.scalars.back().visualEndX;
+    const usize firstBytes = first.coverage.size();
+    label[0] = 'B';
+    const auto second = rasterizer->raster(face, label, {}).value();
+    ASSERT_EQ(second.glyphs.size(), 2U);
+    const auto other = second.glyphs.front();
+    ASSERT_NE(other.glyphIndex, latin.glyphIndex);
+    const usize currentBytes = second.coverage.size();
+    EXPECT_GT(currentBytes, firstBytes);
+
+    const auto paint = rasterizer->raster(face, "A中", {}, {2.0F, 1.5F}).value();
+    ASSERT_EQ(paint.glyphs.size(), 2U);
+    ASSERT_EQ(paint.scalars.size(), 2U);
+    EXPECT_EQ(paint.glyphs.front().glyphIndex, latin.glyphIndex);
+    EXPECT_EQ(paint.glyphs.back().coverageOffset, chinese.coverageOffset);
+    EXPECT_EQ(paint.glyphs.back().originX, chinese.originX);
+    EXPECT_EQ(paint.scalars.back().visualEndX, caret);
+    EXPECT_EQ(paint.coverage.size(), currentBytes);
+    EXPECT_FALSE(rasterizer->raster(face, "A中", {.advanceScale = 0.0F}));
+    EXPECT_FALSE(rasterizer->raster(face, "A中", {}, {0.0F, 1.0F}));
+
+    // A geometry-only miss recycles slot zero, without touching the image cache.
+    ASSERT_TRUE(rasterizer->measure(face, "B", {}));
+    const auto replaced = rasterizer->raster(face, "B", {}).value();
+    ASSERT_EQ(replaced.glyphs.size(), 1U);
+    EXPECT_EQ(replaced.glyphs.front().glyphIndex, other.glyphIndex);
+    ASSERT_TRUE(rasterizer->closeFace(face));
+    EXPECT_FALSE(rasterizer->raster(face, "B", {}));
+    const auto reopened = rasterizer->openFace(font).value();
+    const auto fresh = rasterizer->raster(reopened, "B", {}).value();
+    ASSERT_EQ(fresh.glyphs.size(), 1U);
+    EXPECT_EQ(fresh.glyphs.front().face, reopened);
+    EXPECT_FALSE(fresh.coverage.empty());
+}
+
+TEST(FreeTypeTextRasterizerTests, ScratchWrapAndPartialImageFailureCannotPublishStaleGlyphs)
+{
+    const auto font = loadFontBytes(resolveOptionalFontPath());
+    if (font.empty()) { GTEST_SKIP() << "No outline font fixture"; }
+    auto rasterizer = UI::createFreeTypeTextRasterizer({.maxGlyphsPerRaster = 4, .glyphImageCapacity = 2}).value();
+    const auto face = rasterizer->openFace(font).value();
+    const auto a = rasterizer->raster(face, "A", {}).value().glyphs.front().glyphIndex;
+    const auto b = rasterizer->raster(face, "B", {}).value().glyphs.front().glyphIndex;
+    ASSERT_NE(a, b);
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        // B succeeds before C exhausts the image budget. A retry must fail again.
+        EXPECT_FALSE(rasterizer->raster(face, "BC", {}));
+        const auto full = rasterizer->raster(face, "BABA", {}).value();
+        ASSERT_EQ(full.glyphs.size(), 4U);
+        EXPECT_EQ(full.glyphs[0].glyphIndex, b);
+        EXPECT_EQ(full.glyphs[3].glyphIndex, a);
+        const auto single = rasterizer->raster(face, "A", {}).value();
+        ASSERT_EQ(single.glyphs.size(), 1U);
+        EXPECT_EQ(single.glyphs.front().glyphIndex, a);
+    }
+}
+
 TEST(FreeTypeTextRasterizerTests, CachedSpaceKeepsNominalAdvanceSeparateFromTabAndFontSize)
 {
     const auto font = loadFontBytes(resolveOptionalFontPath());
@@ -1007,6 +1077,18 @@ TEST(FreeTypeTextRasterizerTests, ColorEmojiFallbackPreservesZwjLigatureAndPremu
         EXPECT_LE(batch->coverage[index + 2U], batch->coverage[index + 3U]);
     }
     EXPECT_TRUE(hasColor);
+    // A different device scale must recheck the color strike budget even on a shape hit.
+    EXPECT_FALSE(rasterizer->raster(primary, "😀👩‍💻", {.logicalSize = 32.0F}, {32.0F, 1.0F}));
+    // A preceding outline must not make the entire mixed run scale independent.
+    const auto mixed = rasterizer->raster(primary, "A😀", {.logicalSize = 32.0F}).value();
+    ASSERT_EQ(mixed.glyphs.size(), 2U);
+    EXPECT_EQ(mixed.glyphs[0].imageKind, UI::UIGlyphImageKind::Msdf);
+    EXPECT_EQ(mixed.glyphs[1].imageKind, UI::UIGlyphImageKind::Color);
+    EXPECT_FALSE(rasterizer->raster(primary, "A😀", {.logicalSize = 32.0F}, {1.0F, 32.0F}));
+    ASSERT_TRUE(rasterizer->setFallbackChain({}));
+    const auto noFallback = rasterizer->raster(primary, "😀👩‍💻", {.logicalSize = 32.0F}).value();
+    ASSERT_FALSE(noFallback.glyphs.empty());
+    EXPECT_EQ(noFallback.glyphs.front().face, primary);
 }
 
 TEST(FreeTypeTextRasterizerTests, BakedSeedRoundTripsAndRejectsStaleOrTruncatedData)

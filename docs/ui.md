@@ -1066,6 +1066,12 @@ FreeType 在首次绘制字形时，把字体单位下的标称水平进距和�
 实际排版仍使用整形结果 `advance`，保留字偶距、组合标记和制表符间距。
 每个缓存项增加 8 字节，默认 4096 项共增加 32 KiB。预烘焙字形也在首次使用时查询，不改变 `.tmsdf` 格式。
 
+预检和绘制仍分别校验文字。FreeType 在原有单次字形缓冲区内保留最近组装的多段字形，按整形缓存的代次和槽位复用。
+整段都是 MSDF 时可跨 DPI 复用。含彩色位图的行还要求横纵缩放比例一致。命中后仍从当前整形结果取得光标映射，
+并返回当前有效的像素范围。
+缓冲区空间不足时清空这些记录再组装，单段上限仍为 `maxGlyphsPerRaster`。整形缓存重置、字体链变化或
+新增预烘焙字形会使旧记录失效。失败的批次不能复用。调用方仍须在下一次字体操作前用完借用的视图。
+
 FreeType 是可选 adapter 中的字体/轮廓/color reader，普通轮廓由 msdfgen 生成距离场，HarfBuzz/FriBidi 负责整形/双向顺序。字体 fixture 优先由 `TINA_UI_FONT_PATH` 注入；未加载字体时 placeholder
 路径不能冒充 CJK 视觉通过。Windows GLFW adapter 已提供 IMM32 preedit/commit/cancel，以及由 committed
 caret geometry 驱动的 DPI-scaled composition/candidate placement；poll-local 有界队列保留 composition 顺序、
