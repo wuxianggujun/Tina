@@ -1,6 +1,7 @@
 #include "EditorIconResources.hpp"
 
 #include <tina/render/RenderErrors.hpp>
+#include <tina/ui/UIPaint.hpp>
 
 #include <array>
 #include <cstddef>
@@ -15,16 +16,59 @@ namespace {
 using EditorIconAtlasPixels =
     std::array<std::byte, EditorIconAtlasWidth * EditorIconAtlasHeight * 4U>;
 
+// TreeView takes an image source with no per-row tint. Colour the dedicated
+// node glyphs once on upload. Commands stay white for the theme's state tint.
+[[nodiscard]] constexpr UI::UIStraightSrgba8Color atlasInk(EditorIcon icon) noexcept
+{
+    switch (icon) {
+    case EditorIcon::Scene:
+    case EditorIcon::Node2D:
+    case EditorIcon::Node3D:
+    case EditorIcon::Marker:
+        return UI::rgb(0xB8C6DA);
+    case EditorIcon::Sprite:
+    case EditorIcon::AnimatedSprite:
+    case EditorIcon::TileMap:
+    case EditorIcon::Mesh:
+    case EditorIcon::SkinnedMesh:
+    case EditorIcon::Camera:
+        return UI::rgb(0x91C6FF);
+    case EditorIcon::PointLight:
+    case EditorIcon::DirectionalLight:
+    case EditorIcon::SpotLight:
+    case EditorIcon::Occluder:
+    case EditorIcon::Emitter:
+        return UI::rgb(0xF6CE88);
+    case EditorIcon::StaticBody:
+    case EditorIcon::RigidBody:
+    case EditorIcon::CharacterBody:
+    case EditorIcon::Area:
+    case EditorIcon::CollisionShape:
+    case EditorIcon::Navigation:
+        return UI::rgb(0x87DBCA);
+    case EditorIcon::AudioPlayer:
+    case EditorIcon::Prefab:
+        return UI::rgb(0xCBB3FF);
+    default:
+        return UI::rgb(0xFFFFFF);
+    }
+}
+
 [[nodiscard]] EditorIconAtlasPixels expandEditorIconAtlasRgba8() noexcept
 {
     EditorIconAtlasPixels pixels{};
-    for (Core::usize pixelIndex = 0; pixelIndex < EditorIconAtlasAlpha.size();
-         ++pixelIndex) {
-        const Core::usize offset = pixelIndex * 4U;
-        pixels[offset] = std::byte{255};
-        pixels[offset + 1U] = std::byte{255};
-        pixels[offset + 2U] = std::byte{255};
-        pixels[offset + 3U] = static_cast<std::byte>(EditorIconAtlasAlpha[pixelIndex]);
+    for (Core::u32 i = 0; i < EditorIconCount; ++i) {
+        const auto& rect = EditorIconAtlasRects[i];
+        const auto ink = atlasInk(static_cast<EditorIcon>(i));
+        for (Core::u32 y = rect.y; y < rect.y + rect.height; ++y) {
+            for (Core::u32 x = rect.x; x < rect.x + rect.width; ++x) {
+                const Core::usize pixel = y * EditorIconAtlasWidth + x;
+                pixels[pixel * 4U] = std::byte{ink.red};
+                pixels[pixel * 4U + 1U] = std::byte{ink.green};
+                pixels[pixel * 4U + 2U] = std::byte{ink.blue};
+                pixels[pixel * 4U + 3U] = std::byte{EditorIconAtlasAlpha[pixel]};
+            }
+        }
     }
     return pixels;
 }
