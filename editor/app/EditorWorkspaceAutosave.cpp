@@ -261,6 +261,31 @@ try {
                               "TileMap backup recovery allocation failed");
 }
 
+[[nodiscard]] Core::Status checkTilesetBackup(
+    const std::filesystem::path& path, Core::AssetId mapId, Core::AssetId tilesetId)
+{
+    std::error_code error;
+    if (!autosaveFileExists(path, error))
+        return Core::failure(Core::CoreErrorCode::Io, "Cannot check a TileMap backup");
+    auto package = openAutosavePackage(path);
+    if (!package) return Core::failure(std::move(package.error()));
+    auto root = tileMapBackupRoot(*package, mapId);
+    if (!root) return Core::failure(std::move(root.error()));
+    bool found = false;
+    for (u32 i = 0; i < root->header().dependencyCount; ++i) {
+        const auto dependency = root->dependency(i);
+        if (!dependency) return Core::failure(Core::CoreErrorCode::Io, "Invalid TileMap backup dependency");
+        if (dependency->expectedKind == AssetFormat::AssetKind::TileMapChunk) continue;
+        if (found || dependency->expectedKind != AssetFormat::AssetKind::Tileset)
+            return Core::failure(Core::CoreErrorCode::Io, "Unexpected TileMap backup dependency");
+        if (dependency->assetId == tilesetId) return Core::failure(Editor::EditorErrorCode::InvalidAuthoringOperation,
+            "A TileMap backup uses this grid. Resolve the backup first");
+        found = true;
+    }
+    if (!found) return Core::failure(Core::CoreErrorCode::Io, "TileMap backup has no Tileset");
+    return Core::success();
+}
+
 } // namespace
 
 Core::Status EditorWorkspaceState::checkTilesetBackups(Core::AssetId id) const try
@@ -277,22 +302,8 @@ Core::Status EditorWorkspaceState::checkTilesetBackups(Core::AssetId id) const t
         if (!name.starts_with(prefix)) continue;
         const auto mapId = Core::AssetId::parseCanonical(std::string_view{name}.substr(prefix.size()));
         if (!mapId) continue;
-        if (!autosaveFileExists(backup.path(), error))
-            return Core::failure(Core::CoreErrorCode::Io, "Cannot check a TileMap backup");
-        auto package = openAutosavePackage(backup.path());
-        if (!package) return Core::failure(std::move(package.error()));
-        auto root = tileMapBackupRoot(*package, *mapId);
-        if (!root) return Core::failure(std::move(root.error()));
-        bool found = false;
-        for (u32 i = 0; i < root->header().dependencyCount; ++i) {
-            const auto dependency = root->dependency(i);
-            if (!dependency) return Core::failure(Core::CoreErrorCode::Io, "Invalid TileMap backup dependency");
-            if (dependency->expectedKind != AssetFormat::AssetKind::Tileset) continue;
-            if (dependency->assetId == id) return Core::failure(Editor::EditorErrorCode::InvalidAuthoringOperation,
-                "A TileMap backup uses this grid. Resolve the backup first");
-            found = true;
-        }
-        if (!found) return Core::failure(Core::CoreErrorCode::Io, "TileMap backup has no Tileset");
+        if (auto status = checkTilesetBackup(backup.path(), *mapId, id); !status)
+            return Core::failure(std::move(status.error()).withContext("TileMap backup", name));
     }
     return Core::success();
 } catch (const std::filesystem::filesystem_error&) {
