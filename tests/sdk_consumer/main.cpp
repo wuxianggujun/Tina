@@ -176,5 +176,11 @@ int main()
     }
 
     std::cout << "{\"status\":\"ok\",\"consumer\":\"installed-tina-sdk\"}\n";
+    std::cout.flush();
+    if (!std::cout)
+    {
+        std::cerr << "Failed to write the installed Tina SDK consumer result to stdout\n";
+        return 1;
+    }
     return 0;
 }
