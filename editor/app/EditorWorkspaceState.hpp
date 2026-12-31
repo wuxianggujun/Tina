@@ -859,6 +859,14 @@ struct TileObjectShape final {
     bool operator==(const TileObjectShape&) const = default;
 };
 
+struct TileObjectProjection final {
+    // Three projected points describe the affine camera, including isometric views.
+    std::array<UI::UILogicalPoint, 3> basis{};
+    std::optional<TileObjectShape> preview{};
+    AssetFormat::TileMapObjectId selected{}, replaced{};
+    bool operator==(const TileObjectProjection&) const = default;
+};
+
 struct TileObjectDrag final {
     AssetFormat::TileMapObjectId id{};
     UI::UILogicalPoint start{}, current{};
@@ -6658,8 +6666,7 @@ class EditorWorkspaceState final : public Tina::IGameState {
     std::optional<AssetFormat::TileMapObjectKind> tileObjectPlacement_{};
     bool tileObjectRevealPending_ = false;
     std::vector<UI::UICanvasCommand> tileObjectCanvas_{};
-    // A 2D projection is affine. Three points capture pan, zoom and isometric basis.
-    std::optional<std::array<UI::UILogicalPoint, 3>> tileObjectProjection_{};
+    std::optional<TileObjectProjection> tileObjectProjection_{};
     std::vector<TileLayerRow> tileLayerRows_{};
     u64 tileLayerRowsRevision_ = 0;
     bool tileLayerRevealPending_ = false;

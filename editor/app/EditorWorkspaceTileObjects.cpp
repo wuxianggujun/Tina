@@ -372,13 +372,15 @@ Core::Status EditorWorkspaceState::updateTileObjectOverlay(PrimaryWindowUITreeUp
         const auto p = projectViewportWorldPoint({x, y, 0.0F}).screen;
         return UI::UILogicalPoint{p.x - rect.x, p.y - rect.y};
     };
-    if (!tileStroke_.captured && !tileObjectPlacement_) {
-        const std::array basis{project(0, 0), project(1, 0), project(0, 1)};
-        if (tileObjectProjection_ == basis) return Core::success();
-        tileObjectProjection_ = basis;
-    } else {
-        tileObjectProjection_.reset();
-    }
+    // Map edits invalidate this in rebuildTileObjects. During a gesture only
+    // the resulting shape matters, even if the pointer moved within a cell.
+    const TileObjectProjection projection{
+        .basis = {project(0, 0), project(1, 0), project(0, 1)},
+        .preview = tileObjectPreview(),
+        .selected = tileStroke_.captured ? tileStroke_.object.id : tileLayers_.selectedObject,
+        .replaced = tileStroke_.object.id,
+    };
+    if (tileObjectProjection_ == projection) return Core::success();
     commands.clear();
     commands.reserve((tileObjectRows_.size() + 1U) * 4U + 2U);
     const auto draw = [&](const TileObjectShape& shape, UI::UIStraightSrgba8Color color, bool selected) {
@@ -405,19 +407,21 @@ Core::Status EditorWorkspaceState::updateTileObjectOverlay(PrimaryWindowUITreeUp
             commands.push_back({.bounds = {corners[2].x - 4, corners[2].y - 4, 8, 8}, .color = color});
         }
     };
-    const auto preview = tileObjectPreview();
-    const auto selected = tileStroke_.captured ? tileStroke_.object.id : tileLayers_.selectedObject;
+    const auto& preview = projection.preview;
     const auto normal = activeTileLayer()->locked ? UI::rgb(0xA8B4C0, 215) : UI::rgb(0x8BE8CC, 235);
     for (const auto& row : tileObjectRows_) {
-        if (!row.visible || (preview && row.id == tileStroke_.object.id)) continue;
-        draw(row.shape, row.id == selected ? UI::rgb(0x80BFFF, 255) : normal, row.id == selected);
+        if (!row.visible || (preview && row.id == projection.replaced)) continue;
+        const bool selected = row.id == projection.selected;
+        draw(row.shape, selected ? UI::rgb(0x80BFFF, 255) : normal, selected);
     }
     if (preview) {
         const bool valid = fitsMap(*preview, static_cast<float>(tileMapWidthCells_) * tileMapCellSize_,
                                    static_cast<float>(tileMapHeightCells_) * tileMapCellSize_);
         draw(*preview, valid ? UI::rgb(0x80BFFF, 255) : UI::rgb(0xFFB444, 255), true);
     }
-    return tree.setCanvasCommands(tileObjectOverlay_, commands);
+    if (auto status = tree.setCanvasCommands(tileObjectOverlay_, commands); !status) return status;
+    tileObjectProjection_ = projection;
+    return Core::success();
 } catch (const std::bad_alloc&) {
     return Core::failure(Core::CoreErrorCode::OutOfMemory, "TileMap object overlay allocation failed");
 }

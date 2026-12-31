@@ -2394,8 +2394,9 @@ auto EditorWorkspaceState::executeEditorCommand(
         counters_.tileMapGameplaySourceRevision = generated->sourceDocumentRevision();
         ++counters_.authoringEdits;
         requiresPreviewValidation = true;
-        authoringFeedback_ = std::format("World2D gameplay from layer #{} · {} spawns", sourceLayer,
-                                         generated->records().size());
+        const auto count = generated->records().size();
+        authoringFeedback_ = std::format("World2D gameplay from layer #{} · {} {}", sourceLayer,
+                                         count, count == 1U ? "spawn" : "spawns");
         break;
     }
     case EditorCommand::AnimationTogglePlayback:

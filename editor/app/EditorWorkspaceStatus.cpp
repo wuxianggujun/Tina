@@ -1233,7 +1233,11 @@ auto EditorWorkspaceState::refreshMainMenuUi(
             return status;
         }
     }
-    if (tileMapContext) {
+    if (objectLayerActive()) {
+        if (auto status = tree.setEnabled(editCopyMenuItem_, false); !status) return status;
+        if (auto status = tree.setEnabled(editPasteMenuItem_, false); !status) return status;
+        if (auto status = mirrorEnabled(deleteTileObjectButton_, editDeleteMenuItem_); !status) return status;
+    } else if (tileMapContext) {
         const std::array items{editCopyMenuItem_, editPasteMenuItem_, editDeleteMenuItem_};
         for (Core::usize i = 0; i < items.size(); ++i) {
             if (auto status = mirrorEnabled(tileRegionButtons_[i], items[i]); !status) return status;

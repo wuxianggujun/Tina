@@ -1082,9 +1082,7 @@ auto EditorWorkspaceState::refreshViewportToolUi(Tina::PrimaryWindowUITreeUpdate
             !status) return status;
         if (auto status = tree.setLayoutStyle(tileRegionButtons_[index], tileRegionLayouts_[index]);
             !status) return status;
-        const bool enabled = objects ? index == 2U && !interactionActive &&
-            tileLayerCommandAvailability(EditorCommand::DeleteTileObject).enabled : regionEnabled && regionAvailable[index];
-        if (auto status = tree.setEnabled(tileRegionButtons_[index], enabled);
+        if (auto status = tree.setEnabled(tileRegionButtons_[index], regionEnabled && regionAvailable[index]);
             !status) return status;
         const bool active = marqueeSelectionMode_ == marqueeModes[index];
         if (auto status = tree.setRadioButtonSelected(marqueeModeButtons_[index], active); !status) {
