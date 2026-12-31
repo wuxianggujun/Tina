@@ -258,11 +258,9 @@ void EditorWorkspaceState::updateHierarchyVisibility() noexcept
 
 auto EditorWorkspaceState::hierarchyCountText() const -> std::string
 {
-    if (!hierarchyFilterUtf8_.empty()) {
-        return std::to_string(hierarchyMatchCount_) + (hierarchyMatchCount_ == 1U ? " match" : " matches");
-    }
     const auto count = hierarchyRows_.empty() ? 0U : hierarchyRows_.size() - 1U;
-    return std::to_string(count) + (count == 1U ? " node" : " nodes");
+    if (hierarchyFilterUtf8_.empty()) return std::to_string(count);
+    return std::to_string(hierarchyMatchCount_) + "/" + std::to_string(count);
 }
 
 auto EditorWorkspaceState::visibleHierarchyIndex(u64 stableId) const noexcept -> std::optional<u64>
@@ -824,13 +822,16 @@ auto EditorWorkspaceState::updateHierarchyPreselectionVisual(
     }
     const float contentOriginX = dockRect->x + leftDockLayout_.padding.left;
     const float contentOriginY = dockRect->y + leftDockLayout_.padding.top;
-    constexpr float PreselectionInset = 1.0F;
-    const float offsetX = rowRect->x - contentOriginX + PreselectionInset;
-    const float offsetY = rowRect->y - contentOriginY + PreselectionInset;
-    const float width = (std::max)(1.0F, rowRect->width - PreselectionInset * 2.0F);
-    const float height = (std::max)(1.0F, rowRect->height - PreselectionInset * 2.0F);
+    // The hover overlay is a sibling of the tree, so it does not inherit the
+    // row clip. Never paint an overscan row across the search or Assets bar.
+    const float top = (std::max)(rowRect->y, hierarchyTreeRect_.y);
+    const float bottom = (std::min)(rowRect->bottom(), hierarchyTreeRect_.bottom());
+    if (bottom <= top || rowRect->width <= 0.0F) {
+        return tree.setLayoutStyle(hierarchyPreselectionNode_, collapsed);
+    }
     UI::UILayoutStyle layout = hierarchyRenameLayout(
-        UI::UIVisibility::Visible, offsetX, offsetY, width, height);
+        UI::UIVisibility::Visible, rowRect->x - contentOriginX, top - contentOriginY,
+        rowRect->width, bottom - top);
     return tree.setLayoutStyle(hierarchyPreselectionNode_, layout);
 }
 

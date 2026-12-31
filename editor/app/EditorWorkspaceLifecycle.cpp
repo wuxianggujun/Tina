@@ -1992,6 +1992,16 @@ auto EditorWorkspaceState::updateUI(Tina::UIUpdateContext& context) -> Tina::Cor
         return Tina::Core::failure(std::move(metrics.error()));
     }
     hierarchyTreeMetrics_ = *metrics;
+    // TreeView binds the same pool in ordinal order, even after scrolling or
+    // filtering. Remove the default menu chrome once per newly exposed slot.
+    while (hierarchyStyledRowCount_ < metrics->materializedItemCount) {
+        auto node = tree->treeViewMaterializedItemNode(
+            hierarchyTree_, metrics->firstMaterializedIndex + hierarchyStyledRowCount_);
+        if (!node) return Tina::Core::failure(std::move(node.error()));
+        if (!node->hasValue()) break;
+        if (auto status = tree->setBoxPaint(*node, {}); !status) return status;
+        ++hierarchyStyledRowCount_;
+    }
     if (auto rect = tree->committedLayoutRect(hierarchyTree_); rect) {
         hierarchyTreeRect_ = *rect;
     }
