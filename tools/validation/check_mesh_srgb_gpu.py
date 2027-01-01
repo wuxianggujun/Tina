@@ -57,7 +57,8 @@ def validate_report(report, api, path, build_id):
                 "retiredMeshes": SWATCHES * 2, "completedMeshes": SWATCHES * 2,
                 "clearedMaterials": SWATCHES * 8, "uploadedTextureLevels": 2,
                 "staticItems": SWATCHES * 8, "skinnedItems": SWATCHES * 8,
-                "staticVisible": SWATCHES * 8, "skinnedVisible": SWATCHES * 8, "staticOnly": False}
+                "staticVisible": SWATCHES * 8, "skinnedVisible": SWATCHES * 8, "staticOnly": False,
+                "liveRenderTextures": 0}
     if any(report.get(key) != value for key, value in expected.items()):
         raise ValueError("incomplete Mesh3D, capture or retirement evidence")
     if report.get("pins", 0) <= 0 or report["pins"] != report.get("releasedPins"):
@@ -67,9 +68,9 @@ def validate_report(report, api, path, build_id):
     if path == "hdr":
         if (report.get("postProcessChains") != report["submitted"] or
                 report.get("postProcessPasses", 0) < report["postProcessChains"] or
-                report.get("liveRenderTextures", 0) < 2):
+                report.get("peakLiveRenderTextures", 0) < 2):
             raise ValueError("HDR chain or intermediate targets were not exercised")
-    elif path != "direct" or any(report.get(key) != 0 for key in ("postProcessChains", "postProcessPasses", "liveRenderTextures")):
+    elif path != "direct" or any(report.get(key) != 0 for key in ("postProcessChains", "postProcessPasses", "peakLiveRenderTextures")):
         raise ValueError("direct path unexpectedly used post processing")
     for name in ("width", "height"):
         if type(report.get(name)) is not int or not 0 < report[name] <= 16384:

@@ -5,6 +5,7 @@
 #include <tina/runtime/GameApplication.hpp>
 #include <tina/runtime/PhaseContexts.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <exception>
@@ -60,6 +61,7 @@ struct Evidence final {
     Platform::WindowMetricsSnapshot metrics;
     Render::RenderStatistics statistics;
     u64 frames = 0, pins = 0, releasedPins = 0;
+    u64 peakLiveRenderTextures = 0;
     u32 retiredTextures = 0, retiredMeshes = 0, completedTextures = 0, completedMeshes = 0, clearedMaterials = 0;
     bool cleanupOk = true;
 };
@@ -177,6 +179,8 @@ public:
             return Core::failure(Core::CoreErrorCode::Internal, "window resized during color verification");
         auto* device = context.renderDevice();
         if (!device) return Core::failure(Core::CoreErrorCode::Internal, "missing render device");
+        evidence_.peakLiveRenderTextures = std::max(evidence_.peakLiveRenderTextures,
+                                                   device->statistics().liveRenderTextures);
         if (evidence_.frames == 20) return device->requestPrimaryFrameCaptureOnNextPresent();
         if (evidence_.frames == 21)
         {
@@ -337,6 +341,7 @@ int run(int argc, char** argv)
     json.member("postProcessChains", evidence.statistics.postProcessChainsExecuted);
     json.member("postProcessPasses", evidence.statistics.postProcessPassesPlanned);
     json.member("liveRenderTextures", evidence.statistics.liveRenderTextures);
+    json.member("peakLiveRenderTextures", evidence.peakLiveRenderTextures);
     json.member("uploadedTextureLevels", evidence.statistics.uploadedTextureLevels);
     json.member("staticItems", evidence.statistics.lastPrimaryScene.submittedMesh3DCount);
     json.member("skinnedItems", evidence.statistics.lastPrimaryScene.submittedSkinnedMesh3DCount);

@@ -29,7 +29,15 @@ Build ID 前缀 `ebeeeed145333` 的 D3D11 和 D3D12 均在首行 static 色块�
 上游 `examples/05-instancing/varying.def.sc` 也已使用 31..27。Tina 的主绘制和阴影声明仍用 7..3，
 导致 static 的矩阵与颜色实例流未匹配。两份声明统一迁到 31..27，不修改第三方或公开 API。
 
-修复后的候选 SDK 统一验证尚待执行，不会把首轮失败目录覆盖为成功。
+修复后首轮候选的 D3D11 direct 像素检查通过。HDR 原始探针报告了 24 次后处理，
+检查器却将 State 退出时的 `liveRenderTextures=0` 误判为没有中间目标。
+源码确认 `EngineHost` 在调用 State `onExit` 前已关闭主后处理目标。
+探针改为帧内记录 `peakLiveRenderTextures` 并要求 HDR 峰值至少为 2，
+同时要求退出后的 live 数为 0。像素容差不变，原始失败证据保留。
+
+Release 首次集中命令在 SDK 和 Editor 产物完成后，因附加了此配置未生成的
+`tina_sample_3d` 而报 MSB1009。移除该额外目标后的增量构建退出 0。
+最终候选及正式路径复验尚待收尾。
 
 ## 能力边界
 

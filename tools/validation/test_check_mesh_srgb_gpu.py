@@ -17,7 +17,7 @@ def report(path="direct"):
             "pins": 18432, "releasedPins": 18432, "submitted": 24, "presented": 24,
             "postProcessChains": 24 if path == "hdr" else 0,
             "postProcessPasses": 24 if path == "hdr" else 0,
-            "liveRenderTextures": 2 if path == "hdr" else 0}
+            "liveRenderTextures": 0, "peakLiveRenderTextures": 2 if path == "hdr" else 0}
 
 
 def image(path):
@@ -87,11 +87,17 @@ class EvidenceTests(unittest.TestCase):
                 gate.validate_report(broken, "d3d11", "direct", "test")
 
     def test_hdr_requires_chain_and_targets(self):
-        for key in ("postProcessChains", "postProcessPasses", "liveRenderTextures"):
+        for key in ("postProcessChains", "postProcessPasses", "peakLiveRenderTextures"):
             broken = report("hdr")
             broken[key] = 0
             with self.assertRaises(ValueError):
                 gate.validate_report(broken, "d3d11", "hdr", "test")
+
+    def test_hdr_targets_are_retired_before_state_exit(self):
+        broken = report("hdr")
+        broken["liveRenderTextures"] = 2
+        with self.assertRaises(ValueError):
+            gate.validate_report(broken, "d3d11", "hdr", "test")
 
     def compare(self, data, path="direct", metadata=None):
         with tempfile.TemporaryDirectory() as directory:
