@@ -278,6 +278,8 @@ Sprite2D 没有后续的 sRGB 编码步骤，因而 `(54, 199, 188)` 会变成�
 这时场景的 sRGB 彩图应使用 `Srgb`，主窗口 UI 在转换后合成，仍按上面的方式上传。
 同一份 PNG 如需两种采样语义，要分别创建纹理绑定。当前没有同时切换两条路径的全局选项。
 Windows 下可用[图集颜色读回测试](testing.md#图集颜色读回测试)核对直接呈现结果。
+正式安装版的 Retained UI 与 Sprite2D 公共 API 已有 D3D11／D3D12
+[像素对照记录](evidence/direct-color-sdk-windows.md)，不透明 Linear 样本与同色面板完全一致。
 
 ### 视觉组件 authoring profile
 

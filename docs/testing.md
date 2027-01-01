@@ -434,7 +434,7 @@ out\build\windows-msvc-vnext-bgfx-product-2d\bin\Debug\tina_ui_image_color_probe
 显式指定 D3D11 或 D3D12，禁用后端回退，同时核对安装包和实际归档的版本、Build ID。
 
 ```powershell
-cmake -S tests/sdk_consumer -B D:/Tina-direct-color-check -G "Visual Studio 18 2026" -A x64 -DCMAKE_PREFIX_PATH=D:/ProgramData/Tina
+cmake -S tests/sdk_consumer -B D:/Tina-direct-color-check -G "Visual Studio 18 2026" -A x64 -DCMAKE_CONFIGURATION_TYPES=Release -DCMAKE_PREFIX_PATH=D:/ProgramData/Tina
 cmake --build D:/Tina-direct-color-check --config Release --target tina_sdk_direct_color_gpu_probe --parallel 2 -- /nr:false
 py -3 -B -m unittest discover -s tools/validation -p test_check_direct_color_gpu.py
 py -3 -B tools/validation/check_direct_color_gpu.py --probe D:/Tina-direct-color-check/Release/tina_sdk_direct_color_gpu_probe.exe --api d3d12 --expected-build-id <installed-build-id> --output <new-evidence-directory>
@@ -447,6 +447,9 @@ UI 纯色、Image Srgb、Sprite Srgb，独立 Python 曲线对照白底合成结
 检查器覆盖每个色块的内部像素，拒绝缺色块、无画面、身份错误、超时和读回失败，无自动重试。
 每次使用新证据目录，保留命令、PID、退出码、双流、探针 hash、PPM 与逐行像素统计。
 本项仅覆盖直接呈现，未开启后处理、调色或场景光照，不代表 3D sRGB 或性能验收。
+
+2027-01-01 的正式安装版已通过 D3D11 与 D3D12 各 24 帧、合计 175,360 个像素对照。
+结果、首次配置失败和安装身份见[安装 SDK 颜色记录](evidence/direct-color-sdk-windows.md)。
 
 ## Windows UI 快速门禁
 
