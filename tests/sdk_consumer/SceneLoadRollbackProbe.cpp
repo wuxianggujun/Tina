@@ -38,10 +38,20 @@ namespace AllocationProbe {
 using Tina::Core::usize;
 using Tina::Core::uintptr;
 
+// MSVC iterator-debug proxies allocate inside noexcept STL constructors. Do not
+// inject there. The size exclusion also applies to any payload of that size and
+// is reported explicitly. These blocks still participate in leak accounting.
+#if defined(_MSC_VER) && _ITERATOR_DEBUG_LEVEL != 0
+constexpr usize ExcludedAllocationSize = sizeof(std::_Container_proxy);
+#else
+constexpr usize ExcludedAllocationSize = 0;
+#endif
+
 struct State final {
     const Tina::Scene::World* world = nullptr;
     usize failAt = 0, attempts = 0, failedBytes = 0, failedEntityCount = 0;
     usize liveBlocks = 0, liveBytes = 0, peakBytes = 0;
+    usize excludedAllocations = 0;
     bool injected = false, idsOverflowed = false;
     std::array<Tina::Scene::EntityId, 128> idsAtFailure{};
     usize idCount = 0;
@@ -57,7 +67,9 @@ struct Header final {
 void* allocate(usize bytes, usize alignment)
 {
     State* const state = current;
-    if (state != nullptr && ++state->attempts == state->failAt)
+    const bool excluded = state != nullptr && ExcludedAllocationSize != 0 && bytes == ExcludedAllocationSize;
+    if (excluded) ++state->excludedAllocations;
+    if (state != nullptr && !excluded && ++state->attempts == state->failAt)
     {
         state->injected = true;
         state->failedBytes = bytes;
@@ -160,7 +172,9 @@ using namespace Tina;
 using Core::usize;
 using Core::u32;
 using Scene::EntityId;
-constexpr usize AuthoredCount = 70, ExistingCount = 3, GameplaySize = 8191;
+// Stay below MSVC's large-allocation alignment threshold so the exact gameplay
+// buffer request is distinguishable from container alignment overhead.
+constexpr usize AuthoredCount = 70, ExistingCount = 3, GameplaySize = 3071;
 constexpr std::string_view SharedName = "duplicate-authored-name-long-enough-to-allocate";
 
 void require(bool condition, const char* message)
@@ -329,6 +343,7 @@ void unload(Scene::World& world, const Scene::World2DSceneLoadResult& loaded)
 
 struct Trial final {
     usize attempts = 0, failedBytes = 0, liveAtFailure = 0, peakBytes = 0, removedIds = 0;
+    usize excludedAllocations = 0;
     bool indexFailure = false, gameplayFailure = false;
 };
 
@@ -349,6 +364,7 @@ Trial runTrial(const Fixture& fixture, usize reserve, usize failAt, std::ostream
         }();
         trial.attempts = state.attempts; trial.failedBytes = state.failedBytes;
         trial.liveAtFailure = state.failedEntityCount; trial.peakBytes = state.peakBytes;
+        trial.excludedAllocations = state.excludedAllocations;
         require(!state.idsOverflowed, "failure identity observation overflowed");
         if (failAt == 0)
         {
@@ -447,6 +463,7 @@ int run(int argc, char** argv)
             json.beginObjectElement(); json.member("prefab", expanded); json.member("initialReserve", reserve);
             json.member("authoredEntities", AuthoredCount); json.member("prefabEntities", fixture.prefab.size());
             json.member("allocations", baseline.attempts); json.member("indexFailures", caseIndexFailures);
+            json.member("excludedAllocations", baseline.excludedAllocations);
             json.member("gameplayFailures", caseGameplayFailures); json.member("afterCreationFailures", caseAfterCreation);
             json.endObject();
         }
@@ -454,6 +471,7 @@ int run(int argc, char** argv)
     json.endArray(); json.member("failures", failures); json.member("indexFailures", indexFailures);
     json.member("gameplayFailures", gameplayFailures); json.member("afterCreationFailures", afterCreation);
     json.member("successfulRetries", failures); json.member("peakInstrumentedBytes", peakBytes);
+    json.member("excludedAllocationSize", AllocationProbe::ExcludedAllocationSize);
     json.member("remainingInstrumentedBlocks", usize{0}); json.member("remainingInstrumentedBytes", usize{0});
     json.member("status", "ok"); json.endObject();
     summary << '\n'; summary.close(); trials.close();

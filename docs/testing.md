@@ -85,11 +85,17 @@ D:/Tina-scene-rollback-check/Release/tina_sdk_scene_load_rollback_probe.exe <new
 ```
 
 证据目录必须不存在，其父目录须已存在。每个配置分别在普通场景和带三级 Prefab 的场景上，
-使用初始预留 0 和 128。先运行成功基线取得分配次数，再逐个位置注入一次 `std::bad_alloc`。
+使用初始预留 0 和 128。先运行成功基线取得可注入分配次数，再逐个位置注入一次 `std::bad_alloc`。
 每次失败检查原有三个实体的 ID、组件地址、层级、metadata、transform、Marker、Camera
 和序列化字节，随后在同一 World 立即重试，检查索引、重名查询、全部 gameplay 字节和 Prefab 后代。
 失败场景发布过的 ID 在重试后仍须无效。每个 World 析构后，所跟踪的存活分配块与字节都须为 0。
 `summary.json` 和逐项 `trials.jsonl` 分开记录索引返回失败与 gameplay 复制抛出异常。
+
+MSVC Debug 的迭代器跟踪对象会在 STL 的 `noexcept` 构造中分配。为避免将该诊断机制的
+终止行为误报为引擎回滚失败，Debug 不向与 `std::_Container_proxy` 等大的分配注入错误，
+此排除也包括同尺寸的普通数据分配。报告用 `excludedAllocationSize` 和各 case 的
+`excludedAllocations` 公开该限制，这些分配仍参与泄漏统计。Release 不做此豁免。
+gameplay 固定为 3,071 字节，低于 MSVC 大块分配对齐阈值，以独立辨认复制阶段。
 
 此项只证明受测路径的一次性 C++／PMR 分配失败。失败后的错误构造和回滚可以继续分配，
 不代表持续内存耗尽、C allocator、任意用户回调异常、OS 文件错误或完整 Editor 操作均已验收。
