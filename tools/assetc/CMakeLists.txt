@@ -3,6 +3,9 @@ add_executable(tina_assetc
     ShaderCompile.cpp
 )
 target_compile_features(tina_assetc PRIVATE cxx_std_23)
+if(MINGW)
+    target_link_options(tina_assetc PRIVATE -municode)
+endif()
 if(TINA_BGFX_D3D11_ONLY)
     target_compile_definitions(tina_assetc PRIVATE TINA_BGFX_D3D11_ONLY=1)
 endif()

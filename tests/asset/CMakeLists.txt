@@ -20,6 +20,7 @@ set(TINA_ASSET_TEST_SOURCES
     CatalogSnapshotTests.cpp
     CatalogCookTests.cpp
     AssetCliJsonReportTests.cpp
+    AssetCliUtf8ArgumentsTests.cpp
     BitmapFontCookTests.cpp
     LocalizationTableLoadTests.cpp
     GltfCookTests.cpp

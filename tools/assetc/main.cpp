@@ -1,4 +1,5 @@
 #include "../common/JsonReport.hpp"
+#include "../common/Utf8Arguments.hpp"
 
 #include <tina/asset/AssetErrors.hpp>
 #include <tina/asset/CatalogCook.hpp>
@@ -982,9 +983,7 @@ stageConfig(std::pmr::memory_resource& memory)
     return Tina::Tools::finishJsonReport(writer, std::cout, std::cerr, "tina_assetc") ? 0 : 1;
 }
 
-} // namespace
-
-int main(int argc, char** argv)
+int run(int argc, char** argv)
 {
     Options options;
     if (const int parseResult = parseArgs(argc, argv, options); parseResult != 0)
@@ -1103,3 +1102,17 @@ int main(int argc, char** argv)
     }
     return printPipelineSuccess(*imported, mode) ? 0 : 1;
 }
+
+} // namespace
+
+#if defined(_WIN32)
+int wmain(int argc, wchar_t** argv)
+{
+    return Tina::Tools::runWithUtf8Arguments(argc, argv, run, std::cerr, "tina_assetc");
+}
+#else
+int main(int argc, char** argv)
+{
+    return run(argc, argv);
+}
+#endif

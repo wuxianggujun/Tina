@@ -256,6 +256,11 @@ glTF 入口收集主 glTF/GLB、external buffer 的声明消费前缀与 externa
 buffer 与 bufferView image 不制造伪外部 source。每个 authoring document 当前形成一个 unit，显式 authoring root
 产生 canonical root-relative path；request-only 产品入口只是同一内部实现的薄投影，不保留第二套旧读取链。
 
+Windows 的 `tina_assetc` 与 `tina_catalog_validate` 从宽字符入口接收命令行，将全部参数严格转换为 UTF-8 后再调用资源解析器。
+中文、空格与 emoji 路径不依赖系统 ANSI 代码页，也无需修改系统语言设置。空参数与引号、尾部反斜杠的分词沿用 CRT 规则。
+含孤立 UTF-16 surrogate 的参数会在资源读写之前返回 `2`，stderr 记录参数下标，不用替换字符猜测原路径。
+其他平台继续直接使用原生 UTF-8 参数。该边界不更改 recipe 文件内部的分词语法。
+
 `tina_assetc` 与 `tina_catalog_validate` 的资源操作返回 `0` 前，必须完成 JSON 报告序列化、写入换行和 stdout 刷新。
 报告生成或输出失败返回 `1`，并尽力向 stderr 写出 `could not write a complete JSON report to stdout`。
 参数错误仍返回 `2`。报告是在资源操作之后写出，输出失败不会撤销已经发布的 Catalog 或导入状态。

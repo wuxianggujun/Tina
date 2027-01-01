@@ -105,6 +105,18 @@ py -3 -B tools/validation/check_asset_cli_report_io.py `
   --validator <build>/bin/Debug/tina_catalog_validate.exe
 ```
 
+Windows 命令行转换由 `tina_asset_tests --gtest_filter=AssetCliUtf8ArgumentsTest.*` 覆盖中文、emoji、空参数、
+引号与尾部反斜杠、argv 终止项、多参数存储寿命、非法 surrogate 拒绝和异常边界。
+真实 CLI 专项在中文、空格和 emoji 路径下检查纹理图集导入、干净复用、增量暂存、AssetId 稳定及原文件保留，
+独立检查 validator 的根目录、自定义包名和缺失包错误。Windows 还向两款工具各传入孤立高、低 surrogate，
+要求返回 `2`、提供参数下标并保持零资源写入。脚本不重试，结束时检查临时目录已删除。
+
+```powershell
+py -3 -B tools/validation/check_asset_cli_unicode.py `
+  --assetc <build>/bin/Debug/tina_assetc.exe `
+  --validator <build>/bin/Debug/tina_catalog_validate.exe
+```
+
 检查器自身的回归覆盖真实管道、超时、错误输出和两个 CLI 检查脚本失败后的临时文件回收。
 仅在授权测试时运行，不调用 CMake 或启动 Editor。
 
