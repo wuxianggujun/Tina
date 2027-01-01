@@ -81,6 +81,30 @@ Release `Tina.lib` 的 SHA256 为 `670bb5b776bfa434e57050afab39a399bcf8ea36af3b0
 原始日志、PID、退出码、读回与清单保存在本机 `out/verification/mesh-srgb-d302661c/`，
 包括旧安装失败、候选统计误判和最终成功的独立目录，没有覆盖失败证据。
 
+## 合入与清理
+
+功能及结果在 `b850d83b` 合入 dev 并核对 GitHub 远端，随后执行有精确路径预览的
+`out/verification/mesh-srgb-d302661c/cleanup-mesh-srgb.ps1`。
+功能工作树已保存恢复引用、删除并解绑，已合入的 `codex/sdk-mesh-srgb` 分支已删除。
+
+| 路径 | 清理前字节 | 清理后字节 | 状态 |
+| --- | --- | --- | --- |
+| `D:/Tina-sdk-mesh-srgb-d302661c` | 5,730,757 | 0 | 功能工作树已回收 |
+| `D:/Tina-sdk-mesh-srgb-check-d302661c` | 834,450,316 | 0 | 外部消费者构建及旧安装备份已回收 |
+| 上一行中的 `previous-sdk` | 810,586,442 | 0 | 包含在上一行，不重复计数 |
+| `D:/Tina-sdk-mesh-srgb-stage-d302661c` | 已移入正式路径 | 0 | 暂存路径不存在 |
+
+合计回收 840,181,073 字节，约 801.3 MiB，删除后已核验上述临时路径不存在。
+保留主仓 `out/build/windows-msvc-vnext-bgfx-product-2d`，实测 11,950,416,974 字节，
+本轮未使用，供 Editor 后续增量验证。保留 SDK producer 的
+`D:/Tina-ui-dialog-bfb900b5/out/build/windows-msvc-vnext-sdk`，实测 7,184,579,247 字节，
+用于当前已验证 SDK 的后续增量构建。两棵构建树内的依赖缓存继续随树保留。
+
+最终 process 审计没有编译或测试进程。本轮未创建 container、volume、image、子 agent、
+独立 helper 或 watchdog，相应本轮资源均为 0。`cleanup-result.json` 和 `resources-after.json`
+保留逐项审计。三处既有跨平台未提交修改的 SHA256 与开工一致，未加入本轮提交。
+两处曾被审批拦截且由其他会话要求保留的目录，以及历史证据、脚本与测试 source 均未删除。
+
 ## 能力边界
 
 单 joint identity palette 只验证 skinned 绘制路径，不证明真实动画形变。
