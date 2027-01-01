@@ -82,7 +82,9 @@ py -3 -B -m unittest discover -s tools/validation -p test_check_bc1_gpu.py
 py -3 -B tools/validation/check_bc1_gpu.py --assetc D:/ProgramData/Tina/bin/tina_assetc.exe --probe <consumer-build>/Release/tina_sdk_bc1_gpu_probe.exe --output <new-evidence> --temporary-root <existing-temporary-parent>
 ```
 
-专项显式请求 D3D11，读取真实 backbuffer。8×8、5×3、1×1 不透明 PNG 分别以 RGBA8/BC1、mip 开/关导入。
+专项显式请求 D3D11，读取真实 backbuffer。8×8、12×8、5×3、1×1 不透明 PNG 分别以 RGBA8/BC1、mip 开/关导入。
+前两组 BC1 和全部 RGBA8 应显示正常，5×3、1×1 BC1 必须以 `InvalidTextureUpload` 安全拒绝，
+负向场景检查错误原因、正常退出和未生成画面，单独标为 rejection，不计作像素通过。
 独立解码器检查 BC1 端点、selector、行顺序及非整块裁剪，逐像素比较 Point/Clamp 放大区域，
 允许 RGB 通道最多 1 级的硬件取整差异。mip 输入另外缩至 1 个物理像素，与最后一级 1×1 mip 比较。
 RGBA8 基准还必须与源图完全一致。当前固定 Linear 纹理色彩空间和 ambientScale=1，

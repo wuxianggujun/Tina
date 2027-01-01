@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace Tina::Render::Bgfx {
@@ -237,6 +238,72 @@ TEST_F(BgfxTexture2DUploadContractTest, ProbesTheAdapterWithTheTranslatedFormatA
     EXPECT_EQ(probe.layers, 1U);
     // A 2D upload must not be probed as a cube map: the two are separate capabilities.
     EXPECT_FALSE(probe.cubeMap);
+}
+
+TEST_F(BgfxTexture2DUploadContractTest, Direct3DBcRejectsUnalignedBaseBeforeAllocatingOrCreating)
+{
+    for (const auto renderer : {Fake::RendererType::Direct3D11, Fake::RendererType::Direct3D12})
+    for (const auto format : {GpuTextureFormat::Bc1Rgba, GpuTextureFormat::Bc3Rgba, GpuTextureFormat::Bc7Rgba})
+    for (const auto extent : {std::array<u16, 2>{1, 1}, {5, 3}, {4, 3}, {5, 4}})
+    {
+        Fake::Contract::reset();
+        Fake::Contract::state.renderer = renderer;
+        const auto bytes = levelFill(gpuTextureLevelByteSize(format, extent[0], extent[1]), 0);
+        const std::array<Texture2DUploadLevel, 1> levels{{
+            {.width = extent[0], .height = extent[1], .bytes = bytes}}};
+        auto result = createTexture2DUploadContractTest({.format = format, .levels = levels});
+        ASSERT_FALSE(result);
+        EXPECT_EQ(result.error().code, RenderErrorCode::InvalidTextureUpload);
+        EXPECT_NE(result.error().message.find("multiples of 4"), std::string_view::npos);
+        EXPECT_EQ(Fake::Contract::state.allocCalls, 0U);
+        EXPECT_TRUE(Fake::Contract::state.textureCreates.empty());
+    }
+}
+
+TEST_F(BgfxTexture2DUploadContractTest, Direct3DAcceptsBlockAlignedNpotAndUncompressedTinyTextures)
+{
+    for (const auto renderer : {Fake::RendererType::Direct3D11, Fake::RendererType::Direct3D12})
+    for (const auto format : {GpuTextureFormat::Bc1Rgba, GpuTextureFormat::Bc3Rgba, GpuTextureFormat::Bc7Rgba,
+                              GpuTextureFormat::Rgba8Unorm})
+    {
+        Fake::Contract::reset();
+        Fake::Contract::state.renderer = renderer;
+        const u16 width = format == GpuTextureFormat::Rgba8Unorm ? 1 : 12;
+        const u16 height = format == GpuTextureFormat::Rgba8Unorm ? 1 : 8;
+        const auto bytes = levelFill(gpuTextureLevelByteSize(format, width, height), 0);
+        const std::array<Texture2DUploadLevel, 1> levels{{{.width = width, .height = height, .bytes = bytes}}};
+        auto result = createTexture2DUploadContractTest({.format = format, .levels = levels});
+        ASSERT_TRUE(result) << result.error().message;
+        EXPECT_EQ(Fake::Contract::state.textureCreates.size(), 1U);
+    }
+}
+
+TEST_F(BgfxTexture2DUploadContractTest, Direct3DBcTailMipsCanBeSmallerThanOneBlock)
+{
+    Fake::Contract::state.renderer = Fake::RendererType::Direct3D11;
+    const auto bytes = levelFill(8, 0);
+    const std::array<Texture2DUploadLevel, 3> levels{{
+        {.width = 4, .height = 4, .bytes = bytes}, {.width = 2, .height = 2, .bytes = bytes},
+        {.width = 1, .height = 1, .bytes = bytes}}};
+    auto result = createTexture2DUploadContractTest({.format = GpuTextureFormat::Bc1Rgba,
+        .sampler = {.mipFilter = GpuTextureMipFilterMode::Linear}, .levels = levels});
+    ASSERT_TRUE(result) << result.error().message;
+    ASSERT_EQ(Fake::Contract::state.textureCreates.size(), 1U);
+    EXPECT_TRUE(Fake::Contract::state.textureCreates[0].hasMips);
+}
+
+TEST_F(BgfxTexture2DUploadContractTest, OtherBackendsKeepTheirCompressedExtentPolicy)
+{
+    for (const auto renderer : {Fake::RendererType::OpenGL, Fake::RendererType::Vulkan})
+    {
+        Fake::Contract::reset();
+        Fake::Contract::state.renderer = renderer;
+        const auto bytes = levelFill(16, 0);
+        const std::array<Texture2DUploadLevel, 1> levels{{{.width = 5, .height = 3, .bytes = bytes}}};
+        auto result = createTexture2DUploadContractTest({.format = GpuTextureFormat::Bc1Rgba, .levels = levels});
+        ASSERT_TRUE(result) << result.error().message;
+        EXPECT_EQ(Fake::Contract::state.textureCreates.size(), 1U);
+    }
 }
 
 TEST_F(BgfxTexture2DUploadContractTest, UnsupportedAdapterFormatFailsBeforeCreating)

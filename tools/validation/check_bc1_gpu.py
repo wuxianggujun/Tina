@@ -174,6 +174,7 @@ def main():
             summary["temporaryDirectory"] = str(work)
             colors = [(231, 44, 77, 255), (30, 201, 88, 255), (42, 73, 222, 255), (209, 173, 61, 255)]
             fixtures = [("blocks", 8, 8, [colors[(x // 4) + (y // 4) * 2] for y in range(8) for x in range(8)]),
+                        ("aligned-npot", 12, 8, [colors[(x // 4 + y // 4) % 4] for y in range(8) for x in range(12)]),
                         ("edge", 5, 3, [colors[(x + y) % 4] for y in range(3) for x in range(5)]),
                         ("tiny", 1, 1, [colors[0]])]
             for fixture, width, height, source in fixtures:
@@ -199,9 +200,17 @@ def main():
                                 raise ValueError("format or mip count mismatch")
                             if levels[0][:2] != (width, height) or (compression == "rgba8" and levels[0][2] != source):
                                 raise ValueError("cooked base does not match source fixture")
+                            expect_rejected = compression == "bc1" and (width % 4 != 0 or height % 4 != 0)
+                            if report["uploadRejected"] != expect_rejected:
+                                raise ValueError("Direct3D BC base extent rejection did not match")
+                            if expect_rejected:
+                                if ppm.exists() or report["frames"] != 1 or report["retired"]:
+                                    raise ValueError("rejected upload produced unexpected frame or resource evidence")
+                                row.update(status="ok", kind="rejection", report=report)
+                                continue
                             if report["uploadedLevels"] < expected_levels or not report["retired"]:
                                 raise ValueError("upload or retirement evidence is incomplete")
-                            row.update(compare_capture(report, ppm, levels), report=report, status="ok")
+                            row.update(compare_capture(report, ppm, levels), report=report, status="ok", kind="pixels")
                         except (ValueError, OSError, struct.error) as error:
                             row["error"] = str(error)
             summary["temporaryBytesBeforeCleanup"] = sum(path.stat().st_size for path in work.rglob("*") if path.is_file())

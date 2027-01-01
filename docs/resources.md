@@ -276,6 +276,10 @@ sRGB mip chain 的单一 RGBA8 Texture2D，使用 Linear 过滤和双轴 Clamp�
 `--texture-color-space linear` 适用于已经采用线性编码的数据，不转换源像素。
 `--texture-compression rgba8|bc1|bc3|auto` 选择输出格式。BC1 和 BC3 为有损块压缩，像素图集建议使用默认 RGBA8。
 BC1 仅接受 alpha 全部为 255 的图片，每个 4×4 块占 8 字节，是 BC3 块数据的一半。
+Direct3D 11/12 的 BC1、BC3、BC7 基础层宽高还必须为 4 的倍数。后端在分配上传内存之前检查，
+不符合时返回 `InvalidTextureUpload`。合法基础层的 2×2、1×1 尾部 mip 仍可使用。
+1×1 小图或 5×3 等非整块基础尺寸应选 RGBA8，或先在创作资源中补齐到 4 的倍数并相应调整 Sprite 子区域。
+Cooked 格式的边缘填充只补块内存储，不会改变逻辑宽高，不能代替原生 API 的基础尺寸要求。
 例如不透明地表可用 `--texture terrain.png --texture-filter anisotropic --texture-wrap repeat --texture-compression bc1`。
 包含透明或半透明像素的 BC1 输入会明确失败，可改用 BC3 或 RGBA8。该检查发生在发布载荷和写入派生缓存之前。
 `auto` 仅在目标为 Windows/Linux x64、纹理非多格图集且使用 Linear 过滤与 sRGB 色彩空间、宽高均至少为 64 像素、

@@ -88,7 +88,7 @@ u64 toBgfxTexture2DFlags(const Texture2DUploadDesc& desc) noexcept
 
 Core::Result<bgfx::TextureHandle> createTexture2DUpload(const Texture2DUploadDesc& desc)
 {
-    // Shared with the Null device so the two cannot drift on what they accept.
+    // Shared structural validation. Native backends can have additional limits.
     if (auto status = validateTexture2DUploadDesc(desc); !status)
     {
         return Core::failure(std::move(status.error()));
@@ -96,6 +96,21 @@ Core::Result<bgfx::TextureHandle> createTexture2DUpload(const Texture2DUploadDes
     const bgfx::TextureFormat::Enum format = toBgfxTextureFormat(desc.format);
     const u64 flags = toBgfxTexture2DFlags(desc);
     const bool hasMips = desc.levels.size() > 1U;
+    const auto renderer = bgfx::getRendererType();
+    const bool direct3DBc = (renderer == bgfx::RendererType::Direct3D11 ||
+                             renderer == bgfx::RendererType::Direct3D12) &&
+                            (desc.format == GpuTextureFormat::Bc1Rgba ||
+                             desc.format == GpuTextureFormat::Bc3Rgba ||
+                             desc.format == GpuTextureFormat::Bc7Rgba);
+    // Direct3D requires block-aligned base dimensions for BC resources. bgfx's
+    // format probe takes no width/height and cannot reject this combination.
+    // Reject before allocating or queuing an asynchronous native create. Tail
+    // mips below 4x4 remain valid when the base level is block aligned.
+    if (direct3DBc && (desc.baseWidth() % 4U != 0U || desc.baseHeight() % 4U != 0U))
+    {
+        return Core::failure(RenderErrorCode::InvalidTextureUpload,
+                             "Direct3D BC Texture2D base width and height must be multiples of 4; use RGBA8 or pad the source image");
+    }
     // Ask bgfx whether the running renderer supports the format before creating: a
     // compressed format missing on this adapter otherwise surfaces as an invalid handle
     // with no indication that the format, not the pixels, was the problem. The second

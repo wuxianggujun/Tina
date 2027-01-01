@@ -32,18 +32,28 @@ struct Evidence final {
     Render::RenderStatistics statistics;
     u64 frames = 0;
     bool retired = false;
+    bool rejected = false;
 };
 
 class State final : public IGameState {
 public:
-    State(const Asset::CookedAssetFile& asset, Evidence& evidence)
-        : asset_(asset), evidence_(evidence) {}
+    State(const Asset::CookedAssetFile& asset, Evidence& evidence, bool expectRejection)
+        : asset_(asset), evidence_(evidence), expectRejection_(expectRejection) {}
     ~State() override { if (borrows_ != 0) std::terminate(); }
     Core::Status onEnter(GameStateEnterContext& context) override
     {
         auto& device = context.renderDevice();
         auto texture = Asset::uploadTexture2DFromCooked(device, asset_);
-        if (!texture) return Core::failure(texture.error());
+        if (!texture)
+        {
+            if (expectRejection_ && texture.error().code == Render::RenderErrorCode::InvalidTextureUpload &&
+                texture.error().message.find("multiples of 4") != std::string::npos)
+            {
+                evidence_.rejected = true;
+                return Core::success();
+            }
+            return Core::failure(texture.error());
+        }
         texture_ = *texture;
         auto key = device.createTexture2DBinding(texture_);
         if (!key) return Core::failure(key.error());
@@ -63,6 +73,11 @@ public:
     Core::Status updateFrame(FrameUpdateContext& context) override
     {
         ++evidence_.frames;
+        if (evidence_.rejected)
+        {
+            context.requestExitAfterFrame();
+            return Core::success();
+        }
         auto* device = context.renderDevice();
         if (!device) return Core::failure(Core::CoreErrorCode::Internal, "missing render device");
         if (evidence_.frames == 8 || evidence_.frames == 20)
@@ -86,6 +101,7 @@ public:
     }
     Core::Status extractRenderScene(RenderSceneExtractionContext& context) const override
     {
+        if (evidence_.rejected) return Core::success();
         auto& writer = context.renderSceneWriter();
         if (auto status = writer.setCamera2D({
                 .stableCameraKey = 1, .worldWidth = CameraWidth, .worldHeight = CameraHeight,
@@ -118,6 +134,7 @@ public:
 private:
     const Asset::CookedAssetFile& asset_;
     Evidence& evidence_;
+    bool expectRejection_ = false;
     Render::GpuTextureId texture_{};
     u32 key_ = 0;
     u32 width_ = 640, height_ = 400;
@@ -126,13 +143,14 @@ private:
 
 class Application final : public IGameApplication {
 public:
-    Application(const Asset::CookedAssetFile& asset, Evidence& evidence)
-        : asset_(asset), evidence_(evidence) {}
+    Application(const Asset::CookedAssetFile& asset, Evidence& evidence, bool expectRejection)
+        : asset_(asset), evidence_(evidence), expectRejection_(expectRejection) {}
     Core::Result<std::unique_ptr<IGameState>> createInitialState(GameStartupContext&) override
-    { return std::unique_ptr<IGameState>{std::make_unique<State>(asset_, evidence_)}; }
+    { return std::unique_ptr<IGameState>{std::make_unique<State>(asset_, evidence_, expectRejection_)}; }
 private:
     const Asset::CookedAssetFile& asset_;
     Evidence& evidence_;
+    bool expectRejection_ = false;
 };
 
 int fail(std::string_view stage, std::string_view message)
@@ -173,21 +191,29 @@ int run(int argc, char** argv)
     config.rendererApi = Render::RendererApi::Direct3D11;
     config.renderVsync = false;
     Evidence evidence;
-    Application application(*asset, evidence);
+    const bool expectRejection = view->pixelFormat == AssetFormat::Texture2DPixelFormat::Bc1Rgba &&
+                                 (view->width % 4 != 0 || view->height % 4 != 0);
+    Application application(*asset, evidence, expectRejection);
     auto host = Desktop::CreateEngine(config);
     if (!host) return fail("create", host.error().message);
     auto result = (*host)->run(application);
     host->reset();
     if (!result) return fail("run", result.error().message);
-    if (*result != RunExitReason::GameRequestedExitAfterCurrentFrame || evidence.frames != 24 ||
-        !evidence.retired || evidence.frame.empty()) return fail("lifecycle", "incomplete evidence");
+    if (*result != RunExitReason::GameRequestedExitAfterCurrentFrame ||
+        evidence.rejected != expectRejection ||
+        (expectRejection ? evidence.frames != 1 :
+         (evidence.frames != 24 || !evidence.retired || evidence.frame.empty())))
+        return fail("lifecycle", "incomplete evidence");
     const auto& capture = evidence.frame;
-    std::ofstream ppm(argv[2], std::ios::binary);
-    ppm << "P6\n" << capture.width << ' ' << capture.height << "\n255\n";
-    for (usize offset = 0; offset < capture.rgba8Pixels.size(); offset += 4)
-        ppm.write(reinterpret_cast<const char*>(capture.rgba8Pixels.data() + offset), 3);
-    ppm.close();
-    if (!ppm) return fail("capture", "failed to save PPM");
+    if (!evidence.rejected)
+    {
+        std::ofstream ppm(argv[2], std::ios::binary);
+        ppm << "P6\n" << capture.width << ' ' << capture.height << "\n255\n";
+        for (usize offset = 0; offset < capture.rgba8Pixels.size(); offset += 4)
+            ppm.write(reinterpret_cast<const char*>(capture.rgba8Pixels.data() + offset), 3);
+        ppm.close();
+        if (!ppm) return fail("capture", "failed to save PPM");
+    }
     Core::JsonWriter json(std::cout);
     json.beginObject();
     json.member("status", "ok");
@@ -201,6 +227,7 @@ int run(int argc, char** argv)
     json.member("levels", static_cast<u32>(view->levelCount));
     json.member("uploadedLevels", evidence.statistics.uploadedTextureLevels);
     json.member("retired", evidence.retired);
+    json.member("uploadRejected", evidence.rejected);
     json.member("baseX", BaseX); json.member("baseY", BaseY); json.member("baseExtent", BaseExtent);
     json.member("minX", MinX); json.member("minY", MinY);
     json.endObject();

@@ -30,6 +30,10 @@
 
 namespace tina_test_bgfx {
 
+struct RendererType final {
+    enum Enum { Direct3D11, Direct3D12, OpenGL, Vulkan };
+};
+
 struct TextureFormat final {
     // Relative order matches bgfx's enum: the compressed formats precede the
     // uncompressed ones, and Count is last so an unmapped format lands past every
@@ -123,6 +127,7 @@ struct DestroyedResource final {
 };
 
 struct State final {
+    RendererType::Enum renderer = RendererType::OpenGL;
     std::uint16_t nextTexture = 1;
     std::uint16_t nextFrameBuffer = 1;
     std::uint32_t copyCalls = 0;
@@ -168,6 +173,11 @@ inline void reset() noexcept
 }
 
 } // namespace Contract
+
+[[nodiscard]] inline RendererType::Enum getRendererType() noexcept
+{
+    return Contract::state.renderer;
+}
 
 [[nodiscard]] inline Memory* alloc(std::uint32_t size)
 {
