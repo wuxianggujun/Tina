@@ -104,8 +104,8 @@ public:
 // Route the public World allocator and file-buffer default PMR through exactly
 // the same counter as ordinary STL allocations in the linked static archive.
 class Resource final : public std::pmr::memory_resource {
-    void* do_allocate(usize bytes, usize alignment) override { return allocate(bytes, alignment); }
-    void do_deallocate(void* pointer, usize, usize) override { release(pointer); }
+    void* do_allocate(usize bytes, usize alignment) override { return AllocationProbe::allocate(bytes, alignment); }
+    void do_deallocate(void* pointer, usize, usize) override { AllocationProbe::release(pointer); }
     bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override { return this == &other; }
 };
 class DefaultResource final {
