@@ -100,6 +100,7 @@ gameplay 固定为 3,071 字节，低于 MSVC 大块分配对齐阈值，以独�
 此项只证明受测路径的一次性 C++／PMR 分配失败。失败后的错误构造和回滚可以继续分配，
 不代表持续内存耗尽、C allocator、任意用户回调异常、OS 文件错误或完整 Editor 操作均已验收。
 World 可保留预留空间，已销毁新实体的 generation 和 revision 无须恢复原数值。
+本机两配置的实测身份、结果和首次失败见[场景加载回滚记录](evidence/scene-load-rollback-sdk-windows.md)。
 
 ### BC1 / BC3 安装 SDK 的 GPU 像素专项
 
