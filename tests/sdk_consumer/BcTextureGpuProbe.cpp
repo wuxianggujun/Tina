@@ -1,4 +1,4 @@
-// Installed-SDK pixel probe. The driver independently decodes BC1/BC3 blocks
+// Installed-SDK pixel probe. The drivers independently decode BC blocks
 // and compares premultiplied-alpha Sprite2D output against an opaque white clear.
 // Unavailable backends and failed captures fail this gate.
 #include <tina/asset/AssetGpuTexture.hpp>
@@ -191,8 +191,9 @@ int run(int argc, char** argv)
     if (!view) return fail("payload", view.error().message);
     if (view->pixelFormat != AssetFormat::Texture2DPixelFormat::Rgba8Unorm &&
         view->pixelFormat != AssetFormat::Texture2DPixelFormat::Bc1Rgba &&
-        view->pixelFormat != AssetFormat::Texture2DPixelFormat::Bc3Rgba)
-        return fail("payload", "expected RGBA8, BC1 or BC3");
+        view->pixelFormat != AssetFormat::Texture2DPixelFormat::Bc3Rgba &&
+        view->pixelFormat != AssetFormat::Texture2DPixelFormat::Bc7Rgba)
+        return fail("payload", "expected RGBA8, BC1, BC3 or BC7");
     {
         std::ofstream payload(argv[3], std::ios::binary);
         payload.write(reinterpret_cast<const char*>(asset->payload().data()), static_cast<std::streamsize>(asset->payload().size()));
@@ -208,7 +209,8 @@ int run(int argc, char** argv)
     config.renderVsync = false;
     Evidence evidence;
     const bool blockCompressed = view->pixelFormat == AssetFormat::Texture2DPixelFormat::Bc1Rgba ||
-                                 view->pixelFormat == AssetFormat::Texture2DPixelFormat::Bc3Rgba;
+                                 view->pixelFormat == AssetFormat::Texture2DPixelFormat::Bc3Rgba ||
+                                 view->pixelFormat == AssetFormat::Texture2DPixelFormat::Bc7Rgba;
     const bool expectRejection = blockCompressed && (view->width % 4 != 0 || view->height % 4 != 0);
     Application application(*asset, evidence, expectRejection);
     auto host = Desktop::CreateEngine(config);

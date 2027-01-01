@@ -143,6 +143,31 @@ RGBA8 cooked 基础层还必须与源图完全一致。BC3 矩阵要求三类 al
 10 个末级 mip 像素和 8 个安全拒绝场景全部通过，安装身份保持不变。
 详见 [D3D12 BC 验证记录](evidence/d3d12-bc-gpu-windows.md)。
 
+### BC7 安装 SDK 的已知块 GPU 专项
+
+`tina_sdk_bc_texture_gpu_probe` 也接收 BC7。先完成代码和文档，再统一构建同一外部 Release target，
+运行 BC7 检查器回归和所需后端矩阵，不重复 BC1／BC3 的 GPU 验证。
+
+```powershell
+py -3 -B -m unittest discover -s tools/validation -p test_check_bc7_texture_gpu.py
+py -3 -B tools/validation/check_bc7_texture_gpu.py --assetc D:/ProgramData/Tina/bin/tina_assetc.exe --probe <consumer-build>/Release/tina_sdk_bc_texture_gpu_probe.exe --output <new-evidence-directory> --temporary-root D:/ --api d3d11 --expected-build-id <installed-build-id>
+```
+
+对 D3D12 单独传入 `--api d3d12` 并指定新的证据目录。工具要求实际链接的 Release SDK 身份匹配，
+显式后端禁用 fallback。当前 PNG 导入器没有 BC7 编码选项，本专项通过公开 `asset Texture2D` recipe
+发布手写的 Texture2D v2 已知块，再从安装 SDK 打开 Catalog、载入和上传。
+载入后的 payload 必须逐字节匹配原输入。
+
+只覆盖 BC7 的单子集 mode 5 和 mode 6。mode 5 分别使用四种 RGBA rotation、独立颜色和 alpha 索引，
+mode 6 使用四种端点 p-bit 组合及四位索引。参考解码器拒绝其他模式，固定十六进制块回归独立检查零值、
+白色、rotation 和 p-bit。矩阵包括每种模式／变体的 4×4、混合块 8×8、12×8、非整块 5×3 和 1×1，
+各运行单级和完整 mip 链，共 24 场景。后两组必须正常拒绝 GPU 上传，不计为像素通过。
+
+放大区域按独立整数端点插值和 alpha 混合比较，每通道容许 1 LSB。mip 场景另对比末级 1×1，
+要求三类 alpha、两个模式及四种 rotation 均有实际 GPU 比较。固定 Linear、Point/Clamp、白色背景和
+Sprite2D，不覆盖 PNG 到 BC7 编码、其余六种 BC7 模式、sRGB、UI、3D、其他后端或性能基准。
+进程失败、空输出和超时均保留原始双流，不自动重试。
+
 ## 基本规则
 
 ### 虚拟资源包专项（无窗口）
