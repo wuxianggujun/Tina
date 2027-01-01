@@ -27,25 +27,38 @@ def run_cook_check(assetc, validator, work):
     source = work / "原图 source 🗺"
     source.mkdir(parents=True)
     image = source / "英雄 atlas 🧭.png"
+    unchanged = source / "背景 unchanged 🗺.png"
     baseline, state = work / "已发布 catalog 🧭", work / "导入 state 🗺.tmeta"
     candidate, candidate_state = work / "暂存 catalog 🗺", work / "暂存 state 🧭.tmeta"
     write_png(image, 8, 8, (45, 160, 210, 255))
+    write_png(unchanged, 4, 4, (80, 110, 40, 255))
+    unchanged_bytes = unchanged.read_bytes()
 
     def cook(root, import_state, expected_mode, *extra):
         report = run_json(assetc, "--out", root, "--source-root", source,
                           "--import-state", import_state, "--texture", image,
                           "--texture-filter", "point", "--texture-mips", "off",
-                          "--texture-grid", "2x2", *extra)
+                          "--texture-grid", "2x2", "--texture", unchanged,
+                          "--texture-mips", "off", *extra)
         expect(report["cookMode"], expected_mode, "Unicode cook mode")
-        expect(report["entries"], 5, "Unicode atlas entries")
+        expect(report["entries"], 6, "Unicode atlas entries")
         expect(report["dependencies"], 4, "Unicode atlas dependencies")
+        recooked, cooked, reused = {
+            "full-recook": (2, 6, 0),
+            "incremental-recook": (1, 5, 1),
+            "clean-reuse": (0, 0, 6),
+        }[expected_mode]
+        for field, value in {"unitsTotal": 2, "unitsRecooked": recooked,
+                             "objectsCooked": cooked, "objectsReused": reused,
+                             "importStateCommitted": recooked > 0}.items():
+            expect(report[field], value, f"Unicode {expected_mode} {field}")
         expect(Path(report["out"]).resolve(),
                (candidate if extra else root).resolve(), "Unicode JSON output path")
         return report
 
     cook(baseline, state, "full-recook")
     published = snapshot(baseline, state)
-    ids = inspect_catalog(validator, baseline, 5)
+    ids = inspect_catalog(validator, baseline, 6)
     cook(baseline, state, "clean-reuse")
     expect(snapshot(baseline, state), published, "Unicode clean reuse preserves baseline")
 
@@ -54,12 +67,13 @@ def run_cook_check(assetc, validator, work):
     cook(baseline, state, "incremental-recook", "--stage-out", candidate,
          "--stage-import-state", candidate_state)
     expect(snapshot(baseline, state), published, "Unicode staging preserves baseline")
-    expect(inspect_catalog(validator, candidate, 5), ids, "Unicode staging preserves AssetIds")
+    expect(inspect_catalog(validator, candidate, 6), ids, "Unicode staging preserves AssetIds")
     staged = snapshot(candidate, candidate_state)
     expect(staged[0][0] != published[0][0], True, "Unicode staged content changed")
     cook(candidate, candidate_state, "clean-reuse")
     expect(snapshot(candidate, candidate_state), staged, "Unicode candidate clean reuse")
     expect(image.read_bytes(), source_bytes, "Unicode source PNG bytes preserved")
+    expect(unchanged.read_bytes(), unchanged_bytes, "Unicode unchanged PNG bytes preserved")
 
 
 def run_validator_check(assetc, validator, work):
