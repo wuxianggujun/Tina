@@ -36,6 +36,7 @@ CMake 注入预期版本和 Build ID，探针用 `Core::buildInfo()` 核对实�
 | Linear Sprite、Image 与 UI 纯色 | 每种后端各三行，最大误差均为 0 |
 | Srgb Sprite 与 Image | 每种后端各两行，最大误差均为 1 LSB，符合预设容差 |
 | 布局与资源 | 每种后端都验证两张图片的已发布布局、48 次 resolver 调用、96 次 frame pin 释放和两张纹理退役 |
+| Core 类型检查 | 1974 个文件，0 violation |
 
 两个窗口均为 640×240 逻辑像素、1280×480 framebuffer，报告 content scale 为 2×2。
 每种后端每行比较 17,536 个像素，其中不透明 16,512、全透明 128、半透明 896。
@@ -75,3 +76,34 @@ CMake 注入预期版本和 Build ID，探针用 `Core::buildInfo()` 核对实�
 PPM、逐行统计及资源快照，不默认提交原始产物。
 只覆盖 RGBA8、Point/Clamp、直接呈现和当前安装版，不覆盖后处理、3D 材质、场景光照、
 其他图形 API、真实键鼠、IME 或性能基准。
+
+## 集成与资源回收
+
+功能分支已快进合入 `dev`，`f2b57b30` 推送后核对本地、`origin/dev` 和 GitHub 远端一致。
+合入后的四个构建/验证源文件 Git blob 与实际验证的 `ecc1a8af` 相同。
+三处既有跨平台修改保留原哈希，未提交、覆盖或清理。
+已向协作会话发送范围和集成消息，工具接受发送。最新一次已读取的执行结果为服务不可用，
+没有取得对方执行确认。
+
+`cleanup-direct-color.ps1` 先预览，再核对两个精确绝对路径、reparse point、干净功能树、
+已推送提交、CMake source 绑定、探针 hash、SDK 前后身份及占用进程，随后执行删除。
+
+| 回收对象 | 清理前字节 | 清理后字节 |
+| --- | --- | --- |
+| `D:/Tina-sdk-color-70bd414f` 功能工作树 | 49836945 | 0，路径不存在 |
+| `D:/Tina-sdk-color-check-70bd414f` 外部构建和 CMake 缓存 | 10902445 | 0，路径不存在 |
+| 合计 | 60739390 | 0，约回收 57.93 MiB |
+
+功能分支已删除，聊天工作树关联已归档并解绑，恢复引用为
+`f2b57b3086f4cb0f83514fa1065707c274d5f19c`。原始验证证据保留，没有全盘清理 D 盘，
+也没有重试其他会话曾被自动审批拒绝删除的目录。
+
+| 保留的常驻构建树 | 前后字节 | 保留原因 |
+| --- | --- | --- |
+| 主仓 `out/build/windows-msvc-vnext-bgfx-product-2d` | 11950416974 | Editor 增量开发 |
+| `D:/Tina-ui-dialog-bfb900b5/out/build/windows-msvc-vnext-sdk` | 7063821232 | SDK 增量发布 |
+
+两棵常驻树本轮未写入，大小前后相同。SDK 双配置 manifest、核心归档和资源工具的 SHA256 前后相同。
+最终编译、测试、探针和 Editor 进程匹配数为 0，临时 CMake cache 随目录回收。
+本轮没有创建 container、volume、image、子 agent、helper 或 watchdog。
+静态检查与资源核对记录在 `final-checks.json`，`git diff --check` 通过。
