@@ -425,6 +425,29 @@ out\build\windows-msvc-vnext-bgfx-product-2d\bin\Debug\tina_ui_image_color_probe
 不透明 `Linear` 样本和纯色必须逐字节匹配，`Srgb` 对照按标准解码曲线计算。硬件解码和白底透明混合
 允许每通道 1 级舍入差异。此测试只覆盖[直接呈现](ui.md#像素图集与纯色对齐)。
 
+### 安装 SDK 的 Retained UI 颜色验收
+
+`tests/sdk_consumer` 另提供默认不构建的 `tina_sdk_direct_color_gpu_probe`，只链接安装的 `Tina::GameSDK`。
+它通过 `Desktop::CreateEngine` 创建窗口，在正常 State 生命周期中上传相同字节的 Linear 和 Srgb 纹理，
+以 root-scoped image resolver 显示 Retained UI Image，另绘制同色面板和 Sprite2D。不需要游戏资源或字体。
+探针核对已发布图片布局、窗口尺寸、frame pin 释放及两张纹理退役，运行 24 帧并读取真实 backbuffer。
+显式指定 D3D11 或 D3D12，禁用后端回退，同时核对安装包和实际归档的版本、Build ID。
+
+```powershell
+cmake -S tests/sdk_consumer -B D:/Tina-direct-color-check -G "Visual Studio 18 2026" -A x64 -DCMAKE_PREFIX_PATH=D:/ProgramData/Tina
+cmake --build D:/Tina-direct-color-check --config Release --target tina_sdk_direct_color_gpu_probe --parallel 2 -- /nr:false
+py -3 -B -m unittest discover -s tools/validation -p test_check_direct_color_gpu.py
+py -3 -B tools/validation/check_direct_color_gpu.py --probe D:/Tina-direct-color-check/Release/tina_sdk_direct_color_gpu_probe.exe --api d3d12 --expected-build-id <installed-build-id> --output <new-evidence-directory>
+```
+
+每帧有 274 个 RGBA8 色块，前三个通道各覆盖全部 256 个字节值。两组图集颜色各覆盖
+0、1、32、64、127、128、192、254、255 的 alpha。五行分别是 Sprite Linear、Image Linear、
+UI 纯色、Image Srgb、Sprite Srgb，独立 Python 曲线对照白底合成结果。
+不透明 Linear 和纯色要求完全一致，硬件 sRGB 解码及半透明混合容许 1 LSB 舍入差异。
+检查器覆盖每个色块的内部像素，拒绝缺色块、无画面、身份错误、超时和读回失败，无自动重试。
+每次使用新证据目录，保留命令、PID、退出码、双流、探针 hash、PPM 与逐行像素统计。
+本项仅覆盖直接呈现，未开启后处理、调色或场景光照，不代表 3D sRGB 或性能验收。
+
 ## Windows UI 快速门禁
 
 MSDF/多语言/约束/UIPanel 的本轮统一门禁计划及结果入口：[诊断与交付报告](ui-text-msdf-report.md)。旧 R8 fixture 必须迁移为 RGBA8，并区分 glyph 数与 scalar 数；不能放宽断言来保留一字符一 glyph 的假设。集中验证 `tina_ui_tests`、`tina_ui_freetype_tests`、`tina_ui_render_integration_tests`、`tina_runtime_ui_tests`、`tina_render_tests`、`tina_render_bgfx_tests` 及真实 shader/font cook。
