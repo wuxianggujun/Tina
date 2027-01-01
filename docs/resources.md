@@ -256,6 +256,11 @@ glTF 入口收集主 glTF/GLB、external buffer 的声明消费前缀与 externa
 buffer 与 bufferView image 不制造伪外部 source。每个 authoring document 当前形成一个 unit，显式 authoring root
 产生 canonical root-relative path；request-only 产品入口只是同一内部实现的薄投影，不保留第二套旧读取链。
 
+`tina_assetc` 与 `tina_catalog_validate` 的资源操作返回 `0` 前，必须完成 JSON 报告序列化、写入换行和 stdout 刷新。
+报告生成或输出失败返回 `1`，并尽力向 stderr 写出 `could not write a complete JSON report to stdout`。
+参数错误仍返回 `2`。报告是在资源操作之后写出，输出失败不会撤销已经发布的 Catalog 或导入状态。
+调用方遇到这类失败应先检查实际发布状态，再决定是否重新执行，不能把缺少报告当作干净复用成功。
+
 `tina_assetc --source-root <root> --import-state <state>` 为完整 Source Import batch 启用该链路；`--recipe`、
 `--gltf` 与 `--texture` 可重复并混合。独立 PNG/JPEG 通过 `--texture` 进入 MediaCook，默认生成带完整
 sRGB mip chain 的单一 RGBA8 Texture2D，使用 Linear 过滤和双轴 Clamp。每张纹理的可选参数紧跟各自的 `--texture <path>`。

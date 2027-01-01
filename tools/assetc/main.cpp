@@ -1,3 +1,5 @@
+#include "../common/JsonReport.hpp"
+
 #include <tina/asset/AssetErrors.hpp>
 #include <tina/asset/CatalogCook.hpp>
 #include <tina/asset/CatalogPackage.hpp>
@@ -584,7 +586,7 @@ void printError(const Tina::Core::Error& error)
     writer.member("code", error.code.value);
     writer.member("message", error.message);
     writer.endObject();
-    std::cout << '\n';
+    (void) Tina::Tools::finishJsonReport(writer, std::cout, std::cerr, "tina_assetc");
 }
 
 [[nodiscard]] constexpr std::string_view
@@ -626,12 +628,12 @@ probeStateName(Tina::Asset::SourceImportProbeState state) noexcept
     return "unknown";
 }
 
-void printSuccess(const Tina::Asset::CatalogSnapshot& catalog, std::string_view mode,
-                  std::string_view cookMode, const PreCookProbe& probe,
-                  Tina::Core::u32 unitsTotal, Tina::Core::u32 unitsRecooked,
-                  Tina::Core::u32 unitsRemoved,
-                  Tina::Core::u32 objectsReused, Tina::Core::u32 objectsCooked,
-                  bool importStateCommitted, std::string_view outRoot)
+[[nodiscard]] bool printSuccess(const Tina::Asset::CatalogSnapshot& catalog, std::string_view mode,
+                                std::string_view cookMode, const PreCookProbe& probe,
+                                Tina::Core::u32 unitsTotal, Tina::Core::u32 unitsRecooked,
+                                Tina::Core::u32 unitsRemoved,
+                                Tina::Core::u32 objectsReused, Tina::Core::u32 objectsCooked,
+                                bool importStateCommitted, std::string_view outRoot)
 {
     Tina::Core::JsonWriter writer(std::cout);
     writer.beginObject();
@@ -651,11 +653,11 @@ void printSuccess(const Tina::Asset::CatalogSnapshot& catalog, std::string_view 
     writer.member("importStateCommitted", importStateCommitted);
     writer.member("out", outRoot);
     writer.endObject();
-    std::cout << '\n';
+    return Tina::Tools::finishJsonReport(writer, std::cout, std::cerr, "tina_assetc");
 }
 
-void printPipelineSuccess(const Tina::Asset::SourceImportPipelineResult& result,
-                          std::string_view mode)
+[[nodiscard]] bool printPipelineSuccess(const Tina::Asset::SourceImportPipelineResult& result,
+                                        std::string_view mode)
 {
     const auto cookMode = result.mode == Tina::Asset::SourceImportPipelineMode::CleanReuse
                               ? "clean-reuse"
@@ -680,7 +682,7 @@ void printPipelineSuccess(const Tina::Asset::SourceImportPipelineResult& result,
     writer.member("importStateCommitted", result.importStateCommitted);
     writer.member("out", result.catalogRootUtf8);
     writer.endObject();
-    std::cout << '\n';
+    return Tina::Tools::finishJsonReport(writer, std::cout, std::cerr, "tina_assetc");
 }
 
 [[nodiscard]] Tina::Core::Result<Tina::Asset::CatalogCookRequest> buildTyped2dRequest()
@@ -977,8 +979,7 @@ stageConfig(std::pmr::memory_resource& memory)
     }
     writer.endArray();
     writer.endObject();
-    std::cout << '\n';
-    return 0;
+    return Tina::Tools::finishJsonReport(writer, std::cout, std::cerr, "tina_assetc") ? 0 : 1;
 }
 
 } // namespace
@@ -1052,9 +1053,8 @@ int main(int argc, char** argv)
             return 1;
         }
         const auto unitCount = static_cast<Tina::Core::u32>(options.imports.size());
-        printSuccess(*staged, mode, "full-recook", PreCookProbe{}, unitCount, unitCount,
-                     0U, 0U, staged->entryCount(), false, targetRoot);
-        return 0;
+        return printSuccess(*staged, mode, "full-recook", PreCookProbe{}, unitCount, unitCount,
+                            0U, 0U, staged->entryCount(), false, targetRoot) ? 0 : 1;
     }
 
     std::vector<Tina::Asset::SourceImportPipelineUnit> units;
@@ -1101,6 +1101,5 @@ int main(int argc, char** argv)
         printError(imported.error());
         return 1;
     }
-    printPipelineSuccess(*imported, mode);
-    return 0;
+    return printPipelineSuccess(*imported, mode) ? 0 : 1;
 }

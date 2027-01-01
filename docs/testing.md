@@ -93,6 +93,18 @@ py -3 -B tools/validation/check_assetc_texture_batch.py `
 猜测编码、跳过前导日志或从 stderr 提取 JSON。将完整失败诊断随发布日志保留，可继续定位
 [BC1 发布记录](evidence/bc1-texture-import-windows.md)中的间歇输出问题。该问题的历史根因仍未确定。
 
+资源 CLI 的报告输出边界可用 `tina_asset_tests --gtest_filter=AssetCliJsonReportTest.*` 检查。
+该组覆盖序列化失败、未闭合报告、正文或换行写入失败、延迟刷新失败、抛异常的流及诊断流同时不可用。
+真实进程专项覆盖正常管道/文件、只读 stdout 文件句柄，以及 Windows 无读端管道。
+两款工具均须在报告无法输出时返回 `1` 并尽力写 stderr。专项还检查输出失败后已提交包仍可验证、干净复用不改包和状态。
+这项确定性故障回归不能证明历史间歇空输出异常具有同一根因。
+
+```powershell
+py -3 -B tools/validation/check_asset_cli_report_io.py `
+  --assetc <build>/bin/Debug/tina_assetc.exe `
+  --validator <build>/bin/Debug/tina_catalog_validate.exe
+```
+
 检查器自身的回归覆盖真实管道、超时、错误输出和两个 CLI 检查脚本失败后的临时文件回收。
 仅在授权测试时运行，不调用 CMake 或启动 Editor。
 

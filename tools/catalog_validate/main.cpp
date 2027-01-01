@@ -1,3 +1,5 @@
+#include "../common/JsonReport.hpp"
+
 #include <tina/asset/AssetErrors.hpp>
 #include <tina/core/text/ParseInteger.hpp>
 #include <tina/core/base/Types.hpp>
@@ -171,7 +173,7 @@ void printErrorJson(const Tina::Core::Error& error)
     writer.member("code", error.code.value);
     writer.member("message", error.message);
     writer.endObject();
-    std::cout << '\n';
+    (void) Tina::Tools::finishJsonReport(writer, std::cout, std::cerr, "tina_catalog_validate");
 }
 
 void printErrorMessage(std::string_view message)
@@ -183,7 +185,7 @@ void printErrorMessage(std::string_view message)
     writer.member("code", 1);
     writer.member("message", message);
     writer.endObject();
-    std::cout << '\n';
+    (void) Tina::Tools::finishJsonReport(writer, std::cout, std::cerr, "tina_catalog_validate");
 }
 
 [[nodiscard]] Tina::Core::Result<std::pmr::vector<Tina::Core::AssetId>>
@@ -380,6 +382,5 @@ int main(int argc, char** argv)
         writer.endArray();
     }
     writer.endObject();
-    std::cout << '\n';
-    return 0;
+    return Tina::Tools::finishJsonReport(writer, std::cout, std::cerr, "tina_catalog_validate") ? 0 : 1;
 }
