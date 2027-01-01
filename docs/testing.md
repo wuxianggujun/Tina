@@ -86,6 +86,20 @@ py -3 -B tools/validation/check_assetc_texture_batch.py `
   --validator D:/ProgramData/Tina/bin/tina_catalog_validate.exe
 ```
 
+纹理批处理与 `check_assetc_bc1_import.py` 共用严格的 UTF-8 JSON 进程检查。工具退出码、顶层对象和
+`status` 必须同时符合预期。启动失败、超时、空输出、编码错误、JSON 解析或状态不符时，诊断保留
+完整 argv、实际及预期退出码、分别标注字节数的原始 stdout/stderr，控制字符以字节转义显示。
+超时使用 Python `subprocess.run` 的终止与回收路径，保留可获得的部分输出。检查不会自动重试、
+猜测编码、跳过前导日志或从 stderr 提取 JSON。将完整失败诊断随发布日志保留，可继续定位
+[BC1 发布记录](evidence/bc1-texture-import-windows.md)中的间歇输出问题。该问题的历史根因仍未确定。
+
+检查器自身的回归覆盖真实管道、超时、错误输出和两个 CLI 检查脚本失败后的临时文件回收。
+仅在授权测试时运行，不调用 CMake 或启动 Editor。
+
+```powershell
+py -3 -B -m unittest discover -s tools/validation -p test_check_assetc_json.py
+```
+
 1. 先区分用户请求：只要求编译/构建/生成版本时属于所有平台通用的 `compile-only`，不得执行 GoogleTest、
    CTest、sample、smoke、产品/视觉 gate，也不得启动编译产物；用户明确要求测试后才适用下列测试范围规则。
 2. 开发中的小功能或单一切片只构建最小受影响 target，并优先用 `--gtest_filter` 运行新增用例及其直接

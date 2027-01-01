@@ -14,23 +14,50 @@ def expect(actual, expected, label):
         raise ValueError(f"{label}: expected {expected!r}, got {actual!r}")
 
 
-def run_json(executable, *args, exit_code=0):
-    result = subprocess.run(
-        [executable, *map(str, args)],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=30,
-        check=False,
-    )
-    if result.returncode != exit_code:
-        raise ValueError(
-            f"{executable.name} exited {result.returncode}, expected {exit_code}\n"
-            f"{result.stdout}{result.stderr}"
+def run_json(executable, *args, exit_code=0, timeout=30):
+    """Require one UTF-8 JSON object and retain raw process evidence on failure."""
+    command = [str(executable), *map(str, args)]
+
+    def failure(reason, actual_exit, stdout, stderr):
+        # repr(bytes) preserves empty output, BOMs, invalid UTF-8 and control bytes.
+        # Keep the streams separate so an error cannot look like valid JSON stdout.
+        return ValueError(
+            f"{Path(executable).name}: {reason}\n"
+            f"command = {json.dumps(command, ensure_ascii=True)}\n"
+            f"exit code = {actual_exit}, expected = {exit_code}\n"
+            f"stdout ({len(stdout)} bytes) = {stdout!r}\n"
+            f"stderr ({len(stderr)} bytes) = {stderr!r}"
         )
-    report = json.loads(result.stdout)
-    expect(report["status"], "error" if exit_code else "ok", executable.name)
+
+    try:
+        result = subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise failure(f"timed out after {error.timeout} seconds", "unavailable (timeout)",
+                      error.stdout or b"", error.stderr or b"") from error
+    except OSError as error:
+        raise failure(f"could not start process ({error})", "unavailable (not started)",
+                      b"", b"") from error
+
+    if result.returncode != exit_code:
+        raise failure("unexpected process exit", result.returncode, result.stdout, result.stderr)
+    try:
+        report = json.loads(result.stdout.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise failure(f"invalid UTF-8 JSON report ({error})", result.returncode,
+                      result.stdout, result.stderr) from error
+    if not isinstance(report, dict):
+        raise failure(f"JSON report must be an object, got {type(report).__name__}",
+                      result.returncode, result.stdout, result.stderr)
+    expected_status = "error" if exit_code else "ok"
+    if report.get("status") != expected_status:
+        raise failure(f"JSON status expected {expected_status!r}, got {report.get('status')!r}",
+                      result.returncode, result.stdout, result.stderr)
     return report
 
 
