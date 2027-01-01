@@ -46,8 +46,8 @@ template <typename Run>
     int index = 0;
     try
     {
-        storage.reserve(static_cast<std::size_t>(argc));
-        arguments.reserve(static_cast<std::size_t>(argc) + 1U);
+        storage.reserve(static_cast<Core::usize>(argc));
+        arguments.reserve(static_cast<Core::usize>(argc) + 1U);
         for (; index < argc; ++index)
         {
             const std::wstring_view wide(wideArguments[index]);

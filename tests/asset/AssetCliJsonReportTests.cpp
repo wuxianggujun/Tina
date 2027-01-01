@@ -27,7 +27,7 @@ private:
         {
             return 0;
         }
-        bytes.append(data, static_cast<std::size_t>(count));
+        bytes.append(data, static_cast<Core::usize>(count));
         return count;
     }
 
