@@ -57,6 +57,15 @@ UTF-8 与统一数值解析；这些不替代真实 Editor 交互测试。类型
 Tina 使用 GoogleTest 1.17.0。CMake 生成多个独立 executable，构建后逐个直接运行；项目不注册
 CTest 测试。测试进程任一返回非0即失败。
 
+### Editor BC1 导入设置
+
+完成 Inspector 与重开恢复的代码和文档后，集中增量构建 Editor 和 Editor App 的现有测试程序。
+专项通过实际 PNG、导入状态和 Catalog 检查 BC1 默认采样、自定义 Point/Clamp/无 mip、规则图集及 1 × 1 图片，
+重开后压缩设置、mip 意图、AssetId 与网格必须保持。再次导入应报告干净复用。
+Inspector 压缩按钮必须按 Auto → RGBA8 → BC1 → BC3 → Auto 循环，实际格式摘要应显示 BC1。
+未应用的设置可 Revert，格式切换保持纹理 AssetId。透明源图应用 BC1 时应报错并保留旧包和导入状态，
+改用 BC3 或 RGBA8 后可重试。无窗口交互只证明输入和状态链路，真实 GPU 画面与人工键鼠验收另行记录。
+
 ## 基本规则
 
 ### 虚拟资源包专项（无窗口）

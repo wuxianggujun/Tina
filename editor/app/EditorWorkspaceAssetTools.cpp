@@ -144,6 +144,7 @@ Core::Status EditorWorkspaceState::refreshAssetTools(PrimaryWindowUITreeUpdater&
                                   "sRGB" : "Linear"); !s) return s;
         using Compression = Asset::TextureImportCompression;
         if (auto s = tree.setText(a.compression, settings.compression == Compression::Automatic ? "Auto" :
+                                  settings.compression == Compression::Bc1 ? "BC1" :
                                   settings.compression == Compression::Bc3 ? "BC3" : "RGBA8"); !s) return s;
         if (auto s = tree.setText(a.mips, settings.mipmaps ? "Mips on" : "Mips off"); !s) return s;
     }
@@ -154,6 +155,7 @@ Core::Status EditorWorkspaceState::refreshAssetTools(PrimaryWindowUITreeUpdater&
         if (const auto* file = handle ? assetResources_.system->tryGet(handle) : nullptr) {
             if (auto texture = Asset::parseTexture2DFromCooked(*file); texture) {
                 detail = std::format("{} × {}   /   {}   /   {}   /   {} mips", texture->width, texture->height,
+                    texture->pixelFormat == AssetFormat::Texture2DPixelFormat::Bc1Rgba ? "BC1" :
                     texture->pixelFormat == AssetFormat::Texture2DPixelFormat::Bc3Rgba ? "BC3" :
                     texture->pixelFormat == AssetFormat::Texture2DPixelFormat::Rgba8Unorm ? "RGBA8" : "Compressed",
                     texture->colorSpace == AssetFormat::Texture2DColorSpace::Srgb ? "sRGB" : "Linear",
@@ -334,7 +336,8 @@ Core::Status EditorWorkspaceState::processAssetTool(PrimaryWindowUITreeUpdater& 
     case InspectorToolAction::Compression: {
         using Compression = Asset::TextureImportCompression;
         draft.compression = draft.compression == Compression::Automatic ? Compression::Rgba8 :
-                            draft.compression == Compression::Rgba8 ? Compression::Bc3 : Compression::Automatic;
+                            draft.compression == Compression::Rgba8 ? Compression::Bc1 :
+                            draft.compression == Compression::Bc1 ? Compression::Bc3 : Compression::Automatic;
         break;
     }
     case InspectorToolAction::RevertTexture:

@@ -745,7 +745,8 @@ Core::Result<Asset::TextureImportSettings> readTextureImportSettings(
     if (!view) return Core::failure(std::move(view.error()));
     Asset::TextureImportSettings settings{.colorSpace = view->colorSpace, .filter = view->sampler.minFilter,
         .wrap = view->sampler.wrapU, .mipmaps = view->levelCount > 1U,
-        .compression = view->pixelFormat == AssetFormat::Texture2DPixelFormat::Bc3Rgba
+        .compression = view->pixelFormat == AssetFormat::Texture2DPixelFormat::Bc1Rgba
+            ? Asset::TextureImportCompression::Bc1 : view->pixelFormat == AssetFormat::Texture2DPixelFormat::Bc3Rgba
             ? Asset::TextureImportCompression::Bc3 : Asset::TextureImportCompression::Rgba8};
     if (cellCount != 0U) {
         auto sprite = Asset::loadCookedAssetFromCatalog(catalog, cell, config);

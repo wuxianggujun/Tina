@@ -161,6 +161,7 @@ import settings，避免 rename 造成引用断裂。改名前写入项目日志
 重开时按媒体导入设置哈希还原显式 ID 和音频存储模式，即使改回原名后显式 ID 和路径推导值相同也保留原设置。
 切片纹理的 Sprite 按主纹理身份和格坐标派生，改名后保持稳定。recipe、glTF 与切片子资源不开放 Source rename。
 导入参数由已验证的纹理和 Sprite 数据结合设置摘要恢复。单层 1 × 1 图片也保留 mip 选择，Auto 与显式压缩模式分别参与摘要。
+Editor 的压缩选择支持 Auto、RGBA8、BC1 和 BC3。显式 BC1 在项目重开后保持原设置，Inspector 的实际格式摘要也显示 BC1。
 独立图片和音频的派生载荷写入 `.tina/cache/source-import/derived-media`。键覆盖源内容、设置、导入器版本和目标平台。
 命中时校验包摘要和载荷后复用，跳过图像解码、mip 构建或音频转码。损坏条目按未命中处理。发布新修订仍须组装完整的不可变包。
 操作方法见 [编辑器资源流程](editor-2d.md#自动导入切片和发布)。Catalog/output ownership 仍负责检测任何重复 ID 并原子拒绝候选。后台

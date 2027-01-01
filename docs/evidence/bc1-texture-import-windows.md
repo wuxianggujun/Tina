@@ -27,6 +27,9 @@
 - `Automatic` 继续使用既有 RGBA8/BC3 选择策略。枚举追加到末尾，现有值、公开结构布局及 wire schema 保持原样。
 - 现有 SDK 调用可继续使用。本轮 BC1 设置通过公开 API 和 CLI 使用，Editor 压缩选择面板尚未增加 BC1 项。
 
+后续 Editor 已接入 BC1 的选择、实际格式显示与重开恢复。当前操作方式见 [Editor 纹理导入](../editor-2d.md)，
+相应验证范围见 [Editor BC1 导入设置](../testing.md#editor-bc1-导入设置)。本页其余内容保留为首次 SDK 发布时的记录。
+
 详细用法见 [资源文档](../resources.md) 与 [公开 API](../public-api.md)。
 
 ## 已执行验证

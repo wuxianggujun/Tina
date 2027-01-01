@@ -1516,6 +1516,7 @@ restoreSourceImportUnits(
             if (!audio && !cell) {
                 for (const auto compression : {Asset::TextureImportCompression::Automatic,
                                                Asset::TextureImportCompression::Rgba8,
+                                               Asset::TextureImportCompression::Bc1,
                                                Asset::TextureImportCompression::Bc3}) {
                     auto preset = Asset::TextureImportSettings{.compression = compression};
                     auto contract = Asset::currentTextureSourceImportContract(*primaryPath, mediaAssetId, preset);

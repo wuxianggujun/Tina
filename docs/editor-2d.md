@@ -864,7 +864,10 @@ Prefab2D、导航烘焙和原图切分生成的 Tileset 写入 `.tina/cache/auth
 重新选择已有音频保留原存储设置。命令行的 --import-audio 和 --import-audio-stream 仍明确指定各自的存储模式。
 
 选中原图后在 Inspector 中调整过滤、寻址、颜色空间、压缩和 mip。新图片使用 Auto，桌面项目中两边至少 64 像素且总面积至少 65536 像素的
-sRGB 线性过滤单图采用 BC3，其他图保持 RGBA8。可以显式选择 RGBA8 或 BC3。BC3 有损，原文件始终保留。
+sRGB 线性过滤单图采用 BC3，其他图保持 RGBA8。压缩按钮按 Auto → RGBA8 → BC1 → BC3 → Auto 循环。
+BC1 和 BC3 都是有损压缩，像素图集建议选择 RGBA8。BC1 要求原图全部像素的 alpha 为 255，每个 4 × 4 块为 8 字节。
+透明或半透明原图应用 BC1 时会报错，旧 Catalog 和原文件保持不变，可改用 BC3 或 RGBA8 后重新应用。
+Inspector 同时显示已导入的实际格式和待应用的压缩设置。项目重开会恢复 BC1、自定义采样和切片设置，Auto 的选择策略保持不变。
 输入列数和行数，点击 Apply / Slice 一次应用整组设置。网格必须整除图像，最多 1024 格。多格自动关闭 mip，像素画建议 Point。
 每格在 Project Assets 中按 [行,列] 标识，从 1 起算，可拖入 World2D 或用于动画。1 × 1 取消切片。Revert 放弃未应用的调整。
 Catalog 提交时先加载场景依赖，包括 Prefab2D 子节点、动画帧与 Tileset 使用的纹理。Project Assets 按 Catalog 顺序先选纹理与图集，再选依赖它们的 Sprite。
