@@ -60,14 +60,28 @@ RGBA8 cooked 基础层逐像素匹配源 PNG。负向场景核对特定上传拒
 本机 `out/verification/d3d12-bc-gpu-b2b4187f/` 保留命令日志、退出码、PID、双流、
 payload、PPM、summary 和资源快照，未加入版本控制。
 两套矩阵自动回收合计 21883 字节临时 PNG/Catalog，独立临时目录均已核验不存在。
-功能工作树和外部消费者构建目录在推送核对后集中回收，结果另行补记。
+推送核对后，`cleanup-d3d12-bc-gpu.ps1` 先预览，检查精确绝对路径、reparse point、
+已推送提交、工作树未提交内容、CMake source 绑定、SDK 与探针哈希以及占用进程，再执行删除。
+
+| 回收对象 | 清理前字节 | 清理后字节 |
+| --- | --- | --- |
+| `D:/Tina-d3d12-gpu-b2b4187f` 功能工作树 | 4704613 | 0，路径不存在 |
+| `D:/Tina-d3d12-bc-check-b2b4187f` 外部消费者构建及缓存 | 11312284 | 0，路径不存在 |
+| 合计 | 16016897 | 0 |
+
+功能分支已删除，工作树聊天关联已归档并解绑，恢复引用为
+`ba5cd6a0046b458a10c29251a63ab844411fba23`。外部 CMake 缓存随临时根回收。
+原始证据保留，没有清空历史 D 盘目录，也没有重试其他会话曾被自动审批拒绝删除的路径。
+三处跨平台未提交修改保持原哈希，未提交或覆盖。
 
 | 保留的常驻增量构建树 | 验证前后字节 | 保留原因 |
 | --- | --- | --- |
 | 主仓 `out/build/windows-msvc-vnext-bgfx-product-2d` | 11950416974 | Editor 增量开发 |
 | `D:/Tina-ui-dialog-bfb900b5/out/build/windows-msvc-vnext-sdk` | 7063821232 | 完整 SDK 增量发布 |
 
-两棵常驻树本轮未写入。验证后编译、测试、Editor 和探针进程匹配数为 0。
+两棵常驻树本轮未写入，清理后的大小仍相同。验证结束时编译、测试、Editor 和探针进程匹配数为 0。
+最终清理快照存在另一个 `GamePorts/sevendays-portkit` 项目的 CMake 构建，未终止该进程。
+本轮工作树和构建路径没有残留编译、测试或探针进程。
 本轮没有创建 container、volume、image、子 agent、helper 或 watchdog。
 
 ## 验收边界
