@@ -13,6 +13,10 @@
 
 以上记录描述当前源码范围，历史版本运行证据不能用于本次升级。
 
+2027-01-01 补齐 BC1 的 Windows D3D11 安装消费者像素证据，并修复非整块 BC 基础尺寸的原生上传崩溃。
+0.6.0 新 Build ID `ebeeeed145333` 已安装，候选和正式路径各 16 场景通过，
+BC3/BC7 与其他后端的真实像素验收仍待完成，见 [BC1 GPU 记录](evidence/bc1-gpu-windows.md)。
+
 `AUDIO-RESIDENCY-001`：Done（2026-09-16）。AudioClip v2 MemoryPcm / EncodedStream；EncodedStream cook 为 Ogg Opus；
 专用解码线程 + catalog mmap；Editor Import Stream Audio / `--import-audio-stream`；SDK 0.5.0。
 见 [ADR 0069](adr/0069-audio-clip-residency.md)、[ADR 0070](adr/0070-encoded-stream-opus-thread.md)。
