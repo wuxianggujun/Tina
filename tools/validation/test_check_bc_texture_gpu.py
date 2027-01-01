@@ -1,10 +1,13 @@
 """Known-block and negative pixel tests for the independent BC texture reference."""
 from pathlib import Path
+import contextlib
+import io
 import struct
 import tempfile
 import unittest
 
-from check_bc_texture_gpu import compare_capture, decode_bc1, decode_bc3, decode_payload
+from check_bc_texture_gpu import (argument_parser, compare_capture, decode_bc1, decode_bc3,
+                                  decode_payload, report_identity)
 
 
 def bc3_block(a0, a1, alpha_indices, c0=0xF800, c1=0, color_indices=0):
@@ -90,6 +93,30 @@ class DecoderTests(unittest.TestCase):
                      payload_header(8, 8, 3, 2) + bytes(16), payload_header(1, 1, 4) + bytes(24)):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 decode_payload(data)
+
+
+class ApiSelectionTests(unittest.TestCase):
+    arguments = ["--assetc", "assetc.exe", "--probe", "probe.exe", "--output", "evidence",
+                 "--temporary-root", "temporary", "--compression", "bc3"]
+
+    def test_backend_selection_is_explicit(self):
+        for api in ("d3d11", "d3d12"):
+            with self.subTest(api=api):
+                self.assertEqual(argument_parser().parse_args(self.arguments + ["--api", api]).api, api)
+        for extra in ([], ["--api", "automatic"], ["--api", "vulkan"]):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                argument_parser().parse_args(self.arguments + extra)
+
+    def test_report_requires_selected_api_and_linked_sdk_identity(self):
+        report = {"api": "d3d12", "sdkVersion": "0.6.0", "sdkBuildId": "test-build",
+                  "sdkConfiguration": "Release"}
+        self.assertEqual(report_identity(report, "d3d12")["sdkBuildId"], "test-build")
+        with self.assertRaisesRegex(ValueError, "graphics API"):
+            report_identity(report, "d3d11")
+        for key in ("sdkVersion", "sdkBuildId", "sdkConfiguration"):
+            for value in (None, "", 7):
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, "SDK identity"):
+                    report_identity(dict(report, **{key: value}), "d3d12")
 
 
 class CaptureTests(unittest.TestCase):

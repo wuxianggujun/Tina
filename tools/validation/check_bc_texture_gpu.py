@@ -197,16 +197,30 @@ def launch(command, log):
     return report
 
 
-def main():
+def report_identity(report, api):
+    if report.get("api") != api:
+        raise ValueError("GPU report differs from the requested graphics API")
+    identity = {key: report.get(key) for key in ("sdkVersion", "sdkBuildId", "sdkConfiguration")}
+    if any(not isinstance(value, str) or not value for value in identity.values()):
+        raise ValueError("GPU report has no complete linked SDK identity")
+    return identity
+
+
+def argument_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assetc", required=True, type=Path)
     parser.add_argument("--probe", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--temporary-root", required=True, type=Path)
     parser.add_argument("--compression", required=True, choices=("bc1", "bc3"))
-    args = parser.parse_args()
+    parser.add_argument("--api", required=True, choices=("d3d11", "d3d12"))
+    return parser
+
+
+def main():
+    args = argument_parser().parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
-    summary = {"status": "error", "api": "d3d11", "compression": args.compression,
+    summary = {"status": "error", "api": args.api, "compression": args.compression,
                "tolerance": 1, "cases": []}
     try:
         summary["executables"] = {name: {"path": str(path.resolve()),
@@ -239,7 +253,10 @@ def main():
                                     "--texture-compression", compression, "--texture-color-space", "linear",
                                     "--texture-filter", "point", "--texture-mips", mips], args.output / f"{name}-cook.json")
                             ppm, payload = args.output / f"{name}.ppm", args.output / f"{name}.bin"
-                            report = launch([args.probe, root, ppm, payload, "d3d11"], args.output / f"{name}-gpu.json")
+                            report = launch([args.probe, root, ppm, payload, args.api], args.output / f"{name}-gpu.json")
+                            identity = report_identity(report, args.api)
+                            if summary.setdefault("sdk", identity) != identity:
+                                raise ValueError("linked SDK identity changed during the matrix")
                             pixel_format, levels = decode_payload(payload.read_bytes())
                             expected_levels = max(width, height).bit_length() if mips == "on" else 1
                             expected_format = {"rgba8": 1, "bc1": 2, "bc3": 3}[compression]

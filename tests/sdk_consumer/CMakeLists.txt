@@ -25,6 +25,9 @@ if("Desktop" IN_LIST Tina_FEATURES AND "RenderBgfx" IN_LIST Tina_FEATURES)
     add_executable(tina_sdk_bc_texture_gpu_probe EXCLUDE_FROM_ALL BcTextureGpuProbe.cpp)
     target_compile_features(tina_sdk_bc_texture_gpu_probe PRIVATE cxx_std_23)
     target_link_libraries(tina_sdk_bc_texture_gpu_probe PRIVATE Tina::GameSDK)
+    target_compile_definitions(tina_sdk_bc_texture_gpu_probe PRIVATE
+        "TINA_EXPECTED_SDK_VERSION=\"${Tina_VERSION}\""
+        "TINA_EXPECTED_SDK_BUILD_ID=\"${Tina_BUILD_ID}\"")
     set_target_properties(tina_sdk_bc_texture_gpu_probe PROPERTIES CXX_EXTENSIONS OFF)
 endif()
 

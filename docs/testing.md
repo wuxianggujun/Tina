@@ -79,11 +79,13 @@ Inspector 压缩按钮必须按 Auto → RGBA8 → BC1 → BC3 → Auto 循环�
 cmake -S tests/sdk_consumer -B <consumer-build> -A x64 -DCMAKE_PREFIX_PATH=D:/ProgramData/Tina '-DCMAKE_CONFIGURATION_TYPES=Debug;Release'
 cmake --build <consumer-build> --config Release --target tina_sdk_bc_texture_gpu_probe --parallel 1 -- /nr:false
 py -3 -B -m unittest discover -s tools/validation -p test_check_bc_texture_gpu.py
-py -3 -B tools/validation/check_bc_texture_gpu.py --compression bc3 --assetc D:/ProgramData/Tina/bin/tina_assetc.exe --probe <consumer-build>/Release/tina_sdk_bc_texture_gpu_probe.exe --output <new-evidence> --temporary-root <existing-temporary-parent>
+py -3 -B tools/validation/check_bc_texture_gpu.py --api d3d12 --compression bc3 --assetc D:/ProgramData/Tina/bin/tina_assetc.exe --probe <consumer-build>/Release/tina_sdk_bc_texture_gpu_probe.exe --output <new-evidence> --temporary-root <existing-temporary-parent>
 ```
 
 用 `--compression bc1` 选择不透明 BC1 矩阵，用 `bc3` 选择含透明、半透明和不透明像素的 BC3 矩阵。
-只运行当前需要验证的格式。专项显式请求 D3D11，读取真实 backbuffer。
+只运行当前需要验证的格式。`--api d3d11` 或 `--api d3d12` 为必填项，读取所选后端的真实 backbuffer。
+探针对照安装包的版本和 Build ID 校验实际链接归档，报告配置。检查器拒绝后端或 SDK 身份不一致的报告。
+显式请求会禁用后端回退，Tina 初始化还会拒绝与请求不同的实际后端。
 8×8、12×8、5×3、1×1 PNG 分别以 RGBA8 和所选 BC 格式、mip 开/关导入。
 前两组 BC 和全部 RGBA8 应显示正常，5×3、1×1 BC 必须以 `InvalidTextureUpload` 安全拒绝，
 负向场景检查错误原因、正常退出和未生成画面，单独标为 rejection，不计作像素通过。
@@ -93,7 +95,7 @@ py -3 -B tools/validation/check_bc_texture_gpu.py --compression bc3 --assetc D:/
 允许 RGB 通道最多 1 级的硬件取整差异。mip 输入另外缩至 1 个物理像素，与最后一级 1×1 mip 比较。
 RGBA8 cooked 基础层还必须与源图完全一致。BC3 矩阵要求三类 alpha 均有实际比较像素。
 当前固定 Linear 纹理色彩空间、PremultipliedAlpha 混合和 ambientScale=1，
-不覆盖 sRGB、UI Image、其他后端或性能基准。
+不覆盖 sRGB、UI Image、D3D11/12 以外的后端或性能基准。
 
 未获得画面、上传失败、读回不支持、超时或像素错误均为失败。脚本不自动重试，每次进程记录命令、PID、
 退出码、原始双流和耗时，输出目录保留 payload、PPM 与 summary。临时 Catalog 在退出时回收。

@@ -4,6 +4,7 @@
 #include <tina/asset/AssetGpuTexture.hpp>
 #include <tina/asset/CatalogPackage.hpp>
 #include <tina/asset_format/Texture2DPayload.hpp>
+#include <tina/core/BuildInfo.hpp>
 #include <tina/core/error/Error.hpp>
 #include <tina/core/text/JsonWriter.hpp>
 #include <tina/desktop/DesktopEngine.hpp>
@@ -170,8 +171,15 @@ int fail(std::string_view stage, std::string_view message)
 
 int run(int argc, char** argv)
 {
-    if (argc != 5) return fail("arguments", "expected catalogRoot capture.ppm payload.bin d3d11");
-    if (std::string_view(argv[4]) != "d3d11") return fail("arguments", "only d3d11 is implemented");
+    if (argc != 5) return fail("arguments", "expected catalogRoot capture.ppm payload.bin <d3d11|d3d12>");
+    const std::string_view api(argv[4]);
+    Render::RendererApi renderer;
+    if (api == "d3d11") renderer = Render::RendererApi::Direct3D11;
+    else if (api == "d3d12") renderer = Render::RendererApi::Direct3D12;
+    else return fail("arguments", "expected d3d11 or d3d12");
+    const auto& build = Core::buildInfo();
+    if (build.version != TINA_EXPECTED_SDK_VERSION || build.buildId != TINA_EXPECTED_SDK_BUILD_ID)
+        return fail("identity", "linked SDK differs from the configured installed package");
     std::pmr::unsynchronized_pool_resource memory;
     auto catalog = Asset::openCatalogPackage(argv[1], {.manifest = {.catalog = {.memoryResource = &memory}}});
     if (!catalog) return fail("catalog", catalog.error().message);
@@ -195,7 +203,8 @@ int run(int argc, char** argv)
     config.applicationName = "Tina BC texture installed SDK GPU check";
     config.primaryWindow.title = config.applicationName;
     config.primaryWindow.initialLogicalExtent = {640, 400};
-    config.rendererApi = Render::RendererApi::Direct3D11;
+    // An explicit API disables fallback and Tina rejects a different selected backend.
+    config.rendererApi = renderer;
     config.renderVsync = false;
     Evidence evidence;
     const bool blockCompressed = view->pixelFormat == AssetFormat::Texture2DPixelFormat::Bc1Rgba ||
@@ -225,7 +234,10 @@ int run(int argc, char** argv)
     Core::JsonWriter json(std::cout);
     json.beginObject();
     json.member("status", "ok");
-    json.member("api", "d3d11");
+    json.member("api", api);
+    json.member("sdkVersion", build.version);
+    json.member("sdkBuildId", build.buildId);
+    json.member("sdkConfiguration", build.configuration);
     json.member("frames", evidence.frames);
     json.member("width", capture.width);
     json.member("height", capture.height);
