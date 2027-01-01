@@ -66,6 +66,9 @@ Inspector 压缩按钮必须按 Auto → RGBA8 → BC1 → BC3 → Auto 循环�
 未应用的设置可 Revert，格式切换保持纹理 AssetId。透明源图应用 BC1 时应报错并保留旧包和导入状态，
 改用 BC3 或 RGBA8 后可重试。无窗口交互只证明输入和状态链路，真实 GPU 画面与人工键鼠验收另行记录。
 
+2027-01-01 的集中验证已完成 192 项 Editor 回归、112 项 BC1 专项检查，以及候选和正式路径的 2D/3D 短运行。
+本机仅更新 Release Editor，具体身份、首次失败与清理记录见 [Editor BC1 验收](evidence/editor-bc1-import-windows.md)。
+
 ## 基本规则
 
 ### 虚拟资源包专项（无窗口）

@@ -29,6 +29,7 @@
 
 后续 Editor 已接入 BC1 的选择、实际格式显示与重开恢复。当前操作方式见 [Editor 纹理导入](../editor-2d.md)，
 相应验证范围见 [Editor BC1 导入设置](../testing.md#editor-bc1-导入设置)。本页其余内容保留为首次 SDK 发布时的记录。
+后续 Editor 更新的实际结果见 [Editor BC1 验收](editor-bc1-import-windows.md)。
 
 详细用法见 [资源文档](../resources.md) 与 [公开 API](../public-api.md)。
 
