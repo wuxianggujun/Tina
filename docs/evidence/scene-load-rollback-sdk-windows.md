@@ -106,7 +106,45 @@ SDK 身份、原有实体数量、撤销 ID 数量和 3,071 字节复制请求�
 
 ## 集成与清理
 
-结果和证据提交后统一合入 `dev` 并核验远端。
-本轮临时源码树、外部构建及已经确认可再生的五处旧消费者生成目录，在推送后由精确路径脚本回收。
-正式 SDK、两棵活跃常驻树、历史源码／脚本／原始证据及先前被拒绝删除的目录保持不变。
-清理后字节数、文件指纹和进程状态在本节收尾补记。
+实现和验证记录已在 `da1411c1` 合入 `dev` 并推送，本地、`origin/dev` 和 GitHub 远端当时一致。
+Core 类型检查覆盖 1,975 个第一方源码文件，0 violation。被测最终源码 `964a0e90` 到
+`da1411c1` 只增加文档，消费者和 CMake 未变。原有三处未提交修改的哈希始终相同，未纳入本轮提交。
+
+随后执行一次性 `cleanup-scene-rollback.ps1`。先验证精确绝对路径、无 reparse point、
+干净且已推送的功能树、CMake source 绑定、两配置探针哈希、SDK 身份和占用进程。
+旧生成目录逐文件对照先前审计的大小与 SHA256，并保留对应源码指纹。
+脚本首次预览遇到 Windows PowerShell 的 hashtable 属性统计错误，尚未执行删除，
+改用 `PSCustomObject` 后预览和执行均退出 0。
+
+| 已删除目录 | 删除前字节 | 删除后字节 |
+| --- | --- | --- |
+| `D:/Tina-sdk-scene-e0b8beee` | 4,785,007 | 0 |
+| `D:/Tina-sdk-scene-check-e0b8beee` | 47,802,022 | 0 |
+| `D:/Tina-glyph-consumer-d066a8f4/b` | 506,578 | 0 |
+| `D:/Tina-sdk-pixel-grid-Rseq1DtE/build` | 5,879,107 | 0 |
+| `D:/Tina-sdk-texture-check-KFpZQB3F/build` | 5,663,115 | 0 |
+| `D:/Tina-sdk-pixel-grid-Rseq1DtE/install` | 5,008,896 | 0 |
+| `D:/Tina-sdk-texture-check-KFpZQB3F/consumer install` | 4,989,156 | 0 |
+| 合计 | 74,633,881 | 0 |
+
+七处目录均确认不存在。五处历史目录只含经 CMakeCache 和安装清单识别的可再生消费者生成物，
+对应源码和原始日志保留，源码指纹在清理后再次匹配。功能分支 `codex/sdk-scene-rollback` 已删除，
+worktree 关联归档到已推送恢复引用 `da1411c171ad070d903967078a0b29122a3630b8` 后解绑。
+
+正式安装的两配置 manifest、归档以及 `tina_assetc.exe` 哈希在前后清单中相同，未切换 SDK。
+两棵常驻 build tree 本轮未写入，清理前后大小一致，继续用于增量开发和发布。
+
+| 保留的常驻树 | 字节 | 原因 |
+| --- | --- | --- |
+| 主仓 `out/build/windows-msvc-vnext-bgfx-product-2d` | 11,950,416,974 | Editor 增量开发 |
+| `D:/Tina-ui-dialog-bfb900b5/out/build/windows-msvc-vnext-sdk` | 7,063,821,232 | SDK 增量发布，绑定源码树仍保留 |
+
+资源状态为本轮临时 buildTree 和 CMake cache 已回收，匹配编译／测试／探针进程为 0，
+未创建 container、volume、image、agent、helper 或 watchdog。本轮相关后台任务均已退出。
+其他历史源码、脚本和原始证据保留，没有宣称全盘清空 D 盘。
+`D:/Tina-editor-remove-check-948c4ad8` 与主仓 `out/asset-pointer-check-a8ktfj3k`
+保持原状，没有重试其他会话已被自动审批拒绝的删除。
+
+最终资源与删除结果见 `resources-final.json`、`cleanup-plan.json` 和 `cleanup-result.json`。
+已向用户指定的 Editor 会话发送范围、集成和交还通知。消息工具接受投递，
+该会话执行遇到额度错误，不能据此声称对方已确认接手或已完成新的编辑器工作。
