@@ -13,6 +13,7 @@ def report(path="direct"):
             "width": 640, "height": 360, "retiredTextures": 2, "completedTextures": 2,
             "retiredMeshes": 48, "completedMeshes": 48, "clearedMaterials": 192,
             "uploadedTextureLevels": 2, "staticItems": 192, "skinnedItems": 192,
+            "staticVisible": 192, "skinnedVisible": 192, "staticOnly": False,
             "pins": 18432, "releasedPins": 18432, "submitted": 24, "presented": 24,
             "postProcessChains": 24 if path == "hdr" else 0,
             "postProcessPasses": 24 if path == "hdr" else 0,

@@ -536,7 +536,8 @@ tone mapping=None、exposure=1，并要求 post-process 计数和中间目标存
 直接路径先编码再进行表面混合，HDR 路径在线性目标混合后最终编码，参考分别计算。
 每组色块内部像素必须处于独立曲线参考的每通道 1 LSB 内，Srgb 与 Linear 对照之间最大 2 LSB。
 不自动重试，不覆盖已有证据目录。消费者检查尺寸稳定、frame pin 全释放、192 个 material 解绑、
-48 个 mesh 和两张纹理接受退役并完成。
+48 个 mesh 和两张纹理接受退役并完成。额外的 `static-only` 探针参数用于隔离实例路径，
+标准矩阵要求该诊断模式关闭，且 static/skinned 的提交与可见数量各为 192。
 
 本项不覆盖真实动画形变、动态光源、法线贴图、PNG/glTF cook、压缩纹理、Mask、
 其他 tone-mapping 算子、HDR 原始浮点目标读回或性能基准。运行结果见

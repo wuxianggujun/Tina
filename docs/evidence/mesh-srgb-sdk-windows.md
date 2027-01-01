@@ -3,7 +3,8 @@
 ## 本轮范围
 
 本项补齐 `RENDER-SRGB-DECODE-001` 的 Windows 安装消费者颜色验收。
-只添加公开 SDK 消费者、Python 参考检查器和文档，不修改 Runtime、Editor、公开 API 或 schema。
+添加公开 SDK 消费者、Python 参考检查器和文档，并修正两份内置顶点声明的实例语义。
+不修改 Editor、公开 API 或 schema。
 
 消费者通过 `Desktop::CreateEngine` 和正常 State 生命周期绘制受控 Mesh3D 色块。
 16 行分别组合 static/skinned、base color/emissive、Opaque/Blend、Srgb/Linear，
@@ -14,7 +15,21 @@
 Python 独立计算 sRGB 传递曲线、固定环境反射和对应空间的白底混合。
 绝对参考预设 1 LSB 容差，两输入对照预设 2 LSB，运行后不扩大。
 
-代码和文档已准备，尚未执行本轮构建或运行验收。结果将在统一验证后填写。
+## 首轮失败与修复
+
+2027-01-01 首轮外部 Release 构建和 15 项 Python 回归通过。正式 SDK 0.6.0、
+Build ID 前缀 `ebeeeed145333` 的 D3D11 和 D3D12 均在首行 static 色块失败，
+实际为白色背景，参考为 `(16,16,16)`，误差 239。两次探针均正常运行 24 帧且完成资源退役，
+不能据此记为像素通过。skinned 区域有实际颜色。
+
+增加 `static-only` 隔离入口及可见数量后，D3D11 再次显示 192 个 static 可见 item、96 个 batch，
+整幅 1280×720 读回仍全白。该结果排除了 skinned 覆盖 static 的解释。
+
+锁定的 bgfx API 178 后端按 `BGFX_CONFIG_INSTANCE_DATA_FIRST_TEXCOORD=31` 向下读取实例属性，
+上游 `examples/05-instancing/varying.def.sc` 也已使用 31..27。Tina 的主绘制和阴影声明仍用 7..3，
+导致 static 的矩阵与颜色实例流未匹配。两份声明统一迁到 31..27，不修改第三方或公开 API。
+
+修复后的候选 SDK 统一验证尚待执行，不会把首轮失败目录覆盖为成功。
 
 ## 能力边界
 

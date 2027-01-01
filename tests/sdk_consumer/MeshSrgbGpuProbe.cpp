@@ -66,7 +66,7 @@ struct Evidence final {
 
 class State final : public IGameState {
 public:
-    State(Evidence& evidence, bool hdr) : evidence_(evidence), hdr_(hdr) {}
+    State(Evidence& evidence, bool hdr, bool staticOnly) : evidence_(evidence), hdr_(hdr), staticOnly_(staticOnly) {}
     ~State() override { if (borrows_ != 0) std::terminate(); }
 
     Core::Status onEnter(GameStateEnterContext& context) override
@@ -201,6 +201,7 @@ public:
         for (u32 row = 0; row < Rows; ++row)
         {
             const u32 space = row % 2, blend = (row / 2) % 2, skin = (row / 4) % 2, role = row / 8;
+            if (staticOnly_ && skin == 1) continue;
             for (u32 i = 0; i < Swatches; ++i)
             {
                 auto mesh = pin(skin == 0 ? Render::FrameResourceKind::Mesh3DGeometry : Render::FrameResourceKind::SkinnedMesh3DGeometry,
@@ -248,6 +249,7 @@ private:
     }
     Evidence& evidence_;
     bool hdr_;
+    bool staticOnly_;
     std::array<Render::GpuTextureId, 2> textures_{};
     std::array<Render::GpuMeshId, Swatches * 2> meshes_{};
     std::array<u32, Swatches * 2> meshKeys_{};
@@ -257,12 +259,13 @@ private:
 
 class Application final : public IGameApplication {
 public:
-    Application(Evidence& evidence, bool hdr) : evidence_(evidence), hdr_(hdr) {}
+    Application(Evidence& evidence, bool hdr, bool staticOnly) : evidence_(evidence), hdr_(hdr), staticOnly_(staticOnly) {}
     Core::Result<std::unique_ptr<IGameState>> createInitialState(GameStartupContext&) override
-    { return std::unique_ptr<IGameState>{std::make_unique<State>(evidence_, hdr_)}; }
+    { return std::unique_ptr<IGameState>{std::make_unique<State>(evidence_, hdr_, staticOnly_)}; }
 private:
     Evidence& evidence_;
     bool hdr_;
+    bool staticOnly_;
 };
 
 int fail(std::string_view stage, std::string_view message)
@@ -275,7 +278,9 @@ int fail(std::string_view stage, std::string_view message)
 
 int run(int argc, char** argv)
 {
-    if (argc != 4) return fail("arguments", "expected <d3d11|d3d12> <direct|hdr> capture.ppm");
+    if (argc != 4 && argc != 5) return fail("arguments", "expected <d3d11|d3d12> <direct|hdr> capture.ppm [static-only]");
+    const bool staticOnly = argc == 5 && std::string_view(argv[4]) == "static-only";
+    if (argc == 5 && !staticOnly) return fail("arguments", "expected static-only diagnostic mode");
     const std::string_view api(argv[1]), path(argv[2]);
     Render::RendererApi renderer;
     if (api == "d3d11") renderer = Render::RendererApi::Direct3D11;
@@ -293,7 +298,7 @@ int run(int argc, char** argv)
     config.rendererApi = renderer; // An explicit API disables fallback.
     config.renderVsync = false;
     Evidence evidence;
-    Application application(evidence, path == "hdr");
+    Application application(evidence, path == "hdr", staticOnly);
     auto host = Desktop::CreateEngine(config);
     if (!host) return fail("create", host.error().message);
     auto result = (*host)->run(application);
@@ -335,6 +340,10 @@ int run(int argc, char** argv)
     json.member("uploadedTextureLevels", evidence.statistics.uploadedTextureLevels);
     json.member("staticItems", evidence.statistics.lastPrimaryScene.submittedMesh3DCount);
     json.member("skinnedItems", evidence.statistics.lastPrimaryScene.submittedSkinnedMesh3DCount);
+    json.member("staticVisible", evidence.statistics.lastPrimaryScene.visibleMesh3DCount);
+    json.member("staticBatches", evidence.statistics.lastPrimaryScene.mesh3DBatchCount);
+    json.member("skinnedVisible", evidence.statistics.lastPrimaryScene.visibleSkinnedMesh3DCount);
+    json.member("staticOnly", staticOnly);
     json.endObject(); std::cout << std::endl;
     return 0;
 }
