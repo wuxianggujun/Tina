@@ -11,6 +11,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdlib>
+#include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -22,6 +24,15 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#if defined(_WIN32)
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <Windows.h>
+#if defined(_MSC_VER)
+#include <crtdbg.h>
+#endif
+#endif
 
 namespace AllocationProbe {
 using Tina::Core::usize;
@@ -455,6 +466,31 @@ int run(int argc, char** argv)
 
 int main(int argc, char** argv)
 {
+#if defined(_WIN32)
+    const auto mode = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    SetErrorMode(mode | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+#if defined(_MSC_VER)
+    _set_error_mode(_OUT_TO_STDERR);
+    _set_abort_behavior(_WRITE_ABORT_MSG, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    for (const int kind : {_CRT_WARN, _CRT_ERROR, _CRT_ASSERT}) {
+        _CrtSetReportMode(kind, _CRTDBG_MODE_FILE);
+        _CrtSetReportFile(kind, _CRTDBG_FILE_STDERR);
+    }
+#endif
+#endif
+    std::set_terminate([] {
+        const auto* state = AllocationProbe::current;
+        AllocationProbe::current = nullptr;
+        if (state != nullptr)
+            std::fprintf(stderr, "terminate failAt=%zu attempts=%zu failedBytes=%zu liveEntities=%zu\n",
+                         state->failAt, state->attempts, state->failedBytes, state->failedEntityCount);
+        if (const auto error = std::current_exception()) {
+            try { std::rethrow_exception(error); }
+            catch (const std::exception& exception) { std::fprintf(stderr, "exception %s\n", exception.what()); }
+            catch (...) { std::fputs("unknown exception\n", stderr); }
+        }
+        std::_Exit(3);
+    });
     try { return run(argc, argv); }
     catch (const std::exception& error)
     {
