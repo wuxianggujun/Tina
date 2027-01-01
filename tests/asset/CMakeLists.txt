@@ -11,6 +11,7 @@ set(TINA_ASSET_TEST_SOURCES
     CatalogChangePlanTests.cpp
     MediaCookTests.cpp
     TextureMipChainTests.cpp
+    TextureBc1ImportTests.cpp
     SourceImportCaptureTests.cpp
     SourceImportExecutorTests.cpp
     SourceImportPlanTests.cpp

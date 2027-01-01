@@ -271,6 +271,9 @@ try
                               headerWidth >= 64 && headerHeight >= 64 && pixelBytes64 >= 256U * 256U * 4U;
         settings.compression = compress ? TextureImportCompression::Bc3 : TextureImportCompression::Rgba8;
     }
+    const auto pixelFormat = settings.compression == TextureImportCompression::Bc1 ? AssetFormat::Texture2DPixelFormat::Bc1Rgb :
+                             settings.compression == TextureImportCompression::Bc3 ? AssetFormat::Texture2DPixelFormat::Bc3Rgba :
+                                                                                   AssetFormat::Texture2DPixelFormat::Rgba8Unorm;
     const MediaPayloadCache cache{captureConfig.derivedCacheRootUtf8, primary.contentHash, targetPlatform, *contract};
     auto texturePayload = cache.obtain([&](auto bytes, auto&) {
         auto view = AssetFormat::parseTexture2DPayload(bytes);
@@ -279,8 +282,7 @@ try
                view->sampler.magFilter == settings.filter && view->sampler.wrapU == settings.wrap &&
                view->sampler.wrapV == settings.wrap &&
                (view->levelCount > 1) == (settings.mipmaps && (headerWidth > 1 || headerHeight > 1)) &&
-               view->pixelFormat == (settings.compression == TextureImportCompression::Bc3 ? AssetFormat::Texture2DPixelFormat::Bc3Rgba :
-                                                           AssetFormat::Texture2DPixelFormat::Rgba8Unorm);
+               view->pixelFormat == pixelFormat;
     }, [&]() -> Core::Result<std::vector<std::byte>> {
         auto pixels = decodeTextureRgba8(encodedBytes, headerWidth, headerHeight,
             [cancellation](std::string_view) noexcept { return cancellation.cancellationRequested(); });

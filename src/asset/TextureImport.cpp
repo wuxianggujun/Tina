@@ -42,7 +42,7 @@ int distanceSquared(const Rgba8& a, const Color& b) noexcept
     return r*r + g*g + bDiff*bDiff;
 }
 
-Core::u64 encodeColor(const BlockPixels& pixels, Rgba8 high, Rgba8 low) noexcept
+Core::u64 encodeColor(const BlockPixels& pixels, Rgba8 high, Rgba8 low, bool bc1) noexcept
 {
     const auto pack = [](Rgba8 pixel) {
         const auto& color = pixel.rgb;
@@ -55,7 +55,10 @@ Core::u64 encodeColor(const BlockPixels& pixels, Rgba8 high, Rgba8 low) noexcept
     const auto blend = [](Color a, Color b) -> Color {
         return {(2*a.r + b.r)/3, (2*a.g + b.g)/3, (2*a.b + b.b)/3};
     };
-    const int c0 = pack(high), c1 = pack(low);
+    int c0 = pack(high), c1 = pack(low);
+    // BC1 uses the four-color palette only when endpoint 0 is greater.
+    // BC3 always uses it, so preserve its existing endpoint order and bytes.
+    if (bc1 && c0 < c1) std::swap(c0, c1);
     Core::u64 colors = static_cast<Core::u64>(c0) | (static_cast<Core::u64>(c1) << 16U);
     // Multiple source colors can round to the same RGB565 endpoint. All four
     // palette entries then tie and selector zero wins, even for hidden texels.
@@ -75,10 +78,10 @@ Core::u64 encodeColor(const BlockPixels& pixels, Rgba8 high, Rgba8 low) noexcept
     return colors;
 }
 
-// BC3 stores two independent 64-bit fields per block. Choose RGB endpoints
-// along the widest channel and fit selectors against the quantized palette.
-// Ignore fully transparent texels when fitting the endpoints.
-void encodeBlock(const Texture2DLevelDesc& level, Core::u32 left, Core::u32 top, std::byte* out) noexcept
+// Choose RGB endpoints along the widest channel and fit selectors against the
+// quantized palette. BC3 ignores fully transparent texels when fitting endpoints.
+void encodeBlock(const Texture2DLevelDesc& level, Core::u32 left, Core::u32 top,
+                 bool bc1, std::byte* out) noexcept
 {
     // Read full rows in one copy. Only the last block in a short row needs
     // horizontal padding. Repeat the edge texel just as for the bottom row.
@@ -121,20 +124,26 @@ void encodeBlock(const Texture2DLevelDesc& level, Core::u32 left, Core::u32 top,
     for (int c = 1; c < 3; ++c) {
         if (extent(c) > extent(axis)) axis = c;
     }
-    const auto alphas = encodeAlpha(pixels, a0, a1);
-    const auto colors = encodeColor(pixels, high[axis], low[axis]);
+    const auto colors = encodeColor(pixels, high[axis], low[axis], bc1);
+    if (!bc1) {
+        const auto alphas = encodeAlpha(pixels, a0, a1);
+        for (Core::u32 i = 0; i < 8; ++i)
+            out[i] = static_cast<std::byte>((alphas >> (8U*i)) & 255U);
+        out += 8;
+    }
     for (Core::u32 i = 0; i < 8; ++i) {
-        out[i] = static_cast<std::byte>((alphas >> (8U*i)) & 255U);
-        out[i+8] = static_cast<std::byte>((colors >> (8U*i)) & 255U);
+        out[i] = static_cast<std::byte>((colors >> (8U*i)) & 255U);
     }
 }
 
-[[nodiscard]] Core::Result<std::vector<std::byte>> writeBc3TexturePayload(
+[[nodiscard]] Core::Result<std::vector<std::byte>> writeBcTexturePayload(
     Texture2DLevelDesc base, Texture2DColorSpace colorSpace,
-    Texture2DSamplerDesc sampler, TextureCheckpoint& checkpoint)
+    Texture2DSamplerDesc sampler, Texture2DPixelFormat format, TextureCheckpoint& checkpoint)
 {
-    const auto compressionFailure = [](Core::Error error) {
-        return Core::failure(std::move(error).withContext("encodeImportedTexture", "compressBc3"));
+    const bool bc1 = format == Texture2DPixelFormat::Bc1Rgb;
+    const std::string_view phase = bc1 ? "compressBc1" : "compressBc3";
+    const auto compressionFailure = [phase](Core::Error error) {
+        return Core::failure(std::move(error).withContext("encodeImportedTexture", phase));
     };
     TextureLevels layout{};
     layout[0] = {base.width, base.height, {}};
@@ -151,21 +160,33 @@ void encodeBlock(const Texture2DLevelDesc& level, Core::u32 left, Core::u32 top,
         if (auto status = checkpoint("textureBase"); !status) return compressionFailure(std::move(status.error()));
         const auto size = texture2DLevelByteSize(Texture2DPixelFormat::Rgba8Unorm, base.width, base.height);
         if (size == 0 || base.bytes.size() != size)
-            return compressionFailure(Core::Error{AssetErrorCode::InvalidCatalogConfig, "invalid BC3 source level"});
+            return compressionFailure(Core::Error{AssetErrorCode::InvalidCatalogConfig, "invalid block-compressed source level"});
+    }
+    if (bc1) {
+        for (Core::u32 y = 0; y < base.height; ++y) {
+            if (auto status = checkpoint(phase); !status) return compressionFailure(std::move(status.error()));
+            const auto row = base.bytes.subspan(static_cast<Core::usize>(y) * base.width * 4U,
+                                                static_cast<Core::usize>(base.width) * 4U);
+            for (Core::usize alpha = 3; alpha < row.size(); alpha += 4) {
+                if (row[alpha] != std::byte{255})
+                    return compressionFailure(Core::Error{AssetErrorCode::InvalidCatalogConfig,
+                        "BC1 texture import requires fully opaque pixels; use BC3 or RGBA8 for alpha"});
+            }
+        }
     }
     if (count == 1U) sampler.mipFilter = Texture2DMipFilterMode::None;
     if (auto status = checkpoint("textureReserve"); !status) return compressionFailure(std::move(status.error()));
     auto payload = AssetFormat::Detail::beginTexture2DPayload({
-        .pixelFormat = Texture2DPixelFormat::Bc3Rgba, .colorSpace = colorSpace, .sampler = sampler,
+        .pixelFormat = format, .colorSpace = colorSpace, .sampler = sampler,
         .levels = std::span{layout}.first(count),
     }, AssetFormat::Detail::TextureLevelSource::GenerateAllLevels);
     if (!payload) return compressionFailure(std::move(payload.error()));
 
     // Keep temporary compressed data bounded. encodeBlock fills every byte of
     // a block, and the reserved payload is unpublished until every block is done.
-    constexpr Core::u32 BlockBytes = 16U;
+    const Core::u32 blockBytes = bc1 ? 8U : 16U;
     constexpr Core::u32 BlocksPerBatch = 1024U;
-    std::array<std::byte, BlockBytes * BlocksPerBatch> blocks;
+    std::array<std::byte, 16U * BlocksPerBatch> blocks;
     // Each pass reads the previous uncompressed level and writes into a different
     // buffer. The buffers alternate roles so smaller levels reuse their capacity.
     std::vector<std::byte> mipBuffers[2];
@@ -181,11 +202,11 @@ void encodeBlock(const Texture2DLevelDesc& level, Core::u32 left, Core::u32 top,
         }
         for (Core::u32 y = 0; y < level.height; y += 4) {
             for (Core::u32 x = 0; x < level.width;) {
-                if (auto status = checkpoint("compressBc3"); !status)
+                if (auto status = checkpoint(phase); !status)
                     return compressionFailure(std::move(status.error()));
                 const auto endX = (std::min)(static_cast<Core::u32>(level.width), x + 4U * BlocksPerBatch);
                 auto* out = blocks.data();
-                for (; x < endX; x += 4, out += BlockBytes) encodeBlock(level, x, y, out);
+                for (; x < endX; x += 4, out += blockBytes) encodeBlock(level, x, y, bc1, out);
                 payload->insert(payload->end(), blocks.data(), out);
             }
         }
@@ -203,10 +224,12 @@ Core::Result<std::vector<std::byte>> encodeImportedTexture(
         settings.filter == Texture2DFilterMode::Point ? Texture2DMipFilterMode::Point : Texture2DMipFilterMode::Linear;
     Texture2DSamplerDesc sampler{settings.wrap, settings.wrap, settings.filter, settings.filter, mip};
     TextureCheckpoint checkpoint = [cancellation](std::string_view) { return checkStopped(cancellation); };
-    if (settings.compression != TextureImportCompression::Bc3)
+    if (settings.compression != TextureImportCompression::Bc1 && settings.compression != TextureImportCompression::Bc3)
         return writeRgba8TexturePayload({width, height, pixels}, settings.colorSpace, sampler, &checkpoint);
 
-    return writeBc3TexturePayload({width, height, pixels}, settings.colorSpace, sampler, checkpoint);
+    const auto format = settings.compression == TextureImportCompression::Bc1 ? Texture2DPixelFormat::Bc1Rgb :
+                                                                            Texture2DPixelFormat::Bc3Rgba;
+    return writeBcTexturePayload({width, height, pixels}, settings.colorSpace, sampler, format, checkpoint);
 }
 
 Core::Status appendSheetCells(CatalogCookRequest& request, Core::AssetId texture,
