@@ -525,19 +525,26 @@ Linear 控制纹理使用解码值向上量化后的 RGBA8 RGB，再通过实例
 ambientScale=0.5、metallic=0、roughness=1，独立参考包含环境反射的 0.005 镜面项。
 
 ```powershell
-cmake -S tests/sdk_consumer -B D:/Tina-mesh-srgb-check -G "Visual Studio 18 2026" -A x64 -DCMAKE_CONFIGURATION_TYPES=Release -DCMAKE_PREFIX_PATH=D:/ProgramData/Tina
+cmake -S tests/sdk_consumer -B D:/Tina-mesh-srgb-check -G "Visual Studio 18 2026" -A x64 -DCMAKE_CONFIGURATION_TYPES=Release -DCMAKE_PREFIX_PATH=D:/ProgramData/Tina -DTina_DIR=D:/ProgramData/Tina/lib/cmake/Tina
 cmake --build D:/Tina-mesh-srgb-check --config Release --target tina_sdk_mesh_srgb_gpu_probe --parallel 1 -- /nr:false
 py -3 -B -m unittest discover -s tools/validation -p test_check_mesh_srgb_gpu.py
 py -3 -B tools/validation/check_mesh_srgb_gpu.py --probe D:/Tina-mesh-srgb-check/Release/tina_sdk_mesh_srgb_gpu_probe.exe --api d3d11 --expected-build-id <installed-build-id> --output <new-evidence-directory>
 ```
 
 一次调用分别运行 direct 和 HDR，各 24 帧。HDR 开启公共 `setPrimaryPostProcess`，
-tone mapping=None、exposure=1，并要求 post-process 计数和中间目标存在。
+tone mapping=None、exposure=1，并要求 post-process 计数和运行时中间目标峰值至少为 2。
+`EngineHost` 在调用 State `onExit` 前关闭主后处理目标，因此退出统计必须为 0。
 直接路径先编码再进行表面混合，HDR 路径在线性目标混合后最终编码，参考分别计算。
 每组色块内部像素必须处于独立曲线参考的每通道 1 LSB 内，Srgb 与 Linear 对照之间最大 2 LSB。
 不自动重试，不覆盖已有证据目录。消费者检查尺寸稳定、frame pin 全释放、192 个 material 解绑、
 48 个 mesh 和两张纹理接受退役并完成。额外的 `static-only` 探针参数用于隔离实例路径，
 标准矩阵要求该诊断模式关闭，且 static/skinned 的提交与可见数量各为 192。
+
+复用消费者构建树切换 SDK 前缀时，除 `Tina_DIR` 外还要更新仍指向旧安装的依赖包缓存，
+并核对生成项目的实际库路径。本轮曾发现仅修改 `CMAKE_PREFIX_PATH` 会保留旧依赖路径。
+
+2027-01-01 的正式 SDK 0.6.0 / `bf809ef4cfe7` 已通过 D3D11、D3D12 的上述四组矩阵，
+共检查 442,368 个色块内部像素。独立参考误差至多 1 LSB，成对误差至多 1 LSB。
 
 本项不覆盖真实动画形变、动态光源、法线贴图、PNG/glTF cook、压缩纹理、Mask、
 其他 tone-mapping 算子、HDR 原始浮点目标读回或性能基准。运行结果见

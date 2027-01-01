@@ -1,5 +1,13 @@
 # Mesh3D sRGB 安装 SDK GPU 验证
 
+## 结果
+
+2027-01-01，候选与正式安装路径的 D3D11/D3D12、direct/HDR 共八组读回均通过。
+正式安装位于 `D:/ProgramData/Tina`，版本保持 0.6.0，
+Build ID 为 `bf809ef4cfe728a6d3e63adb592782430d4f2fa365f51c24a9a0bd684cf203d3`。
+公开头文件及 feature 清单与前版逐项相同，游戏重新链接静态库即可采用本次后端修复。
+本轮不修改版本号、公开 API 或 Editor。
+
 ## 本轮范围
 
 本项补齐 `RENDER-SRGB-DECODE-001` 的 Windows 安装消费者颜色验收。
@@ -37,7 +45,41 @@ Build ID 前缀 `ebeeeed145333` 的 D3D11 和 D3D12 均在首行 static 色块�
 
 Release 首次集中命令在 SDK 和 Editor 产物完成后，因附加了此配置未生成的
 `tina_sample_3d` 而报 MSB1009。移除该额外目标后的增量构建退出 0。
-最终候选及正式路径复验尚待收尾。
+
+## 最终统一验证
+
+SDK producer 固定到 `d719676b`，使用其绑定的常驻 SDK 构建树。
+消费者的生命周期统计修正位于 `c66049de`，不影响 SDK Build ID。
+SDK Debug、Release 与 Release Editor 的增量构建均退出 0。
+`tina_render_bgfx_tests.exe` 的 158 项测试通过，0 失败、0 跳过。
+修正统计时机后 Python 参考及负向回归 16 项通过，Core 类型检查为 1,976 个文件、0 violation。
+
+| 安装位置 | API | 路径 | 帧数 | 内部像素 | 最大参考误差 | 最大成对误差 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 候选 | D3D11 | direct | 24 | 110,592 | 1 LSB | 0 |
+| 候选 | D3D11 | HDR | 24 | 110,592 | 1 LSB | 1 LSB |
+| 候选 | D3D12 | direct | 24 | 110,592 | 1 LSB | 0 |
+| 候选 | D3D12 | HDR | 24 | 110,592 | 1 LSB | 1 LSB |
+| 正式 | D3D11 | direct | 24 | 110,592 | 1 LSB | 0 |
+| 正式 | D3D11 | HDR | 24 | 110,592 | 1 LSB | 1 LSB |
+| 正式 | D3D12 | direct | 24 | 110,592 | 1 LSB | 0 |
+| 正式 | D3D12 | HDR | 24 | 110,592 | 1 LSB | 1 LSB |
+
+所有行均包含 192 个 static、192 个 skinned 可见项，24 帧累计 18,432 个 pin 全部释放。
+192 个 material 解绑、48 个 mesh 和两张纹理接受退役且完成回调。
+HDR 每组执行 24 个后处理链与 24 个 pass，中间目标峰值为 2，State 退出时为 0。
+Debug 与 Release 安装 archive 的外部消费者均校验版本、Build ID 和配置后退出 0。
+
+正式安装清单为 1,463 个文件、810,586,874 字节，切换后逐文件校验大小和 SHA256。
+Debug `Tina.lib` 的 SHA256 为 `d2a7e781d7537b30d370211c214448188eae83b567e24a80f7752b34aa8d2aaa`。
+Release `Tina.lib` 的 SHA256 为 `670bb5b776bfa434e57050afab39a399bcf8ea36af3b086f882a6fbd1e0b2fbc`。
+
+首次切换在生成清单汇总时遇到 PowerShell 对象统计错误，脚本自动回滚，旧安装身份与 archive 哈希随后核对正确。
+修正对象类型并提前计算汇总后重试，一次因其它项目正在编译而在移动目录前停止。
+该进程自然结束后切换成功，随后从正式路径重新配置、链接并完成上述最终矩阵。
+
+原始日志、PID、退出码、读回与清单保存在本机 `out/verification/mesh-srgb-d302661c/`，
+包括旧安装失败、候选统计误判和最终成功的独立目录，没有覆盖失败证据。
 
 ## 能力边界
 
