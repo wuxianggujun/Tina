@@ -21,6 +21,14 @@ target_compile_features(tina_sdk_bc1_import_probe PRIVATE cxx_std_23)
 target_link_libraries(tina_sdk_bc1_import_probe PRIVATE Tina::GameSDK)
 set_target_properties(tina_sdk_bc1_import_probe PROPERTIES CXX_EXTENSIONS OFF)
 
+add_executable(tina_sdk_scene_load_rollback_probe EXCLUDE_FROM_ALL SceneLoadRollbackProbe.cpp)
+target_compile_features(tina_sdk_scene_load_rollback_probe PRIVATE cxx_std_23)
+target_link_libraries(tina_sdk_scene_load_rollback_probe PRIVATE Tina::GameSDK)
+target_compile_definitions(tina_sdk_scene_load_rollback_probe PRIVATE
+    "TINA_EXPECTED_SDK_VERSION=\"${Tina_VERSION}\""
+    "TINA_EXPECTED_SDK_BUILD_ID=\"${Tina_BUILD_ID}\"")
+set_target_properties(tina_sdk_scene_load_rollback_probe PROPERTIES CXX_EXTENSIONS OFF)
+
 if("Desktop" IN_LIST Tina_FEATURES AND "RenderBgfx" IN_LIST Tina_FEATURES)
     add_executable(tina_sdk_bc_texture_gpu_probe EXCLUDE_FROM_ALL BcTextureGpuProbe.cpp)
     target_compile_features(tina_sdk_bc_texture_gpu_probe PRIVATE cxx_std_23)
@@ -46,7 +54,8 @@ target_compile_definitions(tina_sdk_archive_probe PRIVATE
     "TINA_EXPECTED_SDK_VERSION=\"${Tina_VERSION}\""
     "TINA_EXPECTED_SDK_BUILD_ID=\"${Tina_BUILD_ID}\"")
 if(WIN32)
-    set(runtime_consumers tina_sdk_consumer tina_sdk_archive_probe tina_sdk_bc1_import_probe)
+    set(runtime_consumers tina_sdk_consumer tina_sdk_archive_probe tina_sdk_bc1_import_probe
+        tina_sdk_scene_load_rollback_probe)
     if(TARGET tina_sdk_bc_texture_gpu_probe)
         list(APPEND runtime_consumers tina_sdk_bc_texture_gpu_probe)
     endif()

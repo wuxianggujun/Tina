@@ -69,6 +69,32 @@ Inspector 压缩按钮必须按 Auto → RGBA8 → BC1 → BC3 → Auto 循环�
 2027-01-01 的集中验证已完成 192 项 Editor 回归、112 项 BC1 专项检查，以及候选和正式路径的 2D/3D 短运行。
 本机仅更新 Release Editor，具体身份、首次失败与清理记录见 [Editor BC1 验收](evidence/editor-bc1-import-windows.md)。
 
+### 安装 SDK 的场景加载失败回滚
+
+先完成消费者代码和文档，再统一构建、运行。外部 target
+`tina_sdk_scene_load_rollback_probe` 默认不构建，只链接安装的 `Tina::GameSDK`，
+通过公开 `loadWorld2DSceneFromFile()` 覆盖文件读取、解析、实例化、索引和 gameplay 字节复制。
+该可执行文件独立替换分配器，并将文件和 World 的 PMR 接入同一计数器，不影响 SDK 或其他进程。
+
+```powershell
+cmake -S tests/sdk_consumer -B D:/Tina-scene-rollback-check -G "Visual Studio 18 2026" -A x64 '-DCMAKE_CONFIGURATION_TYPES=Debug;Release' -DCMAKE_PREFIX_PATH=D:/ProgramData/Tina
+cmake --build D:/Tina-scene-rollback-check --config Debug --target tina_sdk_scene_load_rollback_probe --parallel 2 -- /nr:false
+cmake --build D:/Tina-scene-rollback-check --config Release --target tina_sdk_scene_load_rollback_probe --parallel 2 -- /nr:false
+D:/Tina-scene-rollback-check/Debug/tina_sdk_scene_load_rollback_probe.exe <new-debug-evidence-directory>
+D:/Tina-scene-rollback-check/Release/tina_sdk_scene_load_rollback_probe.exe <new-release-evidence-directory>
+```
+
+证据目录必须不存在，其父目录须已存在。每个配置分别在普通场景和带三级 Prefab 的场景上，
+使用初始预留 0 和 128。先运行成功基线取得分配次数，再逐个位置注入一次 `std::bad_alloc`。
+每次失败检查原有三个实体的 ID、组件地址、层级、metadata、transform、Marker、Camera
+和序列化字节，随后在同一 World 立即重试，检查索引、重名查询、全部 gameplay 字节和 Prefab 后代。
+失败场景发布过的 ID 在重试后仍须无效。每个 World 析构后，所跟踪的存活分配块与字节都须为 0。
+`summary.json` 和逐项 `trials.jsonl` 分开记录索引返回失败与 gameplay 复制抛出异常。
+
+此项只证明受测路径的一次性 C++／PMR 分配失败。失败后的错误构造和回滚可以继续分配，
+不代表持续内存耗尽、C allocator、任意用户回调异常、OS 文件错误或完整 Editor 操作均已验收。
+World 可保留预留空间，已销毁新实体的 generation 和 revision 无须恢复原数值。
+
 ### BC1 / BC3 安装 SDK 的 GPU 像素专项
 
 先完成消费者和检查脚本，再统一构建并运行。外部工程入口为 `tests/sdk_consumer`，
