@@ -22,15 +22,19 @@ Cooker 能表示非整块逻辑尺寸，调用方仍需遵守目标 GPU 后端�
 
 ## 验证入口与环境
 
-- `tests/sdk_consumer/Bc1GpuProbe.cpp` 只链接安装的 `Tina::GameSDK`，通过
+- 当时的 `Bc1GpuProbe.cpp` 只链接安装的 `Tina::GameSDK`，通过
   `Desktop::CreateEngine`、`IGameState`、cooked 上传和 Sprite2D 实际提交画面。
-- `tools/validation/check_bc1_gpu.py` 生成独立 PNG，调用安装版资源工具，解码 cooked payload 并比较 GPU 读回。
+- 当时的 `check_bc1_gpu.py` 生成独立 PNG，调用安装版资源工具，解码 cooked payload 并比较 GPU 读回。
   独立 BC1 解码器检查 RGB565 端点、selector、块行顺序、填充裁剪和 alpha。
 - 固定 Linear 色彩空间、Point/Clamp、ambientScale=1，显式 D3D11，放大区域为 256×256 物理像素。
   比较时避开 texel 边界附近 1.5 物理像素，容许每 RGB 通道最多 1 级硬件取整差异。
 - mip 输入另缩至 1 个物理像素，与最后一级 1×1 mip 比较。无 mip 不冒充缩小过滤验收。
 - 显示设备清单包含 Intel Iris Xe（驱动 `27.20.100.9415`）和 GameViewer Virtual Display Adapter。
   本轮未直接查询实际选中的 DXGI adapter 身份。
+
+后续 BC3 专项将共用入口迁到 `tests/sdk_consumer/BcTextureGpuProbe.cpp` 与
+`tools/validation/check_bc_texture_gpu.py`。当前命令见 [测试说明](../testing.md#bc1--bc3-安装-sdk-的-gpu-像素专项)，
+本页历史矩阵和原始数据保持不变。
 
 ## 集中验证结果
 

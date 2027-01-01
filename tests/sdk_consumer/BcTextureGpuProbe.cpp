@@ -1,4 +1,5 @@
-// Installed-SDK pixel probe. The driver owns an independent BC1 decoder.
+// Installed-SDK pixel probe. The driver independently decodes BC1/BC3 blocks
+// and compares premultiplied-alpha Sprite2D output against an opaque white clear.
 // Unavailable backends and failed captures fail this gate.
 #include <tina/asset/AssetGpuTexture.hpp>
 #include <tina/asset/CatalogPackage.hpp>
@@ -103,6 +104,8 @@ public:
     {
         if (evidence_.rejected) return Core::success();
         auto& writer = context.renderSceneWriter();
+        if (auto status = writer.setClearColor({1.0F, 1.0F, 1.0F, 1.0F}); !status)
+            return status;
         if (auto status = writer.setCamera2D({
                 .stableCameraKey = 1, .worldWidth = CameraWidth, .worldHeight = CameraHeight,
                 .actualPixelsPerMeter = 1.0F, .pixelSnap = Render::RenderPixelSnapPolicy::Disabled}); !status)
@@ -178,6 +181,10 @@ int run(int argc, char** argv)
     if (!asset) return fail("asset", asset.error().message);
     auto view = AssetFormat::parseTexture2DPayload(asset->payload());
     if (!view) return fail("payload", view.error().message);
+    if (view->pixelFormat != AssetFormat::Texture2DPixelFormat::Rgba8Unorm &&
+        view->pixelFormat != AssetFormat::Texture2DPixelFormat::Bc1Rgba &&
+        view->pixelFormat != AssetFormat::Texture2DPixelFormat::Bc3Rgba)
+        return fail("payload", "expected RGBA8, BC1 or BC3");
     {
         std::ofstream payload(argv[3], std::ios::binary);
         payload.write(reinterpret_cast<const char*>(asset->payload().data()), static_cast<std::streamsize>(asset->payload().size()));
@@ -185,14 +192,15 @@ int run(int argc, char** argv)
         if (!payload) return fail("payload", "failed to save cooked payload");
     }
     auto config = EngineConfig::Defaults();
-    config.applicationName = "Tina BC1 installed SDK GPU check";
+    config.applicationName = "Tina BC texture installed SDK GPU check";
     config.primaryWindow.title = config.applicationName;
     config.primaryWindow.initialLogicalExtent = {640, 400};
     config.rendererApi = Render::RendererApi::Direct3D11;
     config.renderVsync = false;
     Evidence evidence;
-    const bool expectRejection = view->pixelFormat == AssetFormat::Texture2DPixelFormat::Bc1Rgba &&
-                                 (view->width % 4 != 0 || view->height % 4 != 0);
+    const bool blockCompressed = view->pixelFormat == AssetFormat::Texture2DPixelFormat::Bc1Rgba ||
+                                 view->pixelFormat == AssetFormat::Texture2DPixelFormat::Bc3Rgba;
+    const bool expectRejection = blockCompressed && (view->width % 4 != 0 || view->height % 4 != 0);
     Application application(*asset, evidence, expectRejection);
     auto host = Desktop::CreateEngine(config);
     if (!host) return fail("create", host.error().message);
@@ -230,6 +238,8 @@ int run(int argc, char** argv)
     json.member("uploadRejected", evidence.rejected);
     json.member("baseX", BaseX); json.member("baseY", BaseY); json.member("baseExtent", BaseExtent);
     json.member("minX", MinX); json.member("minY", MinY);
+    json.member("backgroundR", 255U); json.member("backgroundG", 255U); json.member("backgroundB", 255U);
+    json.member("backgroundX", 0U); json.member("backgroundY", 0U);
     json.endObject();
     std::cout << std::endl;
     return json.failed() || !std::cout.good() ? 1 : 0;

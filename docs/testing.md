@@ -69,25 +69,30 @@ Inspector 压缩按钮必须按 Auto → RGBA8 → BC1 → BC3 → Auto 循环�
 2027-01-01 的集中验证已完成 192 项 Editor 回归、112 项 BC1 专项检查，以及候选和正式路径的 2D/3D 短运行。
 本机仅更新 Release Editor，具体身份、首次失败与清理记录见 [Editor BC1 验收](evidence/editor-bc1-import-windows.md)。
 
-### BC1 安装 SDK 的 GPU 像素专项
+### BC1 / BC3 安装 SDK 的 GPU 像素专项
 
 先完成消费者和检查脚本，再统一构建并运行。外部工程入口为 `tests/sdk_consumer`，
-`tina_sdk_bc1_gpu_probe` 仅在安装包含 Desktop 和 RenderBgfx 时提供，默认不随消费者构建。
+`tina_sdk_bc_texture_gpu_probe` 仅在安装包含 Desktop 和 RenderBgfx 时提供，默认不随消费者构建。
 只链接安装后的 `Tina::GameSDK`，不借用源码树或其他 worktree 的构建目录。
 
 ```powershell
 cmake -S tests/sdk_consumer -B <consumer-build> -A x64 -DCMAKE_PREFIX_PATH=D:/ProgramData/Tina '-DCMAKE_CONFIGURATION_TYPES=Debug;Release'
-cmake --build <consumer-build> --config Release --target tina_sdk_bc1_gpu_probe --parallel 1 -- /nr:false
-py -3 -B -m unittest discover -s tools/validation -p test_check_bc1_gpu.py
-py -3 -B tools/validation/check_bc1_gpu.py --assetc D:/ProgramData/Tina/bin/tina_assetc.exe --probe <consumer-build>/Release/tina_sdk_bc1_gpu_probe.exe --output <new-evidence> --temporary-root <existing-temporary-parent>
+cmake --build <consumer-build> --config Release --target tina_sdk_bc_texture_gpu_probe --parallel 1 -- /nr:false
+py -3 -B -m unittest discover -s tools/validation -p test_check_bc_texture_gpu.py
+py -3 -B tools/validation/check_bc_texture_gpu.py --compression bc3 --assetc D:/ProgramData/Tina/bin/tina_assetc.exe --probe <consumer-build>/Release/tina_sdk_bc_texture_gpu_probe.exe --output <new-evidence> --temporary-root <existing-temporary-parent>
 ```
 
-专项显式请求 D3D11，读取真实 backbuffer。8×8、12×8、5×3、1×1 不透明 PNG 分别以 RGBA8/BC1、mip 开/关导入。
-前两组 BC1 和全部 RGBA8 应显示正常，5×3、1×1 BC1 必须以 `InvalidTextureUpload` 安全拒绝，
+用 `--compression bc1` 选择不透明 BC1 矩阵，用 `bc3` 选择含透明、半透明和不透明像素的 BC3 矩阵。
+只运行当前需要验证的格式。专项显式请求 D3D11，读取真实 backbuffer。
+8×8、12×8、5×3、1×1 PNG 分别以 RGBA8 和所选 BC 格式、mip 开/关导入。
+前两组 BC 和全部 RGBA8 应显示正常，5×3、1×1 BC 必须以 `InvalidTextureUpload` 安全拒绝，
 负向场景检查错误原因、正常退出和未生成画面，单独标为 rejection，不计作像素通过。
-独立解码器检查 BC1 端点、selector、行顺序及非整块裁剪，逐像素比较 Point/Clamp 放大区域，
+独立解码器检查 RGB565 端点、selector、行顺序及非整块裁剪。BC3 额外检查两种 alpha 调色板
+及 48 位 alpha selector，RGB 块始终使用四颜色模式。已知块测试独立于 Tina 与压缩依赖。
+探针显式清为不透明白色，并检查未绘制背景像素。按源 alpha 合成后逐像素比较 Point/Clamp 放大区域，
 允许 RGB 通道最多 1 级的硬件取整差异。mip 输入另外缩至 1 个物理像素，与最后一级 1×1 mip 比较。
-RGBA8 基准还必须与源图完全一致。当前固定 Linear 纹理色彩空间和 ambientScale=1，
+RGBA8 cooked 基础层还必须与源图完全一致。BC3 矩阵要求三类 alpha 均有实际比较像素。
+当前固定 Linear 纹理色彩空间、PremultipliedAlpha 混合和 ambientScale=1，
 不覆盖 sRGB、UI Image、其他后端或性能基准。
 
 未获得画面、上传失败、读回不支持、超时或像素错误均为失败。脚本不自动重试，每次进程记录命令、PID、
