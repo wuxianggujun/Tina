@@ -513,6 +513,35 @@ UI 纯色、Image Srgb、Sprite Srgb，独立 Python 曲线对照白底合成结
 2027-01-01 的正式安装版已通过 D3D11 与 D3D12 各 24 帧、合计 175,360 个像素对照。
 结果、首次配置失败和安装身份见[安装 SDK 颜色记录](evidence/direct-color-sdk-windows.md)。
 
+### 安装 SDK 的 Mesh3D sRGB 颜色验收
+
+`tina_sdk_mesh_srgb_gpu_probe` 是默认不构建的外部消费者，只链接安装版 `Tina::GameSDK`。
+24 个 RGBA8 色块覆盖 sRGB 分段阈值附近、黑白、两组游戏图集颜色，以及
+0、1、64、128、192、254、255 的 alpha。每帧 16 行分别组合 static/skinned、base color/emissive、
+Opaque/Blend 和 Srgb/Linear。skinned 使用单 joint identity palette。
+
+Linear 控制纹理使用解码值向上量化后的 RGBA8 RGB，再通过实例颜色或 emissive factor 补偿，
+使其与 Srgb 组具有相同线性亮度。alpha 不参与传递函数或补偿。无方向光、点光、聚光或 IBL，
+ambientScale=0.5、metallic=0、roughness=1，独立参考包含环境反射的 0.005 镜面项。
+
+```powershell
+cmake -S tests/sdk_consumer -B D:/Tina-mesh-srgb-check -G "Visual Studio 18 2026" -A x64 -DCMAKE_CONFIGURATION_TYPES=Release -DCMAKE_PREFIX_PATH=D:/ProgramData/Tina
+cmake --build D:/Tina-mesh-srgb-check --config Release --target tina_sdk_mesh_srgb_gpu_probe --parallel 1 -- /nr:false
+py -3 -B -m unittest discover -s tools/validation -p test_check_mesh_srgb_gpu.py
+py -3 -B tools/validation/check_mesh_srgb_gpu.py --probe D:/Tina-mesh-srgb-check/Release/tina_sdk_mesh_srgb_gpu_probe.exe --api d3d11 --expected-build-id <installed-build-id> --output <new-evidence-directory>
+```
+
+一次调用分别运行 direct 和 HDR，各 24 帧。HDR 开启公共 `setPrimaryPostProcess`，
+tone mapping=None、exposure=1，并要求 post-process 计数和中间目标存在。
+直接路径先编码再进行表面混合，HDR 路径在线性目标混合后最终编码，参考分别计算。
+每组色块内部像素必须处于独立曲线参考的每通道 1 LSB 内，Srgb 与 Linear 对照之间最大 2 LSB。
+不自动重试，不覆盖已有证据目录。消费者检查尺寸稳定、frame pin 全释放、192 个 material 解绑、
+48 个 mesh 和两张纹理接受退役并完成。
+
+本项不覆盖真实动画形变、动态光源、法线贴图、PNG/glTF cook、压缩纹理、Mask、
+其他 tone-mapping 算子、HDR 原始浮点目标读回或性能基准。运行结果见
+[Mesh3D sRGB 记录](evidence/mesh-srgb-sdk-windows.md)。
+
 ## Windows UI 快速门禁
 
 MSDF/多语言/约束/UIPanel 的本轮统一门禁计划及结果入口：[诊断与交付报告](ui-text-msdf-report.md)。旧 R8 fixture 必须迁移为 RGBA8，并区分 glyph 数与 scalar 数；不能放宽断言来保留一字符一 glyph 的假设。集中验证 `tina_ui_tests`、`tina_ui_freetype_tests`、`tina_ui_render_integration_tests`、`tina_runtime_ui_tests`、`tina_render_tests`、`tina_render_bgfx_tests` 及真实 shader/font cook。
