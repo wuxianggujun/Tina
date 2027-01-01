@@ -106,6 +106,9 @@ RGBA8 cooked 基础层还必须与源图完全一致。BC3 矩阵要求三类 al
 随后同一正式 SDK 的 BC3 矩阵 16 场景通过，含三类 alpha 的实际混合像素对照，
 最大误差 1 LSB、5 个末级 mip 像素精确匹配。本轮只新增验证入口，
 未重跑 BC1 或重发 SDK，详见 [BC3 GPU 验证记录](evidence/bc3-gpu-windows.md)。
+同一正式 SDK 随后通过 D3D12 BC1、BC3 各 16 场景。总计 1389008 个放大像素、
+10 个末级 mip 像素和 8 个安全拒绝场景全部通过，安装身份保持不变。
+详见 [D3D12 BC 验证记录](evidence/d3d12-bc-gpu-windows.md)。
 
 ## 基本规则
 
