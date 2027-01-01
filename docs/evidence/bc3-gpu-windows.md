@@ -55,13 +55,35 @@ RGBA8 cooked 基础层逐像素匹配源 PNG。负向场景检查指定错误原
 | Release 探针 SHA256 | `a0b6a762fd7728896030c5db250fd5068b96f3ce61b58bb4ec024de1ea25532c` |
 
 本轮只有验收工具和文档变化，当前正式 SDK 已通过 BC3 专项，因此没有升版、重编或重新安装。
+收尾重新计算双配置 manifest、核心归档和资源工具 SHA256，全部与开工快照相同。
 
 ## 证据与清理
 
 原始命令、退出码、PID、双流、耗时、payload、PPM 和 summary 保存在本机
 `out/verification/bc3-gpu-f399fe51/`，未加入版本控制。
 矩阵自动回收 `11175` 字节临时 PNG/Catalog，已核验其独立临时路径不存在。
-外部构建与功能工作树的最终回收记录将在推送核对后补入。
+
+`cleanup-bc3-gpu.ps1` 先预览，再核验已推送提交、干净工作树、SDK 和探针身份、
+绝对路径、reparse point、消费者 CMake source 绑定和占用进程，随后执行精确清理。
+
+| 回收对象 | 清理前字节 | 清理后字节 |
+| --- | --- | --- |
+| `D:/Tina-bc3-gpu-3792638e` 功能工作树 | 4695411 | 0，路径不存在 |
+| `D:/Tina-bc3-gpu-check-f399fe51` 外部消费者构建及缓存 | 11198391 | 0，路径不存在 |
+| 合计 | 15893802 | 0 |
+
+功能提交已合入并推送，功能分支已删除。聊天工作树已归档并解绑，
+恢复引用为 `f399fe51219a8af9c2d07682af321f45f020b381`。
+
+| 保留的常驻增量构建树 | 本轮前后字节 | 保留原因 |
+| --- | --- | --- |
+| 主仓 `out/build/windows-msvc-vnext-bgfx-product-2d` | 11950416974 | Editor 增量开发 |
+| `D:/Tina-ui-dialog-bfb900b5/out/build/windows-msvc-vnext-sdk` | 7063821232 | 完整 SDK 增量发布 |
+
+两棵常驻树本轮未写入，大小保持相同。编译、测试、Editor 和探针进程的收尾匹配数为 0。
+本轮没有创建 container、volume、image、子 agent、helper 或 watchdog。
+外部 CMake 缓存随临时根回收，原始证据保留。没有清空历史 D 盘目录，
+没有重试其他会话曾被自动审批拒绝删除的路径，三处跨平台未提交修改保持原哈希。
 
 ## 验收边界
 
