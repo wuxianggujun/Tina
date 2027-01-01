@@ -48,7 +48,7 @@ TEST(TextureBc1ImportTests, OrdersColorEndpointsForFourColorModeAndClampsPartial
     ASSERT_TRUE(payload) << payload.error().message;
     auto view = parseTexture2DPayload(*payload);
     ASSERT_TRUE(view) << view.error().message;
-    EXPECT_EQ(view->pixelFormat, Texture2DPixelFormat::Bc1Rgb);
+    EXPECT_EQ(view->pixelFormat, Texture2DPixelFormat::Bc1Rgba);
     EXPECT_EQ(view->colorSpace, settings.colorSpace);
     ASSERT_EQ(view->basePixels().size(), 16U);
     // c0 = red 0xf000, c1 = blue 0x001f. Every row selects 0,1,2,3.

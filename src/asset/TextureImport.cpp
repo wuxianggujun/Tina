@@ -140,7 +140,7 @@ void encodeBlock(const Texture2DLevelDesc& level, Core::u32 left, Core::u32 top,
     Texture2DLevelDesc base, Texture2DColorSpace colorSpace,
     Texture2DSamplerDesc sampler, Texture2DPixelFormat format, TextureCheckpoint& checkpoint)
 {
-    const bool bc1 = format == Texture2DPixelFormat::Bc1Rgb;
+    const bool bc1 = format == Texture2DPixelFormat::Bc1Rgba;
     const std::string_view phase = bc1 ? "compressBc1" : "compressBc3";
     const auto compressionFailure = [phase](Core::Error error) {
         return Core::failure(std::move(error).withContext("encodeImportedTexture", phase));
@@ -227,7 +227,7 @@ Core::Result<std::vector<std::byte>> encodeImportedTexture(
     if (settings.compression != TextureImportCompression::Bc1 && settings.compression != TextureImportCompression::Bc3)
         return writeRgba8TexturePayload({width, height, pixels}, settings.colorSpace, sampler, &checkpoint);
 
-    const auto format = settings.compression == TextureImportCompression::Bc1 ? Texture2DPixelFormat::Bc1Rgb :
+    const auto format = settings.compression == TextureImportCompression::Bc1 ? Texture2DPixelFormat::Bc1Rgba :
                                                                             Texture2DPixelFormat::Bc3Rgba;
     return writeBcTexturePayload({width, height, pixels}, settings.colorSpace, sampler, format, checkpoint);
 }

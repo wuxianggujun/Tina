@@ -302,7 +302,7 @@ TEST_F(MediaCookTests, Bc1CacheIsSeparateFromBc3AndRetainsTextureIdentity)
     const auto& original = first->request.assets.front();
     auto view = AssetFormat::parseTexture2DPayload(original.payload);
     ASSERT_TRUE(view);
-    EXPECT_EQ(view->pixelFormat, AssetFormat::Texture2DPixelFormat::Bc1Rgb);
+    EXPECT_EQ(view->pixelFormat, AssetFormat::Texture2DPixelFormat::Bc1Rgba);
     ASSERT_TRUE(cookCatalogPackage(first->request));
     const auto cacheFile = std::filesystem::directory_iterator(root_ / "derived")->path();
     const auto stamp = std::filesystem::last_write_time(cacheFile) - std::chrono::hours(1);

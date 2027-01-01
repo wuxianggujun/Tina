@@ -271,7 +271,7 @@ try
                               headerWidth >= 64 && headerHeight >= 64 && pixelBytes64 >= 256U * 256U * 4U;
         settings.compression = compress ? TextureImportCompression::Bc3 : TextureImportCompression::Rgba8;
     }
-    const auto pixelFormat = settings.compression == TextureImportCompression::Bc1 ? AssetFormat::Texture2DPixelFormat::Bc1Rgb :
+    const auto pixelFormat = settings.compression == TextureImportCompression::Bc1 ? AssetFormat::Texture2DPixelFormat::Bc1Rgba :
                              settings.compression == TextureImportCompression::Bc3 ? AssetFormat::Texture2DPixelFormat::Bc3Rgba :
                                                                                    AssetFormat::Texture2DPixelFormat::Rgba8Unorm;
     const MediaPayloadCache cache{captureConfig.derivedCacheRootUtf8, primary.contentHash, targetPlatform, *contract};
