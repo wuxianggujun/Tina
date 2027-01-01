@@ -186,7 +186,7 @@ def main():
                         summary["cases"].append(row)
                         try:
                             root = work / name
-                            launch([args.assetc, "--out", root, "--texture", png,
+                            launch([args.assetc, "--out", root, "--source-root", work, "--texture", png,
                                     "--texture-compression", compression, "--texture-color-space", "linear",
                                     "--texture-filter", "point", "--texture-mips", mips], args.output / f"{name}-cook.json")
                             ppm, payload = args.output / f"{name}.ppm", args.output / f"{name}.bin"
