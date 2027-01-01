@@ -71,6 +71,8 @@ RGBA8 小图、尾部 mip 和其他后端策略。该部分使用 fake backend�
 | Debug `Tina.lib` SHA256 | `4a408875c514b71cda1d07db93e24e366536a6e32868e9a8acdd1c22d4a05f9a` |
 | Release `Tina.lib` SHA256 | `a43565fcacc40f73038bceefd07cb00680fe477ab1364e26a5aef9eb8ed36ee6` |
 | 完整安装文件 | 1463 个，810586442 字节，正式路径全部逐个匹配候选哈希 |
+| Release Editor 字节 | `13802496` |
+| Release Editor SHA256 | `62585b20c814371b2653d10c3e814e2ff15a01455c4e2c98a63f6ce1512724a1` |
 
 公开头与完整 feature 集和旧版一致，因此沿用 0.6.0，以新 Build ID 标识后端修复。
 发布前已核对 Release Editor、shaderc、资源工具、字体、DLL 与预编译依赖齐全，文件集没有缺项。
@@ -80,7 +82,31 @@ RGBA8 小图、尾部 mip 和其他后端策略。该部分使用 fake backend�
 ## 资源收尾
 
 原始失败、构建日志、双配置身份、PPM、payload、进程双流、发布及清理脚本保存在
-`out/verification/bc1-gpu-7df410d2/`，未加入版本控制。清理记录在本轮收尾后补记。
+`out/verification/bc1-gpu-7df410d2/`，未加入版本控制。
+
+`cleanup-bc1-gpu.ps1` 先预览，再核对正式 SDK 身份和归档哈希、功能提交已合入并推送、
+功能工作树无改动、目标绝对路径、无 reparse point 和无使用进程，之后才执行清理。
+删除功能树前保存聊天恢复引用 `7674fc15507ef0ea8aceedc748bcccc44f3c8160`，再解绑并移除工作树。
+
+| 回收对象 | 清理前字节 | 清理后字节 |
+| --- | --- | --- |
+| `D:/Tina-bc1-gpu-54ec4822` 功能工作树 | 3259819 | 0，路径不存在 |
+| `D:/Tina-bc1-gpu-check-7df410d2` 外部构建、旧 SDK 回滚备份及临时输入 | 1202838073 | 0，路径不存在 |
+| 本轮四份 Editor 临时诊断目录 | 208 | 0，四条精确路径均不存在 |
+| 合计 | 1206098100 | 0 |
+
+四份诊断日志已复制到证据目录并校验哈希。两套 GPU 矩阵各自自动回收了 10708 字节临时 Catalog，
+均核验临时根不存在。功能分支 `codex/bc1-gpu-validation` 已删除，
+原正式 SDK 的备份已随本轮临时目录一并删除。没有重试其他会话此前被自动审批拒绝删除的目录。
+
+| 保留的常驻增量构建树 | 本轮前字节 | 本轮后字节 |
+| --- | --- | --- |
+| 主仓 `out/build/windows-msvc-vnext-bgfx-product-2d` | 11949395925 | 11950416974 |
+| `D:/Tina-ui-dialog-bfb900b5/out/build/windows-msvc-vnext-sdk` | 7062187237 | 7063821232 |
+
+收尾查询的编译、链接、CMake、Editor、测试和探针进程匹配数为 0，探针对应的系统 crash dump 匹配数为 0。
+本轮未创建 container、volume、image、子 agent、helper 或 watchdog。临时构建缓存随外部构建目录删除，
+两棵当前常驻构建树及其缓存保留以供后续增量开发，原始证据与历史探针源码不作为缓存删除。
 
 ## 验收边界
 
