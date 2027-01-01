@@ -21,6 +21,13 @@ target_compile_features(tina_sdk_bc1_import_probe PRIVATE cxx_std_23)
 target_link_libraries(tina_sdk_bc1_import_probe PRIVATE Tina::GameSDK)
 set_target_properties(tina_sdk_bc1_import_probe PROPERTIES CXX_EXTENSIONS OFF)
 
+if("Desktop" IN_LIST Tina_FEATURES AND "RenderBgfx" IN_LIST Tina_FEATURES)
+    add_executable(tina_sdk_bc1_gpu_probe EXCLUDE_FROM_ALL Bc1GpuProbe.cpp)
+    target_compile_features(tina_sdk_bc1_gpu_probe PRIVATE cxx_std_23)
+    target_link_libraries(tina_sdk_bc1_gpu_probe PRIVATE Tina::GameSDK)
+    set_target_properties(tina_sdk_bc1_gpu_probe PROPERTIES CXX_EXTENSIONS OFF)
+endif()
+
 # This tiny real consumer proves that selecting the complete archive does not
 # force all renderer, UI, physics and cooker code into the executable.
 add_executable(tina_sdk_archive_probe BuildInfoProbe.cpp)
@@ -29,7 +36,11 @@ target_compile_definitions(tina_sdk_archive_probe PRIVATE
     "TINA_EXPECTED_SDK_VERSION=\"${Tina_VERSION}\""
     "TINA_EXPECTED_SDK_BUILD_ID=\"${Tina_BUILD_ID}\"")
 if(WIN32)
-    foreach(consumer tina_sdk_consumer tina_sdk_archive_probe tina_sdk_bc1_import_probe)
+    set(runtime_consumers tina_sdk_consumer tina_sdk_archive_probe tina_sdk_bc1_import_probe)
+    if(TARGET tina_sdk_bc1_gpu_probe)
+        list(APPEND runtime_consumers tina_sdk_bc1_gpu_probe)
+    endif()
+    foreach(consumer IN LISTS runtime_consumers)
         add_custom_command(TARGET ${consumer} POST_BUILD
             COMMAND "$<$<BOOL:$<TARGET_RUNTIME_DLLS:${consumer}>>:${CMAKE_COMMAND}>"
                 "$<$<BOOL:$<TARGET_RUNTIME_DLLS:${consumer}>>:-E;copy_if_different;$<TARGET_RUNTIME_DLLS:${consumer}>;$<TARGET_FILE_DIR:${consumer}>>"
