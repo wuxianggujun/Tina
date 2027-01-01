@@ -4,6 +4,8 @@
 
 将游戏的 `find_package` 请求改为 `0.6.0 EXACT`，重新配置并重编所有使用 Tina 头文件的目标。
 菜单可调用 [`hasCommittedLayout(node)`](ui.md) 判断新控件是否已发布，再设置默认焦点。
+源图片导入的 `TextureImportCompression::Bc1` 生成 BC1 RGB 纹理，要求所有源像素完全不透明。
+CLI 对应 `--texture-compression bc1`。`Automatic` 继续沿用 RGBA8/BC3 策略。
 TextEdit 的选区和光标通过 `followsGlyphRun` 共用字形基线与吸附策略。手工构造装饰条目时，
 该标记只能用于无旋转、无圆角的普通 SolidQuad，不能同时标记为边框或网格。
 

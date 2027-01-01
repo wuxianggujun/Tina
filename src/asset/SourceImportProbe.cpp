@@ -413,7 +413,7 @@ currentTextureSourceImportContract(std::string_view normalizedPrimarySourcePath,
         (settings.wrap != Texture2DWrapMode::Clamp && settings.wrap != Texture2DWrapMode::Repeat &&
          settings.wrap != Texture2DWrapMode::Mirror) || !settings.columns || !settings.rows ||
         static_cast<Core::u32>(settings.columns) * settings.rows > TextureImportSettings::MaxCells ||
-        settings.compression > TextureImportCompression::Automatic || (settings.sheet() && settings.mipmaps)) {
+        settings.compression > TextureImportCompression::Bc1 || (settings.sheet() && settings.mipmaps)) {
         return Core::failure(AssetErrorCode::InvalidCatalogConfig, "Invalid texture sampler or sprite grid settings");
     }
     // Default settings have no extension. The explicit byte order is

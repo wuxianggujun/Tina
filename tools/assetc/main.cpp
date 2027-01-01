@@ -190,7 +190,7 @@ void printUsage()
         << "      --texture-wrap <clamp|repeat|mirror>    default: clamp, both axes\n"
         << "      --texture-mips <on|off>                 default: on\n"
         << "      --texture-color-space <srgb|linear>   default: srgb\n"
-        << "      --texture-compression <rgba8|bc3|auto>   default: rgba8\n"
+        << "      --texture-compression <rgba8|bc1|bc3|auto>  default: rgba8; bc1 requires opaque pixels\n"
         << "      --texture-grid <columns>x<rows>        default: 1x1, max 1024 cells\n"
         << "      Multi-cell grids require --texture-mips off and must divide the image exactly.\n"
         << "  --audio <path>    cook WAV/FLAC/MP3/Ogg Vorbis/Opus -> MemoryPcm AudioClip\n"
@@ -268,6 +268,7 @@ constexpr std::array<std::string_view, 6> TextureOptionNames{
     {
         using Tina::Asset::TextureImportCompression;
         if (value == "rgba8") settings.compression = TextureImportCompression::Rgba8;
+        else if (value == "bc1") settings.compression = TextureImportCompression::Bc1;
         else if (value == "bc3") settings.compression = TextureImportCompression::Bc3;
         else if (value == "auto") settings.compression = TextureImportCompression::Automatic;
         else return false;

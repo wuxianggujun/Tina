@@ -9,7 +9,8 @@
 
 namespace Tina::Asset {
 
-enum class TextureImportCompression : Core::u8 { Rgba8, Bc3, Automatic };
+// BC1 requires fully opaque input. Automatic keeps the RGBA8/BC3 policy.
+enum class TextureImportCompression : Core::u8 { Rgba8, Bc3, Automatic, Bc1 };
 
 // A 1x1 grid is a standalone image. A larger grid must divide the image
 // exactly. Its cells have no gutters, so its sampler must disable mipmaps.

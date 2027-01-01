@@ -286,6 +286,62 @@ TEST(MediaSheetCookTests, ChecksCancellationBeforeAllocationBetweenCellsAndAfter
     }
 }
 
+TEST_F(MediaCookTests, Bc1CacheIsSeparateFromBc3AndRetainsTextureIdentity)
+{
+    cacheRootUtf8();
+    const auto path = writeSource("textures/opaque.jpg", std::as_bytes(std::span{Tests::ImageFixtures::ProgressiveJpeg}));
+    ASSERT_TRUE(std::filesystem::create_directory(root_ / "derived"));
+    const auto cachePath = toUtf8(root_ / "derived");
+    auto config = captureConfig();
+    config.derivedCacheRootUtf8 = cachePath;
+    TextureImportSettings settings{.compression = TextureImportCompression::Bc1};
+    auto cook = [&] { return cookTextureFileToCatalogSourceResult(path, AssetFormat::TargetPlatform::WindowsX64,
+                                                                  config, {}, settings); };
+    auto first = cook();
+    ASSERT_TRUE(first) << first.error().message;
+    const auto& original = first->request.assets.front();
+    auto view = AssetFormat::parseTexture2DPayload(original.payload);
+    ASSERT_TRUE(view);
+    EXPECT_EQ(view->pixelFormat, AssetFormat::Texture2DPixelFormat::Bc1Rgb);
+    ASSERT_TRUE(cookCatalogPackage(first->request));
+    const auto cacheFile = std::filesystem::directory_iterator(root_ / "derived")->path();
+    const auto stamp = std::filesystem::last_write_time(cacheFile) - std::chrono::hours(1);
+    std::filesystem::last_write_time(cacheFile, stamp);
+
+    settings.compression = TextureImportCompression::Bc3;
+    auto bc3 = cook();
+    ASSERT_TRUE(bc3) << bc3.error().message;
+    EXPECT_EQ(bc3->request.assets.front().assetId, original.assetId);
+    EXPECT_NE(bc3->request.assets.front().payload, original.payload);
+    auto bc3View = AssetFormat::parseTexture2DPayload(bc3->request.assets.front().payload);
+    ASSERT_TRUE(bc3View);
+    EXPECT_EQ(bc3View->pixelFormat, AssetFormat::Texture2DPixelFormat::Bc3Rgba);
+    EXPECT_EQ(bc3View->basePixels().size(), view->basePixels().size() * 2U);
+    EXPECT_NE(bc3->sourceImports.units.front().settingsHash, first->sourceImports.units.front().settingsHash);
+
+    settings.compression = TextureImportCompression::Bc1;
+    auto hit = cook();
+    ASSERT_TRUE(hit) << hit.error().message;
+    EXPECT_EQ(hit->request.assets.front().payload, original.payload);
+    EXPECT_EQ(std::filesystem::last_write_time(cacheFile), stamp);
+}
+
+TEST_F(MediaCookTests, Bc1RejectsPngWithAlphaWithoutPublishingDerivedCache)
+{
+    cacheRootUtf8();
+    const auto path = writeSource("textures/alpha.png", tinyPngBytes());
+    const auto cachePath = toUtf8(root_ / "derived");
+    auto config = captureConfig();
+    config.derivedCacheRootUtf8 = cachePath;
+    const TextureImportSettings settings{.compression = TextureImportCompression::Bc1};
+    auto result = cookTextureFileToCatalogSourceResult(path, AssetFormat::TargetPlatform::WindowsX64,
+                                                       config, {}, settings);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, AssetErrorCode::InvalidCatalogConfig);
+    EXPECT_NE(result.error().message.find("fully opaque"), std::string_view::npos);
+    EXPECT_FALSE(std::filesystem::exists(root_ / "derived"));
+}
+
 TEST_F(MediaCookTests, CachedBc3CoversPartialBlocksAndRecoversFromDamagedPackage)
 {
     cacheRootUtf8();
