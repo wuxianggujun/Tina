@@ -12,7 +12,9 @@ def run_check(assetc, validator, work, consumer=None):
     source = work / "source"
     source.mkdir()
     image = source / "terrain.png"
+    overlay = source / "overlay.png"
     write_png(image, 5, 3, (247, 0, 85, 255))
+    write_png(overlay, 2, 2, (100, 220, 160, 128))
     if consumer is not None:
         result = subprocess.run([consumer, source, image], stdin=subprocess.DEVNULL,
                                 capture_output=True, encoding="utf-8", errors="replace", timeout=30, check=False)
@@ -26,30 +28,32 @@ def run_check(assetc, validator, work, consumer=None):
             "--out", root, "--source-root", source, "--import-state", import_state,
             "--texture", image, "--texture-filter", "anisotropic", "--texture-wrap", "repeat",
             "--texture-compression", compression, "--texture-mips", mips,
+            "--texture", overlay, "--texture-filter", "point", "--texture-mips", "off",
         )
 
     def cook(root, import_state, compression="bc1", mips="on", *, mode, recooked, reused, extra=()):
         report = run_json(assetc, *options(root, import_state, compression, mips), *extra)
         for field, value in {
-            "cookMode": mode, "unitsTotal": 1, "unitsRecooked": recooked,
+            "cookMode": mode, "unitsTotal": 2, "unitsRecooked": recooked,
             "objectsCooked": recooked, "objectsReused": reused,
             "importStateCommitted": recooked > 0,
         }.items():
             expect(report[field], value, f"{mode}: {field}")
 
-    cook(baseline, state, mode="full-recook", recooked=1, reused=0)
-    sizes = texture_sizes(validator, baseline, count=1)
-    texture_id = next(iter(sizes))
+    cook(baseline, state, mode="full-recook", recooked=2, reused=0)
+    sizes = texture_sizes(validator, baseline)
+    texture_id = next(asset_id for asset_id, size in sizes.items() if size == 88)
     # 32-byte v2 header + 3*8-byte descriptors + (2+1+1)*8 BC1 block bytes.
     expect(sizes[texture_id], 88, "5x3 BC1 mip payload")
     original = snapshot(baseline, state)
-    cook(baseline, state, mode="clean-reuse", recooked=0, reused=1)
+    cook(baseline, state, mode="clean-reuse", recooked=0, reused=2)
     expect(snapshot(baseline, state), original, "clean reuse keeps baseline and state")
 
     bc3, bc3_state = work / "bc3", work / "bc3.tmeta"
-    cook(baseline, state, compression="bc3", mode="incremental-recook", recooked=1, reused=0,
+    cook(baseline, state, compression="bc3", mode="incremental-recook", recooked=1, reused=1,
          extra=("--stage-out", bc3, "--stage-import-state", bc3_state))
-    expect(texture_sizes(validator, bc3, count=1), {texture_id: 120}, "BC3 keeps identity with 16-byte blocks")
+    sizes[texture_id] = 120
+    expect(texture_sizes(validator, bc3), sizes, "BC3 keeps identity with 16-byte blocks and reuses RGBA8")
     expect(snapshot(baseline, state), original, "format staging preserves BC1 baseline")
 
     candidate, candidate_state = work / "candidate", work / "candidate.tmeta"
@@ -63,12 +67,13 @@ def run_check(assetc, validator, work, consumer=None):
     expect(candidate_state.exists(), False, "failure publishes no candidate state")
 
     image.write_bytes(original_png)
-    cook(baseline, state, mips="off", mode="incremental-recook", recooked=1, reused=0, extra=stage)
+    cook(baseline, state, mips="off", mode="incremental-recook", recooked=1, reused=1, extra=stage)
     # 32-byte header + one descriptor + two 8-byte blocks for the base image.
-    expect(texture_sizes(validator, candidate, count=1), {texture_id: 56}, "opaque retry keeps identity")
+    sizes[texture_id] = 56
+    expect(texture_sizes(validator, candidate), sizes, "opaque retry keeps identity and reuses RGBA8")
     expect(snapshot(baseline, state), original, "retry keeps live baseline unchanged")
     current = snapshot(candidate, candidate_state)
-    cook(candidate, candidate_state, mips="off", mode="clean-reuse", recooked=0, reused=1)
+    cook(candidate, candidate_state, mips="off", mode="clean-reuse", recooked=0, reused=2)
     expect(snapshot(candidate, candidate_state), current, "BC1 retry output is reusable")
 
 
