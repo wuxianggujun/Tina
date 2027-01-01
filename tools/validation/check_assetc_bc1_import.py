@@ -8,11 +8,16 @@ import tempfile
 from check_assetc_texture_batch import expect, run_json, snapshot, texture_sizes, write_png
 
 
-def run_check(assetc, validator, work):
+def run_check(assetc, validator, work, consumer=None):
     source = work / "source"
     source.mkdir()
     image = source / "terrain.png"
     write_png(image, 5, 3, (247, 0, 85, 255))
+    if consumer is not None:
+        result = subprocess.run([consumer, source, image], stdin=subprocess.DEVNULL,
+                                capture_output=True, encoding="utf-8", errors="replace", timeout=30, check=False)
+        expect(result.returncode, 0, f"installed consumer exit ({result.stdout}{result.stderr})")
+        expect(result.stdout.strip(), "BC1 installed consumer passed", "installed consumer output")
     original_png = image.read_bytes()
     baseline, state = work / "baseline", work / "baseline.tmeta"
 
@@ -72,11 +77,13 @@ def main():
     parser.add_argument("--assetc", type=Path, required=True)
     parser.add_argument("--validator", type=Path, required=True)
     parser.add_argument("--temp-root", type=Path)
+    parser.add_argument("--consumer", type=Path, help="optional installed public API probe")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="tina-bc1-import-", dir=args.temp_root) as directory:
             work = Path(directory)
-            run_check(args.assetc.resolve(strict=True), args.validator.resolve(strict=True), work)
+            consumer = args.consumer.resolve(strict=True) if args.consumer else None
+            run_check(args.assetc.resolve(strict=True), args.validator.resolve(strict=True), work, consumer)
             generated_bytes = sum(path.stat().st_size for path in work.rglob("*") if path.is_file())
         expect(work.exists(), False, "temporary directory removed")
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:

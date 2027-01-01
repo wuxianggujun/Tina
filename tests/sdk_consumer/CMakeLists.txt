@@ -16,6 +16,11 @@ target_compile_features(tina_sdk_consumer PRIVATE cxx_std_23)
 target_link_libraries(tina_sdk_consumer PRIVATE Tina::GameSDK)
 set_target_properties(tina_sdk_consumer PROPERTIES CXX_EXTENSIONS OFF)
 
+add_executable(tina_sdk_bc1_import_probe EXCLUDE_FROM_ALL Bc1TextureImportProbe.cpp)
+target_compile_features(tina_sdk_bc1_import_probe PRIVATE cxx_std_23)
+target_link_libraries(tina_sdk_bc1_import_probe PRIVATE Tina::GameSDK)
+set_target_properties(tina_sdk_bc1_import_probe PROPERTIES CXX_EXTENSIONS OFF)
+
 # This tiny real consumer proves that selecting the complete archive does not
 # force all renderer, UI, physics and cooker code into the executable.
 add_executable(tina_sdk_archive_probe BuildInfoProbe.cpp)
@@ -24,7 +29,7 @@ target_compile_definitions(tina_sdk_archive_probe PRIVATE
     "TINA_EXPECTED_SDK_VERSION=\"${Tina_VERSION}\""
     "TINA_EXPECTED_SDK_BUILD_ID=\"${Tina_BUILD_ID}\"")
 if(WIN32)
-    foreach(consumer tina_sdk_consumer tina_sdk_archive_probe)
+    foreach(consumer tina_sdk_consumer tina_sdk_archive_probe tina_sdk_bc1_import_probe)
         add_custom_command(TARGET ${consumer} POST_BUILD
             COMMAND "$<$<BOOL:$<TARGET_RUNTIME_DLLS:${consumer}>>:${CMAKE_COMMAND}>"
                 "$<$<BOOL:$<TARGET_RUNTIME_DLLS:${consumer}>>:-E;copy_if_different;$<TARGET_RUNTIME_DLLS:${consumer}>;$<TARGET_FILE_DIR:${consumer}>>"
