@@ -728,6 +728,11 @@ extraction 侧是另一对**以 mesh handle 为 key** 的 resolver：
 槽会在 submit 期 fail closed，那里已经没法返回错误了。刚性与蒙皮走同一个解析函数，因为一份 cooked
 fragment binary 同时链接两个引擎 vertex stage。
 
+Direct3D 11/12 上传 BC1、BC3、BC7 时，基础层的宽高必须为 4 的倍数。
+后端在分配内存和调用 bgfx 创建之前返回 `InvalidTextureUpload`，防止无效原生创建进入异步渲染线程。
+尾部 mip 的宽高允许小于 4。其他后端维持自身格式和尺寸能力检查，
+Cooker 可表示非整块逻辑尺寸不代表所有 GPU 后端均能原样创建。小图的资源建议见 [纹理压缩](resources.md)。
+
 Texture2D cooked wire 当前为 schema v2。格式集合固定为 `Rgba8Unorm`、BC1/BC3/BC7 与 ASTC 4x4；
 色彩空间是 Linear 或 sRGB；sampler 支持 Repeat/Mirror/Clamp/Border、Point/Linear，以及必须同时用于
 min/mag 的 Anisotropic。公开契约不提供逐纹理的数值 anisotropy 上限，因为 bgfx 只能兑现 sampler enable
