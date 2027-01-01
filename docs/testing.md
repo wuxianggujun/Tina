@@ -555,18 +555,26 @@ tone mapping=None、exposure=1，并要求 post-process 计数和运行时中间
 外部消费者 `tina_sdk_transient_budget_gpu_probe` 仅链接已安装的 `Tina::GameSDK`，默认不构建。
 测试通过 `CreateEngineOptions::wrapWindowSurfaceRenderDevice` 在真实设备上检查提交和呈现。
 游戏状态只负责在第 12 帧请求退出。窗口保持隐藏，读回使用实际 framebuffer 的物理像素。
+Windows 下通过 `tina_install_product()` 按当前配置复制所有间接依赖，包含 FreeType 需要的 PNG 和 zlib。
+正式版 0.6.0（`bf809ef4cfe7`）附带的 FriBidi 两种配置使用同名文件。下例显式指定 Debug 库及 DLL，
+避免独立消费者在找不到 `fribidid.lib` 时选择 Release 文件。此参数适用于带预编译依赖的 Windows 安装。
 
 ```powershell
 $sdk = 'D:/ProgramData/Tina'
 $build = 'out/sdk-transient-consumer'
-cmake -S tests/sdk_consumer -B $build -G "Visual Studio 18 2026" -A x64 "-DCMAKE_CONFIGURATION_TYPES=Debug;Release" "-DCMAKE_PREFIX_PATH=$sdk" "-DTina_DIR=$sdk/lib/cmake/Tina"
+cmake -S tests/sdk_consumer -B $build -G "Visual Studio 18 2026" -A x64 `
+    "-DCMAKE_CONFIGURATION_TYPES=Debug;Release" "-DCMAKE_PREFIX_PATH=$sdk" "-DTina_DIR=$sdk/lib/cmake/Tina" `
+    "-DFriBidi_LIBRARY_DEBUG:FILEPATH=$sdk/dependencies/debug/lib/fribidi.lib" `
+    "-DFriBidi_DLL_DEBUG:FILEPATH=$sdk/dependencies/debug/bin/fribidi-0.dll"
+if ($LASTEXITCODE) { throw 'Configure failed' }
 py -3 -B -m unittest discover -s tools/validation -p test_check_transient_budget_gpu.py
+if ($LASTEXITCODE) { throw 'Checker tests failed' }
 foreach ($config in 'Release','Debug') {
     cmake --build $build --config $config --target tina_sdk_transient_budget_gpu_probe --parallel 1 -- /nr:false
     if ($LASTEXITCODE) { throw 'Build failed' }
     $id = (Get-Content -Raw "$sdk/share/Tina/sdk-$config.json" | ConvertFrom-Json).buildId
     foreach ($api in 'd3d11','d3d12') {
-        py -3 -B tools/validation/check_transient_budget_gpu.py --probe "$build/$config/tina_sdk_transient_budget_gpu_probe.exe" --configuration $config --api $api --expected-build-id $id --output "$build/evidence/$config-$api"
+        py -3 -B tools/validation/check_transient_budget_gpu.py --probe "$build/transient/$config/tina_sdk_transient_budget_gpu_probe.exe" --configuration $config --api $api --expected-build-id $id --output "$build/evidence/$config-$api"
         if ($LASTEXITCODE) { throw 'Transient budget check failed' }
     }
 }
@@ -582,6 +590,7 @@ foreach ($config in 'Release','Debug') {
 逐像素检查最后一帧的绿色离屏图形、蓝色主窗口图形以及黑色背景，容差为每通道 1 LSB。
 被拒绝请求独有的品红色方块不能出现在读回中。每个进程限时 120 秒，首次失败即停止并保留日志。
 本项覆盖配置上限触发的拒绝，不模拟后端句柄耗尽，也不衡量帧时间和显存占用。
+Windows 两种配置和两个后端的最终结果见[瞬态几何预算验收记录](evidence/transient-budget-sdk-windows.md)。
 
 ## Windows UI 快速门禁
 

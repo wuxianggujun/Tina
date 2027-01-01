@@ -57,7 +57,14 @@ if("Desktop" IN_LIST Tina_FEATURES AND "RenderBgfx" IN_LIST Tina_FEATURES)
     target_compile_definitions(tina_sdk_transient_budget_gpu_probe PRIVATE
         "TINA_EXPECTED_SDK_VERSION=\"${Tina_VERSION}\""
         "TINA_EXPECTED_SDK_BUILD_ID=\"${Tina_BUILD_ID}\"")
-    set_target_properties(tina_sdk_transient_budget_gpu_probe PROPERTIES CXX_EXTENSIONS OFF)
+    set_target_properties(tina_sdk_transient_budget_gpu_probe PROPERTIES
+        CXX_EXTENSIONS OFF RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/transient")
+    if(WIN32)
+        # Stage the installed package's full PE closure (including FreeType ->
+        # PNG -> zlib). A machine-wide vcpkg integration may select other DLLs.
+        set_property(TARGET tina_sdk_transient_budget_gpu_probe PROPERTY VS_GLOBAL_VcpkgApplocalDeps false)
+        tina_install_product(tina_sdk_transient_budget_gpu_probe)
+    endif()
 endif()
 
 # This tiny real consumer proves that selecting the complete archive does not
@@ -78,9 +85,6 @@ if(WIN32)
     endif()
     if(TARGET tina_sdk_mesh_srgb_gpu_probe)
         list(APPEND runtime_consumers tina_sdk_mesh_srgb_gpu_probe)
-    endif()
-    if(TARGET tina_sdk_transient_budget_gpu_probe)
-        list(APPEND runtime_consumers tina_sdk_transient_budget_gpu_probe)
     endif()
     foreach(consumer IN LISTS runtime_consumers)
         add_custom_command(TARGET ${consumer} POST_BUILD
