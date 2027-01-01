@@ -550,6 +550,39 @@ tone mapping=None、exposure=1，并要求 post-process 计数和运行时中间
 其他 tone-mapping 算子、HDR 原始浮点目标读回或性能基准。运行结果见
 [Mesh3D sRGB 记录](evidence/mesh-srgb-sdk-windows.md)。
 
+### 安装 SDK 的瞬态几何预算与同帧重试
+
+外部消费者 `tina_sdk_transient_budget_gpu_probe` 仅链接已安装的 `Tina::GameSDK`，默认不构建。
+测试通过 `CreateEngineOptions::wrapWindowSurfaceRenderDevice` 在真实设备上检查提交和呈现。
+游戏状态只负责在第 12 帧请求退出。窗口保持隐藏，读回使用实际 framebuffer 的物理像素。
+
+```powershell
+$sdk = 'D:/ProgramData/Tina'
+$build = 'out/sdk-transient-consumer'
+cmake -S tests/sdk_consumer -B $build -G "Visual Studio 18 2026" -A x64 "-DCMAKE_CONFIGURATION_TYPES=Debug;Release" "-DCMAKE_PREFIX_PATH=$sdk" "-DTina_DIR=$sdk/lib/cmake/Tina"
+py -3 -B -m unittest discover -s tools/validation -p test_check_transient_budget_gpu.py
+foreach ($config in 'Release','Debug') {
+    cmake --build $build --config $config --target tina_sdk_transient_budget_gpu_probe --parallel 1 -- /nr:false
+    if ($LASTEXITCODE) { throw 'Build failed' }
+    $id = (Get-Content -Raw "$sdk/share/Tina/sdk-$config.json" | ConvertFrom-Json).buildId
+    foreach ($api in 'd3d11','d3d12') {
+        py -3 -B tools/validation/check_transient_budget_gpu.py --probe "$build/$config/tina_sdk_transient_budget_gpu_probe.exe" --configuration $config --api $api --expected-build-id $id --output "$build/evidence/$config-$api"
+        if ($LASTEXITCODE) { throw 'Transient budget check failed' }
+    }
+}
+```
+
+每次调用需要全新的证据目录，按离屏 UI 或 Sprite2D、顶点或索引限额组合运行四个独立进程。
+每帧的离屏目标经 Copy、ToneMapping None 输出，再叠加主窗口 UI。先连续两次提交超限数据，
+要求返回 `TransientBufferCapacityExceeded`，提交、呈现、绘制和资源计数保持不变。
+移除一个 UI 四边形后，在同一个帧号上重新提交。顶点和索引需求从 624 和 72 字节降到 416 和 48 字节，
+其中一项恰好达到上限。Sprite2D 的 192 字节顶点数据之后需要 16 字节对齐填充。
+
+检查器核对配置、构建标识、需求峰值、拒绝原因、帧计数、资源释放和探针文件哈希。
+逐像素检查最后一帧的绿色离屏图形、蓝色主窗口图形以及黑色背景，容差为每通道 1 LSB。
+被拒绝请求独有的品红色方块不能出现在读回中。每个进程限时 120 秒，首次失败即停止并保留日志。
+本项覆盖配置上限触发的拒绝，不模拟后端句柄耗尽，也不衡量帧时间和显存占用。
+
 ## Windows UI 快速门禁
 
 MSDF/多语言/约束/UIPanel 的本轮统一门禁计划及结果入口：[诊断与交付报告](ui-text-msdf-report.md)。旧 R8 fixture 必须迁移为 RGBA8，并区分 glyph 数与 scalar 数；不能放宽断言来保留一字符一 glyph 的假设。集中验证 `tina_ui_tests`、`tina_ui_freetype_tests`、`tina_ui_render_integration_tests`、`tina_runtime_ui_tests`、`tina_render_tests`、`tina_render_bgfx_tests` 及真实 shader/font cook。

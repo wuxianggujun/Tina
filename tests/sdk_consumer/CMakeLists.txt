@@ -51,6 +51,13 @@ if("Desktop" IN_LIST Tina_FEATURES AND "RenderBgfx" IN_LIST Tina_FEATURES)
         "TINA_EXPECTED_SDK_VERSION=\"${Tina_VERSION}\""
         "TINA_EXPECTED_SDK_BUILD_ID=\"${Tina_BUILD_ID}\"")
     set_target_properties(tina_sdk_mesh_srgb_gpu_probe PROPERTIES CXX_EXTENSIONS OFF)
+    add_executable(tina_sdk_transient_budget_gpu_probe EXCLUDE_FROM_ALL TransientBudgetGpuProbe.cpp)
+    target_compile_features(tina_sdk_transient_budget_gpu_probe PRIVATE cxx_std_23)
+    target_link_libraries(tina_sdk_transient_budget_gpu_probe PRIVATE Tina::GameSDK)
+    target_compile_definitions(tina_sdk_transient_budget_gpu_probe PRIVATE
+        "TINA_EXPECTED_SDK_VERSION=\"${Tina_VERSION}\""
+        "TINA_EXPECTED_SDK_BUILD_ID=\"${Tina_BUILD_ID}\"")
+    set_target_properties(tina_sdk_transient_budget_gpu_probe PROPERTIES CXX_EXTENSIONS OFF)
 endif()
 
 # This tiny real consumer proves that selecting the complete archive does not
@@ -71,6 +78,9 @@ if(WIN32)
     endif()
     if(TARGET tina_sdk_mesh_srgb_gpu_probe)
         list(APPEND runtime_consumers tina_sdk_mesh_srgb_gpu_probe)
+    endif()
+    if(TARGET tina_sdk_transient_budget_gpu_probe)
+        list(APPEND runtime_consumers tina_sdk_transient_budget_gpu_probe)
     endif()
     foreach(consumer IN LISTS runtime_consumers)
         add_custom_command(TARGET ${consumer} POST_BUILD
