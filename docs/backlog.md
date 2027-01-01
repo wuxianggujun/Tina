@@ -19,7 +19,10 @@
 包括透明混合和末级 mip，未改安装版，见 [BC3 GPU 记录](evidence/bc3-gpu-windows.md)。
 同一正式 SDK 随后通过 D3D12 的 BC1、BC3 两套矩阵，共 32 场景，未改安装版，
 见 [D3D12 BC 验证记录](evidence/d3d12-bc-gpu-windows.md)。
-BC7 与 D3D11/12 以外后端的真实像素验收仍待完成。
+同一正式 SDK 另通过 D3D11／D3D12 的 BC7 mode 5／6 已知块矩阵，每后端 24 场景，
+包括 mode 5 四种 rotation、mode 6 四种端点 p-bit 组合、完整 mip 链与非整块基础尺寸安全拒绝，
+见 [BC7 GPU 记录](evidence/bc7-gpu-windows.md)。本项没有新增 PNG 到 BC7 的编码器。
+其余六种 BC7 模式及 D3D11/12 以外后端的真实像素验收仍待完成。
 同一安装版另通过公共 SDK 的 Retained UI、纯色 Panel 与 Sprite2D 直接呈现颜色对照，
 D3D11／D3D12 共检查 175,360 个像素，见[安装 SDK 颜色记录](evidence/direct-color-sdk-windows.md)。
 本项使用生成的 RGBA8 字节，不代替 PNG sRGB cook、后处理或下表 3D sRGB 验收。
