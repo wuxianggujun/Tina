@@ -53,6 +53,10 @@ struct PhysicsWorld2DConfig final {
     Core::u32 solverSubStepCount = DefaultSolverSubStepCount;
 };
 
+// World-position components and AABB query corners must be strictly within this
+// range to stay inside Box2D's supported world scale.
+inline constexpr float PhysicsWorldCoordinateLimitMeters2D = 100'000.0F;
+
 struct PhysicsBody2DDesc final {
     PhysicsBodyType2D type = PhysicsBodyType2D::Static;
     Math::Vec2 positionMeters{};
@@ -261,6 +265,7 @@ struct PhysicsQueryFilter2D final {
 };
 
 struct PhysicsAabb2D final {
+    // Each corner component must be strictly within the supported world scale.
     Math::Vec2 lowerMeters{};
     Math::Vec2 upperMeters{};
 

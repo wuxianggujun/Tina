@@ -227,6 +227,14 @@ TEST(PhysicsWorld2DTest, ValidatesBodyAndShapeDescriptions)
     expectFailureCode(validatePhysicsBody2DDesc(body), Physics2DErrorCode::InvalidBodyDescription);
 
     body = dynamicBody();
+    body.positionMeters.x = PhysicsWorldCoordinateLimitMeters2D;
+    expectFailureCode(validatePhysicsBody2DDesc(body), Physics2DErrorCode::InvalidBodyDescription);
+    body.positionMeters.x = std::nextafter(PhysicsWorldCoordinateLimitMeters2D, 0.0F);
+    EXPECT_TRUE(validatePhysicsBody2DDesc(body));
+    body.positionMeters.x = -PhysicsWorldCoordinateLimitMeters2D;
+    expectFailureCode(validatePhysicsBody2DDesc(body), Physics2DErrorCode::InvalidBodyDescription);
+
+    body = dynamicBody();
     body.linearVelocityMetersPerSecond.y = std::numeric_limits<float>::quiet_NaN();
     expectFailureCode(validatePhysicsBody2DDesc(body), Physics2DErrorCode::InvalidBodyDescription);
 
@@ -1452,6 +1460,64 @@ TEST(PhysicsWorld2DTest, OverlapAabbReturnsSortedHitsAndReportsOverflow)
     expectFailureCode(world.overlapAabb(invalid, {}, hits), Physics2DErrorCode::InvalidQuery);
 }
 
+TEST(PhysicsWorld2DTest, OverlapAabbRejectsBackendScaleOverflowAndPreservesNearLimitCorners)
+{
+    constexpr float limit = PhysicsWorldCoordinateLimitMeters2D;
+    const float justInside = std::nextafter(limit, 0.0F);
+    EXPECT_TRUE(validatePhysicsAabb2D({{-justInside, -justInside}, {justInside, justInside}}));
+    expectFailureCode(
+        validatePhysicsAabb2D({{0.0F, 0.0F}, {limit, 1.0F}}),
+        Physics2DErrorCode::InvalidQuery);
+    expectFailureCode(
+        validatePhysicsAabb2D({{-limit, -1.0F}, {0.0F, 1.0F}}),
+        Physics2DErrorCode::InvalidQuery);
+    expectFailureCode(
+        validatePhysicsAabb2D({{0.0F, 0.0F}, {(std::numeric_limits<float>::max)(), 1.0F}}),
+        Physics2DErrorCode::InvalidQuery);
+
+    auto worldResult = PhysicsWorld2D::Create(smallConfig(2, 2));
+    ASSERT_TRUE(worldResult) << worldResult.error().message;
+    PhysicsWorld2D world = std::move(*worldResult);
+    auto created = createBodyWithShape(
+        world,
+        dynamicBody({limit - 1.0F, limit - 1.0F}),
+        unitBox());
+    ASSERT_TRUE(created) << created.error().message;
+
+    PhysicsAabb2D nearLimit{{limit - 2.0F, limit - 2.0F}, {justInside, justInside}};
+    PhysicsOverlapHit2D hits[1]{};
+    auto query = world.overlapAabb(nearLimit, {}, hits);
+    ASSERT_TRUE(query) << query.error().message;
+    ASSERT_EQ(query->written, 1U);
+    EXPECT_EQ(hits[0].body, created->body);
+    EXPECT_EQ(hits[0].shape, created->shape);
+
+    auto wideQuery = world.overlapAabb(
+        {{-justInside, -justInside}, {justInside, justInside}},
+        {},
+        hits);
+    ASSERT_TRUE(wideQuery) << wideQuery.error().message;
+    ASSERT_EQ(wideQuery->written, 1U);
+
+    const float bodyCoordinate = limit - 1.0F;
+    auto pointQuery = world.overlapAabb(
+        {{bodyCoordinate, bodyCoordinate}, {bodyCoordinate, bodyCoordinate}},
+        {},
+        hits);
+    ASSERT_TRUE(pointQuery) << pointQuery.error().message;
+    ASSERT_EQ(pointQuery->written, 1U);
+    auto lineQuery = world.overlapAabb(
+        {{bodyCoordinate, limit - 2.0F}, {bodyCoordinate, limit - 0.5F}},
+        {},
+        hits);
+    ASSERT_TRUE(lineQuery) << lineQuery.error().message;
+    ASSERT_EQ(lineQuery->written, 1U);
+
+    expectFailureCode(
+        world.overlapAabb({{0.0F, 0.0F}, {limit, 1.0F}}, {}, hits),
+        Physics2DErrorCode::InvalidQuery);
+}
+
 TEST(PhysicsWorld2DTest, CastRayFindsHitsAndClosestIsStable)
 {
     PhysicsWorld2DConfig config = smallConfig(4, 4);
@@ -1514,6 +1580,14 @@ TEST(PhysicsWorld2DTest, DeferredCommandsApplyBeforeStepInFifoOrder)
 
     auto created = createBodyWithShape(world, dynamicBody({0.0F, 0.0F}), unitBox());
     ASSERT_TRUE(created) << created.error().message;
+
+    expectFailureCode(
+        world.enqueueSetTransform(
+            created->body,
+            {PhysicsWorldCoordinateLimitMeters2D, 0.0F},
+            0.0F),
+        Physics2DErrorCode::InvalidBodyDescription);
+    EXPECT_EQ(world.pendingCommandCount(), 0U);
 
     ASSERT_TRUE(world.enqueueSetLinearVelocity(created->body, {6.0F, 0.0F}));
     ASSERT_TRUE(world.enqueueSetTransform(created->body, {1.0F, 2.0F}, 0.0F));

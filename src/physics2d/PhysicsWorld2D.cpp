@@ -715,6 +715,15 @@ static_assert(MaximumConvexPolygonVertices2D == B2_MAX_POLYGON_VERTICES);
     return false;
 }
 
+[[nodiscard]] bool isWithinWorldCoordinateLimit(Math::Vec2 position) noexcept
+{
+    return isFinite(position)
+        && position.x > -PhysicsWorldCoordinateLimitMeters2D
+        && position.x < PhysicsWorldCoordinateLimitMeters2D
+        && position.y > -PhysicsWorldCoordinateLimitMeters2D
+        && position.y < PhysicsWorldCoordinateLimitMeters2D;
+}
+
 [[nodiscard]] bool tryNormalizeDirection(Math::Vec2 direction, b2Vec2& normalized) noexcept
 {
     if (!isFinite(direction)) {
@@ -965,7 +974,7 @@ Core::Status validatePhysicsBody2DDesc(const PhysicsBody2DDesc& desc) noexcept
             Physics2DErrorCode::InvalidBodyDescription,
             "Physics2D body type is not supported");
     }
-    if (!isFinite(desc.positionMeters)
+    if (!isWithinWorldCoordinateLimit(desc.positionMeters)
         || !std::isfinite(desc.angleRadians)
         || !isFinite(desc.linearVelocityMetersPerSecond)
         || !std::isfinite(desc.angularVelocityRadiansPerSecond)
@@ -976,7 +985,8 @@ Core::Status validatePhysicsBody2DDesc(const PhysicsBody2DDesc& desc) noexcept
         || desc.angularDamping < 0.0F) {
         return Core::failure(
             Physics2DErrorCode::InvalidBodyDescription,
-            "Physics2D body description contains non-finite values or negative damping");
+            "Physics2D body description contains an unsupported world position, "
+            "non-finite values, or negative damping");
     }
     return Core::success();
 }
@@ -1142,13 +1152,13 @@ Core::Status validatePhysicsQueryFilter2D(const PhysicsQueryFilter2D& filter) no
 
 Core::Status validatePhysicsAabb2D(const PhysicsAabb2D& aabb) noexcept
 {
-    if (!isFinite(aabb.lowerMeters)
-        || !isFinite(aabb.upperMeters)
+    if (!isWithinWorldCoordinateLimit(aabb.lowerMeters)
+        || !isWithinWorldCoordinateLimit(aabb.upperMeters)
         || aabb.lowerMeters.x > aabb.upperMeters.x
         || aabb.lowerMeters.y > aabb.upperMeters.y) {
         return Core::failure(
             Physics2DErrorCode::InvalidQuery,
-            "Physics2D AABB must be finite with lower corner not above upper corner");
+            "Physics2D AABB must be ordered and strictly inside the supported world coordinate range");
     }
     return Core::success();
 }
@@ -2171,10 +2181,10 @@ Core::Status PhysicsWorld2D::enqueueSetTransform(
     if (const Core::Status status = validateBody(body); !status) {
         return status;
     }
-    if (!isFinite(positionMeters) || !std::isfinite(angleRadians)) {
+    if (!isWithinWorldCoordinateLimit(positionMeters) || !std::isfinite(angleRadians)) {
         return Core::failure(
             Physics2DErrorCode::InvalidBodyDescription,
-            "Physics2D set-transform command requires finite position and angle");
+            "Physics2D set-transform command requires a supported world position and finite angle");
     }
     return m_impl->enqueueCommand(PhysicsCommand2D{
         PhysicsCommandKind2D::SetTransform,
@@ -2383,43 +2393,31 @@ Core::Result<PhysicsQueryWriteResult2D> PhysicsWorld2D::overlapAabb(
             "Physics2D query epoch space is exhausted");
     }
 
-    // Derive in double: finite float endpoints can still overflow when added or
-    // subtracted in float (for example, [-FLT_MAX, FLT_MAX]). Do not pass an
-    // infinity or a value that cannot be represented by Box2D's float proxy.
-    const double lowerX = static_cast<double>(aabb.lowerMeters.x);
-    const double lowerY = static_cast<double>(aabb.lowerMeters.y);
-    const double upperX = static_cast<double>(aabb.upperMeters.x);
-    const double upperY = static_cast<double>(aabb.upperMeters.y);
-    const double halfXDouble = 0.5 * (upperX - lowerX);
-    const double halfYDouble = 0.5 * (upperY - lowerY);
-    const double centerXDouble = 0.5 * (lowerX + upperX);
-    const double centerYDouble = 0.5 * (lowerY + upperY);
-    const double maxFloat = static_cast<double>((std::numeric_limits<float>::max)());
-    const auto representableByBackend = [maxFloat](double value) noexcept {
-        return std::isfinite(value) && value >= -maxFloat && value <= maxFloat;
-    };
-    if (!representableByBackend(halfXDouble) || !representableByBackend(halfYDouble)
-        || !representableByBackend(centerXDouble) || !representableByBackend(centerYDouble)) {
-        return Core::failure(
-            Physics2DErrorCode::InvalidQuery,
-            "Physics2D AABB derived center or extent exceeds backend float range");
-    }
-    const float halfX = static_cast<float>(halfXDouble);
-    const float halfY = static_cast<float>(halfYDouble);
-    const float centerX = static_cast<float>(centerXDouble);
-    const float centerY = static_cast<float>(centerYDouble);
-    b2ShapeProxy proxy{};
-    if (halfX <= 0.0F && halfY <= 0.0F) {
-        const b2Vec2 point{centerX, centerY};
-        proxy = b2MakeProxy(&point, 1, 0.0F);
+    // Use the caller's corners directly. Rebuilding them from center/half-size
+    // can round a legal value just below the backend limit up to the strict edge.
+    const float lowerX = aabb.lowerMeters.x;
+    const float lowerY = aabb.lowerMeters.y;
+    const float upperX = aabb.upperMeters.x;
+    const float upperY = aabb.upperMeters.y;
+    std::array<b2Vec2, 4> proxyPoints{};
+    int proxyPointCount = 0;
+    if (lowerX == upperX && lowerY == upperY) {
+        proxyPoints[0] = {lowerX, lowerY};
+        proxyPointCount = 1;
+    } else if (lowerX == upperX || lowerY == upperY) {
+        proxyPoints[0] = {lowerX, lowerY};
+        proxyPoints[1] = {upperX, upperY};
+        proxyPointCount = 2;
     } else {
-        const b2Polygon polygon = b2MakeOffsetBox(
-            (std::max)(halfX, 0.0F),
-            (std::max)(halfY, 0.0F),
-            {centerX, centerY},
-            b2Rot_identity);
-        proxy = b2MakeProxy(polygon.vertices, polygon.count, polygon.radius);
+        proxyPoints = {{
+            {lowerX, lowerY},
+            {upperX, lowerY},
+            {upperX, upperY},
+            {lowerX, upperY},
+        }};
+        proxyPointCount = static_cast<int>(proxyPoints.size());
     }
+    const b2ShapeProxy proxy = b2MakeProxy(proxyPoints.data(), proxyPointCount, 0.0F);
 
     Impl::OverlapCollectContext context{
         m_impl,

@@ -94,6 +94,10 @@ product-2d 300 帧结构化报告记录 `physicsEnabled=true`、`physicsSteps=30
 - deferred command 在下一次 step 前按 FIFO flush，stale command 被跳过并计数；
 - `shutdown()` owner-thread 幂等，world 移动后 owner 转移到目标线程；
 - body/shape/joint ID 是运行时句柄，不能持久化为 gameplay/asset ID。
+- 初始 body position、enqueueSetTransform 目标位置以及 AABB query 的每个角点分量必须严格落在
+  (-PhysicsWorldCoordinateLimitMeters2D, +PhysicsWorldCoordinateLimitMeters2D)；当前界限为每轴
+  (-100000 m, +100000 m)，越界在调用 Box2D 前返回错误，不做 clamp。AABB overlap 代理直接保留输入角点，
+  包括零宽、零高与点查询，避免中心/半尺寸重建把合法的边界内浮点数舍入到 Box2D 的严格尺度边界。
 
 Physics 不在 solver callback 中直接修改 Scene；contact 应在 step 返回后转成带 generation ID 的 gameplay
 事件，再由 State 在安全阶段写 World。
