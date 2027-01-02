@@ -1,5 +1,20 @@
 # 资源与生命周期
 
+## 按预算上传与资源组隔离
+
+`RenderUploadQueue` 借用稳定的 AssetSystem/device，在 owner thread 使用实际 `IRenderDevice` 上传
+Texture2D/StaticMesh/SkinnedMesh/Shader。priority 降序、同优先级按入队顺序；count/cookedBytes 控制每次 pump
+预算（0 关闭对应限制），超大对象可独占一次。它不驱动 IO；先由 AssetSystem/AssetBundles 加载 CPU payload。
+Uploaded 表示 backend 创建成功，不表示 GPU fence 完成，也不修改 AssetSystem 的 NullUploadLedger 逻辑状态。
+
+上传前获得 Lease，与 GPU owner 一同保留在队列。发布到 Sprite/Mesh/Shader registry 成功才移除 entry，
+失败保留以供重试。`release/shutdown` 通过 lease-consuming retirement 移交 owner，失败保留完整 entry；
+shutdown 后拒绝新任务，析构前必须成功完成退役。发布后由 registry 独占 GPU，队列不再提供该 key 的状态。
+
+AssetBundles 的 admission/payload 错误只由对应 group 的 `progress()` 返回，不再阻断无关消费者；OOM 仍是
+可重试 pump 错误。SceneStack 的候选提交与 GPU 上传是显式组合的两阶段工作：游戏先检查需要的 GPU
+队列状态，再在 Populate 中注册/绑定，SceneStack 不擅自推导渲染依赖或驱动 device。
+
 0.1.0 的所有权约定见 [ADR 0056](adr/0056-resource-residency-and-window-snapshots.md)：**GPU retirement /
 registry 清除不再隐式 unload 共享逻辑 Asset**。CPU 缓存回收由 AssetSystem 的明确拥有者单独请求。
 模板与 Grimwold 的静态 Catalog 改为构建期 cook；运行时不重读源图片、重写 payload 或向安装目录写资源。

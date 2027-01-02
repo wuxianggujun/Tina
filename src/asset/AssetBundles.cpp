@@ -50,7 +50,7 @@ try {
         Group* next = nullptr;
         for (auto& pair : m_groups) {
             auto& group = pair.second;
-            if (group.admitted) continue;
+            if (group.admitted || group.admissionFailure) continue;
             if (!next || group.priority > next->priority ||
                 (group.priority == next->priority && group.order < next->order)) next = &group;
         }
@@ -65,7 +65,11 @@ try {
         auto handles = m_assets->request(ids);
         if (!handles) {
             if (handles.error().code == AssetErrorCode::AssetQueueBudgetExceeded && m_assets->pendingCount()) break;
-            return Core::failure(std::move(handles.error()));
+            if (handles.error().code == AssetErrorCode::AllocationFailed ||
+                handles.error().code == Core::CoreErrorCode::OutOfMemory)
+                return Core::failure(std::move(handles.error()));
+            next->admissionFailure.emplace(std::move(handles.error()));
+            continue;
         }
         for (Core::usize j = 0; j < handles->size(); ++j) {
             auto& item = next->items[j];
@@ -79,9 +83,9 @@ try {
     for (auto& pair : m_groups) if (pair.second.admitted) {
         for (auto& item : pair.second.items) {
             const auto state = m_assets->state(item.handle);
-            if (state == AssetLogicalState::Failed) return Core::failure(AssetErrorCode::AssetFailed);
-            if (state == AssetLogicalState::Unloaded || state == AssetLogicalState::UnloadPending)
-                return Core::failure(AssetErrorCode::AssetUnloaded);
+            // Failure belongs to this consumer. Keep servicing other bundles.
+            if (state == AssetLogicalState::Failed || state == AssetLogicalState::Unloaded ||
+                state == AssetLogicalState::UnloadPending) continue;
             if (item.lease || !m_assets->tryGet(item.handle)) continue;
             auto lease = m_assets->acquire(item.handle);
             if (!lease) return Core::failure(std::move(lease.error()));
@@ -92,11 +96,13 @@ try {
 } catch (const std::bad_alloc&) { return Core::failure(AssetErrorCode::AllocationFailed); }
 
 Core::Result<BundleProgress> AssetBundles::progress(Core::u64 key) const
+try
 {
     if (!m_assets->store().onOwnerThread()) return Core::failure(AssetErrorCode::WrongOwnerThread);
     const auto it = m_groups.find(key);
     if (it == m_groups.end()) return Core::failure(Core::CoreErrorCode::NotFound);
     const auto& group = it->second;
+    if (group.admissionFailure) return Core::failure(*group.admissionFailure);
     BundleProgress result{.total = group.items.size(), .totalBytes = group.total};
     if (group.admitted) for (const auto& item : group.items) {
         const auto state = m_assets->state(item.handle);
@@ -106,7 +112,7 @@ Core::Result<BundleProgress> AssetBundles::progress(Core::u64 key) const
         if (item.lease) { ++result.ready; result.readyBytes += item.bytes; }
     }
     return result;
-}
+} catch (const std::bad_alloc&) { return Core::failure(AssetErrorCode::AllocationFailed); }
 
 Core::Status AssetBundles::release(Core::u64 key)
 {

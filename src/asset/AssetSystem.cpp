@@ -176,7 +176,7 @@ void AssetSystemBorrow::release() noexcept
 AssetSystem::AssetSystem(AssetStore store, CookedAssetBatchLoadConfig batch, std::pmr::memory_resource* memoryResource,
                          Core::usize queueBudgetBytes, Core::usize maxPendingRequests, AssetAsyncBudget asyncBudget,
                          Core::u32 defaultPumpBudget,
-                         Task::ITaskSystem* taskSystem, Render::NullUploadLedger* uploadLedger,
+                         Task::ITaskScheduler* taskSystem, Render::NullUploadLedger* uploadLedger,
                          AssetGpuUploadConfig gpuUploadConfig, bool autoGpuUpload, bool requireTypedPayloads)
     : m_store(std::move(store)), m_batch(batch), m_memoryResource(memoryResource),
       m_queueBudgetBytes(queueBudgetBytes), m_maxPendingRequests(maxPendingRequests),

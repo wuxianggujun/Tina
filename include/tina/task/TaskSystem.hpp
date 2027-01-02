@@ -1,6 +1,6 @@
 #pragma once
 
-#include <tina/core/base/MoveOnlyFunction.hpp>
+#include <tina/task/TaskScheduler.hpp>
 #include <tina/core/base/Types.hpp>
 #include <tina/core/error/Result.hpp>
 #include <tina/core/time/MonotonicClock.hpp>
@@ -67,9 +67,6 @@ struct TaskSystemCreateParams final {
     return effective;
 }
 
-// Owning, type-erased work item. Prefer small captures; no automatic heap fallback contract.
-using TaskCallable = Core::MoveOnlyFunction<void()>;
-
 // Lifetime counters for accepted callables that threw. Queue rejection is not a
 // task failure. A snapshot is advisory; idle/join establishes completion, not
 // business success. No exception payloads or unbounded diagnostic queue are kept.
@@ -79,9 +76,9 @@ struct TaskFailureStats final {
     Core::u64 mainFailureCount = 0;
 };
 
-class ITaskSystem {
+class ITaskSystem : public ITaskScheduler {
   public:
-    virtual ~ITaskSystem() = default;
+    ~ITaskSystem() override = default;
 
     [[nodiscard]] virtual bool isIdle() const noexcept = 0;
     [[nodiscard]] virtual bool isStopping() const noexcept = 0;
@@ -91,12 +88,12 @@ class ITaskSystem {
     // not execute. After acceptance an implementation must return success without
     // throwing. This lets owners roll back accounting exactly once.
     // Blocking IO domain. Runs on IO worker thread(s). Must not touch World/UI/RenderDevice.
-    [[nodiscard]] virtual Core::Status scheduleIo(TaskCallable work) = 0;
+    [[nodiscard]] Core::Status scheduleIo(TaskCallable work) override = 0;
 
     // CPU domain. Runs on CPU worker thread(s). Must not block on disk or touch World/UI/RenderDevice.
     // Returns NotSupported only when TaskSystemCreateParams::disableCpuWorkers
     // explicitly requested an IO/Main-only system.
-    [[nodiscard]] virtual Core::Status scheduleCpu(TaskCallable work) = 0;
+    [[nodiscard]] Core::Status scheduleCpu(TaskCallable work) override = 0;
 
     // Main-thread completion domain. Only drained by pumpMain() on the owner thread.
     [[nodiscard]] virtual Core::Status postMain(TaskCallable work) = 0;

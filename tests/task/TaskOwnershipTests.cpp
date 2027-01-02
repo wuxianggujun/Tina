@@ -21,10 +21,16 @@ public:
     Task::TaskFailureStats failures{};
     Task::TaskFailureStats failureStats() const noexcept override { return failures; }
     Task::TaskCallable queued{};
-    bool isIdle() const noexcept override { return !queued; }
+    Task::TaskCallable queuedIo{};
+    bool isIdle() const noexcept override { return !queued && !queuedIo; }
     bool isStopping() const noexcept override { return false; }
-    Core::Status scheduleIo(Task::TaskCallable) override
-    { return Core::failure(Task::TaskErrorCode::NotSupported); }
+    Core::Status scheduleIo(Task::TaskCallable work) override
+    {
+        if (throwOnSchedule) throw std::bad_alloc{};
+        if (reject || queuedIo) return Core::failure(Task::TaskErrorCode::QueueFull);
+        queuedIo = std::move(work);
+        return Core::success();
+    }
     Core::Status scheduleCpu(Task::TaskCallable work) override
     {
         if (throwOnSchedule) { throw std::bad_alloc{}; }
@@ -42,6 +48,11 @@ public:
     {
         auto work = std::move(queued);
         try { if (work) { work(); } } catch (...) { ++failures.cpuFailureCount; }
+    }
+    void executeIo()
+    {
+        auto work = std::move(queuedIo);
+        try { if (work) work(); } catch (...) { ++failures.ioFailureCount; }
     }
 };
 
@@ -151,6 +162,77 @@ TEST(StateTaskScopeOwnershipTest, InvalidDeadlineAndWrongThreadDoNotCancel)
     EXPECT_TRUE(scope.isCurrent(generation));
     EXPECT_TRUE(scope.cancelAndJoinFor(Core::Duration::zero()));
     EXPECT_FALSE(scope.isCurrent(generation));
+}
+
+TEST(TaskGroupOwnershipTest, IoAndCpuShareBarrierAndIoRejectionRollsBack)
+{
+    ControlledCpuTasks system;
+    Task::TaskGroup group(system);
+    system.reject = true;
+    EXPECT_FALSE(group.addIo([] {}));
+    EXPECT_EQ(group.pending(), 0U);
+    system.reject = false; system.throwOnSchedule = true;
+    EXPECT_FALSE(group.addIo([] {}));
+    EXPECT_EQ(group.pending(), 0U);
+    system.throwOnSchedule = false;
+    ASSERT_TRUE(group.add([] {}));
+    ASSERT_TRUE(group.addIo([] { throw 17; }));
+    EXPECT_EQ(group.pending(), 2U);
+    system.execute();
+    EXPECT_FALSE(group.waitIdleFor(Core::Duration{0}));
+    system.executeIo();
+    EXPECT_TRUE(group.waitIdleFor(Core::Duration{0}));
+    EXPECT_EQ(group.failedCount(), 1U);
+    EXPECT_EQ(system.failures.ioFailureCount, 1U);
+}
+
+TEST(StateTaskScopeOwnershipTest, AcceptedModuleIoRunsAfterCancellationAndBlocksJoinUntilCaptureRelease)
+{
+    ControlledCpuTasks system;
+    StateTaskScope scope(system, std::this_thread::get_id());
+    bool ran = false, destroyed = false;
+    struct Capture final { bool& flag; ~Capture() { flag = true; } };
+    auto capture = std::make_unique<Capture>(destroyed);
+    ASSERT_TRUE(scope.scheduler().scheduleIo([&, capture = std::move(capture)] { ran = true; }));
+    EXPECT_FALSE(scope.cancelAndJoinFor(Core::Duration{0}));
+    EXPECT_FALSE(destroyed);
+    EXPECT_FALSE(scope.scheduler().scheduleIo([] {}));
+    system.executeIo();
+    EXPECT_TRUE(ran); EXPECT_TRUE(destroyed);
+    EXPECT_TRUE(scope.cancelAndJoinFor(Core::Duration{0}));
+}
+
+TEST(StateTaskScopeOwnershipTest, IoWorkerReceivesGenerationAndCancellationSkipsUnstartedWork)
+{
+    ControlledCpuTasks system;
+    StateTaskScope scope(system, std::this_thread::get_id());
+    const auto generation = scope.generation();
+    bool completion = false;
+    ASSERT_TRUE(scope.scheduleIo([&](Core::CancellationToken token, Core::u64 accepted) {
+        EXPECT_FALSE(token.cancellationRequested()); EXPECT_EQ(accepted, generation);
+        EXPECT_TRUE(scope.postCompletion(accepted, [&] { completion = true; }));
+    }));
+    system.executeIo();
+    EXPECT_FALSE(completion);
+    EXPECT_EQ(scope.pumpCompletions().value(), 1U);
+    EXPECT_TRUE(completion);
+    bool skipped = true;
+    ASSERT_TRUE(scope.scheduleIo([&](Core::CancellationToken, Core::u64) { skipped = false; }));
+    EXPECT_TRUE(scope.requestCancellation());
+    system.executeIo();
+    EXPECT_TRUE(skipped);
+    EXPECT_TRUE(scope.cancelAndJoinFor(Core::Duration{0}));
+}
+
+TEST(StateTaskScopeOwnershipTest, ModuleSchedulerRejectsForeignThreadWithoutEnqueue)
+{
+    ControlledCpuTasks system;
+    StateTaskScope scope(system, std::this_thread::get_id());
+    Core::Status result;
+    std::thread worker([&] { result = scope.scheduler().scheduleIo([] {}); });
+    worker.join();
+    ASSERT_FALSE(result); EXPECT_EQ(result.error().code, RuntimeErrorCode::WrongOwnerThread);
+    EXPECT_FALSE(system.queuedIo);
 }
 
 } // namespace

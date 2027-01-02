@@ -10,7 +10,7 @@ PhysicsWorld3D 不拥有 Scene、Asset、Render、Editor document 或 `EngineHos
 ## 当前 API
 
 - `PhysicsWorld3D::Create(config)`：owner-thread、move-only；一个 fixed-step world，不产生 worker。
-- `createBody/destroyBody/bodyState`：Static/Kinematic/Dynamic；每个 body 一个居中、不可变的 Box/Sphere/Capsule。
+- `createBody/destroyBody/bodyState`：Static/Kinematic/Dynamic；每个 body 一个不可变 Box/Sphere/Capsule/ConvexHull/TriangleMesh/Compound。Mesh 及含 mesh 的 compound 只允许 Static。
   Capsule 沿 local Y，`halfHeightMeters` 不含端部半球；单位 quaternion，质量范围 `0.001..1e6 kg`。
 - `createCharacter/setCharacterInput/characterState`：Y-up capsule controller，输入的水平速度保持到替换，jump 只消费一次；
   ground state/normal/body 与 controller proxy 的 generation-safe body ID 一同返回。
@@ -22,6 +22,22 @@ PhysicsWorld3D 不拥有 Scene、Asset、Render、Editor document 或 `EngineHos
 - `readContactEvents(output)`：读取 Enter/Stay/Exit。event 持有 generation-safe 历史 identity；Exit 可指向已销毁 body，
   fixed-capacity 队列溢出以 `droppedCount` 显式报告，消费过的 event 才移出队列。
 - `origin/toGlobalPosition/toLocalPosition/shiftOrigin`：显式 global/local 坐标转换与 rebase。
+
+复杂形状的 vertices/triangleIndices/children 是创建期间借用的 span，成功返回后可释放调用方内存。
+TriangleMesh 为 CCW 单面三角形，不接受退化三角形；Hull 体积有效性由后端验证。Compound 最深 16 层、
+形状节点最多 65536 个，保守包围半径不超过 10000m，循环引用按预算拒绝。shape cast 的源只接受 primitive/hull。
+
+`PhysicsCollisionFilter3D` 的 category/mask 按双方相交规则过滤模拟（含 Character），query 的 `categoryMask`
+独立选择目标，零值无命中。`continuousCollision` 只接受非 sensor Dynamic，映射到线性 CCD。
+`setKinematicTarget()` 在下一 fixed step 设置线性/角速度，使移动平台向 Character 传递速度；下一步无目标自动停住，
+`setTransform()` 仍为立即 teleport，并清除目标。pending target 随 floating origin 平移。
+
+`createJoint/destroyJoint/jointState` 使用独立 owner/index/generation ID，支持 Fixed/Point/Distance/Hinge，
+至少一端必须是 Dynamic，不接受 Character。Fixed 捕获当前相对位姿；其他类型的 anchors/axes 使用创建时
+local-world 坐标，后端转换为 body-local frame，之后 rebase 无需重建。Hinge 提供角度 limit，无 motor/spring。
+销毁 body 先 retire 关联 joints；创建/销毁 joint 唤醒连接的 Dynamic。joint pool 由 `initialJointReserve` 按需增长。
+形状构造/校验与 joint 构造分别放在私有 `PhysicsShape3D` / `PhysicsJoint3DBackend` 文件。
+这些是独立 Runtime API；Prefab v5 的物理描述及 Scene bridge 未扩展新 shape/joint/CCD 字段。
 
 ## 浮动原点
 
@@ -83,7 +99,7 @@ fixed delta 为 `1/60 s`，允许 `1e-6..0.1 s`，collisionSteps 为 `1..16`。�
 global 值限制 `1e12 m`；geometry extent 为 `0.001..10000 m`。形状只验证当前 kind 使用的字段。
 Velocity 和单次 impulse magnitude 当前分别限制 `500 m/s`、`500 rad/s`、`500 N s`。
 
-Tina registry、rebase/query scratch 一次分配；Jolt shape/body 与 `TempAllocatorMalloc` 的求解临时分配不是
+Tina body registry、rebase/query scratch 一次分配，joint pool 按需增长；Jolt shape/body 与 `TempAllocatorMalloc` 的求解临时分配不是
 PMR、不是全局零分配保证，也不把进程级 allocator exhaustion 声称为可恢复事务。求解预算失败不是可撤销编辑：
 `step()` 返回 BackendFailure 并隔离 faulted world，后续只允许 `stats()` / `shutdown()`。
 
@@ -110,7 +126,5 @@ out/build/windows-msvc-vnext-physics3d/bin/Debug/tina_physics3d_tests.exe `
   --gtest_filter=PhysicsWorld3DTests.*:FloatingOrigin3DTests.*
 ```
 
-既有 rigid-body/floating-origin 测试源码与交接证据见 [Physics3D](physics3d.md)。本轮扩展了
-Character/contact/shape-cast 和 Scene bridge，但尚未执行统一 GoogleTest、sample、smoke、installed consumer、Linux
-或性能 gate，不能以历史首切片结果覆盖当前源码。Joints、compound/mesh shape、CCD、移动平台速度传递、
-跨 CPU 确定性与性能预算仍不在当前契约。
+本批核心扩展的实际构建、测试结果及未覆盖项见 [核心扩展记录](evidence/core-runtime-extensions-windows.md)。
+单元测试不替代真实 3D 产品、installed consumer、Linux、跨 CPU 确定性与性能验收。

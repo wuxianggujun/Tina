@@ -10,7 +10,7 @@
 #include <vector>
 
 namespace Tina::Task {
-class ITaskSystem;
+class ITaskScheduler;
 }
 
 namespace Tina::Save {
@@ -55,7 +55,7 @@ struct SaveStoreConfig final {
     std::string gameId{};
     Core::u64 maxPayloadBytes = DefaultMaxSavePayloadBytes;
     // Optional. Required only by beginSave/beginLoad/beginList.
-    Task::ITaskSystem* taskSystem = nullptr;
+    Task::ITaskScheduler* taskSystem = nullptr;
 };
 
 struct SaveStorePaths final {

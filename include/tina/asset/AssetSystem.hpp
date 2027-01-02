@@ -83,7 +83,7 @@ struct AssetSystemConfig final {
     // Optional non-owning task system for IO dispatch, parse and integrity verification.
     // Completed cooked owners are published by pump(), not re-hashed on the owner thread.
     // When null, pump() runs synchronous IO (asyncBudget does not apply).
-    Task::ITaskSystem* taskSystem = nullptr;
+    Task::ITaskScheduler* taskSystem = nullptr;
     // Optional non-owning Null upload ledger. When non-null, ReadyCpu assets are tracked and
     // advanced toward ReadyGpu during pump()/load() via AssetGpuUploadCoordinator.
     Render::NullUploadLedger* uploadLedger = nullptr;
@@ -155,7 +155,7 @@ struct CatalogReloadResult final {
 // Catalog-bound CPU/GPU-logical asset facade.
 // - load/loadOne: synchronous plan→load→publish (+ optional Null GPU upload pump)
 // - request/pump: Queued→Loading→ReadyCpu→(UploadQueued→ReadyGpu)
-// - optional Task::ITaskSystem for IO; optional NullUploadLedger for GPU-logical upload
+// - optional Task::ITaskScheduler for IO; optional NullUploadLedger for GPU-logical upload
 class AssetSystem final {
   public:
     AssetSystem() = delete;
@@ -306,7 +306,7 @@ class AssetSystem final {
     AssetSystem(AssetStore store, CookedAssetBatchLoadConfig batch, std::pmr::memory_resource* memoryResource,
                 Core::usize queueBudgetBytes, Core::usize maxPendingRequests, AssetAsyncBudget asyncBudget,
                 Core::u32 defaultPumpBudget,
-                Task::ITaskSystem* taskSystem, Render::NullUploadLedger* uploadLedger,
+                Task::ITaskScheduler* taskSystem, Render::NullUploadLedger* uploadLedger,
                 AssetGpuUploadConfig gpuUploadConfig, bool autoGpuUpload, bool requireTypedPayloads);
 
     void forgetHandle(AssetHandle handle) noexcept;
@@ -351,7 +351,7 @@ class AssetSystem final {
     Core::usize m_maxPendingRequests = 0;
     AssetAsyncBudget m_asyncBudget{};
     Core::u32 m_defaultPumpBudget = 0;
-    Task::ITaskSystem* m_taskSystem = nullptr;
+    Task::ITaskScheduler* m_taskSystem = nullptr;
     AssetRetirementLedger m_retirement{};
     std::unique_ptr<AssetGpuUploadCoordinator> m_gpuUpload;
     Render::IRenderDevice* m_gpuRetirementDevice = nullptr;

@@ -16,7 +16,7 @@ namespace Tina {
 
 // State-owned structured task capability.
 //
-// A scope is created with a GameState and is destroyed with that state. CPU work
+// A scope is created with a GameState and is destroyed with that state. Worker work
 // receives a non-owning cancellation token and the generation it was accepted
 // under. Completions never enter the global TaskSystem main queue: they remain in
 // this scope until the owner thread pumps them, which makes the scope the lifetime
@@ -41,6 +41,14 @@ class StateTaskScope final {
     // Schedules CPU work under the current state generation. Only the owner
     // thread may accept new work. The worker must poll the supplied token.
     [[nodiscard]] Core::Status scheduleCpu(Worker work);
+    // Blocking IO counterpart; shares cancellation/generation and the join barrier.
+    [[nodiscard]] Core::Status scheduleIo(Worker work);
+
+    // For AssetSystem/SaveStore/DnsResolver. The capability and its consumers must
+    // not outlive this scope. New work is owner-thread only and rejected after
+    // cancellation. Already accepted module work still runs to publish its own
+    // terminal state; cancelAndJoinFor waits for it and its captures.
+    [[nodiscard]] Task::ITaskScheduler& scheduler() noexcept { return m_scheduler; }
 
     // Queues an owner-thread callback if generation is still current. This may
     // be called by a worker or by the owner thread. A stale/closed generation is
@@ -82,6 +90,16 @@ class StateTaskScope final {
     [[nodiscard]] Core::Status cancelAndJoinFor(Core::Duration deadline) noexcept;
 
   private:
+    class ScopedScheduler final : public Task::ITaskScheduler {
+      public:
+        explicit ScopedScheduler(StateTaskScope& scope) noexcept : m_scope(scope) {}
+        [[nodiscard]] Core::Status scheduleIo(Task::TaskCallable work) override;
+        [[nodiscard]] Core::Status scheduleCpu(Task::TaskCallable work) override;
+      private:
+        StateTaskScope& m_scope;
+    };
+    [[nodiscard]] Core::Status scheduleWorker(Worker work, bool io);
+    [[nodiscard]] Core::Status scheduleModuleWork(Task::TaskCallable work, bool io);
     struct QueuedCompletion final {
         Core::u64 generation = 0;
         Completion work{};
@@ -91,6 +109,7 @@ class StateTaskScope final {
     void invalidateGeneration() noexcept;
 
     Task::TaskGroup m_taskGroup;
+    ScopedScheduler m_scheduler{*this};
     Core::CancellationSignal m_cancellation;
     std::thread::id m_ownerThread{};
     const Core::usize m_completionCapacity;

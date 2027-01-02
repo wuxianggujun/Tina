@@ -1,5 +1,11 @@
 # Task System 与线程生命周期
 
+`ITaskScheduler` 只提供 `scheduleIo/scheduleCpu`；`ITaskSystem` 继承该 capability 并保留 pump/stop/join。
+AssetSystem、SaveStore 与 DnsResolver 的配置只借用 scheduler。`StateTaskScope::scheduler()` 可将这些模块的
+任务接入状态的 join barrier，不授予全局主队列或 shutdown 权限。取消后拒绝新任务；已接受 module callable
+继续执行到模块自身终态，防止 in-flight 计数悬挂。普通 `scheduleIo(Worker)` 与 CPU Worker 一样，可在未开始时
+跳过取消工作，完成回调仍须通过 generation 检查。scheduler 及其消费者不得超过 scope 的寿命。
+
 `tina_task` 提供有界 IO、CPU、Main completion 执行域和结构化 `TaskGroup`。它不认识 Asset、Scene、
 Render 或 UI 对象；上层通过 `TaskCallable` 提交工作，并在 completion 端重新校验 generation/owner。
 
@@ -38,7 +44,7 @@ class ITaskSystem {
 IO worker 必须非零，启用执行域必须有非零队列容量；实际线程/内存创建失败结构化返回并 join 已启动的 worker。
 这不是强行创建线程必成功的承诺，也不把显式值悄悄 clamp。见 [ADR 0065](adr/0065-demand-grown-runtime-owners.md)。
 
-`TaskGroup` 当前是 CPU domain 的最小结构化封装：`add()`、`pending()`、`failedCount()`、`isIdle()`、`waitIdle()`、
+`TaskGroup` 在 IO/CPU domain 共用同一 join barrier：`addIo()` / `add()`、`pending()`、`failedCount()`、`isIdle()`、`waitIdle()`、
 `waitIdleFor()`；析构等待 pending work，不 detach。TaskSystem 进入 stopping 后仍 drain 已接受的 worker
 任务，因此 stopping 不是 group 完成条件：`waitIdle()` 只在 `pending==0` 时返回成功，`waitIdleFor()`
 在 deadline 内仍有任务时返回 `WaitTimeout`。

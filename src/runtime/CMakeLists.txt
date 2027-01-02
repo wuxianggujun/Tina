@@ -27,6 +27,7 @@ tina_add_runtime_module(tina_runtime
     GameSettings.cpp
     PhaseContexts.cpp
     StateTaskScope.cpp
+    SceneStack.cpp
     PrimaryWindowUI.cpp
     PlatformEventDispatcher.cpp
     input/ActionMapper.cpp

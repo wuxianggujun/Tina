@@ -122,7 +122,7 @@ ABI tuple 的 artifact/API/symbol baseline 与 previous-object probe 作为 rele
 
 ## Later：扩展能力
 
-- Physics3D 的后续 joint/compound/mesh shape/CCD；Character、contact event、shape cast 与 Scene bridge 已存在，当前应验收而非重做；
+- Physics3D runtime joint/compound/mesh shape/CCD、碰撞过滤与运动学目标已有实现；后续为 Prefab/Scene bridge authoring 接入与产品、跨平台及性能验收，见 [核心扩展记录](evidence/core-runtime-extensions-windows.md)；
 - `UI-PAINT-002-A` 已完成逐角 Retained box/Canvas chrome；后续另行推进 rounded/stencil 子树 clip、backdrop/blur、per-corner Motion 与更完整的视觉效果；
 - Back/Confirm/Menu 之外的任意产品 action-id；
 - 仅在标准 Behavior 不足时评估 startup-only 自定义 Behavior SPI；

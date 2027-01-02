@@ -58,8 +58,9 @@ SaveStore 仍只负责字节存储与恢复。
 | Editor | `TinaEditor.exe`（target `tina_editor_desktop`）是引擎**之上**的工具树，由 `TINA_BUILD_EDITOR` 控制，**不属于 Game SDK**；2D/3D authoring document、bounded undo、Project Browser 与 source import（见 [Editor 2D / 3D](docs/editor-2d.md)、ADR 0041） |
 | 产品门禁 | `tina_sample_2d` 覆盖 Catalog/TileMap/Navigation2D/UI/Audio/Physics2D；`tina_sample_3d` 覆盖 glTF/Prefab/Scene/Render；`tina_sample_ui_showcase` 是 24 控件工作台与 Dark/Light 实时换肤 |
 
-**明确不在范围**（不要按已可用来设计）：Physics3D joint、compound/mesh shape、CCD、移动平台速度传递、
-跨 CPU 确定性与性能预算；通用 Gameplay3D script/AI owner（当前只提供一个
+Physics3D runtime 已提供 hull/mesh/compound、碰撞过滤、CCD、运动学目标和四类基础 joint；这些扩展尚未进入 Prefab v5/Editor authoring，详见 [核心扩展记录](docs/evidence/core-runtime-extensions-windows.md)。
+
+**明确不在范围**（不要按已可用来设计）：Physics3D 跨 CPU 确定性与性能预算；通用 Gameplay3D script/AI owner（当前只提供一个
 Prefab 实例的 `Scene3DRuntime`）；玩法脚本（ADR 0045 Proposed，零实现）；可靠 UDP、netcode、NAT 穿透、
 HTTP/2、HTTP/3、DNS 缓存、代理与证书固定（见 [网络](docs/network.md)）。
 

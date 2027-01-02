@@ -3,6 +3,8 @@ set(TINA_ASSET_TEST_SOURCES
     AssetSystemTests.cpp
     AssetSystemPumpTests.cpp
     AssetBundlesTests.cpp
+    CoreGameplayIntegrationTests.cpp
+    RenderUploadQueueTests.cpp
     AssetSystemAsyncPumpTests.cpp
     AssetSystemCatalogReloadTests.cpp
     AssetGpuUploadTests.cpp
@@ -67,6 +69,7 @@ set(TINA_ASSET_TEST_SOURCES
     header_isolation/AssetStoreHeader.cpp
     header_isolation/AssetSystemHeader.cpp
     header_isolation/AssetBundlesHeader.cpp
+    header_isolation/RenderUploadQueueHeader.cpp
     header_isolation/AssetGpuUploadHeader.cpp
     header_isolation/AssetRetirementHeader.cpp
     header_isolation/AssetTypedViewsHeader.cpp

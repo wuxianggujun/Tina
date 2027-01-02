@@ -54,7 +54,7 @@ struct DnsRequestState final {
 };
 
 struct DnsResolver::Impl final {
-    Impl(std::pmr::memory_resource& resource, Task::ITaskSystem& taskSystemIn)
+    Impl(std::pmr::memory_resource& resource, Task::ITaskScheduler& taskSystemIn)
         : taskSystem(&taskSystemIn)
         , slots(&resource)
     {
@@ -78,7 +78,7 @@ struct DnsResolver::Impl final {
         }
     };
 
-    Task::ITaskSystem* taskSystem = nullptr;
+    Task::ITaskScheduler* taskSystem = nullptr;
     std::thread::id owner{};
 
     Core::usize maximumAddressesPerQuery = 0;

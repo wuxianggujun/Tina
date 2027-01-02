@@ -20,7 +20,7 @@ struct TaskCallableDeleter final {
 };
 }
 
-TaskGroup::TaskGroup(ITaskSystem& system, std::pmr::memory_resource& wrapperResource) noexcept
+TaskGroup::TaskGroup(ITaskScheduler& system, std::pmr::memory_resource& wrapperResource) noexcept
     : m_system(&system), m_wrapperResource(&wrapperResource) {}
 
 TaskGroup::~TaskGroup() noexcept
@@ -29,6 +29,16 @@ TaskGroup::~TaskGroup() noexcept
 }
 
 Core::Status TaskGroup::add(TaskCallable work)
+{
+    return schedule(std::move(work), false);
+}
+
+Core::Status TaskGroup::addIo(TaskCallable work)
+{
+    return schedule(std::move(work), true);
+}
+
+Core::Status TaskGroup::schedule(TaskCallable work, bool io)
 {
     if (!work)
     {
@@ -99,7 +109,8 @@ Core::Status TaskGroup::add(TaskCallable work)
     Core::Status status;
     try
     {
-        status = m_system->scheduleCpu(std::move(scheduledWork));
+        status = io ? m_system->scheduleIo(std::move(scheduledWork))
+                    : m_system->scheduleCpu(std::move(scheduledWork));
     }
     catch (const std::bad_alloc&)
     {

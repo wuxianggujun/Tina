@@ -1,5 +1,11 @@
 # Runtime 与 Frame Pipeline
 
+`SceneStack` 的实现已移入 `src/runtime/SceneStack.cpp`。`loadStatus(key)` 区分 Loading/Ready/Active/Failed，
+并附带依赖进度或错误码。Populate 返回失败或抛异常时只销毁候选，已运行场景保持；同 key 的 `commit()`
+可重试 Populate。commit/unload/trim/pump/begin 拒绝重入修改，回调析构期间只暴露已移除节点后的有效 map。
+Persistent 场景不被 Replace 清除。状态任务的受限 IO capability 见 [Task System](task-system.md)，
+真实 GPU 上传预算与 registry 移交见 [资源](resources.md)。验证范围见 [核心扩展记录](evidence/core-runtime-extensions-windows.md)。
+
 本文描述当前 `tina_runtime` 与 `Tina::Desktop::CreateEngine`。未完成扩展（如通用 GPU submission fence、
 多 World/editor orchestration）见 [Backlog](backlog.md)；已落地 stack/packet 能力见下文「当前结论」。
 

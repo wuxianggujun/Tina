@@ -47,6 +47,36 @@ void StateTaskScope::invalidateGeneration() noexcept
 
 Core::Status StateTaskScope::scheduleCpu(Worker work)
 {
+    return scheduleWorker(std::move(work), false);
+}
+
+Core::Status StateTaskScope::scheduleIo(Worker work)
+{
+    return scheduleWorker(std::move(work), true);
+}
+
+Core::Status StateTaskScope::ScopedScheduler::scheduleIo(Task::TaskCallable work)
+{
+    return m_scope.scheduleModuleWork(std::move(work), true);
+}
+
+Core::Status StateTaskScope::ScopedScheduler::scheduleCpu(Task::TaskCallable work)
+{
+    return m_scope.scheduleModuleWork(std::move(work), false);
+}
+
+Core::Status StateTaskScope::scheduleModuleWork(Task::TaskCallable work, bool io)
+{
+    if (!onOwnerThread()) return Core::failure(RuntimeErrorCode::WrongOwnerThread);
+    if (!m_active.load(std::memory_order_acquire) || m_cancellation.cancellationRequested())
+        return Core::failure(Task::TaskErrorCode::TaskSystemStopped);
+    // Do not discard an accepted module callable on cancellation: its owner may
+    // need the completion to release in-flight accounting and finish teardown.
+    return io ? m_taskGroup.addIo(std::move(work)) : m_taskGroup.add(std::move(work));
+}
+
+Core::Status StateTaskScope::scheduleWorker(Worker work, bool io)
+{
     if (!work)
     {
         return Core::failure(Task::TaskErrorCode::InvalidArgument,
@@ -66,7 +96,7 @@ Core::Status StateTaskScope::scheduleCpu(Worker work)
     const Core::u64 acceptedGeneration = generation();
     try
     {
-        return m_taskGroup.add([this, acceptedGeneration, work = std::move(work)]() mutable {
+        Task::TaskCallable scheduled = [this, acceptedGeneration, work = std::move(work)]() mutable {
             if (!m_active.load(std::memory_order_acquire) ||
                 m_cancellation.cancellationRequested())
             {
@@ -76,7 +106,8 @@ Core::Status StateTaskScope::scheduleCpu(Worker work)
             {
                 work(Core::CancellationToken{m_cancellation}, acceptedGeneration);
             }
-        });
+        };
+        return io ? m_taskGroup.addIo(std::move(scheduled)) : m_taskGroup.add(std::move(scheduled));
     } catch (const std::bad_alloc&)
     {
         return Core::failure(Core::CoreErrorCode::OutOfMemory,

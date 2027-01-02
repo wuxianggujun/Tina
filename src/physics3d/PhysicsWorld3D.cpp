@@ -1,5 +1,8 @@
 #include <tina/physics3d/PhysicsWorld3D.hpp>
 
+#include "PhysicsShape3D.hpp"
+#include "PhysicsJoint3DBackend.hpp"
+
 #include <tina/core/base/ScopeExit.hpp>
 #include <tina/core/id/GenerationPool.hpp>
 
@@ -11,21 +14,21 @@
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Body/BodyLock.h>
+#include <Jolt/Physics/Body/BodyLockMulti.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseQuery.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/CollisionGroup.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
-#include <Jolt/Physics/Collision/Shape/BoxShape.h>
-#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
-#include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <exception>
 #include <limits>
@@ -46,7 +49,6 @@ static_assert(JPH_VERSION_MAJOR == 5 && JPH_VERSION_MINOR == 5 && JPH_VERSION_PA
 constexpr JPH::ObjectLayer StaticLayer = 0;
 constexpr JPH::ObjectLayer MovingLayer = 1;
 constexpr float MaximumVelocity = 500.0F;
-constexpr float MinimumShapeExtent = 0.001F;
 constexpr float MinimumFixedDeltaSeconds = 0.000001F;
 constexpr float MaximumFixedDeltaSeconds = 0.1F;
 constexpr Core::u32 MaximumCollisionSteps = 16;
@@ -194,29 +196,14 @@ class ObjectBroadPhasePairs final : public JPH::ObjectVsBroadPhaseLayerFilter {
     }
 };
 
-[[nodiscard]] Core::Result<JPH::RefConst<JPH::Shape>> createBackendShape(const PhysicsShape3DDesc& desc)
-{
-    JPH::ShapeSettings::ShapeResult shape;
-    switch (desc.kind)
+class CollisionMasks final : public JPH::GroupFilter {
+  public:
+    bool CanCollide(const JPH::CollisionGroup& first, const JPH::CollisionGroup& second) const override
     {
-    case PhysicsShapeKind3D::Box:
-        shape = JPH::BoxShapeSettings(toBackend(desc.halfExtentsMeters),
-                                      (std::min)(0.05F, Math::smallestComponent(desc.halfExtentsMeters) * 0.1F))
-                    .Create();
-        break;
-    case PhysicsShapeKind3D::Sphere:
-        shape = JPH::SphereShapeSettings(desc.radiusMeters).Create();
-        break;
-    case PhysicsShapeKind3D::Capsule:
-        shape = JPH::CapsuleShapeSettings(desc.halfHeightMeters, desc.radiusMeters).Create();
-        break;
+        return collisionFiltersMatch({first.GetGroupID(), first.GetSubGroupID()},
+                                     {second.GetGroupID(), second.GetSubGroupID()});
     }
-    if (shape.HasError())
-    {
-        return Core::failure(Physics3DErrorCode::InvalidBodyDescription, shape.GetError().c_str());
-    }
-    return JPH::RefConst<JPH::Shape>(shape.Get());
-}
+};
 
 [[nodiscard]] JPH::EMotionType motionType(PhysicsBodyType3D type) noexcept
 {
@@ -239,6 +226,11 @@ struct PhysicsWorld3D::Impl final : JPH::ContactListener, JPH::CharacterContactL
         JPH::BodyID backend{};
         PhysicsBodyType3D type = PhysicsBodyType3D::Static;
         bool sensor = false;
+        PhysicsCollisionFilter3D collision{};
+        bool continuousCollision = false;
+        struct KinematicTarget final { Math::Vec3 position; Math::Quaternion rotation; };
+        std::optional<KinematicTarget> target;
+        bool targetVelocity = false;
         JPH::Ref<JPH::CharacterVirtual> character;
         CharacterController3DInput characterInput{};
         JPH::CharacterVirtual::ExtendedUpdateSettings characterUpdate{};
@@ -249,9 +241,16 @@ struct PhysicsWorld3D::Impl final : JPH::ContactListener, JPH::CharacterContactL
         bool characterContact = false;
     };
     using BodyPool = Core::GenerationPool<BodyRecord, Detail::PhysicsBodyRegistryTag>;
+    struct JointRecord final {
+        JPH::Ref<JPH::TwoBodyConstraint> backend;
+        PhysicsJointKind3D kind;
+        PhysicsBodyId first;
+        PhysicsBodyId second;
+    };
+    using JointPool = Core::GenerationPool<JointRecord, Detail::PhysicsJointRegistryTag>;
 
-    Impl(BackendRegistration registration, PhysicsWorld3DConfig configuration, BodyPool pool)
-        : backendRegistration(std::move(registration)), config(configuration), bodies(std::move(pool)),
+    Impl(BackendRegistration registration, PhysicsWorld3DConfig configuration, BodyPool pool, JointPool jointPool)
+        : backendRegistration(std::move(registration)), config(configuration), bodies(std::move(pool)), joints(std::move(jointPool)),
           publicIds(config.bodyCapacity), shiftedPositions(config.bodyCapacity), queryIds(config.bodyCapacity),
           contactEvents(config.contactEventCapacity),
           jobs(JPH::cMaxPhysicsJobs), origin{config.initialOriginMeters, 0}
@@ -266,6 +265,8 @@ struct PhysicsWorld3D::Impl final : JPH::ContactListener, JPH::CharacterContactL
     ~Impl() noexcept
     {
         system.SetContactListener(nullptr);
+        joints.forEachOccupied([this](PhysicsJointId, const JointRecord& joint) noexcept { system.RemoveConstraint(joint.backend); });
+        joints.clear();
         for (const auto id : publicIds)
         {
             if (auto* record = bodies.tryGet(id))
@@ -423,16 +424,19 @@ struct PhysicsWorld3D::Impl final : JPH::ContactListener, JPH::CharacterContactL
         const auto* record = bodies.tryGet(id);
         return record != nullptr && id != filter.ignoredBody &&
                (record->type == PhysicsBodyType3D::Static ? filter.includeStatic : filter.includeMoving) &&
-               (!record->sensor || filter.includeSensors);
+               (!record->sensor || filter.includeSensors) && (record->collision.categoryBits & filter.categoryMask) != 0;
     }
 
     struct QueryBodyFilter final : JPH::BodyFilter {
-        QueryBodyFilter(const Impl& owner, const PhysicsQueryFilter3D& query) : world(owner), filter(query)
+        QueryBodyFilter(const Impl& owner, const PhysicsQueryFilter3D& query,
+                        const PhysicsCollisionFilter3D* source = nullptr) : world(owner), filter(query), collision(source)
         {
         }
         bool ShouldCollide(const JPH::BodyID& body) const override
         {
-            return world.matches(world.publicId(body), filter);
+            const auto id = world.publicId(body);
+            if (!world.matches(id, filter)) return false;
+            return !collision || collisionFiltersMatch(*collision, world.bodies.tryGet(id)->collision);
         }
         bool ShouldCollideLocked(const JPH::Body& body) const override
         {
@@ -440,6 +444,7 @@ struct PhysicsWorld3D::Impl final : JPH::ContactListener, JPH::CharacterContactL
         }
         const Impl& world;
         const PhysicsQueryFilter3D& filter;
+        const PhysicsCollisionFilter3D* collision;
     };
 
     struct AabbCollector final : JPH::CollideShapeBodyCollector {
@@ -470,6 +475,7 @@ struct PhysicsWorld3D::Impl final : JPH::ContactListener, JPH::CharacterContactL
     BackendRegistration backendRegistration;
     PhysicsWorld3DConfig config;
     BodyPool bodies;
+    JointPool joints;
     // Backend body index -> full public generation identity. Never synthesize IDs.
     std::vector<PhysicsBodyId> publicIds;
     std::vector<Math::Vec3> shiftedPositions;
@@ -483,6 +489,7 @@ struct PhysicsWorld3D::Impl final : JPH::ContactListener, JPH::CharacterContactL
     BroadPhaseLayers broadPhaseLayers;
     ObjectPairs objectPairs;
     ObjectBroadPhasePairs objectBroadPhasePairs;
+    JPH::RefConst<CollisionMasks> collisionMasks = new CollisionMasks;
     JPH::TempAllocatorMalloc temporaryAllocator;
     JPH::JobSystemSingleThreaded jobs;
     JPH::PhysicsSystem system;
@@ -513,26 +520,9 @@ Core::Status validatePhysicsWorld3DConfig(const PhysicsWorld3DConfig& config)
 
 Core::Status validatePhysicsBody3DDesc(const PhysicsBody3DDesc& desc)
 {
-    const auto validExtent = [](float value) {
-        return std::isfinite(value) && value >= MinimumShapeExtent &&
-               value <= Physics3DLimits::MaximumShapeExtentMeters;
-    };
-    bool shapeValid = false;
-    switch (desc.shape.kind)
-    {
-    case PhysicsShapeKind3D::Box:
-        shapeValid = validExtent(desc.shape.halfExtentsMeters.x) && validExtent(desc.shape.halfExtentsMeters.y) &&
-                     validExtent(desc.shape.halfExtentsMeters.z);
-        break;
-    case PhysicsShapeKind3D::Sphere:
-        shapeValid = validExtent(desc.shape.radiusMeters);
-        break;
-    case PhysicsShapeKind3D::Capsule:
-        shapeValid = validExtent(desc.shape.radiusMeters) && validExtent(desc.shape.halfHeightMeters) &&
-                     validExtent(desc.shape.radiusMeters + desc.shape.halfHeightMeters);
-        break;
-    }
-    if (desc.type > PhysicsBodyType3D::Dynamic || !shapeValid || !localPositionValid(desc.positionMeters) ||
+    if (desc.type > PhysicsBodyType3D::Dynamic || !Detail::validShape(desc.shape, desc.type) ||
+        (desc.continuousCollision && (desc.type != PhysicsBodyType3D::Dynamic || desc.sensor)) ||
+        !localPositionValid(desc.positionMeters) ||
         !rotationValid(desc.rotation) || !velocityValid(desc.linearVelocityMetersPerSecond) ||
         !velocityValid(desc.angularVelocityRadiansPerSecond) ||
         (desc.type == PhysicsBodyType3D::Static && (desc.linearVelocityMetersPerSecond != Math::Vec3{} ||
@@ -566,7 +556,9 @@ try
     {
         return Core::failure(std::move(pool.error()));
     }
-    return PhysicsWorld3D(std::make_unique<Impl>(std::move(*registration), config, std::move(*pool)));
+    auto joints = Impl::JointPool::Create(config.initialJointReserve);
+    if (!joints) return Core::failure(std::move(joints.error()));
+    return PhysicsWorld3D(std::make_unique<Impl>(std::move(*registration), config, std::move(*pool), std::move(*joints)));
 } catch (const std::bad_alloc&)
 {
     return Core::failure(Core::CoreErrorCode::OutOfMemory, "Physics3D world allocation failed");
@@ -656,12 +648,13 @@ try
     {
         return Core::failure(Physics3DErrorCode::CapacityExceeded, "Physics3D body capacity is exhausted");
     }
-    auto shape = createBackendShape(desc.shape);
+    auto shape = Detail::createShape(desc.shape);
     if (!shape)
     {
         return Core::failure(std::move(shape.error()));
     }
-    auto id = m_impl->bodies.tryEmplace(Impl::BodyRecord{.type = desc.type, .sensor = desc.sensor});
+    auto id = m_impl->bodies.tryEmplace(Impl::BodyRecord{.type = desc.type, .sensor = desc.sensor,
+        .collision = desc.collision, .continuousCollision = desc.continuousCollision});
     if (!id)
     {
         return Core::failure(std::move(id.error()));
@@ -678,6 +671,8 @@ try
     settings.mRestitution = desc.restitution;
     settings.mGravityFactor = desc.gravityFactor;
     settings.mIsSensor = desc.sensor;
+    settings.mCollisionGroup = JPH::CollisionGroup(m_impl->collisionMasks.GetPtr(), desc.collision.categoryBits, desc.collision.maskBits);
+    settings.mMotionQuality = desc.continuousCollision ? JPH::EMotionQuality::LinearCast : JPH::EMotionQuality::Discrete;
     settings.mCollideKinematicVsNonDynamic = desc.sensor;
     settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
     settings.mMassPropertiesOverride.mMass = desc.massKilograms;
@@ -718,9 +713,9 @@ try
         !std::isfinite(desc.floorSnapMeters) || desc.floorSnapMeters < 0.0F || desc.floorSnapMeters > 10.0F)
         return Core::failure(Physics3DErrorCode::InvalidBodyDescription, "Physics3D invalid character slope/step/snap");
     if (auto global = toGlobalPosition(desc.positionMeters); !global) return Core::failure(std::move(global.error()));
-    auto shape = createBackendShape(bodyDesc.shape);
+    auto shape = Detail::createShape(bodyDesc.shape);
     if (!shape) return Core::failure(std::move(shape.error()));
-    auto id = m_impl->bodies.tryEmplace(Impl::BodyRecord{.type = PhysicsBodyType3D::Kinematic});
+    auto id = m_impl->bodies.tryEmplace(Impl::BodyRecord{.type = PhysicsBodyType3D::Kinematic, .collision = desc.collision});
     if (!id) return Core::failure(std::move(id.error()));
     auto rollback = Core::makeScopeExit([&]() noexcept { (void)m_impl->bodies.erase(*id); });
     JPH::CharacterVirtualSettings settings;
@@ -737,6 +732,8 @@ try
                                                "Physics3D character proxy capacity exhausted");
     auto& record = *m_impl->bodies.tryGet(*id);
     record.backend = native;
+    m_impl->system.GetBodyInterface().SetCollisionGroup(native,
+        JPH::CollisionGroup(m_impl->collisionMasks.GetPtr(), desc.collision.categoryBits, desc.collision.maskBits));
     record.character = character;
     record.characterUpdate.mWalkStairsStepUp = JPH::Vec3(0, desc.stepHeightMeters, 0);
     record.characterUpdate.mStickToFloorStepDown = JPH::Vec3(0, -desc.floorSnapMeters, 0);
@@ -745,7 +742,7 @@ try
         if (m_impl->bodies.contains(*id)) m_impl->publicIds[native.GetIndex()] = {};
     });
     const PhysicsQueryFilter3D filter{.includeSensors = true, .ignoredBody = *id};
-    const Impl::QueryBodyFilter bodyFilter(*m_impl, filter);
+    const Impl::QueryBodyFilter bodyFilter(*m_impl, filter, &record.collision);
     character->RefreshContacts({}, {}, bodyFilter, {}, m_impl->temporaryAllocator);
     if (character->GetMaxHitsExceeded())
         return Core::failure(Physics3DErrorCode::CapacityExceeded, "Physics3D initial character contact budget exceeded");
@@ -800,6 +797,9 @@ Core::Status PhysicsWorld3D::destroyBody(PhysicsBodyId body)
     {
         return status;
     }
+    m_impl->joints.forEachOccupied([&](PhysicsJointId joint, const Impl::JointRecord& record) noexcept {
+        if (record.first == body || record.second == body) (void)destroyJoint(joint);
+    });
     const auto backend = m_impl->bodies.tryGet(body)->backend;
     m_impl->forgetContacts(body);
     auto& record = *m_impl->bodies.tryGet(body);
@@ -815,6 +815,70 @@ Core::Status PhysicsWorld3D::destroyBody(PhysicsBodyId body)
     m_impl->publicIds[backend.GetIndex()] = {};
     (void)m_impl->bodies.erase(body);
     return Core::success();
+}
+
+Core::Status PhysicsWorld3D::validateJoint(PhysicsJointId joint, bool allowFaulted) const
+{
+    if (auto status = ensureUsable(); !status &&
+        !(allowFaulted && status.error().code == Physics3DErrorCode::WorldFaulted)) return status;
+    if (!joint) return Core::failure(Physics3DErrorCode::InvalidJoint);
+    if (joint.owner() != m_impl->joints.owner()) return Core::failure(Physics3DErrorCode::WrongWorld);
+    if (!m_impl->joints.contains(joint)) return Core::failure(Physics3DErrorCode::StaleJoint);
+    return Core::success();
+}
+
+Core::Result<PhysicsJointId> PhysicsWorld3D::createJoint(const PhysicsJoint3DDesc& desc)
+try {
+    if (auto status = validateBody(desc.first); !status) return Core::failure(std::move(status.error()));
+    if (auto status = validateBody(desc.second); !status) return Core::failure(std::move(status.error()));
+    const auto& first = *m_impl->bodies.tryGet(desc.first);
+    const auto& second = *m_impl->bodies.tryGet(desc.second);
+    if (!Detail::validJoint(desc) || first.character != nullptr || second.character != nullptr ||
+        (first.type != PhysicsBodyType3D::Dynamic && second.type != PhysicsBodyType3D::Dynamic))
+        return Core::failure(Physics3DErrorCode::InvalidJointDescription);
+    if (m_impl->joints.availableCount() == 0) {
+        const auto capacity = m_impl->joints.capacity();
+        if (capacity >= PhysicsJointId::InvalidIndex) return Core::failure(Physics3DErrorCode::CapacityExceeded);
+        if (auto status = m_impl->joints.reserve(capacity + 1); !status) return Core::failure(std::move(status.error()));
+    }
+    JPH::Ref<JPH::TwoBodyConstraint> backend;
+    {
+        const std::array backendIds{first.backend, second.backend};
+        JPH::BodyLockMultiWrite locks(m_impl->system.GetBodyLockInterface(), backendIds.data(), 2);
+        auto* firstBody = locks.GetBody(0); auto* secondBody = locks.GetBody(1);
+        if (!firstBody || !secondBody) return Core::failure(Physics3DErrorCode::BackendFailure);
+        auto created = Detail::createJoint(desc, *firstBody, *secondBody);
+        if (!created) return Core::failure(std::move(created.error()));
+        backend = *created;
+    }
+    auto joint = m_impl->joints.tryEmplace(Impl::JointRecord{backend, desc.kind, desc.first, desc.second});
+    if (!joint) return Core::failure(std::move(joint.error()));
+    auto rollback = Core::makeScopeExit([&]() noexcept { (void)m_impl->joints.erase(*joint); });
+    m_impl->system.AddConstraint(backend.GetPtr());
+    rollback.release();
+    if (first.type == PhysicsBodyType3D::Dynamic) m_impl->system.GetBodyInterface().ActivateBody(first.backend);
+    if (second.type == PhysicsBodyType3D::Dynamic) m_impl->system.GetBodyInterface().ActivateBody(second.backend);
+    return *joint;
+} catch (const std::bad_alloc&) { return Core::failure(Core::CoreErrorCode::OutOfMemory); }
+
+Core::Status PhysicsWorld3D::destroyJoint(PhysicsJointId joint)
+{
+    if (auto status = validateJoint(joint, true); !status) return status;
+    const auto& record = *m_impl->joints.tryGet(joint);
+    m_impl->system.RemoveConstraint(record.backend);
+    for (const auto body : {record.first, record.second}) {
+        const auto* attached = m_impl->bodies.tryGet(body);
+        if (attached && attached->type == PhysicsBodyType3D::Dynamic) m_impl->system.GetBodyInterface().ActivateBody(attached->backend);
+    }
+    (void)m_impl->joints.erase(joint);
+    return Core::success();
+}
+
+Core::Result<PhysicsJoint3DState> PhysicsWorld3D::jointState(PhysicsJointId joint) const
+{
+    if (auto status = validateJoint(joint); !status) return Core::failure(std::move(status.error()));
+    const auto& record = *m_impl->joints.tryGet(joint);
+    return PhysicsJoint3DState{joint, record.kind, record.first, record.second};
 }
 
 Core::Result<PhysicsBodyState3D> PhysicsWorld3D::bodyState(PhysicsBodyId body) const
@@ -837,7 +901,8 @@ Core::Result<PhysicsBodyState3D> PhysicsWorld3D::bodyState(PhysicsBodyId body) c
                               .angularVelocityRadiansPerSecond = fromBackend(bodies.GetAngularVelocity(record.backend)),
                               .originRevision = m_impl->origin.revision,
                               .sensor = record.sensor,
-                              .awake = bodies.IsActive(record.backend)};
+                              .awake = bodies.IsActive(record.backend),
+                              .collision = record.collision, .continuousCollision = record.continuousCollision};
 }
 
 Core::Status PhysicsWorld3D::setTransform(PhysicsBodyId body, Math::Vec3 positionMeters, Math::Quaternion rotation,
@@ -866,7 +931,7 @@ try
         record.character->SetPosition(toBackendPosition(positionMeters));
         record.character->SetRotation(toBackend(rotation));
         const PhysicsQueryFilter3D filter{.includeSensors = true, .ignoredBody = body};
-        const Impl::QueryBodyFilter bodyFilter(*m_impl, filter);
+        const Impl::QueryBodyFilter bodyFilter(*m_impl, filter, &record.collision);
         record.character->RefreshContacts({}, {}, bodyFilter, {}, m_impl->temporaryAllocator);
         if (record.character->GetMaxHitsExceeded() || m_impl->contactCacheOverflow)
             return Core::failure(Physics3DErrorCode::CapacityExceeded, "Physics3D character teleport contact budget exceeded");
@@ -876,6 +941,12 @@ try
     m_impl->system.GetBodyInterface().SetPositionAndRotation(
         record.backend, toBackendPosition(positionMeters), toBackend(rotation),
         wake && record.type != PhysicsBodyType3D::Static ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+    auto& mutableRecord = *m_impl->bodies.tryGet(body);
+    mutableRecord.target.reset();
+    if (mutableRecord.targetVelocity) {
+        m_impl->system.GetBodyInterface().SetLinearAndAngularVelocity(record.backend, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+        mutableRecord.targetVelocity = false;
+    }
     return Core::success();
 }
 
@@ -897,6 +968,29 @@ Core::Status PhysicsWorld3D::setLinearVelocity(PhysicsBodyId body, Math::Vec3 ve
                              "Physics3D velocity requires a moving body and bounded finite speed");
     }
     m_impl->system.GetBodyInterface().SetLinearVelocity(record.backend, toBackend(velocityMetersPerSecond));
+    auto& mutableRecord = *m_impl->bodies.tryGet(body);
+    mutableRecord.target.reset();
+    if (mutableRecord.targetVelocity) m_impl->system.GetBodyInterface().SetAngularVelocity(record.backend, JPH::Vec3::sZero());
+    mutableRecord.targetVelocity = false;
+    return Core::success();
+}
+
+Core::Status PhysicsWorld3D::setKinematicTarget(PhysicsBodyId body, Math::Vec3 positionMeters, Math::Quaternion rotation)
+{
+    if (auto status = validateBody(body); !status) return status;
+    auto& record = *m_impl->bodies.tryGet(body);
+    if (record.type != PhysicsBodyType3D::Kinematic || record.character != nullptr ||
+        !localPositionValid(positionMeters) || !rotationValid(rotation))
+        return Core::failure(Physics3DErrorCode::InvalidBodyDescription);
+    if (auto global = toGlobalPosition(positionMeters); !global) return Core::failure(std::move(global.error()));
+    const auto& bodies = m_impl->system.GetBodyInterface();
+    const auto current = fromBackend(bodies.GetRotation(record.backend));
+    const float dot = current.x * rotation.x + current.y * rotation.y + current.z * rotation.z + current.w * rotation.w;
+    const float angle = 2.0F * std::acos(std::clamp(std::abs(dot), 0.0F, 1.0F));
+    if (!velocityValid((positionMeters - fromBackend(bodies.GetPosition(record.backend))) / m_impl->config.fixedDeltaSeconds) ||
+        angle / m_impl->config.fixedDeltaSeconds > MaximumVelocity)
+        return Core::failure(Physics3DErrorCode::InvalidBodyDescription, "Physics3D kinematic target exceeds velocity range");
+    record.target.emplace(Impl::BodyRecord::KinematicTarget{positionMeters, rotation});
     return Core::success();
 }
 
@@ -950,6 +1044,24 @@ Core::Status PhysicsWorld3D::step()
         for (const auto id : m_impl->publicIds)
         {
             auto* record = m_impl->bodies.tryGet(id);
+            if (record && record->type == PhysicsBodyType3D::Kinematic && record->character == nullptr) {
+                auto& bodies = m_impl->system.GetBodyInterface();
+                if (record->target) {
+                    bodies.MoveKinematic(record->backend, toBackendPosition(record->target->position),
+                                         toBackend(record->target->rotation), m_impl->config.fixedDeltaSeconds);
+                    record->target.reset();
+                    record->targetVelocity = true;
+                } else if (record->targetVelocity) {
+                    bodies.SetLinearAndAngularVelocity(record->backend, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+                    record->targetVelocity = false;
+                }
+            }
+        }
+        // Publish every platform velocity before any character queries ground
+        // motion; behavior must not depend on backend body allocation order.
+        for (const auto id : m_impl->publicIds)
+        {
+            auto* record = m_impl->bodies.tryGet(id);
             if (record == nullptr || record->character == nullptr) continue;
             auto& character = *record->character;
             character.UpdateGroundVelocity();
@@ -970,7 +1082,7 @@ Core::Status PhysicsWorld3D::step()
                 velocity = velocity * (MaximumVelocity / std::sqrt(speedSquared));
             character.SetLinearVelocity(character.CancelVelocityTowardsSteepSlopes(toBackend(velocity)));
             const PhysicsQueryFilter3D filter{.includeSensors = true, .ignoredBody = id};
-            const Impl::QueryBodyFilter bodyFilter(*m_impl, filter);
+            const Impl::QueryBodyFilter bodyFilter(*m_impl, filter, &record->collision);
             character.ExtendedUpdate(m_impl->config.fixedDeltaSeconds,
                 toBackend(m_impl->config.gravityMetersPerSecondSquared), record->characterUpdate,
                 {}, {}, bodyFilter, {}, m_impl->temporaryAllocator);
@@ -1050,11 +1162,13 @@ try
 {
     if (auto status = validateFilter(filter); !status) return Core::failure(std::move(status.error()));
     const PhysicsBody3DDesc desc{.shape = cast.shape, .positionMeters = cast.positionMeters, .rotation = cast.rotation};
+    if (cast.shape.kind == PhysicsShapeKind3D::TriangleMesh || cast.shape.kind == PhysicsShapeKind3D::Compound)
+        return Core::failure(Physics3DErrorCode::InvalidQuery, "Physics3D cast source must be convex");
     if (auto status = validatePhysicsBody3DDesc(desc); !status) return Core::failure(std::move(status.error()));
     if (!Math::isFinite(cast.displacementMeters) || !localPositionValid(cast.positionMeters + cast.displacementMeters) ||
         !(Math::lengthSquared(cast.displacementMeters) > 0.0F))
         return Core::failure(Physics3DErrorCode::InvalidQuery, "Physics3D sweep requires a nonzero finite local segment");
-    auto shape = createBackendShape(cast.shape);
+    auto shape = Detail::createShape(cast.shape);
     if (!shape) return Core::failure(std::move(shape.error()));
     const auto sweep = JPH::RShapeCast::sFromWorldTransform(shape->GetPtr(), JPH::Vec3::sReplicate(1.0F),
         JPH::RMat44::sRotationTranslation(toBackend(cast.rotation), toBackendPosition(cast.positionMeters)),
@@ -1201,7 +1315,7 @@ try
         }
         const auto shifted = (record->character != nullptr ? fromBackend(record->character->GetPosition())
                                                            : fromBackend(bodies.GetPosition(record->backend))) - offsetMeters;
-        if (!localPositionValid(shifted))
+        if (!localPositionValid(shifted) || (record->target && !localPositionValid(record->target->position - offsetMeters)))
         {
             return Core::failure(Physics3DErrorCode::InvalidOriginShift,
                                  "Physics3D origin shift would move a body outside the local coordinate range");
@@ -1211,7 +1325,7 @@ try
     auto quarantine = Core::makeScopeExit([&]() noexcept { m_impl->faulted = true; });
     for (const auto id : m_impl->publicIds)
     {
-        const auto* record = m_impl->bodies.tryGet(id);
+        auto* record = m_impl->bodies.tryGet(id);
         if (record == nullptr)
         {
             continue;
@@ -1219,6 +1333,7 @@ try
         const auto shifted = toBackendPosition(m_impl->shiftedPositions[record->backend.GetIndex()]);
         if (record->character != nullptr) record->character->SetPosition(shifted);
         else bodies.SetPosition(record->backend, shifted, JPH::EActivation::DontActivate);
+        if (record->target) record->target->position = record->target->position - offsetMeters;
         bodies.InvalidateContactCache(record->backend);
         ++result.shiftedBodyCount;
     }
@@ -1233,7 +1348,7 @@ try
         auto* record = m_impl->bodies.tryGet(id);
         if (record == nullptr || record->character == nullptr) continue;
         const PhysicsQueryFilter3D filter{.includeSensors = true, .ignoredBody = id};
-        const Impl::QueryBodyFilter bodyFilter(*m_impl, filter);
+        const Impl::QueryBodyFilter bodyFilter(*m_impl, filter, &record->collision);
         record->character->RefreshContacts({}, {}, bodyFilter, {}, m_impl->temporaryAllocator);
         if (record->character->GetMaxHitsExceeded() || m_impl->contactCacheOverflow)
             return Core::failure(Physics3DErrorCode::CapacityExceeded, "Physics3D origin shift contact budget exceeded");
@@ -1257,7 +1372,7 @@ Core::Result<PhysicsWorld3DStats> PhysicsWorld3D::stats() const
         return Core::failure(Physics3DErrorCode::WrongOwnerThread, "Physics3D stats requires its owner thread");
     }
     return PhysicsWorld3DStats{m_impl->bodies.activeCount(), m_impl->stepCount, m_impl->origin.revision,
-                               m_impl->faulted};
+                               m_impl->faulted, m_impl->joints.activeCount()};
 }
 
 bool PhysicsWorld3D::isOpen() const noexcept

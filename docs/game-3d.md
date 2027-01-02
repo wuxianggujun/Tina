@@ -320,7 +320,7 @@ capture 均已回收。
 - 无 pipeline cache 产品契约或 worker extraction；`tina_bench` schema v1 已落地
   （PERF-001 首切片），但不替代 3D 视觉门禁；
 - Physics3D 已经由 `Scene3DPhysicsBridge` 接入 `Scene3DRuntime`，Character/rigid body 以 Physics 为权威回写 local
-  TRS，Kinematic 从 Scene 同步；没有 joint、compound/mesh、CCD、移动平台速度或性能预算。历史静态 `tina_sample_3d`
+  TRS，Kinematic 从 Scene 同步；独立 PhysicsWorld3D API 已扩展 joint、compound/mesh、碰撞过滤、CCD 与运动学目标，Prefab v5/Scene bridge 尚未承载这些新描述。跨 CPU 确定性与性能预算仍待验收。历史静态 `tina_sample_3d`
   门禁不证明新 authored-level 路径，统一 gate 待执行。
 
 下一步只在可执行 Backlog 中维护：`RENDER-001` 已由 startup-only shadow extent 配置闭环，

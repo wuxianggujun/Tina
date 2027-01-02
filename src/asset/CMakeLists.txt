@@ -6,6 +6,7 @@ set(TINA_ASSET_PUBLIC_HEADERS
     ${PROJECT_SOURCE_DIR}/include/tina/asset/AssetSystem.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/asset/AssetBundles.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/asset/AssetGpuUpload.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/asset/RenderUploadQueue.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/asset/AssetRetirement.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/asset/AssetTypedViews.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/asset/AssetSpriteRender.hpp
@@ -55,6 +56,7 @@ set(TINA_ASSET_SOURCES
     AssetSystem.cpp
     AssetBundles.cpp
     AssetGpuUpload.cpp
+    RenderUploadQueue.cpp
     AssetRetirement.cpp
     AssetTypedViews.cpp
     AssetSpriteRender.cpp

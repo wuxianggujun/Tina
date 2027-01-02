@@ -3,6 +3,7 @@
 #include <tina/core/error/Result.hpp>
 #include <tina/physics3d/PhysicsErrors.hpp>
 #include <tina/physics3d/PhysicsTypes.hpp>
+#include <tina/physics3d/PhysicsJoint3D.hpp>
 
 #include <memory>
 #include <optional>
@@ -32,10 +33,19 @@ class PhysicsWorld3D final {
     [[nodiscard]] Core::Status setCharacterInput(PhysicsBodyId character, const CharacterController3DInput& input);
     [[nodiscard]] Core::Result<CharacterController3DState> characterState(PhysicsBodyId character) const;
     [[nodiscard]] Core::Status destroyBody(PhysicsBodyId body);
+    [[nodiscard]] Core::Result<PhysicsJointId> createJoint(const PhysicsJoint3DDesc& desc);
+    [[nodiscard]] Core::Status destroyJoint(PhysicsJointId joint);
+    [[nodiscard]] Core::Result<PhysicsJoint3DState> jointState(PhysicsJointId joint) const;
     [[nodiscard]] Core::Result<PhysicsBodyState3D> bodyState(PhysicsBodyId body) const;
     [[nodiscard]] Core::Status setTransform(PhysicsBodyId body, Math::Vec3 positionMeters, Math::Quaternion rotation,
                                             bool wake = true);
     [[nodiscard]] Core::Status setLinearVelocity(PhysicsBodyId body, Math::Vec3 velocityMetersPerSecond);
+    // Move a non-character kinematic body to this pose over the next fixed step,
+    // using velocity so it can push dynamic bodies and carry characters. The
+    // generated velocity stops on the following step unless a new target is set.
+    // Teleport/setLinearVelocity cancels a pending target. Origin shifts preserve it.
+    [[nodiscard]] Core::Status setKinematicTarget(PhysicsBodyId body, Math::Vec3 positionMeters,
+                                                 Math::Quaternion rotation);
     [[nodiscard]] Core::Status addLinearImpulse(PhysicsBodyId body, Math::Vec3 impulseNewtonSeconds);
     [[nodiscard]] Core::Status setAwake(PhysicsBodyId body, bool awake);
     // Error after solver entry is not rollback: the world becomes faulted and
@@ -77,6 +87,7 @@ class PhysicsWorld3D final {
     [[nodiscard]] Core::Status ensureUsable() const;
     [[nodiscard]] Core::Status validateBody(PhysicsBodyId body, bool allowFaulted = false) const;
     [[nodiscard]] Core::Status validateFilter(const PhysicsQueryFilter3D& filter) const;
+    [[nodiscard]] Core::Status validateJoint(PhysicsJointId joint, bool allowFaulted = false) const;
     std::unique_ptr<Impl> m_impl;
 };
 

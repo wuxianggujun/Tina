@@ -5,6 +5,8 @@
 #include <tina/math/Quaternion.hpp>
 #include <tina/physics3d/PhysicsIds.hpp>
 
+#include <span>
+
 namespace Tina::Physics3D {
 
 namespace Physics3DLimits {
@@ -13,6 +15,9 @@ inline constexpr Core::u32 MaximumBodyPairs = 1024U * 1024U;
 inline constexpr Core::u32 MaximumContactConstraints = 65536;
 inline constexpr float MaximumLocalCoordinateMeters = 1000000.0F;
 inline constexpr float MaximumShapeExtentMeters = 10000.0F;
+// Per-description safety budgets for borrowed compound graphs, including cycles.
+inline constexpr Core::u32 MaximumCompoundDepth = 16;
+inline constexpr Core::usize MaximumShapeNodes = 65536;
 // Keeps global double precision below a millimeter. This is not an infinite world.
 inline constexpr double MaximumGlobalCoordinateMeters = 1.0e12;
 } // namespace Physics3DLimits
@@ -32,15 +37,40 @@ struct PhysicsOrigin3D final {
 };
 
 enum class PhysicsBodyType3D : Core::u8 { Static, Kinematic, Dynamic };
-enum class PhysicsShapeKind3D : Core::u8 { Box, Sphere, Capsule };
+enum class PhysicsShapeKind3D : Core::u8 { Box, Sphere, Capsule, ConvexHull, TriangleMesh, Compound };
 
-// One immutable, centered shape per body. Capsule's cylindrical axis is local Y;
-// halfHeight excludes the two hemispheres. No mutable shape registry is exposed.
+struct PhysicsCollisionFilter3D final {
+    Core::u32 categoryBits = 1;
+    Core::u32 maskBits = ~Core::u32{0};
+    friend bool operator==(const PhysicsCollisionFilter3D&, const PhysicsCollisionFilter3D&) noexcept = default;
+};
+
+[[nodiscard]] constexpr bool collisionFiltersMatch(PhysicsCollisionFilter3D first,
+                                                  PhysicsCollisionFilter3D second) noexcept
+{
+    return (first.categoryBits & second.maskBits) != 0 && (second.categoryBits & first.maskBits) != 0;
+}
+
+struct PhysicsCompoundChild3DDesc;
+
+// Immutable shape, copied by createBody/castShapeClosest. All spans (including
+// child spans) are borrowed for that call only. Capsule axis is local Y and
+// halfHeight excludes hemispheres. Mesh triangles use counter-clockwise winding
+// and are static-only, including inside compounds. ConvexHull needs >=4 points.
 struct PhysicsShape3DDesc final {
     PhysicsShapeKind3D kind = PhysicsShapeKind3D::Box;
     Math::Vec3 halfExtentsMeters{0.5F, 0.5F, 0.5F};
     float radiusMeters = 0.5F;
     float halfHeightMeters = 0.5F;
+    std::span<const Math::Vec3> vertices{};
+    std::span<const Core::u32> triangleIndices{};
+    std::span<const PhysicsCompoundChild3DDesc> children{};
+};
+
+struct PhysicsCompoundChild3DDesc final {
+    PhysicsShape3DDesc shape{};
+    Math::Vec3 positionMeters{};
+    Math::Quaternion rotation{};
 };
 
 struct PhysicsBody3DDesc final {
@@ -56,6 +86,9 @@ struct PhysicsBody3DDesc final {
     float gravityFactor = 1.0F;
     bool sensor = false;
     bool startAwake = true;
+    PhysicsCollisionFilter3D collision{};
+    // Linear-cast CCD for dynamic bodies. Sensors do not provide swept contacts.
+    bool continuousCollision = false;
 };
 
 struct PhysicsBodyState3D final {
@@ -68,6 +101,8 @@ struct PhysicsBodyState3D final {
     Core::u64 originRevision = 0;
     bool sensor = false;
     bool awake = false;
+    PhysicsCollisionFilter3D collision{};
+    bool continuousCollision = false;
 };
 
 struct PhysicsWorld3DConfig final {
@@ -79,6 +114,7 @@ struct PhysicsWorld3DConfig final {
     Math::Vec3 gravityMetersPerSecondSquared{0.0F, -9.81F, 0.0F};
     PhysicsGlobalPosition3D initialOriginMeters{};
     Core::u32 contactEventCapacity = 4096;
+    Core::usize initialJointReserve = 0;
 };
 
 struct PhysicsQueryFilter3D final {
@@ -86,6 +122,8 @@ struct PhysicsQueryFilter3D final {
     bool includeMoving = true;
     bool includeSensors = false;
     PhysicsBodyId ignoredBody{};
+    // Query selection is independent of simulation masks. Zero selects no bodies.
+    Core::u32 categoryMask = ~Core::u32{0};
 };
 
 // displacement is the complete finite segment, not a normalized direction.
@@ -103,6 +141,7 @@ struct PhysicsRayHit3D final {
 };
 
 struct PhysicsShapeCast3D final {
+    // Cast source must be convex: Box/Sphere/Capsule/ConvexHull.
     PhysicsShape3DDesc shape{};
     Math::Vec3 positionMeters{};
     Math::Quaternion rotation{};
@@ -142,6 +181,7 @@ struct CharacterController3DDesc final {
     float stepHeightMeters = 0.3F;
     float floorSnapMeters = 0.3F;
     float massKilograms = 80.0F;
+    PhysicsCollisionFilter3D collision{};
 };
 
 struct CharacterController3DInput final {
@@ -184,6 +224,7 @@ struct PhysicsWorld3DStats final {
     Core::u64 stepCount = 0;
     Core::u64 originShiftCount = 0;
     bool faulted = false;
+    Core::usize jointCount = 0;
 };
 
 } // namespace Tina::Physics3D

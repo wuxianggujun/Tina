@@ -12,8 +12,8 @@
 
 namespace Tina::Task {
 
-// Minimal structured group over the CPU domain (ADR 0017).
-// - add() schedules work on ITaskSystem::scheduleCpu and tracks pending count.
+// Structured worker group (ADR 0017).
+// - add()/addIo() schedule CPU/IO work and share one lifetime barrier.
 // - waitIdle() includes capture destruction, but does not pump Main or imply success.
 // - No detach; destruction waits for pending work.
 //
@@ -21,7 +21,7 @@ namespace Tina::Task {
 // count and the condition variable are the synchronisation point.
 class TaskGroup final {
   public:
-    explicit TaskGroup(ITaskSystem& system,
+    explicit TaskGroup(ITaskScheduler& system,
                        std::pmr::memory_resource& wrapperResource = *std::pmr::get_default_resource()) noexcept;
     ~TaskGroup() noexcept;
 
@@ -32,6 +32,8 @@ class TaskGroup final {
 
     // Schedule CPU work that is counted by this group.
     [[nodiscard]] Core::Status add(TaskCallable work);
+    // Schedule blocking IO under the same accounting and capture lifetime rules.
+    [[nodiscard]] Core::Status addIo(TaskCallable work);
 
     // Advisory observers. Another thread may add or complete work immediately
     // after the read, and add() itself briefly publishes a count it rolls back if
@@ -57,8 +59,9 @@ class TaskGroup final {
     [[nodiscard]] Core::Status waitIdleFor(Core::Duration timeout);
 
   private:
+    [[nodiscard]] Core::Status schedule(TaskCallable work, bool io);
     void onWorkFinished() noexcept;
-    ITaskSystem* m_system = nullptr;
+    ITaskScheduler* m_system = nullptr;
     std::pmr::memory_resource* m_wrapperResource = nullptr;
     mutable std::mutex m_mutex;
     std::condition_variable m_cv;

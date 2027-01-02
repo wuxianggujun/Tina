@@ -45,7 +45,7 @@ struct DnsResolverConfig final {
     // Required and borrowed. Must outlive the resolver, and must have at least one
     // IO worker: getaddrinfo blocks, so there is no way to run it on the owner
     // thread without stalling the frame.
-    Task::ITaskSystem* taskSystem = nullptr;
+    Task::ITaskScheduler* taskSystem = nullptr;
 
     // Queries that may be in flight at once. Each holds a fixed result slot, so
     // this bounds the resolver's whole footprint.

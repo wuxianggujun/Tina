@@ -16,5 +16,8 @@ inline constexpr Core::ErrorCode InvalidQuery{Core::ErrorDomain::Physics3D, 9};
 inline constexpr Core::ErrorCode InvalidOriginShift{Core::ErrorDomain::Physics3D, 10};
 inline constexpr Core::ErrorCode BackendFailure{Core::ErrorDomain::Physics3D, 11};
 inline constexpr Core::ErrorCode WorldFaulted{Core::ErrorDomain::Physics3D, 12};
+inline constexpr Core::ErrorCode InvalidJoint{Core::ErrorDomain::Physics3D, 13};
+inline constexpr Core::ErrorCode StaleJoint{Core::ErrorDomain::Physics3D, 14};
+inline constexpr Core::ErrorCode InvalidJointDescription{Core::ErrorDomain::Physics3D, 15};
 
 } // namespace Tina::Physics3D::Physics3DErrorCode
