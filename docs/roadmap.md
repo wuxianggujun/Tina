@@ -26,7 +26,7 @@ Roadmap 只表达优先级窗口，不保存逐提交流水。可执行任务、
 | GAMEPLAY2D-AUDIO-STOP-001 | Stop 拒绝/终态延期时保留 voice 与 clip Lease，允许重试 | 音频 engine 的安全终态机制不能被上层 shutdown 绕过 |
 | GAMEPLAY-FACTORY-RAII-001 / GAMEPLAY-SIGNAL-ORDER-001 / MATH-INVERSE-RANGE-001 / AI-FSM-EXIT-001 / TASK-FAILURE-REPORT-001 | 集中修复分配失败、顺序、窄化、析构重入与失败可观测性 | 修边界而非重写模块；与既有 NAV-GRID-PMR-001 一起规划受影响验证 |
 | PHYSICS-001 | Physics3D/Scene3DRuntime 已实现，接续当前基线的产品、installed consumer 与跨平台验收 | 不重复 rigid body/Character/contact/bridge 开发，见 [Physics3D](physics3d.md) |
-| RUNTIME-GAMEPLAY-FOUNDATION-001 | 完成 State-owned scene loading、asset bundle、World entity auxiliaries、navigation/spatial/audio utilities 与 replay/prediction 的统一 Windows module gate | 源码、测试接线、公开 API 文档与 Proposed ADR 已写；本轮构建和 GoogleTest 尚待执行 |
+| RUNTIME-GAMEPLAY-FOUNDATION-001 | 收口 State-owned scene loading、asset bundle、World entity auxiliaries、navigation/spatial/audio utilities 与 replay/prediction 的 Windows module gate，随后做真实 SDK 游戏消费闭环 | 本批已有 Debug 构建与模块结果；失败修复、UI 超时及原规划剩余能力见 [验证记录](evidence/runtime-gameplay-foundation-windows.md)，不把 foundations 视为全部路线图完成 |
 | NAV-GAMEPLAY-002 | 世界坐标、地形成本感知平滑、跟随/Agent、共享 Flow field 已落地 | 39/39、Release SDK 安装与外部 consumer 通过；临时验证目录回收被执行策略拒绝，收尾状态见交接 |
 | UI-002 | 收口 Windows UIA：tip 跨进程 gate 证据已固化；完成 Narrator/Inspect 人工金标后关闭 | 自动 HWND client gate + unit 已在 tip 复现；只剩操作员读屏/Inspect 清单 |
 | UI-STUDIO-DESIGN | 收口 `Tina Studio Compact` 设计系统：Tonal 默认 Button、Primary/Danger/Tonal/Outlined/Text/Segmented recipes 与 Editor 旧 disabled-active 视觉移除已合并主线，单测/样例/Style visual gate 全绿 | 默认 role 翻转已进主线，视觉回归风险应尽快闭合；只剩 `RunUiStateFeedbackVisualGate.ps1` 需干净门禁机补跑 |

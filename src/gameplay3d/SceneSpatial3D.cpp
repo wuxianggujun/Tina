@@ -15,23 +15,12 @@ Math::Aabb3 sphereBounds(const Render::RenderBoundingSphereInput& sphere,
     const auto radius = sphere.radius * Math::largestComponent(Math::absolute(transform.scale));
     return {{center.x-radius, center.y-radius, center.z-radius}, {center.x+radius, center.y+radius, center.z+radius}};
 }
-bool intersects(const Math::Aabb3& a, const Math::Aabb3& b) noexcept
-{
-    return a.lower.x <= b.upper.x && a.upper.x >= b.lower.x &&
-           a.lower.y <= b.upper.y && a.upper.y >= b.lower.y &&
-           a.lower.z <= b.upper.z && a.upper.z >= b.lower.z;
-}
-Math::Aabb3 merge(Math::Aabb3 a, Math::Aabb3 b) noexcept
-{
-    return {{std::min(a.lower.x,b.lower.x),std::min(a.lower.y,b.lower.y),std::min(a.lower.z,b.lower.z)},
-            {std::max(a.upper.x,b.upper.x),std::max(a.upper.y,b.upper.y),std::max(a.upper.z,b.upper.z)}};
-}
-Math::Vec3 center(const Math::Aabb3& bounds) noexcept
+Math::Vec3 boundsCenter(const Math::Aabb3& bounds) noexcept
 {
     return {std::midpoint(bounds.lower.x, bounds.upper.x), std::midpoint(bounds.lower.y, bounds.upper.y),
             std::midpoint(bounds.lower.z, bounds.upper.z)};
 }
-double distanceSquared(Math::Vec3 a, Math::Vec3 b) noexcept
+double distanceSquared64(Math::Vec3 a, Math::Vec3 b) noexcept
 {
     const double x = static_cast<double>(a.x) - b.x;
     const double y = static_cast<double>(a.y) - b.y;
@@ -76,14 +65,14 @@ try {
     if (!ids.empty()) nodes.reserve(ids.size()*2);
     auto build = [&](auto&& self, Core::u32 first, Core::u32 count) -> Core::u32 {
         Math::Aabb3 bounds = boxes[order[first]];
-        for (Core::u32 i=1; i<count; ++i) bounds=merge(bounds,boxes[order[first+i]]);
+        for (Core::u32 i=1; i<count; ++i) bounds=Math::merge(bounds,boxes[order[first+i]]);
         const Core::u32 index=static_cast<Core::u32>(nodes.size());
         nodes.push_back({.bounds=bounds,.first=first,.count=count});
         if(count<=4) return index;
         const auto extent=bounds.upper-bounds.lower;
         const int axis=extent.x>=extent.y && extent.x>=extent.z ? 0 : (extent.y>=extent.z ? 1 : 2);
         auto coordinate = [&](u32 item) {
-            const auto position = center(boxes[item]);
+            const auto position = boundsCenter(boxes[item]);
             return axis == 0 ? position.x : (axis == 1 ? position.y : position.z);
         };
         const Core::u32 half=count/2;
@@ -115,13 +104,13 @@ Core::Status SpatialIndex3D::query(const Scene::World& world,const Math::Aabb3& 
     if(!Math::isFinite(bounds.lower)||!Math::isFinite(bounds.upper)||bounds.lower.x>bounds.upper.x||
        bounds.lower.y>bounds.upper.y||bounds.lower.z>bounds.upper.z) return Core::failure(Core::CoreErrorCode::InvalidArgument);
     if(m_nodes.empty()) return Core::success();
-    const auto origin = center(bounds);
+    const auto origin = boundsCenter(bounds);
     auto visit=[&](auto&& self,Core::u32 index)->void {
         const auto& node=m_nodes[index];
-        if(!intersects(node.bounds,bounds)) return;
+        if(!Math::intersects(node.bounds,bounds)) return;
         if(node.count) for(Core::u32 i=0;i<node.count;++i) {
-            const auto item=m_order[node.first+i];if(!intersects(m_bounds[item],bounds)) continue;
-            if (written < output.size()) output[written++] = {m_ids[item], distanceSquared(origin, center(m_bounds[item]))};
+            const auto item=m_order[node.first+i];if(!Math::intersects(m_bounds[item],bounds)) continue;
+            if (written < output.size()) output[written++] = {m_ids[item], distanceSquared64(origin, boundsCenter(m_bounds[item]))};
             else ++remaining;
         } else { self(self,node.left);self(self,node.right); }
     };
@@ -165,7 +154,7 @@ Core::Status MeshLodController3D::update(Scene::World& world,Scene::EntityId ent
     if (!mesh) return Core::failure(Scene::SceneErrorCode::InvalidComponent);
     const auto* transform=world.worldTransform(entity);
     if(!transform) return Core::failure(Scene::SceneErrorCode::InvalidTransform);
-    const auto d = std::sqrt(distanceSquared(transform->position, camera));
+    const auto d = std::sqrt(distanceSquared64(transform->position, camera));
     auto selected=it->selected;
     while (selected + 1 < it->levels.size() &&
            d > static_cast<double>(it->levels[selected].maximumDistanceMeters) + it->hysteresis) ++selected;

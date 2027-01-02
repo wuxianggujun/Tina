@@ -79,6 +79,8 @@ class Scene3DRuntime final {
     struct Participant final { Scene3DRuntime& runtime; Scene::World& world; };
     // One solver tick. The first participant owns the world-wide contact batch.
     // Every output borrows its runtime's animation events and the same contacts.
+    // Distinct prefab instances may share one Scene World. Duplicate runtimes
+    // and overlapping entity sets are rejected before any simulation advances.
     [[nodiscard]] static Core::Status stepTogether(std::span<const Participant> scenes,
                                                    std::span<Scene3DStepResult> results);
     // The caller owns the graph, skeleton and samplers. Pass nullptr to detach.

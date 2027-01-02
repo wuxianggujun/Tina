@@ -6,7 +6,6 @@
 #include <gtest/gtest.h>
 
 #include <array>
-#include <array>
 
 namespace Tina::Asset { namespace {
 

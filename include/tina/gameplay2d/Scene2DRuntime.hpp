@@ -20,6 +20,7 @@
 #include <tina/scene/SpriteAnimator2D.hpp>
 
 #include <memory_resource>
+#include <list>
 #include <optional>
 #include <span>
 #include <vector>
@@ -145,6 +146,9 @@ class Scene2DRuntime final {
 
     // Step 3. Advances particle and trail simulation for active Fx nodes.
     [[nodiscard]] Core::Status fixedUpdate(Core::Duration delta);
+    // Also advances bound sprite animators and removes bindings whose entity
+    // generation no longer exists. Publishes sprite changes into the same World.
+    [[nodiscard]] Core::Status fixedUpdate(Scene::World& world, Core::Duration delta);
     [[nodiscard]] Core::Status bindSpriteAnimator(const Scene::World& world, Scene::EntityId entity,
                                                    Scene::SpriteAnimator2D animator);
     [[nodiscard]] Core::Result<Scene::SpriteAnimator2DUpdate> advanceSpriteAnimator(
@@ -355,7 +359,9 @@ class Scene2DRuntime final {
     std::vector<NavigationEntry> m_navigation{};
     std::vector<AudioEntry> m_audio_nodes{};
     Core::GenerationOwnerToken m_worldOwner{};
-    std::vector<SpriteCursor> m_sprites{};
+    // Animator cursors are move-constructible, never move-assignable. Erasing a
+    // dead generation must not relocate or invalidate the surviving cursors.
+    std::list<SpriteCursor> m_sprites{};
     std::vector<SpatialEmitter> m_emitters{};
     // Voices whose bound clip borrows one of the leases above.
     std::optional<std::pmr::vector<TrackedVoice>> m_voices{};

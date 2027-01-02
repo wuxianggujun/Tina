@@ -117,6 +117,11 @@ component，不留兼容别名。第三方静态/动态依赖由 GameSDK 私有�
   Replace 清除旧的非 persistent committed scene 和 pending load；Persistent 保留；Additive 与 Replace 是状态拥有者显式选择的加载模式。
 - GameComponents<T>、EntityObserver、TransformHistory 和 PrefabPool 都要求 World owner thread。
   游戏组件与 built-in component 分开拥有；TransformHistory 由固定步后捕获；PrefabPool 只回收本次 spawn 的 entity generations。
+- Scene2DRuntime 的 `fixedUpdate(world, delta)` 同时推进 FX 与已绑定的 sprite animator，并清除已销毁实体的动画绑定。
+  `fixedUpdate(delta)` 只推进 FX；物理仍通过 `fixedUpdatePhysics` 或 `stepTogether` 单独调度。
+- Scene3DRuntime 的 `stepTogether` 允许多个互不重叠的 Prefab 实例共享同一个 Scene World。重复 runtime
+  或重复 entity generation 在推进模拟前返回 `AlreadyExists`，不增加 tick，也不隔离原本健康的实例。
+  启用 Physics3D 时所有参与者必须共用同一 solver，每次调用只执行一次物理 step。
 - NavigationMesh3D 使用共享 edge index 的 Y-up walkable triangle 与 portal 中点路径；NavigationAgent3D
   和 neighbor steering 是 caller-owned utility。它们不进入 World/Physics，也不创建 crowd manager。
 - SpatialIndex3D 根据 World render revision 构建 static/skinned sphere BVH；mutation 后查询返回错误直到 rebuild。
@@ -2122,9 +2127,11 @@ PhysicsWorld3D 的隐藏依赖。生命周期、容量和未覆盖范围见 [Phy
 
 `Gameplay3D::Scene3DRuntime::build(world, prefab, entities, assets, config, physics)` 只接受当前 Prefab v5 实例：
 它先验证 stable-node/entity 对应、已驻留 mesh/material/clip、skeleton signature、fixed delta 和可选 Physics3D world，
-再持有 `AssetLease`、`Animator3D`/bind palette、World3D index 与 bridge。`fixedUpdate(world)` 在 Physics 启用时按
-input→Scene-to-kinematic sync→physics step→dynamic/Character 回写的顺序运行，然后更新 Animator3D；返回的 animation/contact
-event span 到下一次 `fixedUpdate()` 或 `shutdown()` 失效。任何 simulation failure 隔离该 runtime，调用者必须销毁并重建
+再持有 `AssetLease`、`Animator3D`/bind palette、World3D index 与 bridge。`fixedUpdate(world)` 委托单参与者
+`stepTogether`：先推进动画与 graph root motion，再组合玩家输入、同步 kinematic、推进物理并回写 dynamic/Character。
+返回的 animation event span 到对应 runtime 的下一次 fixed step 或 shutdown 失效；contact span 借用首个参与者，
+到该参与者的下一次 fixed step 或 shutdown 失效。多个参与者共用 solver 时必须在同一次 `stepTogether` 中调度。
+模拟开始后的失败隔离全部参与者，调用者必须销毁并重建
 隔离实例；它不写 Editor document、不拥有 RenderDevice 或 EngineHost。
 
 ## Handle 与借用速查

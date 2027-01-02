@@ -1,5 +1,9 @@
 # 测试与验证
 
+Runtime / Gameplay foundations 的 Windows Debug 集中构建、失败修复、模块复验与未覆盖范围，
+见 [2027-01-02 验证记录](evidence/runtime-gameplay-foundation-windows.md)。
+该记录明确区分模块结果、UI 超时、未启用的 Jolt 配置与未执行的产品/SDK 消费验收。
+
 ## 单库重构的集中验证
 
 功能源码、调用点、测试源码和文档集中完成后，复用常驻构建树，一次构建 `tina_validation_artifacts`。

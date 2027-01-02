@@ -1,6 +1,7 @@
 #include <tina/asset/AssetBundles.hpp>
 #include <tina/asset/AssetErrors.hpp>
 #include <algorithm>
+#include <memory_resource>
 
 namespace Tina::Asset {
 
@@ -16,7 +17,9 @@ try {
     if (!m_assets->store().onOwnerThread()) return Core::failure(AssetErrorCode::WrongOwnerThread);
     if (!key || roots.empty() || !m_assets->catalog()) return Core::failure(AssetErrorCode::InvalidCatalogConfig);
     if (m_groups.contains(key)) return Core::failure(Core::CoreErrorCode::AlreadyExists);
-    auto plan = planCatalogLoads(*m_assets->catalog(), roots, {});
+    // The plan is queue-time scratch; the owning group copies its IDs and sizes.
+    auto plan = planCatalogLoads(*m_assets->catalog(), roots,
+                                {.memoryResource = std::pmr::new_delete_resource()});
     if (!plan) return Core::failure(std::move(plan.error()));
     auto total = totalCookedFileBytes(*plan);
     if (!total) return Core::failure(std::move(total.error()));

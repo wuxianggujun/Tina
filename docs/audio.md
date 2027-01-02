@@ -262,10 +262,14 @@ Linux GCC13 使用 `tools/linux/run-sdk-audio-miniaudio-consumer-gate.sh`。基�
 `AudioEngine::stats()` 提供实际 `streamSlotCapacity`、占用 `streamingVoices`、峰值 `streamSlotHighWater`、
 预留字节 `streamStorageBytes` 和累计欠载帧 `streamUnderrunFrames`。
 
+`SpatialAudio.hpp` 已提供由调用方 listener/emitter 计算的距离衰减、声像、Doppler pitch
+和遮挡 gain，并可写入现有 voice；调用方负责场景、监听者与声音生命周期。
+其模块证据与边界见 [Runtime / Gameplay 验证记录](evidence/runtime-gameplay-foundation-windows.md)。
+
 ## 尚未完成
 
 - OS 真实扬声器的质量/延迟/设备切换门禁（Android 已有 JNI 设备接线与 pause/resume，仍缺独立音质门禁）；
-- 高质量 band-limited resampler、空间音频、HRTF、DSP graph；
+- 高质量 band-limited resampler、HRTF、DSP graph 与场景驱动的空间音频产品验收；
 - chained/multiplexed Ogg；
 - 专用解码线程池（当前每 EncodedStream voice 一条线程）；
 - Audio callback benchmark 纳入 ADR 0018 的统一协议。

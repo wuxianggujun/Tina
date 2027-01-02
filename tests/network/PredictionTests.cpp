@@ -1,5 +1,6 @@
 #include <tina/network/Prediction.hpp>
 #include <gtest/gtest.h>
+#include <array>
 namespace Tina::Network { namespace {
 TEST(Prediction, ReplaysOnlyUnacknowledgedTicksAndPublishesSnapshotsAtomically)
 {

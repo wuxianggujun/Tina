@@ -229,9 +229,16 @@ Core::Status Scene3DRuntime::stepTogether(std::span<const Participant> scenes, s
     {
         const auto& [runtime, world] = scenes[i];
         if (auto status = runtime.prepareStep(world); !status) return status;
-        for (auto& previous : scenes.first(i))
-            if (&previous.runtime == &runtime || &previous.world == &world)
+        for (const auto& previous : scenes.first(i))
+        {
+            if (&previous.runtime == &runtime)
                 return Core::failure(Core::CoreErrorCode::AlreadyExists);
+            if (&previous.world == &world)
+                for (const auto& entry : runtime.m_impl->index.entries())
+                    if (previous.runtime.m_impl->index.stableId(entry.entity) != 0)
+                        return Core::failure(Core::CoreErrorCode::AlreadyExists,
+                                             "Scene3D participants must own disjoint entities");
+        }
         if (runtime.m_impl->config.fixedDeltaSeconds != scenes.front().runtime.m_impl->config.fixedDeltaSeconds)
             return Core::failure(Core::CoreErrorCode::InvalidArgument);
 #if defined(TINA_HAS_PHYSICS3D)

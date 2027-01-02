@@ -2,12 +2,62 @@
 #include <tina/animation3d/AnimationGraph3D.hpp>
 #include <tina/asset/AssetStore.hpp>
 #include <tina/gameplay3d/SceneSpatial3D.hpp>
+#include <tina/gameplay3d/Scene3DRuntime.hpp>
 #include <array>
+#include <memory_resource>
 #include <utility>
 #include <vector>
 
 TEST(Gameplay3D, PublicHeaderIsolationCompiles) {
     SUCCEED();
+}
+
+TEST(Gameplay3D, SharedSceneWorldStepsDisjointInstancesAndRejectsDuplicateOwnership)
+{
+    auto created = Tina::Scene::World::Create({.initialEntityReserve = 0});
+    ASSERT_TRUE(created);
+    auto world = std::move(*created);
+    std::pmr::unsynchronized_pool_resource memory;
+    auto assetsResult = Tina::Asset::AssetSystem::Create({.memoryResource = &memory});
+    ASSERT_TRUE(assetsResult);
+    auto assets = std::move(*assetsResult);
+    const std::array nodes{Tina::AssetFormat::PrefabNodeView{.stableNodeId = 1}};
+    const Tina::AssetFormat::PrefabPayloadView prefab{Tina::AssetFormat::PrefabWire::SchemaVersion, nodes};
+    const auto firstEntity = world.createEntity();
+    const auto secondEntity = world.createEntity();
+    ASSERT_TRUE(firstEntity);
+    ASSERT_TRUE(secondEntity);
+    const std::array firstIds{*firstEntity}, secondIds{*secondEntity};
+    Tina::Gameplay3D::Scene3DRuntime first, second, overlapping;
+    ASSERT_TRUE(first.build(world, prefab, firstIds, assets));
+    ASSERT_TRUE(second.build(world, prefab, secondIds, assets));
+    ASSERT_TRUE(overlapping.build(world, prefab, firstIds, assets));
+    using Participant = Tina::Gameplay3D::Scene3DRuntime::Participant;
+    std::array<Tina::Gameplay3D::Scene3DStepResult, 2> results{};
+    const std::array duplicated{Participant{first, world}, Participant{first, world}};
+    auto duplicateStatus = Tina::Gameplay3D::Scene3DRuntime::stepTogether(duplicated, results);
+    ASSERT_FALSE(duplicateStatus);
+    EXPECT_EQ(duplicateStatus.error().code, Tina::Core::CoreErrorCode::AlreadyExists);
+    const std::array overlap{Participant{first, world}, Participant{overlapping, world}};
+    auto overlapStatus = Tina::Gameplay3D::Scene3DRuntime::stepTogether(overlap, results);
+    ASSERT_FALSE(overlapStatus);
+    EXPECT_EQ(overlapStatus.error().code, Tina::Core::CoreErrorCode::AlreadyExists);
+    EXPECT_EQ(first.stats().fixedSteps, 0U);
+    EXPECT_EQ(second.stats().fixedSteps, 0U);
+    EXPECT_EQ(overlapping.stats().fixedSteps, 0U);
+    EXPECT_FALSE(first.stats().faulted);
+    EXPECT_FALSE(overlapping.stats().faulted);
+
+    const std::array participants{Participant{first, world}, Participant{second, world}};
+    for (int tick = 0; tick < 60; ++tick)
+        ASSERT_TRUE(Tina::Gameplay3D::Scene3DRuntime::stepTogether(participants, results));
+    EXPECT_EQ(first.stats().fixedSteps, 60U);
+    EXPECT_EQ(second.stats().fixedSteps, 60U);
+    EXPECT_EQ(overlapping.stats().fixedSteps, 0U);
+    EXPECT_EQ(first.index()->find(1, world), *firstEntity);
+    EXPECT_EQ(second.index()->find(1, world), *secondEntity);
+    EXPECT_TRUE(world.contains(*firstEntity));
+    EXPECT_TRUE(world.contains(*secondEntity));
 }
 
 TEST(Gameplay3D, SpatialIndexUsesPublishedTransformsAndRejectsStaleQueries)
@@ -39,7 +89,8 @@ TEST(Gameplay3D, SpatialIndexTracksRenderersAndLodBindingAppliesLevelZero)
     auto result = Tina::Scene::World::Create({.initialEntityReserve = 4});
     ASSERT_TRUE(result);
     auto world = std::move(*result);
-    auto storeResult = Tina::Asset::AssetStore::Create({});
+    std::pmr::unsynchronized_pool_resource memory;
+    auto storeResult = Tina::Asset::AssetStore::Create({.memoryResource = &memory});
     ASSERT_TRUE(storeResult);
     auto store = std::move(*storeResult);
     const auto makeAsset = [&](Tina::Core::u8 seed) {
@@ -86,9 +137,19 @@ TEST(Gameplay3D, SpatialIndexTracksRenderersAndLodBindingAppliesLevelZero)
     };
     ASSERT_TRUE(lod.bind(world, entity, levels));
     EXPECT_EQ(world.meshRenderer3D(entity)->mesh, levels[0].mesh);
+    // The default one-meter hysteresis keeps the current level at both edges.
     ASSERT_TRUE(lod.update(world, entity, {11, 0, 0}));
+    EXPECT_EQ(lod.selected(entity), 0U);
+    EXPECT_EQ(world.meshRenderer3D(entity)->mesh, levels[0].mesh);
+    ASSERT_TRUE(lod.update(world, entity, {12, 0, 0}));
     EXPECT_EQ(lod.selected(entity), 1U);
     EXPECT_EQ(world.meshRenderer3D(entity)->mesh, levels[1].mesh);
+    ASSERT_TRUE(lod.update(world, entity, {9, 0, 0}));
+    EXPECT_EQ(lod.selected(entity), 1U);
+    EXPECT_EQ(world.meshRenderer3D(entity)->mesh, levels[1].mesh);
+    ASSERT_TRUE(lod.update(world, entity, {8, 0, 0}));
+    EXPECT_EQ(lod.selected(entity), 0U);
+    EXPECT_EQ(world.meshRenderer3D(entity)->mesh, levels[0].mesh);
     ASSERT_TRUE(lod.clear(world, entity));
     EXPECT_EQ(world.meshRenderer3D(entity)->mesh, base.mesh);
 }

@@ -136,7 +136,7 @@ flowchart TD
 | `tina_gameplay` | `Scheduler`/timer、`Action`/`ActionRunner` tween 与组合子、28 条 `Easing`、scoped `Signal<T>` | 只依赖 Core+Math，不知道 Scene/Asset/Physics/UI；delta 由调用方给，dispatch 重入返回 `ReentrantDispatch`（见 [Gameplay 工具层](gameplay-tooling.md)、[ADR 0036](adr/0036-gameplay-tooling-boundaries.md)） |
 | `tina_ai` | typed Blackboard、memory BehaviorTree、enter/tick/exit AI FSM | 只依赖 Core+Math；owner 驱动 delta 与预算，不依赖 Scene、Navigation 或 Runtime State stack（见 [ADR 0049](adr/0049-ai-decision-layer.md)） |
 | `tina_gameplay2d` | authored 2D 场景资源 owner、Physics2D bridge 与 NavigationAgentComponent2D | 组合 Scene/Asset/Audio/Navigation2D；Transform authority 仅允许无父且无 PhysicsBody2D 实体 |
-| `tina_gameplay3d` | 一个 Prefab v5 实例的 World index、Animator/AssetLease 生命周期与可选 Physics3D bridge | 组合 Scene/Asset/Animation3D；Physics 打开时先同步/step 再推进动画，借用事件 span 到下一 fixed step；不拥有 Render、Editor document 或 EngineHost |
+| `tina_gameplay3d` | 每个 Prefab v5 实例的 World index、Animator/AssetLease 生命周期与可选 Physics3D bridge | 组合 Scene/Asset/Animation3D；先推进动画和 root motion，再组合输入与同步/step；多个互不重叠实例可共享 Scene World 并联合推进同一 solver；不拥有 Render、Editor document 或 EngineHost |
 | `tina_render` | RenderDevice SPI、RenderScene、UI DisplayList、GPU 资源句柄、WaterWaveUniforms 打包器 | 不含 bgfx 类型 |
 | `tina_audio` | AudioEngine、voice/bus/command/completion 与面向 listener/emitter 的衰减、左右声道定位和 Doppler pitch helper | helper 只算 mix 并更新现有 voice，不拥有 listener、scene 或设备状态；不含 miniaudio 类型 |
 | `tina_asset_format` | Cooked wire format 与 typed payload | Runtime 不读取源资产 |

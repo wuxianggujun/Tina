@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <filesystem>
 #include <memory_resource>
 #include <new>
@@ -729,6 +730,75 @@ TEST_F(Scene2DRuntimeTest, DrivesThePhysicsBridgeInTheCorrectOrder)
     ASSERT_TRUE(runtime.shutdown());
     EXPECT_EQ(runtime.physicsBridge(), nullptr);
     ASSERT_TRUE(physics.shutdown());
+}
+
+TEST_F(Scene2DRuntimeTest, SharedSolverAdvancesExactlyOncePerTickForTwoScenes)
+{
+    auto firstWorld = makeWorld();
+    auto secondWorld = makeWorld();
+    const auto firstBody = addFallingBody(firstWorld, -2.0F, 10.0F);
+    const auto secondBody = addFallingBody(secondWorld, 2.0F, 10.0F);
+    ASSERT_TRUE(firstWorld.updateWorldTransforms());
+    ASSERT_TRUE(secondWorld.updateWorldTransforms());
+    auto physics = makePhysicsWorld();
+    Scene2DRuntime first, second;
+    ASSERT_TRUE(first.build(firstWorld, *assets_, nullptr, &physics));
+    ASSERT_TRUE(second.build(secondWorld, *assets_, nullptr, &physics));
+    using Participant = Scene2DRuntime::Participant;
+    const std::array duplicated{Participant{first, firstWorld}, Participant{first, firstWorld}};
+    EXPECT_FALSE(Scene2DRuntime::stepTogether(duplicated));
+    EXPECT_EQ(physics.stats().completedStepCount, 0U);
+    const std::array participants{Participant{first, firstWorld}, Participant{second, secondWorld}};
+    for (int tick = 0; tick < 60; ++tick) ASSERT_TRUE(Scene2DRuntime::stepTogether(participants));
+    EXPECT_EQ(physics.stats().completedStepCount, 60U);
+    EXPECT_EQ(first.stats().physicsSteps, 60U);
+    EXPECT_EQ(second.stats().physicsSteps, 60U);
+    EXPECT_LT(firstWorld.worldTransform(firstBody)->position.y, 10.0F);
+    EXPECT_LT(secondWorld.worldTransform(secondBody)->position.y, 10.0F);
+    ASSERT_TRUE(first.shutdown());
+    ASSERT_TRUE(second.shutdown());
+    EXPECT_EQ(physics.stats().bodyCount, 0U);
+    ASSERT_TRUE(physics.shutdown());
+}
+
+TEST_F(Scene2DRuntimeTest, SpriteUpdatesSurviveRemovingAnEarlierBindingAndReusingItsEntitySlot)
+{
+    auto world = makeWorld();
+    const auto first = world.createEntity().value();
+    const auto survivor = world.createEntity().value();
+    const auto sprite = assets_->find(assetId(SpriteSeed));
+    ASSERT_TRUE(sprite);
+    const std::array frames{
+        Scene::SpriteAnimationFrame2D{.sprite = {.sprite = *sprite}, .duration = Core::Duration{0.1}},
+        Scene::SpriteAnimationFrame2D{.sprite = {.sprite = *sprite, .flipX = true}, .duration = Core::Duration{0.1}},
+    };
+    Scene2DRuntime runtime;
+    ASSERT_TRUE(runtime.build(world, *assets_, nullptr));
+    for (const auto entity : {first, survivor}) {
+        auto animator = Scene::SpriteAnimator2D::Create({.frames = frames});
+        ASSERT_TRUE(animator);
+        animator->play();
+        ASSERT_TRUE(runtime.bindSpriteAnimator(world, entity, std::move(*animator)));
+    }
+    ASSERT_TRUE(runtime.fixedUpdate(world, Core::Duration{0.15}));
+    ASSERT_NE(world.spriteRenderer2D(survivor), nullptr);
+    EXPECT_TRUE(world.spriteRenderer2D(survivor)->flipX);
+    ASSERT_TRUE(world.destroyEntity(first));
+    ASSERT_TRUE(runtime.fixedUpdate(world, Core::Duration{0.01}));
+    EXPECT_TRUE(world.spriteRenderer2D(survivor)->flipX);
+    EXPECT_FALSE(runtime.advanceSpriteAnimator(world, first, Core::Duration{0.01}));
+    const auto replacement = world.createEntity().value();
+    EXPECT_EQ(replacement.index(), first.index());
+    EXPECT_NE(replacement.generation(), first.generation());
+    auto animator = Scene::SpriteAnimator2D::Create({.frames = frames});
+    ASSERT_TRUE(animator);
+    animator->play();
+    ASSERT_TRUE(runtime.bindSpriteAnimator(world, replacement, std::move(*animator)));
+    ASSERT_TRUE(runtime.fixedUpdate(world, Core::Duration{0.01}));
+    ASSERT_NE(world.spriteRenderer2D(replacement), nullptr);
+    EXPECT_FALSE(world.spriteRenderer2D(replacement)->flipX);
+    EXPECT_TRUE(world.spriteRenderer2D(survivor)->flipX);
+    ASSERT_TRUE(runtime.shutdown());
 }
 
 // A product with no authored physics, or one driving its own world, must not be
