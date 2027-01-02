@@ -2125,6 +2125,14 @@ Enter/Stay/Exit contact event，以及 `shiftOrigin()` 的全体刚体预检查/
 Scene/Render/Navigation 同步不隐式发生。`Gameplay3D::Scene3DRuntime` 是一个显式产品侧 bridge owner，而不是
 PhysicsWorld3D 的隐藏依赖。生命周期、容量和未覆盖范围见 [Physics3D](physics3d.md)。
 
+核心扩展同时提供 `setKinematicTarget`、双向 `PhysicsCollisionFilter3D`、query categoryMask、Dynamic 线性 CCD，
+以及 generation-safe Fixed/Point/Distance/Hinge joint。复杂几何 span 仅创建时借用。
+`ITaskScheduler` 只授予 IO/CPU；Asset/Save/DNS 可借用 `StateTaskScope::scheduler()` 共用状态 join barrier。
+已接受 module work 在取消后仍执行至模块终态，新请求被拒绝。`SceneStack::loadStatus` 暴露加载/激活/失败阶段，
+Populate 失败可原 key 重试。`RenderUploadQueue` 使用真实 device API，按 count/cookedBytes/priority 上传，
+持有 Lease/GPU owner，成功发布或退役才消费，失败保留重试；Uploaded 不证明 GPU fence。
+详见 [Task](task-system.md)、[资源](resources.md) 和 [本批验证](evidence/core-runtime-extensions-windows.md)。
+
 `Gameplay3D::Scene3DRuntime::build(world, prefab, entities, assets, config, physics)` 只接受当前 Prefab v5 实例：
 它先验证 stable-node/entity 对应、已驻留 mesh/material/clip、skeleton signature、fixed delta 和可选 Physics3D world，
 再持有 `AssetLease`、`Animator3D`/bind palette、World3D index 与 bridge。`fixedUpdate(world)` 委托单参与者
@@ -2181,7 +2189,7 @@ Invoke/Toggle/RangeValue/Value patterns；immutable weighted Navigation2D grid�
   transition、typed paint/bounded-layout timeline 与 ColorToken reverse-dependency 更新已落地；
 - Back/Confirm/Menu 之外的任意产品 action-id；
 - Narrator/Inspect 合规金标、Linux AT-SPI；
-- Physics3D 的 joint、compound/mesh shape、CCD、移动平台速度传递、跨 CPU 确定性与性能门禁；
+- Physics3D 新 runtime shape/joint/CCD 等在 Prefab/Scene bridge authoring 的接入、跨 CPU 确定性与性能门禁；
 - 安装 SDK 的正式 supported ABI tuple baseline/previous-object probe；ADR 0024 的版本策略和 pre-1.0
   strict exact-version（含相邻版本/tweak/range 反例）probe 已落地，Windows/Linux moved-prefix 及 Ubuntu producer → Debian consumer 的
   artifact transfer gate 已覆盖当前源码契约，但不替代旧对象兼容证据。
