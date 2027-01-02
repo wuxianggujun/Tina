@@ -414,6 +414,15 @@ UIContext::Impl::findComponentBuildReservation(UINodeId componentRoot) const noe
     {
         sliderOrientationsByNodeIndex[node.index()] = *descriptor.sliderOrientation;
     }
+    if (descriptor.scrollBar.has_value())
+    {
+        auto* range = behaviorStateStorage.tryRangeInputState(node.index());
+        if (range == nullptr)
+        {
+            return fail(Core::CoreErrorCode::Internal, "UI ScrollBar is missing RangeInput state");
+        }
+        range->scrollBar = descriptor.scrollBar;
+    }
     if (descriptor.progressBarOrientation.has_value() &&
         kind == BuiltinElementKind::ProgressBar)
     {
@@ -641,6 +650,17 @@ UIContext::Impl::findComponentBuildReservation(UINodeId componentRoot) const noe
     {
         return fail(UIErrorCode::InvalidElementDescriptor,
                     "UI slider orientation requires a Slider with a recognized orientation");
+    }
+    if (descriptor.scrollBar.has_value() &&
+        (kind != BuiltinElementKind::Slider ||
+         descriptor.semantics.role != UISemanticsRole::ScrollBar ||
+         !std::isfinite(descriptor.scrollBar->pageSize) ||
+         descriptor.scrollBar->pageSize < 0.0F ||
+         !std::isfinite(descriptor.scrollBar->minimumThumbExtent) ||
+         !(descriptor.scrollBar->minimumThumbExtent > 0.0F)))
+    {
+        return fail(UIErrorCode::InvalidElementDescriptor,
+                    "UI ScrollBar requires a ScrollBar range element and valid page/thumb sizes");
     }
     if (descriptor.progressBarOrientation.has_value() &&
         (!isValidUIProgressBarOrientation(*descriptor.progressBarOrientation) ||

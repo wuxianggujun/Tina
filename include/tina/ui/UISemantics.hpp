@@ -38,6 +38,7 @@ enum class UISemanticsRole : u8 {
     Menu,
     MenuItem,
     Switch,
+    ScrollBar,
 };
 
 enum class UISemanticsMode : u8 {

@@ -10,6 +10,10 @@ namespace Tina::UI {
 enum class UIRangeInputCommand : u8 {
     Decrease,
     Increase,
+    DecreasePage,
+    IncreasePage,
+    ToMinimum,
+    ToMaximum,
 };
 
 struct UIRangeInputCommandResult final {

@@ -184,9 +184,11 @@ makeVSliderElement(UILayoutStyle layout = {}) noexcept
 }
 
 [[nodiscard]] constexpr UIElementDescriptor
-makeHScrollBarElement(UILayoutStyle layout = {}) noexcept
+makeHScrollBarElement(UIScrollBarConfig config = {}, UILayoutStyle layout = {}) noexcept
 {
     UIElementDescriptor descriptor = makeHSliderElement(layout);
+    descriptor.scrollBar = config;
+    descriptor.semantics.role = UISemanticsRole::ScrollBar;
     if (layout.size.height.isAuto())
     {
         descriptor.layout.size.height = UILayoutLength::Px(16.0F);
@@ -195,9 +197,11 @@ makeHScrollBarElement(UILayoutStyle layout = {}) noexcept
 }
 
 [[nodiscard]] constexpr UIElementDescriptor
-makeVScrollBarElement(UILayoutStyle layout = {}) noexcept
+makeVScrollBarElement(UIScrollBarConfig config = {}, UILayoutStyle layout = {}) noexcept
 {
     UIElementDescriptor descriptor = makeVSliderElement(layout);
+    descriptor.scrollBar = config;
+    descriptor.semantics.role = UISemanticsRole::ScrollBar;
     if (layout.size.width.isAuto())
     {
         descriptor.layout.size.width = UILayoutLength::Px(16.0F);

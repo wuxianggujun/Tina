@@ -3,6 +3,7 @@
 #include <tina/ui/UIListView.hpp>
 #include <tina/ui/UIProgressBar.hpp>
 #include <tina/ui/UIScrollView.hpp>
+#include <tina/ui/UIScrollBar.hpp>
 #include <tina/ui/UISlider.hpp>
 #include <tina/ui/UITreeView.hpp>
 
@@ -51,6 +52,9 @@ struct TreeViewDisclosureStyle final {
 [[nodiscard]] ScrollBarGeometry makeScrollBarGeometry(
     const UIScrollViewMetrics& metrics, UILogicalRect viewportRect,
     const UIScrollViewPaint& paint, UIScrollAxes axis) noexcept;
+[[nodiscard]] ScrollBarGeometry makeStandaloneScrollBarGeometry(
+    UILogicalRect worldRect, float minValue, float maxValue, float value,
+    const UIScrollBarConfig& config, UISliderOrientation orientation) noexcept;
 [[nodiscard]] ScrollBarGeometry makeListViewScrollBarGeometry(
     const UIListViewMetrics& metrics, UILogicalRect viewportRect,
     const UIScrollViewPaint& paint) noexcept;

@@ -5,10 +5,12 @@
 #include <tina/ui/UIBehavior.hpp>
 #include <tina/ui/UINodeId.hpp>
 #include <tina/ui/UIScrollView.hpp>
+#include <tina/ui/UIScrollBar.hpp>
 #include <tina/ui/UITextEdit.hpp>
 
 #include <limits>
 #include <memory_resource>
+#include <optional>
 #include <vector>
 
 namespace Tina::UI::Detail {
@@ -18,6 +20,7 @@ struct UIRangeInputState final {
     float maxValue = 1.0F;
     float step = 0.0F;
     float value = 0.0F;
+    std::optional<UIScrollBarConfig> scrollBar{};
 };
 
 struct UITextInputState final {

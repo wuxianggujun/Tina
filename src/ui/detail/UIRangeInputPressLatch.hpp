@@ -39,7 +39,7 @@ class UIRangeInputPressLatch final {
     [[nodiscard]] static std::optional<usize> gamepadButtonSlot(Platform::GamepadButton button) noexcept;
 
     Platform::WindowId ownerWindow_{};
-    std::array<Press, 4> keys_{};
+    std::array<Press, 8> keys_{};
     std::array<GamepadPresses, Platform::PlatformFrameBuilder::MaximumGamepadSlots> gamepads_{};
 };
 

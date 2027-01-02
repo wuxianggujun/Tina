@@ -61,6 +61,7 @@
 #include <tina/ui/UIRangeInput.hpp>
 #include <tina/ui/UIRoutedPointerListenerToken.hpp>
 #include <tina/ui/UIScrollView.hpp>
+#include <tina/ui/UIScrollBar.hpp>
 #include <tina/ui/UISearchField.hpp>
 #include <tina/ui/UISemantics.hpp>
 #include <tina/ui/UISlider.hpp>

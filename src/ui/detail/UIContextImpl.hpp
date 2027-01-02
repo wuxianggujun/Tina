@@ -336,7 +336,8 @@ struct UIContext::Impl final {
         bool armedPrimaryButtonPressed = false;
         UINodeId hoveredPrimaryControl{};
         UINodeId armedSlider{};
-        float splitterDragGrabOffset = 0.0F;
+        // Splitter/thumb grab position. -1 denotes a ScrollBar track press.
+        float rangeDragGrabOffset = 0.0F;
         UINodeId armedScrollView{};
         UIScrollAxes armedScrollAxis = UIScrollAxes::None;
         float scrollDragGrabOffset = 0.0F;
@@ -356,7 +357,7 @@ struct UIContext::Impl final {
     UINodeId hoveredPrimaryControl{};
     // M11-C1: exclusive Primary drag capture for Slider (clears Button arm).
     UINodeId armedSlider{};
-    float splitterDragGrabOffset = 0.0F;
+    float rangeDragGrabOffset = 0.0F;
     UINodeId armedScrollView{};
     UIScrollAxes armedScrollAxis = UIScrollAxes::None;
     float scrollDragGrabOffset = 0.0F;
@@ -1726,12 +1727,29 @@ struct UIContext::Impl final {
 
     [[nodiscard]] Core::Result<bool> applySplitterValueFromPointer(
         UINodeId splitter, UILogicalPoint position,
-        Platform::PlatformFrameId platformFrame, u64 sourceSequence);
+        Platform::PlatformFrameId platformFrame, u64 sourceSequence, float grabOffset);
 
 
     [[nodiscard]] Core::Result<bool> applyRangeInputValueFromPointer(
         UINodeId node, UILogicalPoint position,
+        Platform::PlatformFrameId platformFrame, u64 sourceSequence,
+        UIRoutedPointerEventKind kind, float grabOffset);
+
+    [[nodiscard]] Core::Result<bool> applyScrollBarValueFromPointer(
+        UINodeId node, UILogicalPoint position,
+        Platform::PlatformFrameId platformFrame, u64 sourceSequence,
+        UIRoutedPointerEventKind kind, float grabOffset);
+
+    [[nodiscard]] Core::Result<bool> applyStandaloneScrollBarWheel(
+        UINodeId node, UILogicalPoint delta,
         Platform::PlatformFrameId platformFrame, u64 sourceSequence);
+    [[nodiscard]] bool standaloneScrollBarWheelWouldChange(
+        UINodeId node, UILogicalPoint delta) const noexcept;
+
+    [[nodiscard]] Core::Status setScrollBarConfigFromUpdater(
+        UINodeId root, UINodeId node, const UIScrollBarConfig& config);
+    [[nodiscard]] Core::Result<UIScrollBarConfig> scrollBarConfigFromUpdater(
+        UINodeId root, UINodeId node) const;
 
 
     [[nodiscard]] Detail::UITextEditVisualHit textEditHitFromPointer(

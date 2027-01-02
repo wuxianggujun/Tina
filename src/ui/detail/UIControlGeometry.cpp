@@ -85,6 +85,34 @@ ScrollBarGeometry makeScrollBarGeometry(const UIScrollViewMetrics& metrics,
     return ScrollBarGeometry{.track = track, .thumb = thumb, .visible = true};
 }
 
+ScrollBarGeometry makeStandaloneScrollBarGeometry(
+    UILogicalRect worldRect, float minValue, float maxValue, float value,
+    const UIScrollBarConfig& config, UISliderOrientation orientation) noexcept
+{
+    const bool vertical = orientation == UISliderOrientation::Vertical;
+    const float extent = vertical ? worldRect.height : worldRect.width;
+    if (!(extent > 0.0F) || !(worldRect.width > 0.0F) ||
+        !(worldRect.height > 0.0F))
+    {
+        return {};
+    }
+    const double span = (std::max)(0.0, static_cast<double>(maxValue) - minValue);
+    const double page = static_cast<double>(config.pageSize);
+    const float proportional = span > 0.0
+                                   ? static_cast<float>(extent * (page / (span + page)))
+                                   : extent;
+    const float thumbExtent = std::clamp(
+        proportional, (std::min)(config.minimumThumbExtent, extent), extent);
+    const float travel = extent - thumbExtent;
+    const float start = travel * normalizedRangeFraction(value, minValue, maxValue);
+    const UILogicalRect thumb = vertical
+                                    ? UILogicalRect{worldRect.x, worldRect.y + start,
+                                                    worldRect.width, thumbExtent}
+                                    : UILogicalRect{worldRect.x + start, worldRect.y,
+                                                    thumbExtent, worldRect.height};
+    return {.track = worldRect, .thumb = thumb, .visible = true};
+}
+
 ScrollBarGeometry makeListViewScrollBarGeometry(
     const UIListViewMetrics& metrics, UILogicalRect viewportRect,
     const UIScrollViewPaint& paint) noexcept

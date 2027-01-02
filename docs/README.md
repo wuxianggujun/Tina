@@ -83,6 +83,7 @@ UI 字体与布局：[多语言渲染现状、模糊根因与 MSDF 交付](ui-te
 | --- | --- |
 | 改帧相位 / 输入 / 栈 | [Runtime](runtime.md) · [Platform 与 Input](platform-input.md) |
 | 改 UI 树 / 命中 / DisplayList | [Retained UI](ui.md) · [UI 框架设计](ui-framework.md) |
+| 对照 Godot 控件覆盖与待补能力 | [UI 控件覆盖对照](ui-control-coverage.md) |
 | 改现代视觉 / Desktop Shell / Theme Token | [Modern Desktop UI](ui-modern-desktop.md) · [Retained UI](ui.md) |
 | 规划或实现 Editor 整体美化、Project Assets 缩略图、文件拖入与状态反馈 | [Editor UI/UX 路线图](editor-ui-ux-roadmap.md) · [Editor 2D / 3D](editor-2d.md) · [Modern Desktop UI](ui-modern-desktop.md) |
 | 规划 Editor 下一批 authoring 功能（Tile Palette、设置持久化、Copy/Paste、Physics/FX/Prefab authoring） | [Editor 功能扩展计划](editor-feature-plan.md) · [Editor 2D / 3D](editor-2d.md) · [Backlog](backlog.md) |

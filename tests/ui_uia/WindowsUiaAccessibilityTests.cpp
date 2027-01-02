@@ -73,6 +73,7 @@ TEST(WindowsUiaMappingTest, RoleMapsToUiaControlTypeConstants)
     EXPECT_EQ(UI::Uia::controlTypeFromRole(UI::UISemanticsRole::Checkbox), UI::Uia::kControlTypeCheckBox);
     EXPECT_EQ(UI::Uia::controlTypeFromRole(UI::UISemanticsRole::Switch), UI::Uia::kControlTypeCheckBox);
     EXPECT_EQ(UI::Uia::controlTypeFromRole(UI::UISemanticsRole::Slider), UI::Uia::kControlTypeSlider);
+    EXPECT_EQ(UI::Uia::controlTypeFromRole(UI::UISemanticsRole::ScrollBar), UI::Uia::kControlTypeScrollBar);
     EXPECT_EQ(UI::Uia::controlTypeFromRole(UI::UISemanticsRole::ProgressBar), UI::Uia::kControlTypeProgressBar);
     EXPECT_EQ(UI::Uia::controlTypeFromRole(UI::UISemanticsRole::RadioButton), UI::Uia::kControlTypeRadioButton);
     EXPECT_EQ(UI::Uia::controlTypeFromRole(UI::UISemanticsRole::TextEdit), UI::Uia::kControlTypeEdit);

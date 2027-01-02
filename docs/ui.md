@@ -307,12 +307,27 @@ dirty transaction 与 UIA TogglePattern，只通过 `UIStyleRoleId::Switch`、
 storage：Box 容器写入现有 Flex/Grid style；图片和九宫格进入既有 Image/Canvas pipeline；LineEdit 与多行
 TextEdit 共用 Unicode 编辑及 IME 行为；H/VSlider 共享 RangeInput、键盘、语义和绘制路径，只改变主轴。
 
-`VSlider` / `VScrollBar` 使用垂直范围几何，最小值位于底部，最大值位于顶部。`VProgressBar` 从底部向上填充。水平版本仍从左向右增长。
-这些入口中包含已有行为的 authoring 预设，不能按入口数量推断与 Godot 的控件能力等量。当前 H/VScrollBar
-仍是 Slider 的尺寸预设，尚未实现按可见页面比例计算滑块或点击轨道翻页。CenterContainer 使用 Flex 居中，
+`VSlider` 最小值位于底部，最大值位于顶部。`VProgressBar` 从底部向上填充。`VScrollBar` 的偏移从顶部向下增长，
+`HScrollBar` 从左向右增长。独立滚动条通过 `UIScrollBarConfig` 启用页面比例滑块、最小滑块长度、轨道单次翻页、
+保留抓取位置的拖动和滚轮。它继续复用 RangeInput 的数值、回调、焦点、捕获与 committed snapshot。
+
+滚动条的 `setSliderRange(min, max, step)` 接受偏移端点，`pageSize` 是可见区域长度。内容长 1200、可见区长 300 时，
+范围为 `[0, 900]`，页面长为 300。滑块比例为 `pageSize / (max - min + pageSize)`，受最小滑块长度约束。
+`max == min` 合法，此时滑块占满轨道。普通 Slider 仍要求 `max > min`。设置页面长不会自动改变偏移范围。
+创建使用 `makeHScrollBarElement(config, layout)` / `makeVScrollBarElement(config, layout)`，运行时通过
+`setScrollBarConfig()` / `scrollBarConfig()` 更新或查询配置。主题和 `setSliderPaint()` 只改变外观，页面和方向独立保留。
+轨道按下只翻一页，移动和松手不再翻页。当前未提供按住轨道自动重复、两端箭头按钮或与 ScrollView 的自动绑定。
+
+RangeInput 新增 PageUp/PageDown 和 Home/End 命令。滚动条按页面长翻页，普通 Slider 按范围的 10% 翻页。
+Home/End 到达精确端点。滚动条 Up/D-pad Up 减小偏移，Down/D-pad Down 增大偏移。没有值变化时仍保留既有
+输入透传规则，发生变化后通过相同物理按键的 release latch 消费匹配的 Up。语义发布 `ScrollBar` 角色和真实偏移范围，
+Windows UIA 映射 ScrollBar ControlType 与 RangeValuePattern。
+
+这些入口中包含已有行为的 authoring 预设，不能按入口数量推断与 Godot 的控件能力等量。CenterContainer 使用 Flex 居中，
 AspectRatioContainer 约束自身宽高比，均不保证与 Godot 对多个子项的布局行为一致。RichText BBCode、视频
 播放和完整 GraphNode 控件仍需独立实现。现有 `buildNumberField()` 可承担 SpinBox 数值
 编辑，`buildColorPicker()` 提供颜色通道编辑，`UIZoomCanvas` 提供节点图画布和连接编辑能力。
+能力差异与下一步范围见 [控件覆盖对照](ui-control-coverage.md)。本次滚动条增量尚未编译或运行测试。
 
 ### 桌面多节点 composition profile
 

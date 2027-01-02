@@ -396,7 +396,7 @@ UIContext::Impl::PointerInteractionState UIContext::Impl::capturePointerInteract
         .armedPrimaryButtonPressed = armedPrimaryButtonPressed,
         .hoveredPrimaryControl = hoveredPrimaryControl,
         .armedSlider = armedSlider,
-        .splitterDragGrabOffset = splitterDragGrabOffset,
+        .rangeDragGrabOffset = rangeDragGrabOffset,
         .armedScrollView = armedScrollView,
         .armedScrollAxis = armedScrollAxis,
         .scrollDragGrabOffset = scrollDragGrabOffset,
@@ -417,7 +417,7 @@ void UIContext::Impl::restorePointerInteractionState(const PointerInteractionSta
     armedPrimaryButtonPressed = state.armedPrimaryButtonPressed;
     hoveredPrimaryControl = state.hoveredPrimaryControl;
     armedSlider = state.armedSlider;
-    splitterDragGrabOffset = state.splitterDragGrabOffset;
+    rangeDragGrabOffset = state.rangeDragGrabOffset;
     armedScrollView = state.armedScrollView;
     armedScrollAxis = state.armedScrollAxis;
     scrollDragGrabOffset = state.scrollDragGrabOffset;
@@ -464,14 +464,19 @@ bool UIContext::Impl::isAnyPointerHovering(UINodeId node) const noexcept
 
 bool UIContext::Impl::isAnyPointerSliderArmed(UINodeId node) const noexcept
 {
-    if (armedSlider == node)
+    if (armedSlider == node && rangeDragGrabOffset >= 0.0F)
     {
         return true;
     }
-    return std::ranges::any_of(pointerInteractionStates,
-                               [node](const PointerInteractionState& state) noexcept {
-                                   return state.armedSlider == node;
-                               });
+    for (usize index = 0; index < pointerInteractionStates.size(); ++index)
+    {
+        const auto& state = pointerInteractionStates[index];
+        if (index != activePointerState && state.armedSlider == node && state.rangeDragGrabOffset >= 0.0F)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool UIContext::Impl::isAnyPointerScrollDragging(UINodeId node, UIScrollAxes axis) const noexcept
@@ -545,7 +550,7 @@ void UIContext::Impl::clearPointerInteractionNode(UINodeId node) noexcept
         if (state.armedSlider == node)
         {
             state.armedSlider = {};
-            state.splitterDragGrabOffset = 0.0F;
+            state.rangeDragGrabOffset = 0.0F;
         }
         if (state.armedScrollView == node)
         {
@@ -585,7 +590,7 @@ void UIContext::Impl::clearAllPointerArms() noexcept
         state.armedPrimaryButtonPressed = false;
         state.armedTreeDisclosure = false;
         state.armedSlider = {};
-        state.splitterDragGrabOffset = 0.0F;
+        state.rangeDragGrabOffset = 0.0F;
         state.armedScrollView = {};
         state.armedScrollAxis = UIScrollAxes::None;
         state.scrollDragGrabOffset = 0.0F;
@@ -648,7 +653,7 @@ void UIContext::Impl::clearHoveredPrimaryControl() noexcept
 void UIContext::Impl::clearArmedSlider() noexcept
 {
     armedSlider = {};
-    splitterDragGrabOffset = 0.0F;
+    rangeDragGrabOffset = 0.0F;
 }
 
 void UIContext::Impl::clearArmedScrollView() noexcept
@@ -815,7 +820,7 @@ void UIContext::Impl::deactivateButtonActionForNode(u32 nodeIndex) noexcept
         if (state.armedSlider == node)
         {
             state.armedSlider = {};
-            state.splitterDragGrabOffset = 0.0F;
+            state.rangeDragGrabOffset = 0.0F;
         }
         if (state.armedScrollView == node)
         {

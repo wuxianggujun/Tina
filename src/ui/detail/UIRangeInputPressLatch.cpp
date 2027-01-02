@@ -26,7 +26,7 @@ Core::Status UIRangeInputPressLatch::validateControl(const Platform::DigitalCont
         return Core::success();
     }
     return Core::failure(UIErrorCode::InvalidControlValue,
-                         "UI RangeInput command requires an owned Arrow or D-pad control");
+                         "UI RangeInput command requires an owned range key or D-pad control");
 }
 
 bool UIRangeInputPressLatch::isLatched(const Platform::DigitalControlIdentity& control,
@@ -134,6 +134,14 @@ std::optional<usize> UIRangeInputPressLatch::keySlot(Platform::Key key) noexcept
         return 2;
     case Platform::Key::Down:
         return 3;
+    case Platform::Key::PageUp:
+        return 4;
+    case Platform::Key::PageDown:
+        return 5;
+    case Platform::Key::Home:
+        return 6;
+    case Platform::Key::End:
+        return 7;
     default:
         return std::nullopt;
     }

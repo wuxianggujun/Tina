@@ -2562,7 +2562,7 @@ UIContext::Impl::routeRangeInputCommand(Platform::PlatformFrameId platformFrame,
         return fail(UIErrorCode::InvalidPointerInput,
                     "UI RangeInput command requires a platform frame and sequence");
     }
-    if (command != UIRangeInputCommand::Decrease && command != UIRangeInputCommand::Increase)
+    if (command < UIRangeInputCommand::Decrease || command > UIRangeInputCommand::ToMaximum)
     {
         return fail(UIErrorCode::InvalidControlValue, "UI RangeInput command is not recognized");
     }
@@ -2599,14 +2599,35 @@ UIContext::Impl::routeRangeInputCommand(Platform::PlatformFrameId platformFrame,
         return UIRangeInputCommandResult{.targeted = true};
     }
     const double span = static_cast<double>(state->maxValue) - static_cast<double>(state->minValue);
-    const double increment = state->step > 0.0F ? static_cast<double>(state->step) : span * 0.01;
-    if (!(increment > 0.0) || !std::isfinite(increment))
+    const bool page = command == UIRangeInputCommand::DecreasePage ||
+                      command == UIRangeInputCommand::IncreasePage;
+    const double increment = page ? (state->scrollBar ? static_cast<double>(state->scrollBar->pageSize)
+                                                       : span * 0.1)
+                                  : (state->step > 0.0F ? static_cast<double>(state->step) : span * 0.01);
+    bool increase = command == UIRangeInputCommand::Increase ||
+                    command == UIRangeInputCommand::IncreasePage;
+    // Runtime maps Up to Increase for sliders. Scrollbar offsets grow downwards.
+    // Keep the original command in the press latch so Up/Down pairs still match.
+    if (state->scrollBar.has_value() && !page)
     {
-        return UIRangeInputCommandResult{.targeted = true};
+        if (const auto* key = std::get_if<Platform::KeyControlIdentity>(&control);
+            key != nullptr && (key->key == Platform::Key::Up || key->key == Platform::Key::Down))
+        {
+            increase = key->key == Platform::Key::Down;
+        }
+        if (const auto* button = std::get_if<Platform::GamepadButtonControlIdentity>(&control);
+            button != nullptr && (button->button == Platform::GamepadButton::DpadUp ||
+                                  button->button == Platform::GamepadButton::DpadDown))
+        {
+            increase = button->button == Platform::GamepadButton::DpadDown;
+        }
     }
-    const double requestedValue = static_cast<double>(state->value) +
-                                  (command == UIRangeInputCommand::Increase ? increment : -increment);
-    auto applied = applySliderValue(target, requestedValue, platformFrame, sourceSequence, true);
+    const double requestedValue = command == UIRangeInputCommand::ToMinimum ? state->minValue
+                                  : command == UIRangeInputCommand::ToMaximum ? state->maxValue
+                                  : static_cast<double>(state->value) + (increase ? increment : -increment);
+    const bool endpoint = command == UIRangeInputCommand::ToMinimum ||
+                          command == UIRangeInputCommand::ToMaximum;
+    auto applied = applySliderValue(target, requestedValue, platformFrame, sourceSequence, true, !endpoint);
     if (!applied)
     {
         return Core::failure(applied.error());

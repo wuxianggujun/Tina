@@ -30,6 +30,7 @@ set(TINA_UI_PUBLIC_HEADERS
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIRadioButton.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIRangeInput.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIScrollView.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UIScrollBar.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UISearchField.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UISlider.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UISnackbar.hpp
@@ -104,6 +105,7 @@ tina_add_runtime_module(tina_ui
     UIContextApi.cpp
     UIContextCollections.cpp
     UIContextControls.cpp
+    UIContextScrollBar.cpp
     UIContextCore.cpp
     UIContextInput.cpp
     UIContextLayout.cpp

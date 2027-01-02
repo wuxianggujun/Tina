@@ -768,7 +768,7 @@ void UIContext::Impl::publishControlLayoutState(std::span<const UICommittedLayou
         if (clearSlider)
         {
             pointerState.armedSlider = {};
-            pointerState.splitterDragGrabOffset = 0.0F;
+            pointerState.rangeDragGrabOffset = 0.0F;
         }
         if (clearScroll)
         {

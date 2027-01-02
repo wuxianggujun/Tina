@@ -35,6 +35,7 @@ add_executable(tina_ui_tests
     UIRoutedPointerListenerRegistryTests.cpp
     UISliderChangeCallbackRegistryTests.cpp
     UISliderTests.cpp
+    UIScrollBarTests.cpp
     UISplitViewTests.cpp
     UITabViewTests.cpp
     UIMenuTests.cpp
@@ -145,6 +146,7 @@ add_executable(tina_ui_tests
     header_isolation/UIMotionControllerHeader.cpp
     header_isolation/UINumberFieldHeader.cpp
     header_isolation/UISemanticsHeader.cpp
+    header_isolation/UIScrollBarHeader.cpp
     header_isolation/UIAccessibilityHeader.cpp
     header_isolation/UIAuthoringHeader.cpp
     header_isolation/UIDirtyHeader.cpp

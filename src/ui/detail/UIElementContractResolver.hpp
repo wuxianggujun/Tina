@@ -24,7 +24,7 @@ struct BuiltinSemanticsDefaults final {
 
 [[nodiscard]] constexpr bool isValidSemanticsRole(UISemanticsRole role) noexcept
 {
-    return role >= UISemanticsRole::Group && role <= UISemanticsRole::Switch;
+    return role >= UISemanticsRole::Group && role <= UISemanticsRole::ScrollBar;
 }
 
 [[nodiscard]] constexpr bool

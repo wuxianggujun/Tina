@@ -92,6 +92,39 @@ TEST_F(UIInputRouteProducerTest, KeyboardRangeInputSuppressesGameplayThroughMatc
     EXPECT_TRUE(restored->isActive(NavigationAction));
 }
 
+TEST_F(UIInputRouteProducerTest, ScrollBarPageAndEndpointKeysReachRangeBeforeSpatialFocus)
+{
+    RouteTree tree = createRouteTree(window, rangeInputCapacities());
+    auto bar = tree.updater.createElement(tree.panel,
+        UI::makeHScrollBarElement({.pageSize = 25.0F}, fixedSize(80.0F, 16.0F)));
+    ASSERT_TRUE(bar.has_value()) << (bar ? "" : bar.error().message);
+    expectOk(tree.updater.setSliderRange(*bar, 0.0F, 75.0F, 5.0F));
+    expectOk(tree.context->publication().commitLayout({.width = 100.0F, .height = 100.0F}));
+    expectOk(tree.context->input().requestFocus(*bar));
+    auto producer = createProducer();
+    ASSERT_NE(producer, nullptr);
+    u64 frameId = 450;
+    const auto routePair = [&](Platform::Key key, float expected) {
+        auto frame = buildFrame(*builder, window, {
+            .frameId = {frameId++}, .transitions = {keyDown(window, key), keyUp(window, key)}});
+        ASSERT_TRUE(frame.has_value()) << (frame ? "" : frame.error().message);
+        auto output = producer->produce(tree.context.get(), *frame, nullptr);
+        ASSERT_TRUE(output.has_value()) << (output ? "" : output.error().message);
+        EXPECT_TRUE(output->consumption.isConsumed(0));
+        EXPECT_TRUE(output->consumption.isConsumed(1));
+        auto value = tree.updater.sliderValue(*bar);
+        ASSERT_TRUE(value.has_value());
+        EXPECT_FLOAT_EQ(*value, expected);
+        EXPECT_EQ(tree.context->input().defaultActionFocus(), *bar);
+    };
+    routePair(Platform::Key::PageDown, 25.0F);
+    routePair(Platform::Key::End, 75.0F);
+    routePair(Platform::Key::PageUp, 50.0F);
+    routePair(Platform::Key::Home, 0.0F);
+    routePair(Platform::Key::Down, 5.0F);
+    routePair(Platform::Key::Up, 0.0F);
+}
+
 TEST_F(UIInputRouteProducerTest, GamepadRangeInputPrecedesSpatialFocusAndLatchesAcrossDisable)
 {
     RouteTree tree = createRouteTree(window, rangeInputCapacities());

@@ -244,6 +244,14 @@ flowInputDeviceObservation(const Platform::InputTransitionPayload& payload,
     case Platform::Key::Right:
     case Platform::Key::Up:
         return UI::UIRangeInputCommand::Increase;
+    case Platform::Key::PageUp:
+        return UI::UIRangeInputCommand::DecreasePage;
+    case Platform::Key::PageDown:
+        return UI::UIRangeInputCommand::IncreasePage;
+    case Platform::Key::Home:
+        return UI::UIRangeInputCommand::ToMinimum;
+    case Platform::Key::End:
+        return UI::UIRangeInputCommand::ToMaximum;
     default:
         return std::nullopt;
     }

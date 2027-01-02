@@ -519,6 +519,7 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
         primaryButtonDown ? scrollBarPointerHit(routePathScratch, entries, input.position) : ScrollBarPointerHit{};
     const UINodeId armedButtonAtRouteStart = armedPrimaryButton;
     const UINodeId armedSliderAtRouteStart = armedSlider;
+    const float rangeDragGrabOffsetAtRouteStart = rangeDragGrabOffset;
     const UINodeId armedScrollViewAtRouteStart = armedScrollView;
     const UIScrollAxes armedScrollAxisAtRouteStart = armedScrollAxis;
     const float scrollDragGrabOffsetAtRouteStart = scrollDragGrabOffset;
@@ -692,7 +693,8 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
             {
                 const UINodeId routeNode = entries[routeEntryIndex].node;
                 if (textEditWheelWouldChange(routeNode, input.delta) ||
-                    scrollWheelWouldChange(routeNode, input.delta))
+                    scrollWheelWouldChange(routeNode, input.delta) ||
+                    standaloneScrollBarWheelWouldChange(routeNode, input.delta))
                 {
                     addRouteDirtyReservationCandidate(routeNode);
                 }
@@ -1102,14 +1104,14 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
                 const float extent = metrics.orientation == UISplitViewOrientation::Horizontal
                                          ? metrics.splitterRect.width
                                          : metrics.splitterRect.height;
-                splitterDragGrabOffset = std::clamp(
+                rangeDragGrabOffset = std::clamp(
                     splitterGrabOffset(metrics, input.position), 0.0F,
                     (std::max)(0.0F, extent));
             }
             routedEvent.consumeInputTransition();
             static_cast<void>(routedEvent.claimPointerButton(Platform::PointerButton::Primary));
             if (auto applied = applyRangeInputValueFromPointer(nearestSlider, input.position, input.platformFrame,
-                                                               input.sourceSequence);
+                                                               input.sourceSequence, input.kind, rangeDragGrabOffset);
                 !applied)
             {
                 return Core::failure(applied.error());
@@ -1153,6 +1155,20 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
                     break;
                 }
                 continue;
+            }
+            if (isInteractiveRangeInput(routeNode))
+            {
+                auto applied = applyStandaloneScrollBarWheel(
+                    routeNode, input.delta, input.platformFrame, input.sourceSequence);
+                if (!applied)
+                {
+                    return Core::failure(applied.error());
+                }
+                if (*applied)
+                {
+                    routedEvent.consumeInputTransition();
+                    break;
+                }
             }
             if (!isLiveScrollable(routeNode) || !isNodeEnabled(routeNode))
             {
@@ -1203,7 +1219,8 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
         {
             static_cast<void>(routedEvent.claimPointerButton(Platform::PointerButton::Primary));
             if (auto applied = applyRangeInputValueFromPointer(armedSliderAtRouteStart, input.position,
-                                                               input.platformFrame, input.sourceSequence);
+                                                               input.platformFrame, input.sourceSequence,
+                                                               input.kind, rangeDragGrabOffsetAtRouteStart);
                 !applied)
             {
                 return Core::failure(applied.error());
@@ -1302,7 +1319,8 @@ void UIContext::Impl::dispatchPointerCancelForSubtree(UINodeId subtreeRoot) noex
         if (sliderStillArmed && isNodeEnabled(armedSliderAtRouteStart) && !routedEvent.isDefaultActionPrevented())
         {
             if (auto applied = applyRangeInputValueFromPointer(armedSliderAtRouteStart, input.position,
-                                                               input.platformFrame, input.sourceSequence);
+                                                               input.platformFrame, input.sourceSequence,
+                                                               input.kind, rangeDragGrabOffsetAtRouteStart);
                 !applied)
             {
                 return Core::failure(applied.error());

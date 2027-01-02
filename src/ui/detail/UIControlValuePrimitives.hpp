@@ -64,6 +64,25 @@ namespace Tina::UI::Detail {
     return quantizeSliderValue(rawValue, minValue, maxValue, step);
 }
 
+[[nodiscard]] inline float resolveStandaloneScrollBarWheelValue(
+    float value, float minValue, float maxValue, float step,
+    UILogicalPoint delta, UISliderOrientation orientation) noexcept
+{
+    const bool vertical = orientation == UISliderOrientation::Vertical;
+    const float primary = vertical ? delta.y : delta.x;
+    const float secondary = vertical ? delta.x : delta.y;
+    const float wheel = primary != 0.0F ? primary : secondary;
+    if (wheel == 0.0F)
+    {
+        return value;
+    }
+    const double increment = step > 0.0F ? static_cast<double>(step)
+                              : (static_cast<double>(maxValue) - minValue) * 0.01;
+    const double next = static_cast<double>(value) - wheel * increment;
+    return next <= minValue ? minValue : next >= maxValue ? maxValue
+                              : quantizeSliderValue(next, minValue, maxValue, step);
+}
+
 [[nodiscard]] constexpr float scrollAxisOffset(
     UIScrollOffset offset, UIScrollAxes axis) noexcept
 {

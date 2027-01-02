@@ -1085,6 +1085,24 @@ Core::Result<float> UITreeUpdater::sliderValue(UINodeId slider) const
     return m_context->m_impl->sliderValueFromUpdater(m_root, slider);
 }
 
+Core::Status UITreeUpdater::setScrollBarConfig(UINodeId scrollBar, const UIScrollBarConfig& config)
+{
+    if (m_context == nullptr)
+    {
+        return fail(UIErrorCode::WrongContext, "UI tree updater is not bound to a context");
+    }
+    return m_context->m_impl->setScrollBarConfigFromUpdater(m_root, scrollBar, config);
+}
+
+Core::Result<UIScrollBarConfig> UITreeUpdater::scrollBarConfig(UINodeId scrollBar) const
+{
+    if (m_context == nullptr)
+    {
+        return fail(UIErrorCode::WrongContext, "UI tree updater is not bound to a context");
+    }
+    return m_context->m_impl->scrollBarConfigFromUpdater(m_root, scrollBar);
+}
+
 Core::Status UITreeUpdater::setSliderPaint(UINodeId slider, const UISliderPaint& paint)
 {
     if (m_context == nullptr)

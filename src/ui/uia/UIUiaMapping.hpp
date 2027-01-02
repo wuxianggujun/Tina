@@ -104,6 +104,8 @@ struct UIUiaMappedNode final {
         return kControlTypeCheckBox;
     case UISemanticsRole::Slider:
         return kControlTypeSlider;
+    case UISemanticsRole::ScrollBar:
+        return kControlTypeScrollBar;
     case UISemanticsRole::TextEdit:
         return kControlTypeEdit;
     case UISemanticsRole::Label:

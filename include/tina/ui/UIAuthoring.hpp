@@ -318,6 +318,10 @@ class UITreeUpdater final {
     [[nodiscard]] Core::Status setSliderRange(UINodeId slider, float minValue, float maxValue, float step = 0.0F);
     [[nodiscard]] Core::Status setSliderValue(UINodeId slider, float value);
     [[nodiscard]] Core::Result<float> sliderValue(UINodeId slider) const;
+    // Scrollbar min/max are offset endpoints and may be equal. pageSize is the
+    // visible extent. Configuration is retained independently of Slider paint.
+    [[nodiscard]] Core::Status setScrollBarConfig(UINodeId scrollBar, const UIScrollBarConfig& config);
+    [[nodiscard]] Core::Result<UIScrollBarConfig> scrollBarConfig(UINodeId scrollBar) const;
     [[nodiscard]] Core::Status setSliderPaint(UINodeId slider, const UISliderPaint& paint);
     [[nodiscard]] Core::Result<UISliderPaint> sliderPaint(UINodeId slider) const;
     [[nodiscard]] Core::Status setSliderChangeCallback(UINodeId slider, UISliderChangeCallback callback);

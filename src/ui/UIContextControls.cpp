@@ -403,11 +403,14 @@ namespace Tina::UI {
         return false;
     }
     if (!std::isfinite(requestedValue) || !std::isfinite(state->minValue) || !std::isfinite(state->maxValue) ||
-        !(state->maxValue > state->minValue))
+        (state->scrollBar.has_value() ? state->maxValue < state->minValue
+                                     : !(state->maxValue > state->minValue)))
     {
         return fail(UIErrorCode::InvalidButtonAction, "UI Slider value update requires a finite range and value");
     }
-    const float next = quantizeToStep
+    const bool scrollBarEndpoint = state->scrollBar.has_value() &&
+                                   (requestedValue <= state->minValue || requestedValue >= state->maxValue);
+    const float next = quantizeToStep && !scrollBarEndpoint
                            ? quantizeSliderValue(requestedValue, state->minValue,
                                                  state->maxValue, state->step)
                            : static_cast<float>(std::clamp(
@@ -501,7 +504,7 @@ namespace Tina::UI {
 
 [[nodiscard]] Core::Result<bool> UIContext::Impl::applySplitterValueFromPointer(
     UINodeId splitter, UILogicalPoint position,
-    Platform::PlatformFrameId platformFrame, u64 sourceSequence)
+    Platform::PlatformFrameId platformFrame, u64 sourceSequence, float grabOffset)
 {
     const UINodeId splitView = splitViewStorage.splitViewForSplitter(splitter);
     const SplitViewState* state = splitViewStorage.trySplitView(splitView);
@@ -539,7 +542,7 @@ namespace Tina::UI {
     }
     const auto fraction = resolveSplitViewFractionFromPointer(
         contentRect, resolvedSplitViewConfig(state->config), position,
-        splitterDragGrabOffset);
+        grabOffset);
     if (!fraction.has_value())
     {
         return false;
@@ -550,7 +553,8 @@ namespace Tina::UI {
 
 [[nodiscard]] Core::Result<bool> UIContext::Impl::applyRangeInputValueFromPointer(
     UINodeId node, UILogicalPoint position,
-    Platform::PlatformFrameId platformFrame, u64 sourceSequence)
+    Platform::PlatformFrameId platformFrame, u64 sourceSequence,
+    UIRoutedPointerEventKind kind, float grabOffset)
 {
     const NodeRecord* record = nodes.tryGet(node.storageId());
     if (record == nullptr)
@@ -559,7 +563,13 @@ namespace Tina::UI {
     }
     if (record->kind == BuiltinElementKind::Splitter)
     {
-        return applySplitterValueFromPointer(node, position, platformFrame, sourceSequence);
+        return applySplitterValueFromPointer(node, position, platformFrame, sourceSequence, grabOffset);
+    }
+    const auto* range = behaviorStateStorage.tryRangeInputState(node.index());
+    if (range != nullptr && range->scrollBar.has_value())
+    {
+        return applyScrollBarValueFromPointer(node, position, platformFrame, sourceSequence,
+                                              kind, grabOffset);
     }
     return applySliderValueFromPointer(node, position, platformFrame, sourceSequence);
 }
@@ -818,13 +828,18 @@ void UIContext::Impl::applyTextEditPointerSelection(
         return fail(UIErrorCode::InvalidControlValue,
                     "UI Splitter RangeInput is fixed to zero through one");
     }
-    if (!std::isfinite(minValue) || !std::isfinite(maxValue) || !(maxValue > minValue) || (step < 0.0F) ||
+    const auto* rangeState = behaviorStateStorage.tryRangeInputState(slider.index());
+    const bool scrollBar = rangeState != nullptr && rangeState->scrollBar.has_value();
+    if (!std::isfinite(minValue) || !std::isfinite(maxValue) ||
+        (scrollBar ? maxValue < minValue : !(maxValue > minValue)) || (step < 0.0F) ||
         !std::isfinite(step))
     {
         return fail(UIErrorCode::InvalidButtonAction, "UI Slider range/step is invalid");
     }
     Detail::UIRangeInputState& state = *behaviorStateStorage.tryRangeInputState(slider.index());
-    const float nextValue = quantizeSliderValue(state.value, minValue, maxValue, step);
+    const float nextValue = scrollBar && (state.value <= minValue || state.value >= maxValue)
+                                ? std::clamp(state.value, minValue, maxValue)
+                                : quantizeSliderValue(state.value, minValue, maxValue, step);
     if (state.minValue == minValue && state.maxValue == maxValue && state.step == step && state.value == nextValue)
     {
         return Core::success();
@@ -1079,7 +1094,7 @@ void UIContext::Impl::applyTextEditPointerSelection(
     {
         return fail(UIErrorCode::InvalidNode, "UI Slider is not owned by the updater root");
     }
-    return armedSlider == slider;
+    return isAnyPointerSliderArmed(slider);
 }
 
 [[nodiscard]] Core::Result<NodeRecord*> UIContext::Impl::resolveSplitView(UINodeId splitView)

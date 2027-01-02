@@ -17,6 +17,7 @@
 #include <tina/ui/UIPanel.hpp>
 #include <tina/ui/UIProgressBar.hpp>
 #include <tina/ui/UISemantics.hpp>
+#include <tina/ui/UIScrollBar.hpp>
 #include <tina/ui/UISplitView.hpp>
 #include <tina/ui/UIStyle.hpp>
 #include <tina/ui/UISurface.hpp>
@@ -60,6 +61,7 @@ struct UIElementDescriptor final {
     std::optional<UITooltipConfig> tooltip{};
     std::optional<UISplitViewConfig> splitView{};
     std::optional<UISliderOrientation> sliderOrientation{};
+    std::optional<UIScrollBarConfig> scrollBar{};
     std::optional<UIProgressBarOrientation> progressBarOrientation{};
     std::optional<UISplitterConfig> splitter{};
     std::optional<UITabViewConfig> tabView{};

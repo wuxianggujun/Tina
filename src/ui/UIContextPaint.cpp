@@ -242,9 +242,21 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
             return fail(Core::CoreErrorCode::Internal, "UI Slider is missing RangeInput behavior state");
         }
         const UISliderPaint& paint = sliderPaintsByNodeIndex[nodeIndex];
-        const SliderPaintGeometry geometry = sliderPaintGeometry(layoutEntry.worldRect, range->minValue,
-                                                                 range->maxValue, range->value, paint,
-                                                                 sliderOrientationsByNodeIndex[nodeIndex]);
+        SliderPaintGeometry geometry{};
+        if (range->scrollBar.has_value())
+        {
+            const auto scroll = Detail::makeStandaloneScrollBarGeometry(
+                layoutEntry.worldRect, range->minValue, range->maxValue, range->value,
+                *range->scrollBar, sliderOrientationsByNodeIndex[nodeIndex]);
+            geometry.track = scroll.track;
+            geometry.thumb = scroll.thumb;
+        }
+        else
+        {
+            geometry = sliderPaintGeometry(layoutEntry.worldRect, range->minValue,
+                                            range->maxValue, range->value, paint,
+                                            sliderOrientationsByNodeIndex[nodeIndex]);
+        }
         const UILogicalCornerRadii trackRadii =
             UILogicalCornerRadii::uniform(paint.trackThickness * 0.5F);
         const UILogicalCornerRadii thumbRadii =
@@ -599,7 +611,7 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         const float fraction = normalizedRangeFraction(progress.value, progress.minValue, progress.maxValue);
         if (fraction > 0.0F)
         {
-            add(progressBarFillGeometry(layoutEntry.worldRect, fraction,
+            add(Detail::progressBarFillGeometry(layoutEntry.worldRect, fraction,
                                         progress.orientation),
                 controlColor(progress.paint.fillColor));
         }
