@@ -1,4 +1,6 @@
+#include "BenchmarkTiming.hpp"
 #include "UIBenchmarkWorkloads.hpp"
+#include "SimdBenchmark.hpp"
 #include <tina/core/text/ParseInteger.hpp>
 #include <tina/core/base/Types.hpp>
 
@@ -82,7 +84,8 @@ struct Counters final {
             continue;
         }
         if (const auto value = scanner.value("--workload")) {
-            if (*value != kWorkloadId && !Tina::Bench::isUIBenchmarkWorkload(*value)) {
+            if (*value != kWorkloadId && !Tina::Bench::isUIBenchmarkWorkload(*value)
+                && !Tina::Bench::isSimdWorkload(*value)) {
                 error = "unknown workload (see --help for supported workload ids)";
                 return false;
             }
@@ -106,17 +109,6 @@ struct Counters final {
         return false;
     }
     return true;
-}
-
-[[nodiscard]] u64 nearestRankNs(std::vector<u64>& samples, double quantile) noexcept
-{
-    if (samples.empty()) {
-        return 0;
-    }
-    std::sort(samples.begin(), samples.end());
-    const double rank = quantile * static_cast<double>(samples.size() - 1);
-    const Tina::Core::usize index = static_cast<Tina::Core::usize>(std::llround(rank));
-    return samples[(std::min)(index, samples.size() - 1)];
 }
 
 // FNV-1a 64 over ASCII fields for counter/workload fingerprint (not timing).
@@ -220,6 +212,8 @@ void printHelp()
     std::cout
         << "tina_bench (ADR 0018 schema v1, provisional)\n"
         << "  --workload=null_runtime_frames  fixed Null Runtime frame loop (default)\n"
+        << "  --workload=simd_pcm_v1          PCM scan, dispatch and mixing sweep\n"
+        << "  --workload=simd_math_v1         transforms, palettes, pose vectors and culling\n"
         << "  --warmup=N                      frames excluded from quantiles (default 60)\n"
         << "  --samples=N                     measured frames after warmup (default 600)\n"
         << "  --seed=N                        workload seed mixed into per-frame work (default 1)\n"
@@ -247,6 +241,10 @@ int main(int argc, char** argv)
     if (options.help) {
         printHelp();
         return 0;
+    }
+    if (Tina::Bench::isSimdWorkload(options.workload)) {
+        return Tina::Bench::runSimdBenchmark(options.workload, options.warmUpFrames,
+            options.measureFrames, options.seed, std::cout, std::cerr);
     }
     if (Tina::Bench::isUIBenchmarkWorkload(options.workload)) {
         return Tina::Bench::runUIBenchmark(
@@ -308,20 +306,7 @@ int main(int argc, char** argv)
         std::chrono::duration_cast<std::chrono::nanoseconds>(wallEnd - wallBegin).count(),
         Tina::Core::i64{0}));
 
-    std::vector<u64> quantiles = frameNs;
-    const u64 p50 = nearestRankNs(quantiles, 0.50);
-    quantiles = frameNs;
-    const u64 p95 = nearestRankNs(quantiles, 0.95);
-    quantiles = frameNs;
-    const u64 p99 = nearestRankNs(quantiles, 0.99);
-    u64 maxNs = 0;
-    u64 sumNs = 0;
-    for (const u64 sample : frameNs) {
-        sumNs += sample;
-        maxNs = (std::max)(maxNs, sample);
-    }
-    const double meanNs =
-        frameNs.empty() ? 0.0 : static_cast<double>(sumNs) / static_cast<double>(frameNs.size());
+    const auto timing = Tina::Bench::summarize(frameNs);
 
     std::string checksumInput;
     checksumInput.reserve(128);
@@ -380,13 +365,7 @@ int main(int argc, char** argv)
         writer.member("render", "Null");
         writer.endObject();
         writer.beginObjectMember("timing_ns");
-        writer.member("p50", p50);
-        writer.member("p95", p95);
-        writer.member("p99", p99);
-        writer.member("max", maxNs);
-        writer.member("mean", meanNs);
-        writer.member("count", frameNs.size());
-        writer.member("wall", wallNs);
+        Tina::Bench::writeTimingSummary(writer, timing, wallNs);
         writer.endObject();
         writer.beginObjectMember("counters");
         writer.member("frame_updates", counters.frameUpdates);

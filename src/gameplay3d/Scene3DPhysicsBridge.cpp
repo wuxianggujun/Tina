@@ -107,6 +107,19 @@ try
 
 Core::Status Scene3DPhysicsBridge::fixedUpdate(Scene::World& world)
 {
+    if (auto status = validate(world); !status) return status;
+    auto guard = Core::makeScopeExit([&]() noexcept { quarantine(); });
+    if (auto status = submit(world); !status) return status;
+    if (auto status = m_impl->physics->step(); !status) return status;
+    if (auto status = publish(world); !status) return status;
+    guard.release();
+    return Core::success();
+}
+
+void Scene3DPhysicsBridge::quarantine() noexcept { if (m_impl) m_impl->faulted = true; }
+
+Core::Status Scene3DPhysicsBridge::validate(Scene::World& world)
+{
     if (!m_impl || m_impl->faulted)
         return Core::failure(Scene::SceneErrorCode::InvalidComponent, "Scene3D physics bridge is closed or faulted");
     if (auto status = world.updateWorldTransforms(); !status) return status;
@@ -118,7 +131,11 @@ Core::Status Scene3DPhysicsBridge::fixedUpdate(Scene::World& world)
             return Core::failure(Scene::SceneErrorCode::CorruptHierarchy,
                                  "Scene3D physics instance was structurally edited; rebuild before stepping");
     }
-    auto quarantine = Core::makeScopeExit([&]() noexcept { m_impl->faulted = true; });
+    return Core::success();
+}
+
+Core::Status Scene3DPhysicsBridge::submit(Scene::World& world)
+{
     for (const auto& binding : m_impl->bindings)
     {
         if (!binding.body || binding.physicsAuthority) continue;
@@ -126,7 +143,11 @@ Core::Status Scene3DPhysicsBridge::fixedUpdate(Scene::World& world)
         if (auto status = m_impl->physics->setTransform(binding.body, transform.position,
                                                        Math::normalized(transform.rotation)); !status) return status;
     }
-    if (auto status = m_impl->physics->step(); !status) return status;
+    return Core::success();
+}
+
+Core::Status Scene3DPhysicsBridge::publish(Scene::World& world)
+{
     // Predict every parent first, including nonphysical intermediary nodes, before
     // writing any local transform. A dynamic parent never uses last frame's pose.
     for (auto& binding : m_impl->bindings)
@@ -150,7 +171,6 @@ Core::Status Scene3DPhysicsBridge::fixedUpdate(Scene::World& world)
         if (binding.physicsAuthority)
             if (auto status = world.setLocalTransform(binding.entity, binding.local); !status) return status;
     if (auto status = world.updateWorldTransforms(); !status) return status;
-    quarantine.release();
     return Core::success();
 }
 

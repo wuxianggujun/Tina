@@ -161,6 +161,13 @@ Core::Result<AssetGpuUploadStats> AssetGpuUploadCoordinator::pumpUploads()
             continue;
         }
 
+        const auto bytes = file->bytes().size();
+        const auto limit = m_config.submitBytesPerPump;
+        if (limit && stats.submitted && (stats.submittedBytes >= limit || bytes > limit - stats.submittedBytes))
+        {
+            ++stats.backpressure;
+            break;
+        }
         if (m_ledger->liveCount() != 0U && m_ledger->liveCount() == m_ledger->capacity())
         {
             ++stats.backpressure;
@@ -233,6 +240,7 @@ Core::Result<AssetGpuUploadStats> AssetGpuUploadCoordinator::pumpUploads()
         consumeReady();
         m_pending.push_back(PendingUpload{.handle = handle, .ticket = *ticket});
         ++stats.submitted;
+        stats.submittedBytes += bytes;
     }
 
     // A retained Ready ticket must not monopolize a small poll budget.

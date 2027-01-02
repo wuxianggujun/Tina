@@ -15,7 +15,7 @@
 | 领域 | 已实现 |
 | --- | --- |
 | 所有权 | per-window `UIContext`、generation/owner-aware `UINodeId`、move-only `UIRootOwner` |
-| Authoring | `UIElementDescriptor` + `make*Element` recipes、组合 Semantics、StyleRole/override reset、固定预算 build transaction；Surface/Divider/Badge/Switch 是强类型第一方 profile；IconButton/FormField/Dialog 是固定预算多节点 composition profile；旧 create-by-kind 与公开 `UIWidgetKind` 已删除 |
+| Authoring | `UIElementDescriptor` + `make*Element` recipes、组合 Semantics、StyleRole/override reset、固定预算 build transaction；Surface/Divider/Badge/Switch 是强类型第一方 profile；IconButton/FormField/Dialog 是固定预算多节点 composition profile；25 个 Godot-style 容器、图片和方向控件 profile 复用 Flex/Grid、Image/NineSlice 与既有行为状态；旧 create-by-kind 与公开 `UIWidgetKind` 已删除 |
 | Tree | Root/Panel/Modal/Label/Button/Checkbox/Slider/ProgressBar/RadioButton/TextEdit/ScrollView/Dropdown/Popup/Tooltip/Menu/MenuItem/DropdownItem/ListView/TreeView/VirtualGridView/DataGrid/SplitView/Splitter/TabView/Tab，固定容量 mutation |
 | Layout/Content | Flex/Grid container 与 item 分离、Flex 子项 `NoWrap/Wrap`、固定8x8 `Px/Auto/Fr` Grid track、基于直接父 content width 的 bounded responsive rules、Flow/Overlay placement、logical pixel、可选 axis-aligned border-box descendant clip、committed content placement、Tooltip/Menu 基于上一份成功 Anchor geometry 的 flip/clamp、SplitView 与 TabView committed geometry、事务 commit、clean-subtree reuse |
 | 文本布局复用 | 增量布局保留干净 Label 和 Tooltip 的换行测量结果。排列后的可用宽度改变时重新测量，文本、样式、换行和行数限制变化时失效。结构、视口、安全边距变化或上次提交失败后重新计算。 |
@@ -28,7 +28,7 @@
 | Semantics | Automatic/Publish/MergeDescendants/Exclude、显式 role/name/description/actions、Tooltip 文本作为 Anchor description/HelpText fallback、Menu/MenuItem 与 checked state、Splitter Slider range/value、TabList/Tab/TabPanel selected state，以及 List/Tree/VirtualGrid/DataGrid materialized item 的 stable row 元数据与 selected/focused state |
 | Runtime | startup root builder、phase-scoped tree updater、Tooltip/Menu/SplitView/TabView facade 与 bounded component transaction（含 List/Tree/VirtualGrid/DataGrid 的 DataSource/metrics/selection/scroll，及 Tree expansion）、DisplayList/Glyph atlas handoff |
 | Performance | `tina_bench` 已接入 static commit、paint-only dirty、route/capture、100k virtual collection、Image/NineSlice、完整 Component build、Style 与 direct/timeline Motion schema-v1 provisional workload；VirtualGrid/DataGrid 的 100k logical item/row 由固定 materialized pool 单测约束 |
-| Product | 独立 24 控件 showcase、product-2d Scene Explorer TreeView、product-3d Asset ListView/Scene TreeView 与 Dark/Light Windows 视觉证据 |
+| Product | 独立 24 控件 showcase、Godot-style public recipes、product-2d Scene Explorer TreeView、product-3d Asset ListView/Scene TreeView 与 Dark/Light Windows 视觉证据 |
 
 ## 所有权与句柄
 
@@ -296,6 +296,21 @@ Checkbox built-in，复用同一个 Toggle value、Activate callback、Focus、P
 dirty transaction 与 UIA TogglePattern，只通过 `UIStyleRoleId::Switch`、
 `UIToggleIndicatorPresentation::Switch` 和 committed track/thumb geometry 区分外观。Semantics 使用
 `UISemanticsRole::Switch`，Windows UIA 映射为 CheckBox ControlType；没有第二套 Switch 状态机。
+
+### Godot-style 容器和控件 recipes
+
+`UIControlRecipes.hpp` 添加 25 个可直接使用的类型化入口，覆盖 `HBoxContainer`、`VBoxContainer`、
+`HFlowContainer`、`VFlowContainer`、`CenterContainer`、`MarginContainer`、`AspectRatioContainer`、
+`GridContainer`、`PanelContainer`、`ScrollContainer`、`ColorRect`、`TextureRect`、`NinePatchRect`、
+`TextureButton`、`HSlider`、`VSlider`、`HScrollBar`、`VScrollBar`、水平/垂直 Separator、`LineEdit`、
+多行 `TextEdit`、垂直 `ProgressBar`、`CheckButton` 与 `OptionButton`。它们是 Tina public authoring recipe，不增加第二种 node
+storage：Box 容器写入现有 Flex/Grid style；图片和九宫格进入既有 Image/Canvas pipeline；LineEdit 与多行
+TextEdit 共用 Unicode 编辑及 IME 行为；H/VSlider 共享 RangeInput、键盘、语义和绘制路径，只改变主轴。
+
+`VSlider` / `VScrollBar` 使用垂直范围几何，最小值位于底部，最大值位于顶部。`VProgressBar` 从底部向上填充。水平版本仍从左向右增长。
+这批 recipes 让公开命名入口数量与 Godot 常见 Control 清单处于同一量级，Godot 的 RichText BBCode、视频
+播放和编辑器 GraphNode 等产品专用能力仍属于后续独立功能。现有 `buildNumberField()` 可承担 SpinBox 数值
+编辑，`buildColorPicker()` 提供颜色通道编辑，`UIZoomCanvas` 提供节点图画布和连接编辑能力。
 
 ### 桌面多节点 composition profile
 

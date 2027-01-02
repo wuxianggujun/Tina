@@ -18,6 +18,7 @@
 
 | 依赖 | 用途 | 接入方式 | 可见范围 |
 | --- | --- | --- | --- |
+| xsimd 14.2.0 | CPU 特性查询与向量内核，BSD-3-Clause，header-only | vcpkg root dependency | `tina_core`、`tina_math`、`tina_audio` PRIVATE。公开头和 SDK consumer 不依赖 xsimd |
 | GLFW | Windows/Linux Window、键鼠、标准 Gamepad | vcpkg feature `platform-glfw` | `tina_platform_glfw` PRIVATE |
 | bgfx/bx/bimg/shaderc | 唯一真实 Render backend 与离线 shader | 四个并列 Git submodule，版本与 bgfx.cmake FetchContent SHA 一致 | `tina_render_bgfx`/shader tool PRIVATE |
 | FreeType | 字体/轮廓读取与支持的彩色 glyph raster；含 PNG 支持 | vcpkg feature `ui-freetype` | `tina_ui_freetype` PRIVATE |
@@ -77,8 +78,10 @@ header-only，摘要已实测与链接 0.8.3 库逐字节一致，所以已 cook
 改用 vcpkg 的 `<miniaudio.h>`。`NOTICE.json` 与 LICENSE 随 SDK 安装；升级必须同时核对主库与 custom backend ABI。
 Windows `InstallFullSdk.ps1` 可把 producer 的 Debug/Release 依赖前缀一起发布，不分发构建缓存或要求游戏重新编库。
 
-`vcpkg.json` 的 `default-features` 只有 `tests`；root dependencies 为 miniaudio、libvorbis、opusfile
-（传递引入 libogg/libopus）。`mikktspace` 与 `xxhash` 已 vendored。可选 feature 为：
+`vcpkg.json` 的 `default-features` 只有 `tests`；root dependencies 为 xsimd、miniaudio、libvorbis、
+opusfile（传递引入 libogg/libopus）。xsimd 只在 Core、Math 与 Audio 内部使用，不进入公开 include 或安装 target 的链接
+接口。`TinaGameSdkPackage.cmake` 从 vcpkg config 同目录的 `copyright` 安装 xsimd 的 BSD-3-Clause 文本到
+`share/licenses/Tina/xsimd/LICENSE`。`mikktspace` 与 `xxhash` 已 vendored。可选 feature 为：
 
 ```text
 profile-tracy
@@ -108,6 +111,9 @@ TINA_BUILD_PHYSICS3D=OFF|ON
 TINA_BUILD_NETWORK_TLS=OFF|ON
 TINA_BUILD_SHADERS=OFF|ON
 TINA_BUILD_WAYLAND=OFF|ON
+TINA_ENABLE_CPU_SIMD=ON|OFF
+TINA_ENABLE_AVX2=ON|OFF
+TINA_WASM_SIMD128=OFF|ON
 TINA_BUILD_TESTING=OFF|ON
 TINA_BUILD_EDITOR=OFF|ON
 TINA_BUILD_LEGACY=OFF only

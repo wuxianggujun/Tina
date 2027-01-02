@@ -1,6 +1,7 @@
 #pragma once
 
 #include <tina/asset/AssetSystem.hpp>
+#include <tina/animation3d/AnimationGraph3D.hpp>
 #include <tina/gameplay3d/World3DSceneIndex.hpp>
 #include <tina/scene/AnimationEvents3D.hpp>
 #include <tina/scene/ExtractRenderScene.hpp>
@@ -75,6 +76,15 @@ class Scene3DRuntime final {
 #endif
         );
     [[nodiscard]] Core::Result<Scene3DStepResult> fixedUpdate(Scene::World& world);
+    struct Participant final { Scene3DRuntime& runtime; Scene::World& world; };
+    // One solver tick. The first participant owns the world-wide contact batch.
+    // Every output borrows its runtime's animation events and the same contacts.
+    [[nodiscard]] static Core::Status stepTogether(std::span<const Participant> scenes,
+                                                   std::span<Scene3DStepResult> results);
+    // The caller owns the graph, skeleton and samplers. Pass nullptr to detach.
+    // Only one graph can drive the horizontal velocity of the player character.
+    [[nodiscard]] Core::Status bindGraph(Scene::EntityId entity, Animation3D::AnimationGraph3D* graph,
+                                         bool drivePlayer = false);
     [[nodiscard]] Core::Status setPlayerInput(Scene3DPlayerInput input) noexcept;
     // Pause/focus loss must cancel a jump that has not reached a fixed step yet.
     [[nodiscard]] Core::Status clearPlayerInput() noexcept;
@@ -89,6 +99,8 @@ class Scene3DRuntime final {
 #endif
 
   private:
+    [[nodiscard]] Core::Status prepareStep(Scene::World& world);
+    [[nodiscard]] Core::Status advanceAnimation(Scene3DStepResult& result);
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };

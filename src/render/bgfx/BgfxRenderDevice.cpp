@@ -1,4 +1,4 @@
-#include "BgfxRenderDevice.hpp"
+#include "BgfxDeviceImplementation.hpp"
 #include <tina/core/base/Types.hpp>
 #include "../shadow/CascadedDirectionalShadowMath.hpp"
 #include "BgfxClearColor.hpp"
@@ -7020,8 +7020,8 @@ class BgfxRenderDevice final : public IRenderDevice {
 
 } // namespace
 
-Core::Result<std::unique_ptr<IRenderDevice>> createBgfxRenderDevice(const RenderDeviceCreateParams& params,
-                                                                    Integration::NativeWindowSurfaceLease lease)
+Core::Result<std::unique_ptr<IRenderDevice>> Implementation::createDevice(
+    const RenderDeviceCreateParams& params, Integration::NativeWindowSurfaceLease lease)
 {
     if (auto status = validateShadowMapExtentConfig(params.shadowMapExtents); !status)
     {

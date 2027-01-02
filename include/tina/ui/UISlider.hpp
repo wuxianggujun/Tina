@@ -14,6 +14,18 @@
 
 namespace Tina::UI {
 
+enum class UISliderOrientation : u8 {
+    Horizontal = 0,
+    Vertical,
+};
+
+[[nodiscard]] constexpr bool
+isValidUISliderOrientation(UISliderOrientation orientation) noexcept
+{
+    return orientation >= UISliderOrientation::Horizontal &&
+           orientation <= UISliderOrientation::Vertical;
+}
+
 // Slider-specific chrome. The retained node remains the full hit target while
 // trackThickness and thumbExtent define centered visual geometry inside it.
 // All primitives continue through the existing committed paint pipeline.

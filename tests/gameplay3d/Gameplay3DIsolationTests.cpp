@@ -1,5 +1,111 @@
 #include <gtest/gtest.h>
+#include <tina/animation3d/AnimationGraph3D.hpp>
+#include <tina/asset/AssetStore.hpp>
+#include <tina/gameplay3d/SceneSpatial3D.hpp>
+#include <array>
+#include <utility>
+#include <vector>
 
 TEST(Gameplay3D, PublicHeaderIsolationCompiles) {
     SUCCEED();
+}
+
+TEST(Gameplay3D, SpatialIndexUsesPublishedTransformsAndRejectsStaleQueries)
+{
+    auto result=Tina::Scene::World::Create({.initialEntityReserve=4});
+    ASSERT_TRUE(result);
+    auto world=std::move(*result);
+    const auto entity=world.createEntity().value();
+    ASSERT_TRUE(world.setMeshRenderer3D(entity,{}));
+    ASSERT_TRUE(world.updateWorldTransforms());
+    Tina::Gameplay3D::SpatialIndex3D index;
+    ASSERT_TRUE(index.rebuild(world));
+    const Tina::Math::Aabb3 bounds{{-1,-1,-1},{1,1,1}};
+    std::array<Tina::Gameplay3D::SpatialHit3D,2> hits{};
+    Tina::Core::u32 written=0,remaining=0;
+    ASSERT_TRUE(index.query(world,bounds,hits,written,remaining));
+    EXPECT_EQ(written,1U);
+    EXPECT_EQ(hits[0].entity,entity);
+    Tina::Scene::LocalTransform move{};move.position={10,0,0};
+    ASSERT_TRUE(world.setLocalTransform(entity,move));
+    EXPECT_FALSE(index.query(world,bounds,hits,written,remaining));
+    ASSERT_TRUE(index.rebuild(world));
+    ASSERT_TRUE(index.query(world,bounds,hits,written,remaining));
+    EXPECT_EQ(written,0U);
+}
+
+TEST(Gameplay3D, SpatialIndexTracksRenderersAndLodBindingAppliesLevelZero)
+{
+    auto result = Tina::Scene::World::Create({.initialEntityReserve = 4});
+    ASSERT_TRUE(result);
+    auto world = std::move(*result);
+    auto storeResult = Tina::Asset::AssetStore::Create({});
+    ASSERT_TRUE(storeResult);
+    auto store = std::move(*storeResult);
+    const auto makeAsset = [&](Tina::Core::u8 seed) {
+        Tina::Core::AssetId::Bytes bytes{};
+        bytes[0] = static_cast<std::byte>(seed);
+        bytes[15] = static_cast<std::byte>(seed ^ 0x5AU);
+        return store.beginQueued(*Tina::Core::AssetId::fromBytes(bytes),
+                                 Tina::AssetFormat::AssetKind::StaticMesh).value();
+    };
+    const auto mesh0 = makeAsset(1), material0 = makeAsset(2);
+    const auto mesh1 = makeAsset(3), material1 = makeAsset(4);
+    const auto entity = world.createEntity().value();
+    Tina::Scene::MeshRenderer3D base{};
+    base.mesh = mesh0;
+    base.material = material0;
+    ASSERT_TRUE(world.setMeshRenderer3D(entity, base));
+    ASSERT_TRUE(world.updateWorldTransforms());
+
+    Tina::Gameplay3D::SpatialIndex3D index;
+    ASSERT_TRUE(index.rebuild(world));
+    const Tina::Math::Aabb3 bounds{{-2, -2, -2}, {2, 2, 2}};
+    std::array<Tina::Gameplay3D::SpatialHit3D, 2> hits{};
+    Tina::Core::u32 written = 0, remaining = 0;
+    ASSERT_TRUE(index.query(world, bounds, hits, written, remaining));
+    ASSERT_EQ(written, 1U);
+    EXPECT_DOUBLE_EQ(hits[0].distanceSquared, 0.0);
+
+    auto hidden = base;
+    hidden.visible = false;
+    ASSERT_TRUE(world.setMeshRenderer3D(entity, hidden));
+    EXPECT_FALSE(index.query(world, bounds, hits, written, remaining));
+    ASSERT_TRUE(index.rebuild(world));
+    ASSERT_TRUE(index.query(world, bounds, hits, written, remaining));
+    EXPECT_EQ(written, 0U);
+
+    hidden.visible = true;
+    ASSERT_TRUE(world.setMeshRenderer3D(entity, hidden));
+    Tina::Gameplay3D::MeshLodController3D lod;
+    const std::array levels{
+        Tina::Gameplay3D::MeshLodLevel3D{.maximumDistanceMeters = 10,
+            .mesh = mesh1, .material = material1},
+        Tina::Gameplay3D::MeshLodLevel3D{.maximumDistanceMeters = 20,
+            .mesh = mesh0, .material = material0},
+    };
+    ASSERT_TRUE(lod.bind(world, entity, levels));
+    EXPECT_EQ(world.meshRenderer3D(entity)->mesh, levels[0].mesh);
+    ASSERT_TRUE(lod.update(world, entity, {11, 0, 0}));
+    EXPECT_EQ(lod.selected(entity), 1U);
+    EXPECT_EQ(world.meshRenderer3D(entity)->mesh, levels[1].mesh);
+    ASSERT_TRUE(lod.clear(world, entity));
+    EXPECT_EQ(world.meshRenderer3D(entity)->mesh, base.mesh);
+}
+
+TEST(Gameplay3D, SpatialIndexIncludesVisibleSkinnedMeshes)
+{
+    auto created = Tina::Scene::World::Create({});
+    ASSERT_TRUE(created);
+    auto world = std::move(*created);
+    const auto entity = world.createEntity().value();
+    ASSERT_TRUE(world.setSkinnedMeshRenderer3D(entity, {}));
+    ASSERT_TRUE(world.updateWorldTransforms());
+    Tina::Gameplay3D::SpatialIndex3D index;
+    ASSERT_TRUE(index.rebuild(world));
+    std::array<Tina::Gameplay3D::SpatialHit3D, 1> hits{};
+    Tina::Core::u32 written = 0, remaining = 0;
+    ASSERT_TRUE(index.query(world, {{-1, -1, -1}, {1, 1, 1}}, hits, written, remaining));
+    EXPECT_EQ(written, 1U);
+    EXPECT_EQ(hits[0].entity, entity);
 }

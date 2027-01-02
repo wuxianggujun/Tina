@@ -3,11 +3,28 @@
 include(CMakeFindDependencyMacro)
 set(Tina_VERSION "@PROJECT_VERSION@")
 set(Tina_BUILD_ID "@TINA_SDK_BUILD_ID@")
+set(Tina_ARCHITECTURES "@TINA_TARGET_ARCHITECTURES@")
 set(Tina_FEATURES "@TINA_SDK_FEATURES@")
 set_and_check(Tina_INCLUDE_DIR "@PACKAGE_CMAKE_INSTALL_INCLUDEDIR@")
+set_and_check(Tina_MANIFEST_DIR "@PACKAGE_CMAKE_INSTALL_DATAROOTDIR@/Tina")
 
-# A static C++ SDK is not a toolchain-independent binary. Reject tuples we can
-# actually check rather than silently combining different CRT/STL/compiler ABIs.
+# GCC/Clang can leave the compiler architecture ID empty even when two 64-bit
+# targets have incompatible ABIs. A universal archive may supply multiple slices.
+if(NOT CMAKE_CXX_COMPILER_LOADED)
+    set(Tina_FOUND FALSE)
+    set(Tina_NOT_FOUND_MESSAGE "Enable CXX before finding Tina so the target ABI can be verified.")
+    return()
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/TinaArchitecture.cmake")
+tina_target_architectures(_tina_requested_architectures)
+tina_check_architectures("${Tina_ARCHITECTURES}" "${_tina_requested_architectures}" Tina_NOT_FOUND_MESSAGE)
+unset(_tina_requested_architectures)
+if(Tina_NOT_FOUND_MESSAGE)
+    set(Tina_FOUND FALSE)
+    return()
+endif()
+
+# Retain the remaining ABI checks, including compiler-specific distinctions.
 if(CMAKE_CXX_COMPILER_LOADED AND
    (NOT CMAKE_CXX_COMPILER_ID STREQUAL "@CMAKE_CXX_COMPILER_ID@" OR
     NOT CMAKE_CXX_COMPILER_VERSION VERSION_EQUAL "@CMAKE_CXX_COMPILER_VERSION@" OR
@@ -84,10 +101,8 @@ endif()
 find_dependency(Vorbis CONFIG)
 find_dependency(Opus CONFIG)
 find_dependency(OpusFile CONFIG)
-if("AudioMiniaudio" IN_LIST Tina_FEATURES)
-    if(@TINA_PACKAGE_AUDIO_MINIAUDIO_NEEDS_THREADS@)
-        find_dependency(Threads)
-    endif()
+if(@TINA_PACKAGE_NEEDS_THREADS@)
+    find_dependency(Threads)
 endif()
 if("NetworkTls" IN_LIST Tina_FEATURES)
     find_dependency(MbedTLS CONFIG)

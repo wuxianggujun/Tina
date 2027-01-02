@@ -10,6 +10,7 @@ Core::Status World3DSceneIndex::build(const Scene::World& world,
     const AssetFormat::PrefabPayloadView& prefab, std::span<const Scene::EntityId> entities)
 try
 {
+    if (!world.isOwnerThread()) return Core::failure(Scene::SceneErrorCode::WrongOwnerThread);
     if (prefab.schemaVersion != AssetFormat::PrefabWire::SchemaVersion || prefab.nodes.empty() ||
         prefab.nodes.size() != entities.size() || entities.size() > AssetFormat::PrefabWire::MaxNodes)
         return Core::failure(Scene::SceneErrorCode::InvalidComponent, "Scene3D index requires a current complete prefab instance");

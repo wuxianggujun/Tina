@@ -16,6 +16,70 @@
       }
     },
     {
+      "name": "runtime-sdk",
+      "inherits": "base",
+      "hidden": true,
+      "cacheVariables": {
+        "TINA_BUILD_EDITOR": "OFF",
+        "TINA_BUILD_EXAMPLES": "OFF",
+        "TINA_BUILD_TESTING": "OFF",
+        "TINA_BUILD_TOOLS": "OFF",
+        "TINA_BUILD_SHADERS": "OFF",
+        "TINA_BUILD_RENDER_BGFX": "OFF",
+        "VCPKG_MANIFEST_NO_DEFAULT_FEATURES": "ON",
+        "VCPKG_MANIFEST_FEATURES": ""
+      }
+    },
+    {
+      "name": "windows-arm64-sdk",
+      "displayName": "Windows ARM64 Runtime SDK (MSVC)",
+      "inherits": ["runtime-sdk", "windows-msvc"],
+      "architecture": "ARM64",
+      "cacheVariables": { "VCPKG_TARGET_TRIPLET": "arm64-windows" }
+    },
+    {
+      "name": "linux-native-sdk",
+      "displayName": "Linux native Runtime SDK (x86_64 or arm64)",
+      "inherits": "runtime-sdk",
+      "generator": "Ninja",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+    },
+    {
+      "name": "macos-arm64-sdk",
+      "displayName": "macOS ARM64 Runtime SDK",
+      "inherits": "runtime-sdk",
+      "generator": "Ninja",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "VCPKG_TARGET_TRIPLET": "arm64-osx"
+      },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
+    },
+    {
+      "name": "macos-x64-sdk",
+      "displayName": "macOS x86_64 Runtime SDK",
+      "inherits": "macos-arm64-sdk",
+      "cacheVariables": {
+        "CMAKE_OSX_ARCHITECTURES": "x86_64",
+        "VCPKG_TARGET_TRIPLET": "x64-osx"
+      }
+    },
+    {
+      "name": "ios-arm64-sdk",
+      "displayName": "iOS ARM64 Runtime SDK (device)",
+      "inherits": "runtime-sdk",
+      "generator": "Xcode",
+      "cacheVariables": {
+        "CMAKE_SYSTEM_NAME": "iOS",
+        "CMAKE_OSX_SYSROOT": "iphoneos",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "VCPKG_TARGET_TRIPLET": "arm64-ios"
+      },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
+    },
+    {
       "name": "windows-msvc",
       "displayName": "Windows x64 (MSVC + vcpkg)",
       "inherits": "base",
@@ -347,6 +411,13 @@
       }
     },
     {
+      "name": "wasm32-emscripten-simd",
+      "displayName": "WebAssembly SIMD128 (Emscripten + vcpkg)",
+      "inherits": ["runtime-sdk", "wasm32-emscripten"],
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": { "TINA_WASM_SIMD128": "ON" }
+    },
+    {
       "name": "wasm32-emscripten",
       "displayName": "WebAssembly (Emscripten + vcpkg)",
       "inherits": "base",
@@ -372,6 +443,38 @@
     }
   ],
   "buildPresets": [
+    {
+      "name": "windows-arm64-sdk",
+      "configurePreset": "windows-arm64-sdk",
+      "configuration": "Release",
+      "targets": ["tina_game_sdk"]
+    },
+    {
+      "name": "linux-native-sdk",
+      "configurePreset": "linux-native-sdk",
+      "targets": ["tina_game_sdk"]
+    },
+    {
+      "name": "macos-arm64-sdk",
+      "configurePreset": "macos-arm64-sdk",
+      "targets": ["tina_game_sdk"]
+    },
+    {
+      "name": "macos-x64-sdk",
+      "configurePreset": "macos-x64-sdk",
+      "targets": ["tina_game_sdk"]
+    },
+    {
+      "name": "ios-arm64-sdk",
+      "configurePreset": "ios-arm64-sdk",
+      "configuration": "Release",
+      "targets": ["tina_game_sdk"]
+    },
+    {
+      "name": "wasm32-emscripten-simd",
+      "configurePreset": "wasm32-emscripten-simd",
+      "targets": ["tina_game_sdk"]
+    },
     {
       "name": "wasm32-emscripten",
       "configurePreset": "wasm32-emscripten",

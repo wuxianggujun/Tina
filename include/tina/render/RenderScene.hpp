@@ -939,9 +939,6 @@ class RenderSceneBuilder final {
     [[nodiscard]] bool intersectsCamera(const Sprite2DQuad& quad,
                                          const RenderCamera2D& camera,
                                          float cameraCosine, float cameraSine) const noexcept;
-    [[nodiscard]] bool intersectsPerspectiveCamera(const RenderMesh3DItem& mesh,
-                                                   const RenderPerspectiveCamera& camera,
-                                                   float& cameraDepth) const noexcept;
     template <typename T>
     [[nodiscard]] bool ensureSpace(T*& items, u32& reserved, u32 limit, u32 used,
                                    u32 additional = 1, usize stride = 1);

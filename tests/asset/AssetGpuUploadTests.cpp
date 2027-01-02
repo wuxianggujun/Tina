@@ -65,6 +65,38 @@ TEST(AssetGpuUploadTests, ReadyCpuToReadyGpuViaNullLedger)
     EXPECT_EQ(ledger->liveCount(), 0U); // retired on Ready
 }
 
+TEST(AssetGpuUploadTests, RespectsPerPumpByteBudgetAndAllowsOneOversizedHead)
+{
+    TrackingMemoryResource resource;
+    auto store = AssetStore::Create({.initialAssetReserve = 2, .memoryResource = &resource});
+    auto ledger = Render::NullUploadLedger::Create({.capacity = 2, .memoryResource = &resource});
+    ASSERT_TRUE(store && ledger);
+    auto first = store->publish(loadOneCooked(resource, 22U, AssetFormat::AssetKind::Texture2D));
+    auto second = store->publish(loadOneCooked(resource, 23U, AssetFormat::AssetKind::Texture2D));
+    ASSERT_TRUE(first && second);
+    const auto bytes = store->tryGet(*first)->bytes().size();
+    ASSERT_GT(bytes, 1U);
+
+    AssetGpuUploadCoordinator uploads(*store, *ledger,
+        {.submitBudget = 0, .pollBudget = 0, .retireOnGpuReady = true, .submitBytesPerPump = bytes - 1U});
+    ASSERT_TRUE(uploads.track(*first));
+    ASSERT_TRUE(uploads.track(*second));
+    auto onlyHead = uploads.pumpUploads();
+    ASSERT_TRUE(onlyHead);
+    EXPECT_EQ(onlyHead->submitted, 1U);
+    EXPECT_EQ(onlyHead->submittedBytes, bytes);
+    EXPECT_EQ(onlyHead->backpressure, 1U);
+    EXPECT_TRUE(store->isGpuReady(*first));
+    EXPECT_EQ(store->state(*second), AssetLogicalState::ReadyCpu);
+
+    auto oversizedHead = uploads.pumpUploads();
+    ASSERT_TRUE(oversizedHead);
+    EXPECT_EQ(oversizedHead->submitted, 1U);
+    EXPECT_EQ(oversizedHead->submittedBytes, bytes);
+    EXPECT_EQ(oversizedHead->backpressure, 0U);
+    EXPECT_TRUE(store->isGpuReady(*second));
+}
+
 TEST(AssetGpuUploadTests, GrowsAfterCreationWhilePreservingLedgerBackpressure)
 {
     TrackingMemoryResource resource;

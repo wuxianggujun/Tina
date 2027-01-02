@@ -1176,6 +1176,10 @@ void UIContext::Impl::resetNodeSideData(u32 index) noexcept
     {
         sliderPaintsByNodeIndex[index] = {};
     }
+    if (index < sliderOrientationsByNodeIndex.size())
+    {
+        sliderOrientationsByNodeIndex[index] = UISliderOrientation::Horizontal;
+    }
     if (index < textEditPaintsByNodeIndex.size())
     {
         textEditPaintsByNodeIndex[index] = {};

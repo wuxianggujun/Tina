@@ -38,19 +38,26 @@ namespace Tina::UI::Detail {
 }
 
 [[nodiscard]] inline std::optional<float> resolveSliderValueFromPointer(
-    UILogicalRect worldRect, const UISliderPaint& paint, float pointerX,
-    float minValue, float maxValue, float step) noexcept
+    UILogicalRect worldRect, const UISliderPaint& paint,
+    float pointerCoordinate, float minValue, float maxValue, float step,
+    UISliderOrientation orientation = UISliderOrientation::Horizontal) noexcept
 {
-    const SliderTrackGeometry track = sliderTrackGeometry(worldRect, paint);
-    const float centerSpan = track.endCenterX - track.startCenterX;
+    const SliderTrackGeometry track = sliderTrackGeometry(worldRect, paint, orientation);
+    const float startCenter = track.vertical ? track.startCenterY : track.startCenterX;
+    const float endCenter = track.vertical ? track.endCenterY : track.endCenterX;
+    const float centerSpan = track.vertical ? startCenter - endCenter
+                                            : endCenter - startCenter;
     if (!(centerSpan > 0.0F))
     {
         return std::nullopt;
     }
-    const double fraction = std::clamp(
-        (static_cast<double>(pointerX) - static_cast<double>(track.startCenterX)) /
-            static_cast<double>(centerSpan),
-        0.0, 1.0);
+    const double fraction = track.vertical
+                                ? std::clamp((static_cast<double>(startCenter) - pointerCoordinate) /
+                                                 static_cast<double>(centerSpan),
+                                             0.0, 1.0)
+                                : std::clamp((static_cast<double>(pointerCoordinate) - startCenter) /
+                                                 static_cast<double>(centerSpan),
+                                             0.0, 1.0);
     const double rawValue = static_cast<double>(minValue) +
                             fraction * (static_cast<double>(maxValue) -
                                         static_cast<double>(minValue));

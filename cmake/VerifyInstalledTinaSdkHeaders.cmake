@@ -32,6 +32,8 @@ endif()
 set(tina_forbidden_patterns
     "#[ \t]*include[ \t]*[<\"](bgfx|GLFW|entt|box2d|Jolt|miniaudio|freetype|ft2build|xxhash|cgltf|stb|tracy|X11|wayland|xcb)[/.>\"]"
     "bgfx::"
+    "#[ \t]*include[ \t]*[<\"](xsimd/|[a-z]*mmintrin[.]h|arm(64)?_neon[.]h|wasm_simd128[.]h)"
+    "xsimd::|XSIMD_[A-Za-z0-9_]+"
     "GLFWwindow"
     "entt::"
     "box2d::"

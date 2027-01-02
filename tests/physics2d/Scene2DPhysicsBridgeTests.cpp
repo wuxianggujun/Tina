@@ -122,6 +122,35 @@ TEST(Scene2DPhysicsBridgeTest, SimulationDrivesLocalTransformOneWay)
     ASSERT_TRUE(bridge.shutdown(physicsWorld));
 }
 
+TEST(Scene2DPhysicsBridgeTest, DynamicDespawnAndComponentReplacementRetireOldBackendObjects)
+{
+    auto world = makeWorld();
+    const auto body = world.createEntity().value();
+    ASSERT_TRUE(world.setPhysicsBody2D(body, {.kind = Scene::PhysicsBodyKind2D::Rigid}));
+    const auto shape = world.createEntity().value();
+    ASSERT_TRUE(world.setParent(shape, body, Scene::ReparentMode::KeepLocal));
+    ASSERT_TRUE(world.setPhysicsShape2D(shape, {}));
+    ASSERT_TRUE(world.updateWorldTransforms());
+    auto physics = makePhysicsWorld();
+    Scene2DPhysicsBridge bridge;
+    ASSERT_TRUE(bridge.build(world, physics));
+    const auto oldBody = bridge.bodyFor(body);
+    ASSERT_TRUE(oldBody);
+    ASSERT_TRUE(world.destroyEntity(body));
+    ASSERT_TRUE(bridge.synchronize(world, physics));
+    EXPECT_FALSE(physics.contains(oldBody));
+    EXPECT_EQ(bridge.stats().bodyCount, 0U);
+    EXPECT_EQ(bridge.stats().shapeCount, 0U);
+    const auto replacement = world.createEntity().value();
+    ASSERT_TRUE(world.setPhysicsBody2D(replacement, {.kind = Scene::PhysicsBodyKind2D::Rigid}));
+    ASSERT_TRUE(world.updateWorldTransforms());
+    ASSERT_TRUE(bridge.synchronize(world, physics));
+    const auto newBody = bridge.bodyFor(replacement);
+    ASSERT_TRUE(newBody);
+    EXPECT_NE(newBody, oldBody);
+    ASSERT_TRUE(bridge.shutdown(physics));
+}
+
 TEST(Scene2DPhysicsBridgeTest, NestedBodiesUseTheCurrentParentPoseAndPreserveLocalDepth)
 {
     auto world = makeWorld();

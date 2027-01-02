@@ -7,6 +7,8 @@ set(TINA_CORE_TEST_SOURCES
     core/CancellationSignalTests.cpp
     core/ContentHashDigestTests.cpp
     core/ColorTransformTests.cpp
+    core/CpuFeaturesTests.cpp
+    core/SimdTests.cpp
     core/CrashHandlerTests.cpp
     core/DiagnosticsTests.cpp
     core/ReadFileTests.cpp
@@ -28,6 +30,8 @@ set(TINA_CORE_TEST_SOURCES
     core/header_isolation/ColorTransformHeader.cpp
     core/header_isolation/BlendModeHeader.cpp
     core/header_isolation/ContentHashDigestHeader.cpp
+    core/header_isolation/CpuFeaturesHeader.cpp
+    core/header_isolation/SimdHeader.cpp
     core/header_isolation/CrashHandlerHeader.cpp
     core/header_isolation/DiagnosticChannelHeader.cpp
     core/header_isolation/DiagnosticsHeader.cpp
@@ -119,6 +123,8 @@ set(TINA_RUNTIME_TEST_SOURCES
     runtime/header_isolation/GameSettingsHeader.cpp
     runtime/header_isolation/GameStateCommandsHeader.cpp
     runtime/header_isolation/InputActionsHeader.cpp
+    runtime/header_isolation/SimulationReplayHeader.cpp
+    runtime/header_isolation/SceneStackHeader.cpp
     runtime/header_isolation/InputActionMapHeader.cpp
     runtime/header_isolation/PlatformEventDispatcherHeader.cpp
     runtime/header_isolation/PlatformEventsHeader.cpp
@@ -131,6 +137,8 @@ set(TINA_RUNTIME_TEST_SOURCES
     runtime/Sample2DWindowVisibilityPacingTests.cpp
     runtime/PlatformEventDispatcherTests.cpp
     runtime/GameSettingsTests.cpp
+    runtime/SimulationReplayTests.cpp
+    runtime/SceneStackTests.cpp
     runtime/PrimaryPostProcessTests.cpp
     runtime/GameStateStackTests.cpp
     runtime/GameStateStackIntegrationTests.cpp
@@ -155,6 +163,9 @@ set_source_files_properties(
 )
 
 target_compile_features(tina_tests PRIVATE cxx_std_23)
+target_compile_definitions(tina_tests PRIVATE
+    TINA_TEST_CPU_SIMD=$<BOOL:${TINA_ENABLE_CPU_SIMD}>
+    TINA_TEST_AVX2=$<BOOL:${TINA_CORE_AVX2_KERNEL_BUILT}>)
 target_include_directories(tina_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/tests
     ${PROJECT_SOURCE_DIR}/samples/2d_tilemap_bgfx/core

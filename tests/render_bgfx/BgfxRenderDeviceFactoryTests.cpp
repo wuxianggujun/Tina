@@ -1,4 +1,5 @@
 #include "BgfxRenderDevice.hpp"
+#include "BgfxDeviceImplementation.hpp"
 #include "BgfxSurfaceFramePlanner.hpp"
 #include "WindowSurfaceLeaseAccess.hpp"
 
@@ -15,6 +16,37 @@ namespace Tina::Render::Bgfx {
 namespace {
 
 struct TestSurfaceRecord final {};
+
+TEST(BgfxCpuTest, RejectsEachMissingX64RequirementBeforeCallingTheBackend)
+{
+    Core::CpuFeatures cpu{.architecture = Core::Architecture::X64, .sse2 = true};
+    for (const bool sse41 : {false, true})
+    {
+        for (const bool sse42 : {false, true})
+        {
+            cpu.sse41 = sse41;
+            cpu.sse42 = sse42;
+            auto status = Implementation::checkCpu(cpu);
+            EXPECT_EQ(status.has_value(), sse41 && sse42);
+            if (!status) EXPECT_EQ(status.error().code, Core::CoreErrorCode::Unsupported);
+        }
+    }
+    EXPECT_TRUE(Implementation::checkCpu({.architecture = Core::Architecture::Arm64}));
+    EXPECT_TRUE(Implementation::checkCpu({.architecture = Core::Architecture::Wasm32}));
+    if (!Implementation::checkCpu(Core::cpuFeatures()))
+    {
+        auto created = createBgfxRenderDevice({}, {});
+        ASSERT_FALSE(created);
+        EXPECT_EQ(created.error().code, Core::CoreErrorCode::Unsupported);
+    }
+}
+
+class BgfxRenderDeviceFactoryTest : public ::testing::Test {
+    void SetUp() override
+    {
+        if (!Implementation::checkCpu(Core::cpuFeatures())) GTEST_SKIP() << "CPU below bx minimum";
+    }
+};
 using TestSurfacePool = Core::GenerationPool<TestSurfaceRecord, Integration::WindowSurfaceRegistryTag>;
 
 [[nodiscard]] TestSurfacePool createSurfacePool()
@@ -58,7 +90,7 @@ using TestSurfacePool = Core::GenerationPool<TestSurfaceRecord, Integration::Win
     };
 }
 
-TEST(BgfxRenderDeviceFactoryTest, RejectsMissingInitialSurfaceOrLeaseBeforeBgfxInitialization)
+TEST_F(BgfxRenderDeviceFactoryTest, RejectsMissingInitialSurfaceOrLeaseBeforeBgfxInitialization)
 {
     auto noSurface = createBgfxRenderDevice(RenderDeviceCreateParams{}, {});
     ASSERT_FALSE(noSurface.has_value());
@@ -74,7 +106,7 @@ TEST(BgfxRenderDeviceFactoryTest, RejectsMissingInitialSurfaceOrLeaseBeforeBgfxI
     EXPECT_EQ(noLease.error().code, RenderErrorCode::InvalidNativeWindowBinding);
 }
 
-TEST(BgfxRenderDeviceFactoryTest, RejectsInitialSurfaceRevisionMismatchBeforeBgfxInitialization)
+TEST_F(BgfxRenderDeviceFactoryTest, RejectsInitialSurfaceRevisionMismatchBeforeBgfxInitialization)
 {
     auto pool = createSurfacePool();
     auto surface = pool.tryEmplace();
@@ -92,7 +124,7 @@ TEST(BgfxRenderDeviceFactoryTest, RejectsInitialSurfaceRevisionMismatchBeforeBgf
     EXPECT_EQ(result.error().code, RenderErrorCode::InvalidNativeWindowBinding);
 }
 
-TEST(BgfxRenderDeviceFactoryTest, RejectsUnsupportedAndroidLatencyBeforeCreatingBackend)
+TEST_F(BgfxRenderDeviceFactoryTest, RejectsUnsupportedAndroidLatencyBeforeCreatingBackend)
 {
     RenderDeviceCreateParams params{};
     EXPECT_EQ(params.androidVulkanFrameLatency, 1U);
@@ -106,7 +138,7 @@ TEST(BgfxRenderDeviceFactoryTest, RejectsUnsupportedAndroidLatencyBeforeCreating
     EXPECT_EQ(valid.error().code, RenderErrorCode::InvalidSurfaceState);
 }
 
-TEST(BgfxRenderDeviceFactoryTest, RejectsInvalidTransientBudgetsBeforeBgfxInitialization)
+TEST_F(BgfxRenderDeviceFactoryTest, RejectsInvalidTransientBudgetsBeforeBgfxInitialization)
 {
     for (const u32 bytes : {0U, 1U, 15U, 17U, 0xfffffff0U})
     {
@@ -129,7 +161,7 @@ TEST(BgfxRenderDeviceFactoryTest, RejectsInvalidTransientBudgetsBeforeBgfxInitia
     EXPECT_EQ(validBudgets.error().code, RenderErrorCode::InvalidSurfaceState);
 }
 
-TEST(BgfxRenderDeviceFactoryTest, RejectsInvalidShadowMapExtentsBeforeSurfaceValidation)
+TEST_F(BgfxRenderDeviceFactoryTest, RejectsInvalidShadowMapExtentsBeforeSurfaceValidation)
 {
     RenderDeviceCreateParams params{};
     params.shadowMapExtents.spotLightMapExtent = 384;
@@ -140,7 +172,7 @@ TEST(BgfxRenderDeviceFactoryTest, RejectsInvalidShadowMapExtentsBeforeSurfaceVal
     EXPECT_EQ(result.error().code, RenderErrorCode::InvalidShadowMapExtentConfig);
 }
 
-TEST(BgfxRenderDeviceFactoryTest, SurfaceIdentityMismatchReleasesTheConsumedLease)
+TEST_F(BgfxRenderDeviceFactoryTest, SurfaceIdentityMismatchReleasesTheConsumedLease)
 {
     auto pool = createSurfacePool();
     auto leaseSurface = pool.tryEmplace();
@@ -166,7 +198,7 @@ TEST(BgfxRenderDeviceFactoryTest, SurfaceIdentityMismatchReleasesTheConsumedLeas
 // ANativeWindow* is self-contained, so a display pointer on an Android binding would be
 // silently dropped by bgfx. Rejecting it keeps the binding's fields meaningful rather than
 // accepting one whose extra field does nothing.
-TEST(BgfxRenderDeviceFactoryTest, AndroidBindingRejectsADisplayPointerAndReleasesTheLease)
+TEST_F(BgfxRenderDeviceFactoryTest, AndroidBindingRejectsADisplayPointerAndReleasesTheLease)
 {
     auto pool = createSurfacePool();
     auto surface = pool.tryEmplace();
@@ -192,7 +224,7 @@ TEST(BgfxRenderDeviceFactoryTest, AndroidBindingRejectsADisplayPointerAndRelease
 // A missing window handle is rejected by the lease itself, one layer before bgfx decoding, so
 // Android inherits that guard with no extra code. Asserting it here pins where the check
 // lives: a null ANativeWindow* can never reach bgfx::init, and no lease is leaked either.
-TEST(BgfxRenderDeviceFactoryTest, AndroidBindingWithoutAWindowHandleIsRejectedByTheLease)
+TEST_F(BgfxRenderDeviceFactoryTest, AndroidBindingWithoutAWindowHandleIsRejectedByTheLease)
 {
     auto pool = createSurfacePool();
     auto surface = pool.tryEmplace();
@@ -213,7 +245,7 @@ TEST(BgfxRenderDeviceFactoryTest, AndroidBindingWithoutAWindowHandleIsRejectedBy
 // display to go with it. A display pointer would be silently ignored by bgfx's HTML5 context,
 // so it is rejected for the same reason as on Android: an accepted field that does nothing is
 // worse than a rejected binding.
-TEST(BgfxRenderDeviceFactoryTest, Html5BindingRejectsADisplayPointerAndReleasesTheLease)
+TEST_F(BgfxRenderDeviceFactoryTest, Html5BindingRejectsADisplayPointerAndReleasesTheLease)
 {
     auto pool = createSurfacePool();
     auto surface = pool.tryEmplace();
@@ -238,7 +270,7 @@ TEST(BgfxRenderDeviceFactoryTest, Html5BindingRejectsADisplayPointerAndReleasesT
 
 // A null selector pointer is rejected by the lease, one layer before bgfx decoding. Without
 // this guard bgfx would call bx::strCopy on nullptr rather than fail a check.
-TEST(BgfxRenderDeviceFactoryTest, Html5BindingWithoutASelectorIsRejectedByTheLease)
+TEST_F(BgfxRenderDeviceFactoryTest, Html5BindingWithoutASelectorIsRejectedByTheLease)
 {
     auto pool = createSurfacePool();
     auto surface = pool.tryEmplace();
@@ -257,7 +289,7 @@ TEST(BgfxRenderDeviceFactoryTest, Html5BindingWithoutASelectorIsRejectedByTheLea
 
 // CAMetalLayer* is self-contained the same way ANativeWindow* is: bgfx's iOS Metal swapchain
 // casts nwh and never reads ndt. A display pointer would be silently ignored, so reject it.
-TEST(BgfxRenderDeviceFactoryTest, IosBindingRejectsADisplayPointerAndReleasesTheLease)
+TEST_F(BgfxRenderDeviceFactoryTest, IosBindingRejectsADisplayPointerAndReleasesTheLease)
 {
     auto pool = createSurfacePool();
     auto surface = pool.tryEmplace();
@@ -282,7 +314,7 @@ TEST(BgfxRenderDeviceFactoryTest, IosBindingRejectsADisplayPointerAndReleasesThe
 
 // A null layer pointer is rejected by the lease, one layer before bgfx decoding. Without this
 // guard SwapChainMtl::init would cast nwh and fail at draw time rather than at bind time.
-TEST(BgfxRenderDeviceFactoryTest, IosBindingWithoutALayerIsRejectedByTheLease)
+TEST_F(BgfxRenderDeviceFactoryTest, IosBindingWithoutALayerIsRejectedByTheLease)
 {
     auto pool = createSurfacePool();
     auto surface = pool.tryEmplace();
@@ -301,7 +333,7 @@ TEST(BgfxRenderDeviceFactoryTest, IosBindingWithoutALayerIsRejectedByTheLease)
 
 // The switch over binding kinds is exhaustive so that adding an enumerator breaks the build;
 // a value that is not an enumerator at all is caught by an explicit range check instead.
-TEST(BgfxRenderDeviceFactoryTest, UnsupportedNativeBindingReleasesTheConsumedLease)
+TEST_F(BgfxRenderDeviceFactoryTest, UnsupportedNativeBindingReleasesTheConsumedLease)
 {
     auto pool = createSurfacePool();
     auto surface = pool.tryEmplace();
@@ -323,7 +355,7 @@ TEST(BgfxRenderDeviceFactoryTest, UnsupportedNativeBindingReleasesTheConsumedLea
     EXPECT_EQ(control->activeLeaseCount, 0U);
 }
 
-TEST(BgfxRenderDeviceFactoryTest, OversizedInitialViewReleasesTheConsumedLease)
+TEST_F(BgfxRenderDeviceFactoryTest, OversizedInitialViewReleasesTheConsumedLease)
 {
     auto pool = createSurfacePool();
     auto surface = pool.tryEmplace();
@@ -345,7 +377,7 @@ TEST(BgfxRenderDeviceFactoryTest, OversizedInitialViewReleasesTheConsumedLease)
     EXPECT_EQ(control->activeLeaseCount, 0U);
 }
 
-TEST(BgfxRenderDeviceFactoryTest, VsyncDefaultsOnAndIRenderDeviceProvidesADefaultImplementation)
+TEST_F(BgfxRenderDeviceFactoryTest, VsyncDefaultsOnAndIRenderDeviceProvidesADefaultImplementation)
 {
     // A real bgfx device needs a window, so the backend toggle itself is covered
     // by the null device and by running the Editor. What must hold here is that

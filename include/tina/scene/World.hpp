@@ -104,6 +104,12 @@ public:
     // attempt, including one that fails after preparing some storage.
     [[nodiscard]] Core::Status reserveAdditionalEntities(usize count);
     [[nodiscard]] bool isOwnerThread() const noexcept;
+    [[nodiscard]] Core::GenerationOwnerToken owner() const noexcept;
+    // Owner-thread change counters. Transform-only writes never invalidate them.
+    [[nodiscard]] u64 entityRevision() const noexcept;
+    [[nodiscard]] u64 physicsRevision2D() const noexcept;
+    [[nodiscard]] u64 transformRevision() const noexcept;
+    [[nodiscard]] u64 renderRevision() const noexcept;
     // Destroy only this entity by default. Direct children are reparented to
     // the root and keep their last published world transform.
     [[nodiscard]] Core::Status destroyEntity(EntityId entity) noexcept;

@@ -175,5 +175,27 @@ TEST(PoseBlend3DTests, DetectsNonFinitePosesAndRenormalizes)
     EXPECT_NEAR(Math::lengthSquared(drifted.at(0).rotation), 1.0F, 1.0e-5F);
 }
 
+TEST(PoseBlendBatchTest, MaskAndAliasingSurviveMultipleBlocksAndTail)
+{
+    auto from = makePose(37);
+    auto to = makePose(37);
+    JointMask mask{};
+    mask.excludeAll();
+    for (Core::u16 i = 0; i < 37; ++i) {
+        if (i % 2 == 0) mask.include(i);
+        from.at(i).position = {static_cast<float>(i), 1.0F, -1.0F};
+        to.at(i).position = {static_cast<float>(i) + 4.0F, 3.0F, 1.0F};
+        to.at(i).scale = {3.0F, 5.0F, 7.0F};
+    }
+    blendOverwrite(from, to, 0.25F, mask);
+    blendPair(to, from, to, 0.5F);
+    for (Core::u16 i = 0; i < 37; ++i) {
+        const float offset = i % 2 == 0 ? 1.0F : 0.0F;
+        EXPECT_EQ(from.at(i).position.x, static_cast<float>(i) + offset);
+        EXPECT_EQ(to.at(i).position.x, static_cast<float>(i) + 2.0F + offset * 0.5F);
+        EXPECT_EQ(to.at(i).scale.y, 3.0F + offset * 0.5F);
+    }
+}
+
 } // namespace
 } // namespace Tina::Animation3D

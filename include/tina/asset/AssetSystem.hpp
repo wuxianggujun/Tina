@@ -113,6 +113,7 @@ struct AssetPumpStats final {
     Core::u32 gpuFailed = 0;
     Core::u32 gpuBackpressure = 0;
     Core::u32 gpuRetries = 0;
+    Core::u64 gpuSubmittedBytes = 0;
 };
 
 // Optional owner-thread GPU registry participants for catalog reload. The

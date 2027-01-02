@@ -1,5 +1,7 @@
 #include <tina/animation3d/Skeleton3D.hpp>
 
+#include <tina/core/cpu/Simd.hpp>
+#include <tina/math/Batch.hpp>
 #include <tina/math/Mat4.hpp>
 
 #include <algorithm>
@@ -310,16 +312,10 @@ Core::Status Skeleton3D::composeSkinningMatrices(const Pose3D& pose,
     if (Core::Status status = composeGlobalMatrices(pose, outSkinningMatrices); !status) {
         return status;
     }
-    for (Core::u16 index = 0; index < jointCount(); ++index) {
-        const Core::usize offset = static_cast<Core::usize>(index) * 16U;
-        const Math::Mat4 global = readMatrix(outSkinningMatrices, offset);
-        const Math::Mat4 inverseBind = readMatrix(m_inverseBindMatrices, offset);
-        const Math::Mat4 skinning = Math::multiply(global, inverseBind);
-        if (!Math::isFinite(skinning)) {
-            return Core::failure(Animation3DErrorCode::EvaluationFailed,
-                                 "composed skinning matrix is not finite");
-        }
-        writeMatrix(outSkinningMatrices, offset, skinning);
+    auto palette = outSkinningMatrices.first(static_cast<Core::usize>(jointCount()) * 16U);
+    if (!Math::multiplyMatrices(palette, m_inverseBindMatrices, palette) || !Core::Simd::allFinite(palette)) {
+        return Core::failure(Animation3DErrorCode::EvaluationFailed,
+                             "composed skinning matrix is not finite");
     }
     return Core::success();
 }

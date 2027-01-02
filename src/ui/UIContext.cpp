@@ -115,6 +115,7 @@ UIContext::Impl::Impl(Platform::WindowId owner, UIContextCapacityConfig capaciti
       defaultActionPressState(owner), flowActionPressState(owner), rangeInputPressLatch(owner),
       checkboxPaintsByNodeIndex(&allocationLedger->resource()),
       sliderPaintsByNodeIndex(&allocationLedger->resource()),
+      sliderOrientationsByNodeIndex(&allocationLedger->resource()),
       sliderChangeCallbackRegistry(capacities.nodeCapacity, allocationLedger->resource()),
       textChangedCallbackRegistry(capacities.nodeCapacity, allocationLedger->resource()),
       textSubmitCallbackRegistry(capacities.nodeCapacity, allocationLedger->resource()),
@@ -294,6 +295,8 @@ UIContext::Impl::Create(Platform::WindowId ownerWindow, NormalizedUIContextCapac
     impl->pointerCancelRoutePathScratch.reserve(normalized.routePathCapacity);
     impl->checkboxPaintsByNodeIndex.resize(normalized.nodeCapacity);
     impl->sliderPaintsByNodeIndex.resize(normalized.nodeCapacity);
+    impl->sliderOrientationsByNodeIndex.resize(
+        normalized.nodeCapacity, UISliderOrientation::Horizontal);
     nextAllocationCheckpoint = impl->allocationLedger->statistics().currentBytes;
     impl->pmrIndexAlignedStorageBytes =
         allocationIncrease(allocationCheckpoint, nextAllocationCheckpoint);

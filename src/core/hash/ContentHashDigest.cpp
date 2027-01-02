@@ -3,6 +3,11 @@
 
 #include "ContentHashStream.hpp"
 
+#if defined(__EMSCRIPTEN__) && defined(__wasm_simd128__) && __has_include(<arm_neon.h>)
+// The Emscripten SIMD shim includes C++ EM_ASM templates. Load it outside
+// xxHash's extern "C" block before its own SIMD detection includes the shim.
+#include <arm_neon.h>
+#endif
 #include <xxhash.h>
 
 #include <algorithm>

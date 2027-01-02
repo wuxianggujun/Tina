@@ -447,12 +447,13 @@ namespace Tina::UI {
     return true;
 }
 
-// Map pointer X into [min,max] using last committed hit worldRect for the slider.
+// Map the slider's primary pointer axis into [min,max] using the last committed hit rect.
 [[nodiscard]] Core::Result<bool> UIContext::Impl::applySliderValueFromPointer(UINodeId slider, UILogicalPoint position,
                                                              Platform::PlatformFrameId platformFrame,
                                                              u64 sourceSequence)
 {
-    if (!slider.hasValue() || slider.index() >= sliderPaintsByNodeIndex.size())
+    if (!slider.hasValue() || slider.index() >= sliderPaintsByNodeIndex.size() ||
+        slider.index() >= sliderOrientationsByNodeIndex.size())
     {
         return false;
     }
@@ -480,14 +481,17 @@ namespace Tina::UI {
             break;
         }
     }
-    if (!foundRect || !(worldRect.width > 0.0F))
+    if (!foundRect || !(worldRect.width > 0.0F) || !(worldRect.height > 0.0F))
     {
         return false;
     }
 
     const auto next = resolveSliderValueFromPointer(
-        worldRect, sliderPaintsByNodeIndex[slider.index()], position.x, state->minValue, state->maxValue,
-        state->step);
+        worldRect, sliderPaintsByNodeIndex[slider.index()],
+        sliderOrientationsByNodeIndex[slider.index()] == UISliderOrientation::Vertical
+            ? position.y : position.x,
+        state->minValue, state->maxValue, state->step,
+        sliderOrientationsByNodeIndex[slider.index()]);
     if (!next)
     {
         return false;

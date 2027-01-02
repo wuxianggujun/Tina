@@ -151,59 +151,106 @@ float normalizedRangeFraction(float value, float minValue,
     return static_cast<float>(std::clamp(numerator / denominator, 0.0, 1.0));
 }
 
+UILogicalRect progressBarFillGeometry(
+    UILogicalRect worldRect, float fraction,
+    UIProgressBarOrientation orientation) noexcept
+{
+    const float clampedFraction = std::clamp(fraction, 0.0F, 1.0F);
+    if (orientation == UIProgressBarOrientation::Vertical)
+    {
+        const float fillHeight = worldRect.height * clampedFraction;
+        return UILogicalRect{
+            .x = worldRect.x,
+            .y = normalizeFloat(worldRect.y + worldRect.height - fillHeight),
+            .width = worldRect.width,
+            .height = normalizeFloat(fillHeight),
+        };
+    }
+    return UILogicalRect{
+        .x = worldRect.x,
+        .y = worldRect.y,
+        .width = normalizeFloat(worldRect.width * clampedFraction),
+        .height = worldRect.height,
+    };
+}
+
 SliderTrackGeometry sliderTrackGeometry(UILogicalRect worldRect,
-                                        const UISliderPaint& paint) noexcept
+                                        const UISliderPaint& paint,
+                                        UISliderOrientation orientation) noexcept
 {
     const float width = (std::max)(0.0F, worldRect.width);
     const float height = (std::max)(0.0F, worldRect.height);
-    const float horizontalInset = (std::min)(paint.contentInset, width * 0.5F);
-    const float trackThickness = (std::min)(paint.trackThickness, height);
+    const bool vertical = orientation == UISliderOrientation::Vertical;
+    const float primaryExtent = vertical ? height : width;
+    const float crossExtent = vertical ? width : height;
+    const float primaryInset = (std::min)(paint.contentInset, primaryExtent * 0.5F);
+    const float trackThickness = (std::min)(paint.trackThickness, crossExtent);
     const float thumbExtent = (std::min)({paint.thumbExtent, width, height});
-    const float minimumCenterX = worldRect.x + thumbExtent * 0.5F;
-    const float maximumCenterX = worldRect.x + width - thumbExtent * 0.5F;
-    const float rawStartCenterX = worldRect.x + horizontalInset;
-    const float rawEndCenterX = worldRect.x + width - horizontalInset;
+    const float minimumCenter = thumbExtent * 0.5F;
+    const float maximumCenter = (std::max)(minimumCenter, primaryExtent - thumbExtent * 0.5F);
+    const float startCenter = vertical
+                                  ? std::clamp(primaryExtent - primaryInset, minimumCenter, maximumCenter)
+                                  : std::clamp(primaryInset, minimumCenter, maximumCenter);
+    const float endCenter = vertical
+                                ? std::clamp(primaryInset, minimumCenter, maximumCenter)
+                                : std::clamp(primaryExtent - primaryInset, minimumCenter, maximumCenter);
     return SliderTrackGeometry{
+        .vertical = vertical,
         .trackThickness = trackThickness,
         .thumbExtent = thumbExtent,
-        .startCenterX =
-            std::clamp(rawStartCenterX, minimumCenterX, maximumCenterX),
-        .endCenterX =
-            std::clamp(rawEndCenterX, minimumCenterX, maximumCenterX),
+        .startCenterX = vertical ? worldRect.x + width * 0.5F : worldRect.x + startCenter,
+        .endCenterX = vertical ? worldRect.x + width * 0.5F : worldRect.x + endCenter,
+        .startCenterY = vertical ? worldRect.y + startCenter : worldRect.y + height * 0.5F,
+        .endCenterY = vertical ? worldRect.y + endCenter : worldRect.y + height * 0.5F,
     };
 }
 
 SliderPaintGeometry sliderPaintGeometry(UILogicalRect worldRect,
                                         float minValue, float maxValue,
                                         float value,
-                                        const UISliderPaint& paint) noexcept
+                                        const UISliderPaint& paint,
+                                        UISliderOrientation orientation) noexcept
 {
     const float fraction = normalizedRangeFraction(value, minValue, maxValue);
-    const SliderTrackGeometry track = sliderTrackGeometry(worldRect, paint);
-    const float centerSpan =
-        (std::max)(0.0F, track.endCenterX - track.startCenterX);
-    const float thumbCenterX = track.startCenterX + centerSpan * fraction;
-    const float thumbX = thumbCenterX - track.thumbExtent * 0.5F;
-    const float trackY = worldRect.y + (worldRect.height - track.trackThickness) * 0.5F;
+    const SliderTrackGeometry track = sliderTrackGeometry(worldRect, paint, orientation);
+    const float centerSpan = track.vertical
+                                 ? (std::max)(0.0F, track.startCenterY - track.endCenterY)
+                                 : (std::max)(0.0F, track.endCenterX - track.startCenterX);
+    const float thumbCenterX = track.vertical
+                                   ? track.startCenterX
+                                   : track.startCenterX + centerSpan * fraction;
+    const float thumbCenterY = track.vertical
+                                   ? track.startCenterY - centerSpan * fraction
+                                   : track.startCenterY;
+    const float crossCenter = track.vertical ? worldRect.x + worldRect.width * 0.5F
+                                             : worldRect.y + worldRect.height * 0.5F;
+    const float trackStart = track.vertical ? track.endCenterY : track.startCenterX;
+    const float trackExtent = centerSpan;
+    const float filledStart = track.vertical ? thumbCenterY : track.startCenterX;
+    const float filledExtent = track.vertical ? track.startCenterY - thumbCenterY
+                                              : centerSpan * fraction;
     return SliderPaintGeometry{
         .track =
             UILogicalRect{
-                .x = normalizeFloat(track.startCenterX),
-                .y = normalizeFloat(trackY),
-                .width = normalizeFloat(centerSpan),
-                .height = normalizeFloat(track.trackThickness),
+                .x = normalizeFloat(track.vertical ? crossCenter - track.trackThickness * 0.5F
+                                                   : trackStart),
+                .y = normalizeFloat(track.vertical ? trackStart : crossCenter - track.trackThickness * 0.5F),
+                .width = normalizeFloat(track.vertical ? track.trackThickness : trackExtent),
+                .height = normalizeFloat(track.vertical ? trackExtent : track.trackThickness),
             },
         .filledTrack =
             UILogicalRect{
-                .x = normalizeFloat(track.startCenterX),
-                .y = normalizeFloat(trackY),
-                .width = normalizeFloat(centerSpan * fraction),
-                .height = normalizeFloat(track.trackThickness),
+                .x = normalizeFloat(track.vertical ? crossCenter - track.trackThickness * 0.5F
+                                                   : filledStart),
+                .y = normalizeFloat(track.vertical ? filledStart
+                                                   : crossCenter - track.trackThickness * 0.5F),
+                .width = normalizeFloat(track.vertical ? track.trackThickness : filledExtent),
+                .height = normalizeFloat(track.vertical ? filledExtent : track.trackThickness),
             },
         .thumb =
             UILogicalRect{
-                .x = normalizeFloat(thumbX),
-                .y = normalizeFloat(worldRect.y + (worldRect.height - track.thumbExtent) * 0.5F),
+                .x = normalizeFloat(thumbCenterX - track.thumbExtent * 0.5F),
+                .y = normalizeFloat(thumbCenterY - track.thumbExtent * 0.5F),
                 .width = normalizeFloat(track.thumbExtent),
                 .height = normalizeFloat(track.thumbExtent),
             },

@@ -1,9 +1,11 @@
 tina_add_runtime_module(tina_navigation3d
     ${PROJECT_SOURCE_DIR}/include/tina/navigation3d/NavigationErrors3D.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/navigation3d/NavigationVolume3D.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/navigation3d/NavigationMesh3D.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/navigation3d/NavigationPathfinder3D.hpp
     NavigationVolume3DData.cpp
     NavigationVolume3D.cpp
+    NavigationMesh3D.cpp
     NavigationPathfinder3D.cpp
     NavigationTraversal3D.hpp
 )

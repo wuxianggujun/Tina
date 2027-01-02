@@ -1,5 +1,14 @@
 apply plugin: 'com.android.application'
 
+// The property applies to both native compilation and packaging (APK or AAB).
+// Preserve both ABIs by default, including release builds for Play delivery.
+def supportedTinaAbis = ['arm64-v8a', 'x86_64']
+def tinaAbis = providers.gradleProperty('tina.abis').getOrElse(supportedTinaAbis.join(','))
+        .split(',', -1).collect { it.trim() }
+if (!supportedTinaAbis.containsAll(tinaAbis) || tinaAbis.toSet().size() != tinaAbis.size()) {
+    throw new GradleException('Use -Ptina.abis=arm64-v8a, -Ptina.abis=x86_64 or a comma-separated list of both ABIs without duplicates.')
+}
+
 // Where the cooked catalog is staged before AGP packages it.
 //
 // A generated directory under build/, registered as an extra assets source, rather than writing
@@ -137,9 +146,7 @@ android {
         }
 
         ndk {
-            // Only the two ABIs the engine has actually been verified on. Adding armeabi-v7a or x86
-            // would ship untested binaries.
-            abiFilters 'arm64-v8a', 'x86_64'
+            abiFilters.addAll(tinaAbis)
         }
     }
 

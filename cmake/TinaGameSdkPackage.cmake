@@ -9,11 +9,11 @@ function(tina_configure_game_sdk_package)
     configure_file("${PROJECT_SOURCE_DIR}/cmake/TinaRetireModuleArchives.cmake.in"
         "${PROJECT_BINARY_DIR}/TinaRetireModuleArchives.cmake" @ONLY)
     install(SCRIPT "${PROJECT_BINARY_DIR}/TinaRetireModuleArchives.cmake")
-    set(TINA_PACKAGE_AUDIO_MINIAUDIO_NEEDS_THREADS OFF)
-    # Android bionic already has pthread; FindThreads must not become a consumer
-    # requirement of the installed Game SDK (it is also directory-scoped).
-    if(TARGET tina_audio_miniaudio AND UNIX AND NOT APPLE AND NOT ANDROID)
-        set(TINA_PACKAGE_AUDIO_MINIAUDIO_NEEDS_THREADS ON)
+    # Encoded streaming can require Threads even with device I/O disabled.
+    get_target_property(sdk_links tina_game_sdk LINK_LIBRARIES)
+    set(TINA_PACKAGE_NEEDS_THREADS OFF)
+    if("Threads::Threads" IN_LIST sdk_links)
+        set(TINA_PACKAGE_NEEDS_THREADS ON)
     endif()
 
     # One first-party archive; configuration directories prevent Debug/Release
@@ -24,6 +24,13 @@ function(tina_configure_game_sdk_package)
         DESTINATION "${package_directory}")
     install(FILES "${PROJECT_SOURCE_DIR}/LICENSE"
         DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/licenses/Tina")
+    # The pinned vcpkg port installs the BSD notice alongside the package config.
+    if(NOT EXISTS "${xsimd_DIR}/copyright")
+        message(FATAL_ERROR
+            "xsimd license is missing at ${xsimd_DIR}/copyright. Use the pinned vcpkg port.")
+    endif()
+    install(FILES "${xsimd_DIR}/copyright"
+        DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/licenses/Tina/xsimd" RENAME LICENSE)
 
     if(TARGET tina_render_bgfx)
         # Keep third-party archives private instead of copying their contents into
@@ -215,6 +222,7 @@ function(tina_configure_game_sdk_package)
     install(FILES "${PROJECT_BINARY_DIR}/TinaConfig.cmake"
         "${PROJECT_BINARY_DIR}/TinaConfigVersion.cmake" DESTINATION "${package_directory}")
     install(FILES
+        "${PROJECT_SOURCE_DIR}/cmake/TinaArchitecture.cmake"
         "${PROJECT_SOURCE_DIR}/cmake/TinaGameProject.cmake"
         "${PROJECT_SOURCE_DIR}/cmake/TinaCookCatalog.cmake"
         "${PROJECT_SOURCE_DIR}/cmake/TinaProductInstall.cmake"

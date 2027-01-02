@@ -1,9 +1,11 @@
 #include <tina/animation3d/PoseBlend3D.hpp>
 
+#include <tina/math/Batch.hpp>
 #include <tina/math/Quaternion.hpp>
 #include <tina/math/Vec.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace Tina::Animation3D {
@@ -25,6 +27,44 @@ namespace {
     return static_cast<Core::u16>((std::min)(left.jointCount(), right.jointCount()));
 }
 
+// Pack only active joints, in joint order. Gather both inputs before scattering
+// to support output aliasing either pose. Rotation keeps shortest-path slerp.
+void blendLinear(Pose3D& output, const Pose3D& from, const Pose3D& to,
+                 float weight, const JointMask* mask) noexcept
+{
+    const Core::u16 count = (std::min)(blendJointCount(from, to), output.jointCount());
+    constexpr Core::usize block = 16;
+    std::array<Math::Vec3, block * 2> a, b;
+    std::array<Core::u16, block> joints;
+    Core::usize used = 0;
+    auto flush = [&] {
+        auto values = std::span{a}.first(used * 2);
+        (void)Math::lerpVectors(values, std::span{b}.first(values.size()), weight, values);
+        for (Core::usize i = 0; i < used; ++i) {
+            const auto joint = joints[i];
+            auto& target = output.at(joint);
+            target.position = a[i * 2];
+            target.scale = a[i * 2 + 1];
+            target.rotation = Math::slerp(from.at(joint).rotation, to.at(joint).rotation, weight);
+        }
+        used = 0;
+    };
+    for (Core::u16 joint = 0; joint < count; ++joint) {
+        if (mask && !mask->includes(joint)) continue;
+        if (weight <= 0.0F || weight >= 1.0F) {
+            output.at(joint) = weight <= 0.0F ? from.at(joint) : to.at(joint);
+            continue;
+        }
+        a[used * 2] = from.at(joint).position;
+        a[used * 2 + 1] = from.at(joint).scale;
+        b[used * 2] = to.at(joint).position;
+        b[used * 2 + 1] = to.at(joint).scale;
+        joints[used++] = joint;
+        if (used == block) flush();
+    }
+    if (used) flush();
+}
+
 } // namespace
 
 void blendOverwrite(Pose3D& destination, const Pose3D& source, float alpha,
@@ -34,21 +74,7 @@ void blendOverwrite(Pose3D& destination, const Pose3D& source, float alpha,
     if (weight <= 0.0F) {
         return;
     }
-    const Core::u16 count = blendJointCount(destination, source);
-    for (Core::u16 joint = 0; joint < count; ++joint) {
-        if (!mask.includes(joint)) {
-            continue;
-        }
-        Scene::LocalTransform& target = destination.at(joint);
-        const Scene::LocalTransform& from = source.at(joint);
-        if (weight >= 1.0F) {
-            target = from;
-            continue;
-        }
-        target.position = Math::lerp(target.position, from.position, weight);
-        target.scale = Math::lerp(target.scale, from.scale, weight);
-        target.rotation = Math::slerp(target.rotation, from.rotation, weight);
-    }
+    blendLinear(destination, destination, source, weight, &mask);
 }
 
 void blendAdditive(Pose3D& destination, const Pose3D& source, const Pose3D& reference, float alpha,
@@ -87,25 +113,7 @@ void blendAdditive(Pose3D& destination, const Pose3D& source, const Pose3D& refe
 
 void blendPair(Pose3D& output, const Pose3D& from, const Pose3D& to, float alpha) noexcept
 {
-    const float weight = clampAlpha(alpha);
-    Core::u16 count = blendJointCount(from, to);
-    count = static_cast<Core::u16>((std::min)(count, output.jointCount()));
-    for (Core::u16 joint = 0; joint < count; ++joint) {
-        const Scene::LocalTransform& left = from.at(joint);
-        const Scene::LocalTransform& right = to.at(joint);
-        Scene::LocalTransform& target = output.at(joint);
-        if (weight <= 0.0F) {
-            target = left;
-            continue;
-        }
-        if (weight >= 1.0F) {
-            target = right;
-            continue;
-        }
-        target.position = Math::lerp(left.position, right.position, weight);
-        target.scale = Math::lerp(left.scale, right.scale, weight);
-        target.rotation = Math::slerp(left.rotation, right.rotation, weight);
-    }
+    blendLinear(output, from, to, clampAlpha(alpha), nullptr);
 }
 
 bool isPoseFinite(const Pose3D& pose) noexcept

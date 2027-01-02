@@ -7,6 +7,8 @@ tina_add_runtime_module(tina_runtime
     ${PROJECT_SOURCE_DIR}/include/tina/runtime/GameStateCommands.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/runtime/GameSettings.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/runtime/InputActions.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/runtime/SimulationReplay.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/runtime/SceneStack.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/runtime/InputActionMap.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/runtime/PhaseContexts.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/runtime/PlatformEvents.hpp
@@ -70,6 +72,8 @@ target_link_libraries(tina_runtime
         Tina::WindowSurfaceIntegration
         Tina::UI
         Tina::Audio
+        Tina::Asset
+        Tina::Scene
     PRIVATE
         "$<BUILD_INTERFACE:Tina::ProjectOptions>"
         Tina::UIRenderIntegration

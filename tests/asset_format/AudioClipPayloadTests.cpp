@@ -89,8 +89,8 @@ TEST(AudioClipPayloadTests, PreservesFinitePcmBitPatternsIncludingSubnormalsAndS
 
 TEST(AudioClipPayloadTests, RejectsInfinityAndNaNInEveryPcmLaneAndTailOnWriteAndRead)
 {
-    // Two complete groups and a three-sample tail, with only float alignment.
-    alignas(16) std::array<float, 12> storage{};
+    // Two AVX2 batches (four 128-bit batches) and a tail, with only float alignment.
+    alignas(32) std::array<float, 20> storage{};
     auto pcm = std::span{storage}.subspan(1);
     const AudioClipPayloadDesc desc{.frameCount = static_cast<Core::u32>(pcm.size()), .interleavedPcm = pcm};
     const auto valid = writeAudioClipPayloadBytes(desc);

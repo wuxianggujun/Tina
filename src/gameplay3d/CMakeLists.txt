@@ -1,10 +1,12 @@
 set(TINA_GAMEPLAY3D_PUBLIC_HEADERS
     ${PROJECT_SOURCE_DIR}/include/tina/gameplay3d/Scene3DRuntime.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/gameplay3d/SceneSpatial3D.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/gameplay3d/World3DSceneIndex.hpp
 )
 tina_add_runtime_module(tina_gameplay3d
     ${TINA_GAMEPLAY3D_PUBLIC_HEADERS}
     Scene3DRuntime.cpp
+    SceneSpatial3D.cpp
     World3DSceneIndex.cpp
 )
 add_library(Tina::Gameplay3D ALIAS tina_gameplay3d)

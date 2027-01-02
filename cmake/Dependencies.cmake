@@ -2,6 +2,9 @@ include_guard(GLOBAL)
 
 # All package names and imported targets in this file come from the pinned vcpkg registry in
 # vcpkg.json. A vNext-only Null configure deliberately discovers none of the Legacy packages.
+
+# Header-only. Core consumes the include path privately, with no SDK link dependency.
+find_package(xsimd 14.2.0 CONFIG REQUIRED)
 #
 # Source audio decoding is a base capability, including in headless cookers.
 # Device I/O remains optional. SDK consumers resolve the same private codec link

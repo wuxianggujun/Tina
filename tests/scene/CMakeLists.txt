@@ -4,6 +4,7 @@ set(TINA_SCENE_TEST_SOURCES
     BitmapText2DTests.cpp
     Fx2DFactoryTests.cpp
     SceneWorldTests.cpp
+    EntityRuntimeTests.cpp
     SceneComponentExtractTests.cpp
     ParticleSystem2DTests.cpp
     ParticleSystem3DTests.cpp
@@ -16,6 +17,7 @@ set(TINA_SCENE_TEST_SOURCES
     header_isolation/CameraFollow2DHeader.cpp
     header_isolation/DirectionalLight3DHeader.cpp
     header_isolation/EntityHeader.cpp
+    header_isolation/EntityRuntimeHeader.cpp
     header_isolation/EntityMetadataHeader.cpp
     header_isolation/ExtractRenderSceneHeader.cpp
     header_isolation/Fx2DFactoryHeader.cpp

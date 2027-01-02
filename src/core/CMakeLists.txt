@@ -9,6 +9,8 @@ tina_add_runtime_module(tina_core
     ${PROJECT_SOURCE_DIR}/include/tina/core/base/ScopeExit.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/core/base/SourceLocation.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/core/base/Types.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/core/cpu/CpuFeatures.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/core/cpu/Simd.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/core/diagnostics/Assert.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/core/diagnostics/CrashHandler.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/core/diagnostics/DiagnosticChannel.hpp
@@ -42,6 +44,12 @@ tina_add_runtime_module(tina_core
     ${PROJECT_SOURCE_DIR}/include/tina/core/text/ParseFloat.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/core/text/Utf8.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/core/trace/Trace.hpp
+    cpu/CpuFeatures.cpp
+    cpu/BatchTarget.hpp
+    cpu/CpuTarget.hpp
+    cpu/FiniteBatch.hpp
+    cpu/FiniteKernels.hpp
+    cpu/Simd.cpp
     diagnostics/Assert.cpp
     diagnostics/CrashHandler.cpp
     diagnostics/Diagnostics.cpp
@@ -90,6 +98,7 @@ target_link_libraries(tina_core
     PRIVATE
         "$<BUILD_INTERFACE:Tina::ProjectOptions>"
 )
+tina_simd_sources(tina_core cpu/Simd.cpp cpu/FiniteAvx2.cpp)
 if (WIN32)
     # CrashHandler resolves backtrace symbols through DbgHelp.
     target_link_libraries(tina_core PRIVATE dbghelp)

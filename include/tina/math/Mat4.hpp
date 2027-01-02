@@ -182,21 +182,7 @@ struct Mat4 final {
 // Accumulates each element in double before rounding once. Chained joint and
 // cascade matrices otherwise lose precision fast enough to show up as visible
 // drift in a skinned pose.
-[[nodiscard]] inline Mat4 multiply(const Mat4& left, const Mat4& right) noexcept
-{
-    Mat4 result{};
-    for (usize column = 0; column < 4U; ++column) {
-        for (usize row = 0; row < 4U; ++row) {
-            double value = 0.0;
-            for (usize element = 0; element < 4U; ++element) {
-                value += static_cast<double>(left.columns[element * 4U + row])
-                    * static_cast<double>(right.columns[column * 4U + element]);
-            }
-            result.columns[column * 4U + row] = static_cast<float>(value);
-        }
-    }
-    return result;
-}
+[[nodiscard]] Mat4 multiply(const Mat4& left, const Mat4& right) noexcept;
 
 [[nodiscard]] inline Mat4 operator*(const Mat4& left, const Mat4& right) noexcept
 {

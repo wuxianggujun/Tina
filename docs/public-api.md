@@ -105,6 +105,29 @@ component，不留兼容别名。第三方静态/动态依赖由 GameSDK 私有�
 
 `Core::buildInfo()` 给出实际链接 archive 的版本/build-id/编译配置；CMake 的 `Tina_BUILD_ID` 与安装的
 `share/Tina/sdk-<Config>.json` 用于对账。Debug/Release archive 分目录且不默认互相回退。
+清单 schema 2 新增 `architectures`，CMake package 以 `Tina_ARCHITECTURES` 暴露同一列表。
+`find_package(Tina)` 会比较目标架构，而不再只比较指针宽度，因此同是 64 位的 x86_64 与 ARM64 不能误配。
+构建 ID 同时覆盖目标架构、xsimd 版本、Runtime SIMD 开关、实际 AVX2 内核与 WASM SIMD128 配置。
+
+## Runtime 引擎新增的 owner-managed 能力
+
+- AssetBundles 按优先级 admission catalog dependency plan，pump 共用 AssetSystem IO，提供逐 bundle
+  ready/byte 进度、强 lease、LRU cache trim 和 bundle 空闲时的 catalog patch。group key 由游戏在存活期间唯一分配。
+- SceneStack 先 lease dependencies 并填充候选 World，只有 populate 与 transform publish 成功才提交。
+  Replace 清除旧的非 persistent committed scene 和 pending load；Persistent 保留；Additive 与 Replace 是状态拥有者显式选择的加载模式。
+- GameComponents<T>、EntityObserver、TransformHistory 和 PrefabPool 都要求 World owner thread。
+  游戏组件与 built-in component 分开拥有；TransformHistory 由固定步后捕获；PrefabPool 只回收本次 spawn 的 entity generations。
+- NavigationMesh3D 使用共享 edge index 的 Y-up walkable triangle 与 portal 中点路径；NavigationAgent3D
+  和 neighbor steering 是 caller-owned utility。它们不进入 World/Physics，也不创建 crowd manager。
+- SpatialIndex3D 根据 World render revision 构建 static/skinned sphere BVH；mutation 后查询返回错误直到 rebuild。
+  MeshLodController3D 应用每实例 mesh/material/submesh 层级并提供 hysteresis，clear 恢复 bind 时 renderer。
+- spatialMix/spatialize 从 listener/emitter 计算距离衰减、pan、Doppler pitch 与 occlusion，再写入现有 voice。
+  Scene2D emitter 由 Runtime 显式绑定到同一 World 的 entity，不隐式创建全局 listener。
+- SimulationReplay 保存有限 tick window 的拥有型 input-action 快照。
+  Prediction<State, Input> 和 ReplicatedSet<State> 是 transport-neutral 状态原语，不会自行发包或连接 Scene。
+
+上述 API 目前保证 owner-thread/生命周期边界，不承诺跨机器浮点确定性、网络协议/序列化、自动 scene streaming
+调度或 crowd pathfinding。include 隔离和行为测试由相应 tina_*_tests target 覆盖。
 
 ## 内部 CMake 编译分组
 
@@ -116,8 +139,8 @@ component，不留兼容别名。第三方静态/动态依赖由 GameSDK 私有�
 | `Tina::GameSDK` | 唯一公开实体静态库，包含全部已启用 Runtime 与 Tina adapter 实现 |
 | `Tina::Text` | Core-only 手绘 `BitmapFont`/`BitmapFontAtlas`、strict UTF-8 scalar layout；无 UI/FreeType/Asset 依赖 |
 | `Tina::Serialization` | Core-only `Codec<T>`、有界 JSON archive、实例级 `TypeRegistry<Base>` 与候选 `ObjectTable<Base>`；不依赖 Save/Scene |
-| `Tina::Core` | Result、time、memory、ID/hash、UTF-8、IO、受限 JSON DOM（`JsonDocument`/`JsonValue`）与 nlohmann-backed `JsonWriter`、diagnostics、compile-time Trace frontend |
-| `Tina::Math` | `Vec2/3/4`、`Quaternion`、列主序右手系 `Mat4`、`Aabb2/3`、`Rect`、`Sphere`、`Plane`、`Ray`、`Frustum` 与几何查询；header-only，见 [Math](math.md) |
+| `Tina::Core` | Result、time、memory、ID/hash、CPU 能力与 SIMD、UTF-8、IO、受限 JSON DOM（`JsonDocument`/`JsonValue`）与 nlohmann-backed `JsonWriter`、diagnostics、compile-time Trace frontend |
+| `Tina::Math` | `Vec2/3/4`、`Quaternion`、列主序右手系 `Mat4`、`Aabb2/3`、`Rect`、`Sphere`、`Plane`、`Ray`、`Frustum`、几何查询与[批量运算](math.md#批量运算)，编入 GameSDK |
 | `Tina::Platform` | Window/Input/PlatformFrame/backend SPI |
 | `Tina::PlatformGlfw` | 可选 GLFW Platform 内部编译分组 |
 | `Tina::PlatformAndroid` | Android Platform adapter（ANativeWindow 以 opaque integer 交接，不链接 libandroid/JNI）；只在 Android 工具链构建的包里存在 |
@@ -188,6 +211,31 @@ Trace frontend 是可供 Runtime/Game SDK consumer 编译的 Tina-owned 公共�
 include。启用 Profile backend 时，公共头只实例化具有 64-byte opaque storage 的 Tina-owned RAII zone，
 第三方对象由 `Tina::TraceTracy` adapter 在该 storage 内构造和销毁；None 仍完全编译消失。zone name 必须是
 string literal，宏传递静态长度与 call-site `SourceLocation`。首切片没有公共 session/capture API。
+
+### CPU 能力与 SIMD
+
+`<tina/core/base/Platform.hpp>` 的 `OperatingSystem` 识别 `Windows/Linux/MacOS/Android/IOS/Web`，
+`Architecture` 识别 `X64/Arm64/Wasm32/Arm64EC/X86/Arm32/Unknown`。`architectureName()` 返回 SDK 元数据使用的
+稳定名称，例如 `x86_64`、`arm64` 与 `wasm32`。枚举只追加值，不改变既有数值。
+
+`<tina/core/cpu/CpuFeatures.hpp>` 的 `cpuFeatures()` 返回进程生命周期内只读的 `CpuFeatures` 引用，字段为
+`architecture`、`sse2`、`sse41`、`sse42`、`avx`、`avx2`、`fma`、`neon` 与 `wasmSimd128`。x86_64 在
+SSE4.1/SSE4.2/AVX/AVX2/FMA 上同时核对 CPUID 与操作系统状态，只有进程可以安全执行时才为 `true`。
+Emscripten 的 `wasmSimd128` 取模块编译期 SIMD128 状态，其他 wasm32 工具链保留 Scalar。该调用不需要
+`EngineHost`、不分配内存，首次初始化后可由任意线程读取。
+
+`<tina/core/cpu/Simd.hpp>` 提供 `Simd::Backend::{Scalar,Sse2,Avx2,Neon,WasmSimd128}`、`Simd::backend()` 与
+`Simd::allFinite(std::span<const float>)`。`backend()` 表示实际编入并选中的内核，不表示硬件的最大能力。
+`allFinite()` 接受任意 float 对齐的借用 span，不要求尾部补齐，空 span 为有限，NaN 与无穷按位拒绝。
+公开头不包含 xsimd、SIMD intrinsic 或编译器 ISA 宏，安装后的消费者也不再查询或链接 xsimd。
+
+解码 PCM、AudioClip cooked payload 和蒙皮矩阵使用 `allFinite`。Math 批量运算与 Audio 常驻 PCM 混音
+复用同一后端选择。AVX2 仅在各模块的独立源文件中启用，SDK 消费者无需添加指令集选项。
+
+`<tina/math/Batch.hpp>` 提供 `transformPoints`、`transformDirections`、`transformVectors`、`lerpVectors`、
+`multiplyMatrices`、`cullSpheres`、`cullBoxes`、`preparePerspectiveCuller` 和 `cullPerspectiveSpheres`。
+各批次的输入输出视图等长，只借用到调用返回，允许同型视图完全原地操作。长度错误或部分重叠时
+返回 `false` 并保留输出。调用矩阵乘法或批量运算需链接 `Tina::GameSDK`。详见 [Math](math.md)。
 
 ### 日志
 

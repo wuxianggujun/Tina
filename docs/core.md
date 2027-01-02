@@ -21,6 +21,7 @@ xxHash、EASTL、spdlog 或平台 SDK 类型。
 | Memory | `MemoryTag`、`MemoryTracker`、`CountingMemoryResource`、owning `FrameArena` |
 | ID | `GenerationId/GenerationPool`、`AssetId` |
 | Hash | 128-bit `ContentHash` 与 PRIVATE XXH3-128 digest adapter |
+| CPU/SIMD | `CpuFeatures`/`cpuFeatures()`、`Simd::backend()` 与无对齐要求的 `Simd::allFinite()`，按目标与运行时能力选择标量或向量内核 |
 | Color | `ColorRgba` / `ColorTransform` 浮点 RGBA 乘加、有限性/透明性检查和插值；精灵语义见 [Rendering](rendering.md#sprite2d-浮点乘加色) |
 | IO/Text | strict UTF-8 helpers、`convertUtf16ToStrictUtf8`、`parseStrictFloat`、有界 `readFile`、`createParentDirectories`、`writeFile` 与 atomic sibling replace；内置 nlohmann/json 驱动的 `JsonDocument`/`JsonValue`/`JsonWriter` |
 
@@ -52,6 +53,33 @@ Editor 设置直接借用 `readFile` 的字节 owner，按完整键匹配并支�
 
 `tools/validation/check_core_types.py` 检查所有第一方源码分支，跳过注释和字符串；
 `tina_core_type_check` 已接入集中验证 target，见 [测试与验证](testing.md)。
+
+## CPU 能力与 SIMD
+
+`<tina/core/cpu/CpuFeatures.hpp>` 提供进程生命周期内只读的 `CpuFeatures`。x86_64 的 SSE2 按 ABI 基线报告，
+SSE4.1、SSE4.2、AVX、AVX2 与 FMA 由 xsimd 的 CPUID/XCR0 查询决定，操作系统未启用 AVX 状态保存时不会
+报告 AVX、AVX2 或 FMA。ARM64 报告 ABI 必备的 NEON。Emscripten WASM32 只有以 `__wasm_simd128__`
+编译时才报告 `wasmSimd128`，其他 wasm32 工具链保留 Scalar。首次调用初始化后不再变化，不需要
+`EngineHost`，也不分配内存。
+
+`<tina/core/cpu/Simd.hpp>` 是 Tina 自己的稳定接口。`Simd::backend()` 返回当前 SDK 实际编入并选中的内核，
+取值为 `Scalar`、`Sse2`、`Avx2`、`Neon` 或 `WasmSimd128`。硬件能力与内核可用性是两个事实，例如机器支持
+AVX2 而构建关闭了 AVX2 时仍返回 `Sse2` 或 `Scalar`。`Simd::allFinite(std::span<const float>)` 检查全部
+样本是否为 IEEE 有限值，空 span 返回 `true`，输入不要求向量对齐也不需要尾部填充，并逐位判断 NaN/无穷，
+包括 signaling NaN，避免触发浮点异常。
+
+音频 cooked payload、解码 PCM 与骨骼蒙皮矩阵共用有限性检查。Core 用 xsimd 14.2.0 查询 CPU 能力，
+Core、[Math](math.md) 和 Audio 私有使用它实现向量内核。AVX2 选项只用于三个独立源文件，
+后端选择器和 SDK 消费者不继承该选项。
+
+| CMake option | 默认 | 语义 |
+| --- | --- | --- |
+| `TINA_ENABLE_CPU_SIMD` | `ON` | 为 Core、Math 与 Audio 编译目标可用的向量内核，关闭后仍保留 Scalar 实现与 CPU 特性查询 |
+| `TINA_ENABLE_AVX2` | `ON` | 在 x86_64 且受支持的编译器上编译独立 AVX2 内核；运行时仍需同时具备 AVX 与 AVX2 |
+| `TINA_WASM_SIMD128` | `OFF` | 为 Emscripten 的非 bgfx Runtime 构建启用 `-msimd128`；bgfx Web 构建自身要求 SIMD128 |
+
+源码和测试接线已完成，跨架构构建与运行验收状态见 [Backlog](backlog.md) 的 `PLATFORM-SIMD-001`，
+架构决策见 [ADR 0071](adr/0071-platform-architecture-and-simd.md)。
 
 ## JSON 文档
 

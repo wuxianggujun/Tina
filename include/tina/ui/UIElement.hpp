@@ -15,6 +15,7 @@
 #include <tina/ui/UIMenu.hpp>
 #include <tina/ui/UIPaint.hpp>
 #include <tina/ui/UIPanel.hpp>
+#include <tina/ui/UIProgressBar.hpp>
 #include <tina/ui/UISemantics.hpp>
 #include <tina/ui/UISplitView.hpp>
 #include <tina/ui/UIStyle.hpp>
@@ -23,6 +24,7 @@
 #include <tina/ui/UIText.hpp>
 #include <tina/ui/UITextEdit.hpp>
 #include <tina/ui/UISwitch.hpp>
+#include <tina/ui/UISlider.hpp>
 #include <tina/ui/UITooltip.hpp>
 #include <tina/ui/UITreeView.hpp>
 #include <tina/ui/UIVirtualGridView.hpp>
@@ -57,6 +59,8 @@ struct UIElementDescriptor final {
     std::optional<UIImageContent> image{};
     std::optional<UITooltipConfig> tooltip{};
     std::optional<UISplitViewConfig> splitView{};
+    std::optional<UISliderOrientation> sliderOrientation{};
+    std::optional<UIProgressBarOrientation> progressBarOrientation{};
     std::optional<UISplitterConfig> splitter{};
     std::optional<UITabViewConfig> tabView{};
     std::optional<UITabConfig> tab{};

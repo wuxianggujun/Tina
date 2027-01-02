@@ -29,8 +29,8 @@ struct Scene2DPhysicsBridgeStats final {
 // Owner-thread bridge between one Scene::World's authored physics components and
 // one PhysicsWorld2D.
 //
-// Physics is authoritative in one direction only: build() reads the authored
-// components once, and applyTo() writes simulated position/angle back into
+// synchronize() reconciles authored changes before a step. Unchanged bodies
+// retain their identities and velocities. applyTo() writes simulated poses into
 // LocalTransform. It never reads transforms back to drive the simulation, because
 // a two-way sync has to define who wins and when, and teleport and CCD semantics
 // then fight each other. A game that wants to move a body calls
@@ -62,6 +62,10 @@ class Scene2DPhysicsBridge final {
                                      Physics2D::PhysicsWorld2D& physicsWorld,
                                      Scene2DPhysicsBridgeConfig config = {});
 
+    // Publish transforms before synchronizing. Failed additions are retryable.
+    [[nodiscard]] Core::Status synchronize(const Scene::World& world,
+                                           Physics2D::PhysicsWorld2D& physicsWorld);
+
     // Copies simulated body transforms into LocalTransform. Call after
     // PhysicsWorld2D::step(); the caller then runs World::updateWorldTransforms()
     // to republish the hierarchy.
@@ -82,12 +86,24 @@ class Scene2DPhysicsBridge final {
     struct BodyEntry final {
         Scene::EntityId entity{};
         Physics2D::PhysicsBodyId body{};
+        Scene::PhysicsBody2D authored{};
         Scene::LocalTransform projected{};
         bool changed = false;
     };
 
     std::vector<BodyEntry> m_bodies{};
-    std::vector<Physics2D::PhysicsShapeId> m_shapes{};
+    struct ShapeEntry final {
+        Scene::EntityId entity{};
+        Physics2D::PhysicsBodyId owner{};
+        Physics2D::PhysicsShapeId shape{};
+        Scene::PhysicsShape2D authored{};
+    };
+    std::vector<ShapeEntry> m_shapes{};
+    Scene2DPhysicsBridgeConfig m_config{};
+    Core::GenerationOwnerToken m_owner{};
+    Physics2D::PhysicsWorld2D* m_physics = nullptr;
+    Core::u64 m_revision = 0;
+    bool m_dirty = true;
     Scene2DPhysicsBridgeStats m_stats{};
 };
 

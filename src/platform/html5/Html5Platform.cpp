@@ -94,15 +94,8 @@ struct QueuedWheel final {
 
 // The browser stops sending keyup once the canvas loses focus, so every held key and
 // button has to be released here or it stays down forever.
-struct QueuedFocusLost final {};
-
-struct QueuedResize final {
-    u32 logicalWidth;
-    u32 logicalHeight;
-    u32 framebufferWidth;
-    u32 framebufferHeight;
-    float scaleX;
-    float scaleY;
+struct QueuedFocus final {
+    bool focused;
 };
 
 // Pointer lock ending is not something the page can refuse: Escape always works. The
@@ -130,8 +123,8 @@ struct QueuedTouch final {
     bool released;
 };
 
-using QueuedEvent = std::variant<QueuedKey, QueuedPointerMove, QueuedPointerButton, QueuedWheel, QueuedFocusLost,
-                                 QueuedResize, QueuedPointerLockChanged, QueuedTouch>;
+using QueuedEvent = std::variant<QueuedKey, QueuedPointerMove, QueuedPointerButton, QueuedWheel, QueuedFocus,
+                                 QueuedPointerLockChanged, QueuedTouch>;
 
 [[nodiscard]] PointerButton pointerButtonFromDomButton(unsigned short domButton) noexcept
 {
@@ -153,12 +146,14 @@ class Html5PlatformBackend final : public Integration::IWindowSurfacePlatformBac
     Html5PlatformBackend(PlatformFrameBuilder frameBuilder, WindowPool windowPool, SurfacePool surfacePool,
                          Integration::WindowSurfaceId surfaceId,
                          std::shared_ptr<Integration::Detail::NativeWindowSurfaceLeaseControl> surfaceLeaseControl,
-                         std::string canvasSelector, WindowMetricsSnapshot metrics, u32 queuedEventLimit) noexcept
+                         std::string canvasSelector, WindowMetricsSnapshot metrics, u32 queuedEventLimit,
+                         bool trackElementSize) noexcept
         : frameBuilder_(std::move(frameBuilder)), windowPool_(std::move(windowPool)),
           surfacePool_(std::move(surfacePool)), surfaceId_(surfaceId),
           surfaceLeaseControl_(std::move(surfaceLeaseControl)), canvasSelector_(std::move(canvasSelector)),
           metrics_(metrics), surfaceSnapshot_(makeSurfaceSnapshot(surfaceId, metrics, 1)),
-          queuedEventLimit_(queuedEventLimit), ownerThread_(std::this_thread::get_id())
+          queuedEventLimit_(queuedEventLimit), ownerThread_(std::this_thread::get_id()),
+          trackElementSize_(trackElementSize)
     {
         input_.window = metrics_.window;
         input_.sourceMetricsRevision = metrics_.revision;
@@ -443,6 +438,42 @@ class Html5PlatformBackend final : public Integration::IWindowSurfacePlatformBac
         return Core::success();
     }
 
+    // A CSS layout change or a new device pixel ratio need not fire a window resize.
+    // Sample once per poll, outside the bounded input queue. Leave the last usable
+    // dimensions in place while the host temporarily hides the canvas.
+    [[nodiscard]] bool refreshCanvasSize() noexcept
+    {
+        double width = 0.0;
+        double height = 0.0;
+        if (!trackElementSize_ ||
+            emscripten_get_element_css_size(canvasSelector_.c_str(), &width, &height) != EMSCRIPTEN_RESULT_SUCCESS ||
+            !(width >= 1.0 && height >= 1.0))
+        {
+            return false;
+        }
+        const double ratio = emscripten_get_device_pixel_ratio();
+        const auto scale = static_cast<float>(ratio > 0.0 ? ratio : 1.0);
+        const LogicalExtent logical{static_cast<u32>(width), static_cast<u32>(height)};
+        const FramebufferExtent pixels{static_cast<u32>(width * scale), static_cast<u32>(height * scale)};
+        const ContentScale contentScale{scale, scale};
+        if (pixels.width == 0 || pixels.height == 0 ||
+            (logical == metrics_.logicalExtent && pixels == metrics_.framebufferExtent && contentScale == metrics_.contentScale))
+        {
+            return false;
+        }
+        if (pixels != metrics_.framebufferExtent &&
+            emscripten_set_canvas_element_size(canvasSelector_.c_str(), static_cast<int>(pixels.width),
+                                               static_cast<int>(pixels.height)) != EMSCRIPTEN_RESULT_SUCCESS)
+        {
+            return false;
+        }
+        metrics_.logicalExtent = logical;
+        metrics_.framebufferExtent = pixels;
+        metrics_.contentScale = contentScale;
+        metrics_.safeInsets = readCssSafeInsets();
+        return true;
+    }
+
     PlatformFrameBuilder frameBuilder_;
     WindowPool windowPool_;
     SurfacePool surfacePool_;
@@ -457,6 +488,7 @@ class Html5PlatformBackend final : public Integration::IWindowSurfacePlatformBac
     u32 queuedEventLimit_ = 0;
     u64 nextFrameId_ = 1;
     std::thread::id ownerThread_{};
+    bool trackElementSize_ = true;
     PointerCaptureMode requestedCapture_ = PointerCaptureMode::Free;
     bool pointerLockActive_ = false;
     // Set when a Locked request is waiting for the user gesture the browser requires.
@@ -542,7 +574,7 @@ Core::Result<PlatformPollResult> Html5PlatformBackend::pollFrame()
         releaseAllTouchSlots();
     }
 
-    bool metricsChanged = false;
+    bool metricsChanged = refreshCanvasSize();
     while (!queuedEvents_.empty())
     {
         const QueuedEvent event = std::move(queuedEvents_.front());
@@ -656,20 +688,14 @@ Core::Result<PlatformPollResult> Html5PlatformBackend::pollFrame()
             pointer.present = !touch->released;
             continue;
         }
-        if (std::holds_alternative<QueuedFocusLost>(event))
+        if (const auto* focus = std::get_if<QueuedFocus>(&event); focus != nullptr)
         {
-            metrics_.focused = false;
-            metricsChanged = true;
-            (void)cancelAllHeldInput(InputCancelReason::FocusLost);
-            continue;
-        }
-        if (const auto* resize = std::get_if<QueuedResize>(&event); resize != nullptr)
-        {
-            metrics_.logicalExtent = LogicalExtent{resize->logicalWidth, resize->logicalHeight};
-            metrics_.framebufferExtent = FramebufferExtent{resize->framebufferWidth, resize->framebufferHeight};
-            metrics_.contentScale = ContentScale{resize->scaleX, resize->scaleY};
-            metrics_.safeInsets = readCssSafeInsets();
-            metricsChanged = true;
+            metricsChanged |= metrics_.focused != focus->focused;
+            metrics_.focused = focus->focused;
+            if (!focus->focused)
+            {
+                (void)cancelAllHeldInput(InputCancelReason::FocusLost);
+            }
             continue;
         }
         if (const auto* lock = std::get_if<QueuedPointerLockChanged>(&event); lock != nullptr)
@@ -938,9 +964,9 @@ EM_BOOL onTouch(int eventType, const EmscriptenTouchEvent* event, void* userData
     return EM_TRUE;
 }
 
-EM_BOOL onBlur(int /*eventType*/, const EmscriptenFocusEvent* /*event*/, void* userData) noexcept
+EM_BOOL onFocusChanged(int eventType, const EmscriptenFocusEvent* /*event*/, void* userData) noexcept
 {
-    backendFrom(userData)->enqueue(QueuedFocusLost{});
+    backendFrom(userData)->enqueue(QueuedFocus{.focused = eventType == EMSCRIPTEN_EVENT_FOCUS});
     return EM_FALSE;
 }
 
@@ -969,7 +995,8 @@ void Html5PlatformBackend::registerCallbacks() noexcept
     emscripten_set_touchmove_callback(target, this, EM_FALSE, onTouch);
     emscripten_set_touchend_callback(target, this, EM_FALSE, onTouch);
     emscripten_set_touchcancel_callback(target, this, EM_FALSE, onTouch);
-    emscripten_set_blur_callback(target, this, EM_FALSE, onBlur);
+    emscripten_set_blur_callback(target, this, EM_FALSE, onFocusChanged);
+    emscripten_set_focus_callback(target, this, EM_FALSE, onFocusChanged);
     emscripten_set_pointerlockchange_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, this, EM_FALSE, onPointerLockChange);
     callbacksRegistered_ = true;
 }
@@ -994,6 +1021,7 @@ void Html5PlatformBackend::unregisterCallbacks() noexcept
     emscripten_set_touchend_callback(target, nullptr, EM_FALSE, nullptr);
     emscripten_set_touchcancel_callback(target, nullptr, EM_FALSE, nullptr);
     emscripten_set_blur_callback(target, nullptr, EM_FALSE, nullptr);
+    emscripten_set_focus_callback(target, nullptr, EM_FALSE, nullptr);
     emscripten_set_pointerlockchange_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, nullptr, EM_FALSE, nullptr);
     callbacksRegistered_ = false;
 }
@@ -1093,7 +1121,7 @@ Core::Result<std::unique_ptr<Html5PlatformBackend>> createHtml5Backend(const Htm
     auto backend = std::unique_ptr<Html5PlatformBackend>(new (std::nothrow) Html5PlatformBackend(
         std::move(*frameBuilder), std::move(*windowPool), std::move(*surfacePool), *surfaceId,
         std::move(surfaceLeaseControl), params.canvasSelector, metrics,
-        params.base.frameCapacities.inputTransitionCapacity));
+        params.base.frameCapacities.inputTransitionCapacity, params.trackElementSize));
     if (backend == nullptr)
     {
         return Core::failure(Core::CoreErrorCode::OutOfMemory, "The HTML5 platform backend allocation failed");

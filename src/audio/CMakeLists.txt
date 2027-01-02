@@ -3,6 +3,7 @@ set(TINA_AUDIO_PUBLIC_HEADERS
     ${PROJECT_SOURCE_DIR}/include/tina/audio/AudioDecode.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/audio/AudioEncode.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/audio/AudioEngine.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/audio/SpatialAudio.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/audio/EncodedPcmStreamer.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/audio/AudioErrors.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/audio/AudioIds.hpp
@@ -12,6 +13,9 @@ set(TINA_AUDIO_PUBLIC_HEADERS
 tina_add_runtime_module(tina_audio
     ${TINA_AUDIO_PUBLIC_HEADERS}
     AudioEngine.cpp
+    kernels/PcmMix.cpp
+    kernels/PcmMix.hpp
+    kernels/PcmMixBatch.hpp
     EncodedPcmStreamer.cpp
     decode/AudioDecode.cpp
     decode/PcmDecode.hpp
@@ -25,6 +29,7 @@ tina_add_runtime_module(tina_audio
     ${PROJECT_SOURCE_DIR}/thirdparty/miniaudio_decoders/libopus/miniaudio_libopus.h
 )
 add_library(Tina::Audio ALIAS tina_audio)
+tina_simd_sources(tina_audio kernels/PcmMix.cpp kernels/PcmMixAvx2.cpp)
 
 target_compile_features(tina_audio PUBLIC cxx_std_23)
 target_include_directories(tina_audio PUBLIC ${PROJECT_SOURCE_DIR}/include)
@@ -44,7 +49,9 @@ target_link_libraries(tina_audio
 if(UNIX AND NOT APPLE)
     target_link_libraries(tina_audio PRIVATE m)
     if(NOT ANDROID)
-        find_package(Threads REQUIRED)
+        # The parent directory links the aggregate GameSDK archive. A directory-local
+        # imported target is invisible there, including on wasm32-emscripten.
+        find_package(Threads REQUIRED GLOBAL)
         target_link_libraries(tina_audio PRIVATE Threads::Threads)
         if(TINA_BUILD_AUDIO_MINIAUDIO)
             target_link_libraries(tina_audio PRIVATE ${CMAKE_DL_LIBS})

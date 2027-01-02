@@ -3,6 +3,7 @@
   "name": "tina",
   "version-string": "0.6.0",
   "dependencies": [
+    {"name": "xsimd", "version>=": "14.2.0"},
     {"name": "miniaudio", "version>=": "0.11.25"},
     "libvorbis",
     {"name": "opusfile", "default-features": false}

@@ -1,4 +1,5 @@
 #include <tina/audio/AudioEngine.hpp>
+#include "kernels/PcmMix.hpp"
 
 #include <tina/audio/AudioErrors.hpp>
 #include <tina/core/id/GenerationPool.hpp>
@@ -1503,7 +1504,36 @@ struct AudioEngine::Impl final {
             const Core::u32 stepFraction = static_cast<Core::u32>(stepQ32 & 0xFFFF'FFFFULL);
 
             bool stoppedByFade = false;
-            for (Core::u32 f = 0; f < outFrames; ++f)
+            Core::u32 f = 0;
+            // A resident clip at integral, unit pitch can be consumed in whole
+            // runs. Streaming publication, interpolation and fades stay per-frame.
+            if (!streaming && !fadeActive && channels == outChannels && cursorFraction == 0 &&
+                stepWhole == 1 && stepFraction == 0)
+            {
+                const float gain = busGain * currentVoiceGain;
+                const float left = channels == 1 || pan <= 0.0F ? 1.0F : 1.0F - pan;
+                const float right = channels == 1 || pan >= 0.0F ? 1.0F : 1.0F + pan;
+                const auto end = looping ? loopEnd : clipFrameCount;
+                while (f < outFrames)
+                {
+                    if (cursorFrame >= end)
+                    {
+                        if (!looping) break;
+                        cursorFrame = loopStart + (cursorFrame - loopStart) % (end - loopStart);
+                    }
+                    const auto run = static_cast<Core::u32>((std::min)(end - cursorFrame,
+                        static_cast<Core::u64>(outFrames - f)));
+                    mixPcm(interleavedOut + static_cast<Core::usize>(f) * channels,
+                           clipFrames + cursorFrame * channels,
+                           static_cast<Core::usize>(run) * channels, gain, left, right);
+                    f += run;
+                    cursorFrame += run;
+                    if (looping && cursorFrame == end) cursorFrame = loopStart;
+                }
+                // The common epilogue publishes the cursor and finishes EOF once.
+                f = outFrames;
+            }
+            for (; f < outFrames; ++f)
             {
                 if (fadeActive)
                 {
@@ -1807,6 +1837,7 @@ struct AudioEngine::Impl final {
     }
 
     AudioEngineConfig config{};
+    const Detail::MixPcm mixPcm = Detail::selectPcmMixer();
     VoicePool voices;
     FixedRing<AudioCommand> commands{};
     FixedRing<AudioCompletion> completions{};

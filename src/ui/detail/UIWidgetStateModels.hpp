@@ -35,6 +35,7 @@ struct ProgressBarState final {
     float maxValue = 1.0F;
     float value = 0.0F;
     UIProgressBarPaint paint{};
+    UIProgressBarOrientation orientation = UIProgressBarOrientation::Horizontal;
 };
 
 struct RadioButtonState final {

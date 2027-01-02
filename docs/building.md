@@ -99,10 +99,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\docs\CheckDocs.ps1
 | `linux-clang22-vnext-platform-sanitize` | Clang GLFW/X11 + sanitizer | `tests;platform-glfw` |
 | `linux-clang22-vnext-platform-wayland-sanitize` | Clang GLFW/Wayland + sanitizer | `tests;platform-glfw;wayland` |
 
-上表为 vNext configurePresets 全量。此外 `CMakePresets.json` 还保留 `windows-msvc`、
-`windows-msvc-vs2022`、`linux-ninja`、`linux-wayland` 四个非 vNext 条目，以及 hidden 的 `base`。
-每个 preset 名必须逐字取自 `CMakePresets.json`。拼错 `--preset` 会立刻报错；拼错 `--target`
+上表列出主要 vNext 产品与验证图。完整且唯一的清单以仓库根 `CMakePresets.json` 和
+`cmake --list-presets` 为准。每个 preset 名必须逐字取自其中。拼错 `--preset` 会立刻报错；拼错 `--target`
 只会静默地什么都不构建（CMake 对未知 target 不报错，看起来一切正常，实际测的是陈旧二进制）。
+
+Runtime SDK 与架构目标另有以下 preset。它们只构建 `tina_game_sdk`，关闭 Editor、示例、测试、host tools、
+shader 与 bgfx，用于验证 Core 架构边界和移动/Web 发行输入。
+
+| Preset | 目标与工具链 | 说明 |
+| --- | --- | --- |
+| `windows-arm64-sdk` | Windows ARM64，MSVC，`arm64-windows` | 与 x64 使用同一 Runtime SDK target，不继承 x64 产物 |
+| `linux-native-sdk` | Linux 本机架构 | Ninja Release；x86_64 或 ARM64 由当前编译器决定。交叉编译应显式传对应 toolchain，不把本机 preset 当交叉工具链 |
+| `macos-arm64-sdk` | macOS ARM64，`arm64-osx` | 独立架构 SDK，`Tina_ARCHITECTURES` 记录 `arm64` |
+| `macos-x64-sdk` | macOS x86_64，`x64-osx` | 独立架构 SDK，`Tina_ARCHITECTURES` 记录 `x86_64` |
+| `ios-arm64-sdk` | iOS device arm64，Xcode/iphoneos，`arm64-ios` | 只构建无渲染器的 Runtime SDK；需在 macOS 配置 |
+| `wasm32-emscripten-simd` | WASM32，Emscripten，`-msimd128` | 同时继承 `runtime-sdk` 与 `wasm32-emscripten` 并打开 `TINA_WASM_SIMD128`，浏览器需要 WebAssembly SIMD128 |
+
+`windows-msvc`、`windows-msvc-vs2022`、`linux-ninja`、`linux-wayland` 等基础条目继续保留，hidden 的 `base`、
+`runtime-sdk` 由其他 preset 继承。
 
 `TINA_BUILD_UI_FREETYPE`、`TINA_BUILD_AUDIO_MINIAUDIO`、`TINA_BUILD_PHYSICS2D`、
 `TINA_BUILD_PLATFORM_GLFW` 和 `TINA_BUILD_RENDER_BGFX` 必须与相应 manifest feature 同时启用；
@@ -755,6 +769,11 @@ export TMP='C:\Temp\gradle' TEMP='C:\Temp\gradle'
 变量。不导出时 AGP 只报「cmake.exe finished with non-zero exit value 1」，**真正的 vcpkg 错误不出现在
 gradle 输出里**；把同一条 cmake 命令单独跑一遍才能看到。这与上一节交叉编译的坑是同一条。
 
+**Android 默认同时打包 `arm64-v8a` 与 `x86_64`。** 需要单一 ABI 时传
+`-Ptina.abis=arm64-v8a` 或 `-Ptina.abis=x86_64`，也可用逗号同时列出两者。该 Gradle property 同时约束
+原生 target 配置与 APK/AAB 的 `abiFilters`，空值、重复项、`armeabi-v7a`、`x86` 等未支持值直接失败，
+因此不会出现编译了 arm64 却把陈旧 x86_64 `.so` 一起打进包的情况。
+
 然后：
 
 ```bash
@@ -766,6 +785,10 @@ cd android
 
 # 不带渲染器：APK 可装可跑，画面空白，只验证平台桥。
 ./gradlew :app:assembleDebug
+
+# 只构建并打包一个 ABI；不传属性时保留 arm64-v8a 与 x86_64。
+./gradlew :app:assembleRelease -Ptina.abis=arm64-v8a
+./gradlew :app:assembleRelease -Ptina.abis=x86_64
 
 # 带渲染器：需要一个**宿主** shaderc（构建期工具，交叉构建产不出可用的），
 # 任一桌面 bgfx 构建树里都有现成的。
@@ -884,6 +907,9 @@ x86_64 上均**零 error**；编进去的是真实实现而非空壳 —— `ren
 | `TINA_BUILD_UI_FREETYPE` | OFF | 私有 FreeType rasterizer |
 | `TINA_BUILD_AUDIO_MINIAUDIO` | OFF | 私有 miniaudio adapter |
 | `TINA_BUILD_PHYSICS2D` | OFF | 可选 Box2D 模块 |
+| `TINA_ENABLE_CPU_SIMD` | ON | Core、Math、Audio 按目标编译可用的 SIMD 内核，OFF 时保留 Scalar 与 CPU 能力查询 |
+| `TINA_ENABLE_AVX2` | ON | x86_64 且编译器受支持时编译独立 AVX2 内核；运行时仍检查 AVX/AVX2 |
+| `TINA_WASM_SIMD128` | OFF | Emscripten 非 bgfx Runtime 构建启用 `-msimd128`；bgfx Web 自身要求 SIMD128 |
 | `TINA_ENABLE_SANITIZERS` | OFF | Unix GCC/Clang ASan/UBSan |
 | `TINA_BUILD_BENCHMARKS` | OFF | 打开时构建 `tina_bench`；examples 开启时也会构建 |
 | `TINA_TRACE_BACKEND` | `none` | 编译期 Trace backend；支持 `none` / `tracy`，后者要求 `profile-tracy` manifest feature |

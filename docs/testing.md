@@ -734,14 +734,14 @@ preedit/candidate placement 是独立后置平台项。
 | `tina_tests` | Core、Platform contract、Task、Runtime、NullRender、Input/Action、header isolation | 基础图 |
 | `tina_text_tests` | BitmapFont/Atlas 所有权、Unicode/fallback/kerning、布局与 scratch/容量、header isolation | 基础图，无 FreeType 依赖 |
 | `tina_serialization_tests` | Codec/JSON envelope、边界/重复字段/异常、TypeRegistry、ObjectId 图与 SaveStore 字节往返、header isolation | 基础图 |
-| `tina_math_tests` | `Vec`/`Quaternion`/`Mat4`/`Aabb`/`Rect`/`Sphere`/`Plane`/`Ray`/`Frustum`、退化输入 fail-closed、列主序与 clip 深度约定、header isolation，以及与被删实现逐元素比对的四个数值等价性回归 | 基础图 |
+| `tina_math_tests` | 向量、四元数、矩阵、几何查询、退化输入、列主序与深度、头文件隔离、四个历史数值回归及批量尾部、原地写回、重叠拒绝、矩阵精度与剔除边界 | 基础图 |
 | `tina_save_tests` | `SaveStore` 槽位读写/备份晋升/revision 递增、损坏回退与 repair、gameId 隔离、owner-thread 与单事务闭锁、async 句柄一次性语义；`SaveMigrationPipeline` 确定性单边图、缺失路径与越界步骤、payload 上限、抛异常步骤收敛 | 基础图 |
 | `tina_editor_tests` | Editor authoring document/tab/undo、Marquee、Transform gizmo、Viewport grid/navigation，以及 3D 单击拾取的 ray 构造、最近命中决胜、偏移包围球与退化输入 fail-closed（`EditorViewportPickTest`） | `TINA_BUILD_EDITOR=ON`（顶层默认 ON）|
 | `tina_editor_app_tests` | Editor 桌面 app 层：composite image resolver、source-import ingress/selection/service/launch options、Linux file dialog | `TINA_BUILD_EDITOR=ON` + `TINA_BUILD_PLATFORM_GLFW=ON` + `TINA_BUILD_RENDER_BGFX=ON` |
 | `tina_gameplay_tests` | Gameplay 模块：Action authoring/runner、Easing、Scheduler、Signal，以及每个公开头一个 TU 的 header isolation | 基础图 |
 | `tina_animation3d_tests` | Skeleton3D、ClipSampler3D、PoseBlend3D、AnimationGraph3D、IkSolver3D | 基础图 |
 | `tina_platform_android_tests` | Android backend 纯契约断言（无窗口/GPU/JNI）：输入桥、IME preedit 状态机、touch/key 计数；可交叉编译后 push 到设备直接运行 | `ANDROID`（交叉编译；宿主无 preset）|
-| `tina_bench_tests` | `tina_bench` UI benchmark workload 的契约测试 | `TINA_BUILD_BENCHMARKS=ON` 或 `TINA_BUILD_EXAMPLES=ON` |
+| `tina_bench_tests` | `tina_bench` 的 UI 工作负载和 SIMD 报告契约 | `TINA_BUILD_BENCHMARKS=ON` 或 `TINA_BUILD_EXAMPLES=ON` |
 | `tina_ui_tests` | UI tree/layout/hit/route/paint/semantics、Widget、文本/Glyph | 基础图 |
 | `tina_runtime_ui_tests` | Runtime UI owner/capability/route/layout/display handoff | 基础图 |
 | `tina_ui_render_integration_tests` | committed UI paint → Render DisplayList | 基础图 |
@@ -752,7 +752,7 @@ preedit/candidate placement 是独立后置平台项。
 | `tina_navigation2d_tests` | Grid 坐标/cost/blocker/revision、确定性 A*、路径平滑/跟随/Agent、共享 Flow field、工作区分配失败/移动与 TileMap 转换 | 基础图 |
 | `tina_navigation3d_tests` | 体素索引布局三轴独立、可站立性（净空+支撑）、无隐式地板、agent profile 边界、blocker 引用计数/stale id、台阶与坠落上限、对角全高净空、分配失败注入与稳态零分配 | 基础图 |
 | `tina_localization_tests` | 单 locale 表的 key 解析、缺失翻译与未知 key 分开、容量与非法数据 fail closed | 基础图 |
-| `tina_audio_tests` | backend-neutral AudioEngine/voice/bus/command/completion | 基础图 |
+| `tina_audio_tests` | AudioEngine、voice、bus、command、completion，单声道与交错立体声 PCM 的增益、声像及批量尾部 | 基础图 |
 | `tina_network_tests` | 数值地址解析、UDP、readiness poller、TCP 连接与 listener、HTTP/1.1、WebSocket 帧与握手原语、DNS。全部在 loopback，使用 ephemeral 端口故可并行 | 基础图 |
 | `tina_platform_glfw_tests` | GLFW adapter 与 WindowSurface | `TINA_BUILD_PLATFORM_GLFW=ON` |
 | `tina_render_bgfx_tests` | bgfx lifecycle、2D/3D/UI geometry/resource | `TINA_BUILD_RENDER_BGFX=ON` |
@@ -971,6 +971,17 @@ artifact，解包到新 prefix，执行 hash/header/path 扫描，再要求 conf
 Windows tip moved-prefix 再证（GameSDK / PlatformGlfw / DesktopBootstrap / AudioMiniaudio）见
 [sdk-001-windows-consumer-evidence.md](evidence/sdk-001-windows-consumer-evidence.md)。
 Linux tip Docker + 跨发行版 tip 见 [docker-tip-evidence-20260803.md](evidence/docker-tip-evidence-20260803.md)。
+
+## SIMD 固定负载
+
+`tina_bench` 的 `--workload=simd_math_v1` 覆盖 7、64、257、4096 个元素的点变换、向量插值、矩阵调色板、
+相机球剔除与 AABB 剔除。`--workload=simd_pcm_v1` 覆盖对齐和偏移输入、不同位置的非有限值、短调用
+分派和交错立体声混音。报告的 `fingerprint` 中有目标架构与所选后端，每项记录元素数及耗时。
+
+做性能对照时，固定机器、编译器、Release 配置、`--seed`、`--warmup` 与 `--samples`，分别比较
+`TINA_ENABLE_CPU_SIMD=OFF` 和默认构建。在 x86_64 上可再用 `TINA_ENABLE_AVX2=OFF` 单独观察 SSE2。
+PCM 会按可用后端增减测量项，应对齐 `cases` 内的操作、长度、偏移和无效值位置逐项比较。
+结果的 `conclusion` 为 `provisional`。编译、功能回归和性能测量分别记录。
 
 ## UI performance quick run
 

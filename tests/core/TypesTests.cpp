@@ -28,7 +28,14 @@ TEST(TypesTest, PlatformAndIntegerAliasesMatchTheProcess)
     static_assert(Core::CurrentCompiler != Core::Compiler::Unknown);
 
     EXPECT_EQ(sizeof(uintptr), sizeof(void*));
-    EXPECT_TRUE(Core::IsWindows || Core::IsLinux || Core::IsMacOS);
+    EXPECT_EQ(Core::IsWindows + Core::IsLinux + Core::IsMacOS + Core::IsAndroid + Core::IsIOS + Core::IsWeb, 1);
+#if defined(__ANDROID__)
+    static_assert(Core::IsAndroid && !Core::IsLinux);
+#elif defined(__EMSCRIPTEN__)
+    static_assert(Core::IsWeb && Core::CurrentArchitecture == Core::Architecture::Wasm32);
+#elif defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
+    static_assert(Core::IsIOS && !Core::IsMacOS);
+#endif
 }
 
 TEST(TypesTest, CoreNamesAreTheSameCanonicalTypesNotWrappers)

@@ -6,10 +6,10 @@
 #include "libvorbis/miniaudio_libvorbis.h"
 
 #include <tina/audio/AudioErrors.hpp>
+#include <tina/core/cpu/Simd.hpp>
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -248,7 +248,7 @@ Core::Result<Core::u64> AudioDecoder::readPcm(std::span<float> interleavedOut) n
     }
     const auto samples = std::span<const float>{interleavedOut.data(),
                                                 static_cast<Core::usize>(framesRead) * channels};
-    if (!std::all_of(samples.begin(), samples.end(), [](float sample) { return std::isfinite(sample); }))
+    if (!Core::Simd::allFinite(samples))
     {
         return Core::failure(AudioErrorCode::DecodeFailed, "Decoded PCM contains a non-finite sample");
     }

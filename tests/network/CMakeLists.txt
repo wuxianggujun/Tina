@@ -4,6 +4,7 @@ set(TINA_NETWORK_HEADER_ISOLATION_SOURCES
     header_isolation/HttpClientHeader.cpp
     header_isolation/NetworkEndpointHeader.cpp
     header_isolation/NetworkErrorsHeader.cpp
+    header_isolation/PredictionHeader.cpp
     header_isolation/TcpConnectionHeader.cpp
     header_isolation/TcpListenerHeader.cpp
     header_isolation/UdpSocketHeader.cpp
@@ -33,6 +34,7 @@ add_executable(tina_network_tests
     TcpListenerTests.cpp
     UdpSocketTests.cpp
     WebSocketTests.cpp
+    PredictionTests.cpp
     $<TARGET_OBJECTS:tina_network_header_isolation>
 )
 target_compile_features(tina_network_tests PRIVATE cxx_std_23)

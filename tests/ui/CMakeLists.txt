@@ -14,6 +14,7 @@ add_executable(tina_ui_tests
     UISwitchTests.cpp
     UICommandPressLatchTests.cpp
     UIControlGeometryTests.cpp
+    UIControlRecipesTests.cpp
     UIControlPaintEmitterTests.cpp
     UIControlValuePrimitivesTests.cpp
     UIVirtualStickTests.cpp
@@ -122,6 +123,7 @@ add_executable(tina_ui_tests
     header_isolation/UITreeViewHeader.cpp
     header_isolation/UITilePaletteHeader.cpp
     header_isolation/UIControlBindingHeader.cpp
+    header_isolation/UIControlRecipesHeader.cpp
     header_isolation/UIDockLayoutHeader.cpp
     header_isolation/UIDragDropHeader.cpp
     header_isolation/UIPropertyGridHeader.cpp

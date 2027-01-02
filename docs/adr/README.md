@@ -5,6 +5,9 @@ ADR 记录处于提议、接受、被替代或拒绝状态的架构决定。主�
 
 | ADR | 状态 | 决定 |
 | --- | --- | --- |
+| [0073](0073-owner-managed-gameplay-runtime.md) | Proposed | scene/load、资产 bundle、entity auxiliary data、Spatial/LOD、导航、音频定位、回放/预测由明确的 State、World 或 manager owner 驱动；不增全局服务定位器 |
+| [0072](0072-math-batch-kernels.md) | Accepted | Math 批量运算编入 GameSDK，按 Core 选定的后端进行变换、插值、矩阵乘法和剔除。部分替代 0035 |
+| [0071](0071-platform-architecture-and-simd.md) | Accepted | x86_64、ARM64 原生目标与 WASM32 Web 目标。SDK 按目标切片校验，Core 选择后端，xsimd 保持私有，AVX2 独立编译，bgfx 入口检查 SSE4.2 |
 | [0070](0070-encoded-stream-opus-thread.md) | Accepted | EncodedStream cook 转 Ogg Opus；专用解码线程 + 分页读；Editor Import Stream Audio。部分替代 0069 的 owner-thread/不转码边界 |
 | [0069](0069-audio-clip-residency.md) | Accepted | AudioClip v2 显式 MemoryPcm / EncodedStream；callback 仍只读 PCM；v1 拒绝；SDK 0.5.0。部分替代 0061 的 catalog 整段 PCM 驻留 |
 | [0068](0068-prefab2d-catalog-instances.md) | Accepted | Prefab2D cooked Catalog 资产 + PrefabInstance2D World2D 节点；`instantiateWorld2DSnapshot` 展开实例；World2D 仍为 v9；拒绝 2D 文件模板双轨与 nested override |
@@ -62,7 +65,7 @@ ADR 记录处于提议、接受、被替代或拒绝状态的架构决定。主�
 | [0032](0032-mobile-platform-contract-boundaries.md) | Proposed | 移动端（Android/iOS）需要扩宽的六个桌面契约、先扩契约后写后端的顺序，以及删除死的 shader cmake |
 | [0033](0033-network-module-boundaries.md) | Accepted | 传输统一用 owner-thread readiness 多路复用而非 worker 池；DNS 是唯一线程例外且用 `scheduleIo` 而非 `postMain`；TLS 信任锚取平台 store、不内嵌 bundle |
 | [0034](0034-native-surface-rebind.md) | Accepted | native binding 变化是 surface **事件**而非 `Suspended` 状态；bgfx 实测允许 init 后更换 nwh，故 rebind 只需 `setPlatformData` + `reset`，device 资源与 Lease 全部存活。取代 ADR 0020 的「不支持 live native rebind」 |
-| [0035](0035-math-module-boundaries.md) | Accepted | `Tina::Math` 是几何类型的唯一定义点；header-only、列主序右手系、失败用 `optional` 不占 `ErrorDomain`，旧 `Scene::Vec3`/`PhysicsVec2` 直接删除 |
+| [0035](0035-math-module-boundaries.md) | Accepted（模块形态和 SIMD 范围由 [0072](0072-math-batch-kernels.md) 部分替代） | `Tina::Math` 统一几何类型，列主序右手系，失败用 `optional` 或 `bool`，删除旧 `Scene::Vec3` 和 `PhysicsVec2` |
 | [0036](0036-gameplay-tooling-boundaries.md) | Accepted（容量由 0065 部分替代） | `Tina::Gameplay` 只依赖 Core+Math 提供 timer/tween/sequence 与 `Signal<T>`；delta 由调用方给、余量携带而积压丢弃并计数、重入返回 `ReentrantDispatch`；tween 写目标是 setter 回调而非 Scene 属性枚举 |
 | [0037](0037-animation3d-graph-boundaries.md) | Accepted | `Tina::Animation3D` 在 `Animator3D` 旁建立 pose 图：local-space pose、crossfade/状态机/blend tree/layer+mask/root motion/两骨 IK；SkinnedMesh wire 提到 v2 加骨骼名称，因 cooked joint index 是不可反推的排列 |
 | [0038](0038-json-writer-without-json-library.md) | Accepted（历史） | 记录最初的手写 header-only `Core::JsonWriter` 迁移背景与诊断报告字节约束；实现选择已由 0047 统一迁移到 nlohmann/json |

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <tina/ui/UIListView.hpp>
+#include <tina/ui/UIProgressBar.hpp>
 #include <tina/ui/UIScrollView.hpp>
 #include <tina/ui/UISlider.hpp>
 #include <tina/ui/UITreeView.hpp>
@@ -23,10 +24,13 @@ struct ScrollBarPointerHit final {
 };
 
 struct SliderTrackGeometry final {
+    bool vertical = false;
     float trackThickness = 0.0F;
     float thumbExtent = 0.0F;
     float startCenterX = 0.0F;
     float endCenterX = 0.0F;
+    float startCenterY = 0.0F;
+    float endCenterY = 0.0F;
 };
 
 struct SliderPaintGeometry final {
@@ -58,10 +62,15 @@ struct TreeViewDisclosureStyle final {
 
 [[nodiscard]] float normalizedRangeFraction(float value, float minValue,
                                             float maxValue) noexcept;
+[[nodiscard]] UILogicalRect progressBarFillGeometry(
+    UILogicalRect worldRect, float fraction,
+    UIProgressBarOrientation orientation) noexcept;
 [[nodiscard]] SliderTrackGeometry sliderTrackGeometry(
-    UILogicalRect worldRect, const UISliderPaint& paint) noexcept;
+    UILogicalRect worldRect, const UISliderPaint& paint,
+    UISliderOrientation orientation = UISliderOrientation::Horizontal) noexcept;
 [[nodiscard]] SliderPaintGeometry sliderPaintGeometry(
     UILogicalRect worldRect, float minValue, float maxValue, float value,
-    const UISliderPaint& paint) noexcept;
+    const UISliderPaint& paint,
+    UISliderOrientation orientation = UISliderOrientation::Horizontal) noexcept;
 
 } // namespace Tina::UI::Detail

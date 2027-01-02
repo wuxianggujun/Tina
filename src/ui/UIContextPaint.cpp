@@ -233,7 +233,8 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
                 controlColor(paint.checkedIndicatorColor));
         }
     } else if (record != nullptr && record->kind == BuiltinElementKind::Slider &&
-               nodeIndex < sliderPaintsByNodeIndex.size())
+               nodeIndex < sliderPaintsByNodeIndex.size() &&
+               nodeIndex < sliderOrientationsByNodeIndex.size())
     {
         const Detail::UIRangeInputState* range = behaviorStateStorage.tryRangeInputState(nodeIndex);
         if (range == nullptr)
@@ -242,7 +243,8 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         }
         const UISliderPaint& paint = sliderPaintsByNodeIndex[nodeIndex];
         const SliderPaintGeometry geometry = sliderPaintGeometry(layoutEntry.worldRect, range->minValue,
-                                                                 range->maxValue, range->value, paint);
+                                                                 range->maxValue, range->value, paint,
+                                                                 sliderOrientationsByNodeIndex[nodeIndex]);
         const UILogicalCornerRadii trackRadii =
             UILogicalCornerRadii::uniform(paint.trackThickness * 0.5F);
         const UILogicalCornerRadii thumbRadii =
@@ -597,13 +599,8 @@ UIContext::Impl::resolveControlPaintBatch(const UICommittedLayoutEntry& layoutEn
         const float fraction = normalizedRangeFraction(progress.value, progress.minValue, progress.maxValue);
         if (fraction > 0.0F)
         {
-            add(
-                UILogicalRect{
-                    .x = layoutEntry.worldRect.x,
-                    .y = layoutEntry.worldRect.y,
-                    .width = normalizeFloat(layoutEntry.worldRect.width * fraction),
-                    .height = layoutEntry.worldRect.height,
-                },
+            add(progressBarFillGeometry(layoutEntry.worldRect, fraction,
+                                        progress.orientation),
                 controlColor(progress.paint.fillColor));
         }
     } else if (record != nullptr && record->kind == BuiltinElementKind::RadioButton &&

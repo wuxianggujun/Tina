@@ -64,7 +64,15 @@ target_link_libraries(tina_render PRIVATE
 set_target_properties(tina_render PROPERTIES CXX_EXTENSIONS OFF)
 
 if(TINA_BUILD_RENDER_BGFX)
+    # bx exports an SSE4.2 compile option on x86. The CPU check must run in a
+    # translation unit that receives neither its flags nor its inline headers.
+    tina_add_runtime_module(tina_render_bgfx_entry bgfx/BgfxDeviceFactory.cpp)
+    target_link_libraries(tina_render_bgfx_entry PRIVATE
+        "$<BUILD_INTERFACE:Tina::ProjectOptions>" Tina::Render Tina::WindowSurfaceIntegration)
+    set_target_properties(tina_render_bgfx_entry PROPERTIES CXX_EXTENSIONS OFF)
+
     tina_add_runtime_module(tina_render_bgfx
+        bgfx/BgfxDeviceImplementation.hpp
         bgfx/BgfxRenderDevice.cpp
         bgfx/BgfxRenderDevice.hpp
         bgfx/BgfxRenderTextureResources.cpp

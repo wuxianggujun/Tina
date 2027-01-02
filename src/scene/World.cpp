@@ -132,6 +132,10 @@ struct World::Impl final {
     std::thread::id ownerThread = std::this_thread::get_id();
     std::pmr::memory_resource* resource = nullptr;
     EntityPool entities;
+    u64 entityRevision = 0;
+    u64 physicsRevision2D = 0;
+    u64 transformRevision = 0;
+    u64 renderRevision = 0;
     std::pmr::vector<EntityId> liveEntities;
     std::pmr::vector<u32> liveIndexByEntityIndex;
     std::pmr::vector<ComponentBlock> componentBlocks;
@@ -444,11 +448,39 @@ Core::Status World::eraseEntity(EntityId entity) noexcept
     m_impl->erasePresence(liveIndex, m_impl->liveEntities.size() - 1U);
     m_impl->liveEntities[liveIndex] = moved;
     m_impl->liveEntities.pop_back();
+    ++m_impl->entityRevision;
+    ++m_impl->physicsRevision2D;
+    ++m_impl->renderRevision;
     m_impl->liveIndexByEntityIndex[entity.index()] = Impl::InvalidLiveIndex;
     if (moved != entity) {
         m_impl->liveIndexByEntityIndex[moved.index()] = liveIndex;
     }
     return Core::success();
+}
+
+Core::GenerationOwnerToken World::owner() const noexcept
+{
+    return m_impl ? m_impl->entities.owner() : Core::GenerationOwnerToken{};
+}
+
+u64 World::entityRevision() const noexcept
+{
+    return m_impl ? m_impl->entityRevision : 0;
+}
+
+u64 World::physicsRevision2D() const noexcept
+{
+    return m_impl ? m_impl->physicsRevision2D : 0;
+}
+
+u64 World::transformRevision() const noexcept
+{
+    return m_impl ? m_impl->transformRevision : 0;
+}
+
+u64 World::renderRevision() const noexcept
+{
+    return m_impl ? m_impl->renderRevision : 0;
 }
 
 bool World::isOwnerThread() const noexcept
@@ -542,6 +574,8 @@ Core::Result<EntityId> World::createEntity(LocalTransform local)
     }
     m_impl->liveIndexByEntityIndex[entity.index()] = static_cast<u32>(
         m_impl->liveEntities.size() - 1);
+    ++m_impl->entityRevision;
+    ++m_impl->renderRevision;
     return entity;
 }
 
@@ -570,6 +604,8 @@ Core::Status World::setLocalTransform(
     if (entry->local == local) { return Core::success(); }
     entry->local = local;
     m_impl->markDirty(entity, *entry);
+    ++m_impl->transformRevision;
+    ++m_impl->renderRevision;
     return Core::success();
 }
 
@@ -691,6 +727,9 @@ Core::Status World::setParent(
     }
 
     childRecord->parent = newParent;
+    ++m_impl->physicsRevision2D;
+    ++m_impl->transformRevision;
+    ++m_impl->renderRevision;
     childRecord->nextSibling = {};
     if (newParent.hasValue()) {
         childRecord->nextSibling = newParentRecord->firstChild;
@@ -997,6 +1036,8 @@ Core::Status World::updateWorldTransforms() noexcept
         entityRecord->pendingIndex = EntityId::InvalidIndex;
     }
     pending.clear();
+    ++m_impl->transformRevision;
+    ++m_impl->renderRevision;
     return Core::success();
 }
 
@@ -1425,6 +1466,7 @@ Core::Status World::setPhysicsBody2D(EntityId entity, PhysicsBody2D body) noexce
             "Scene entity could not be resolved for PhysicsBody2D");
     }
     entityRecord->physicsBody2D = body;
+    ++m_impl->physicsRevision2D;
     m_impl->setPresence<PhysicsBody2D>(entity, true);
     return Core::success();
 }
@@ -1452,6 +1494,7 @@ Core::Status World::clearPhysicsBody2D(EntityId entity) noexcept
     }
     m_impl->setPresence<PhysicsBody2D>(entity, false);
     entityRecord->physicsBody2D = {};
+    ++m_impl->physicsRevision2D;
     return Core::success();
 }
 
@@ -1482,6 +1525,7 @@ Core::Status World::setPhysicsShape2D(EntityId entity, PhysicsShape2D shape) noe
             "Scene entity could not be resolved for PhysicsShape2D");
     }
     entityRecord->physicsShape2D = shape;
+    ++m_impl->physicsRevision2D;
     m_impl->setPresence<PhysicsShape2D>(entity, true);
     return Core::success();
 }
@@ -1509,6 +1553,7 @@ Core::Status World::clearPhysicsShape2D(EntityId entity) noexcept
     }
     m_impl->setPresence<PhysicsShape2D>(entity, false);
     entityRecord->physicsShape2D = {};
+    ++m_impl->physicsRevision2D;
     return Core::success();
 }
 
@@ -1882,6 +1927,7 @@ Core::Status World::setMeshRenderer3D(EntityId entity, MeshRenderer3D mesh) noex
     m_impl->setPresence<MeshRenderer3D>(entity, true);
     m_impl->setPresence<SkinnedMeshRenderer3D>(entity, false);
     entityRecord->skinnedMeshRenderer3D = {};
+    ++m_impl->renderRevision;
     return Core::success();
 }
 
@@ -1908,6 +1954,7 @@ Core::Status World::clearMeshRenderer3D(EntityId entity) noexcept
     }
     m_impl->setPresence<MeshRenderer3D>(entity, false);
     entityRecord->meshRenderer3D = {};
+    ++m_impl->renderRevision;
     return Core::success();
 }
 
@@ -1943,6 +1990,7 @@ Core::Status World::setSkinnedMeshRenderer3D(
     m_impl->setPresence<SkinnedMeshRenderer3D>(entity, true);
     m_impl->setPresence<MeshRenderer3D>(entity, false);
     entityRecord->meshRenderer3D = {};
+    ++m_impl->renderRevision;
     return Core::success();
 }
 
@@ -1969,6 +2017,7 @@ Core::Status World::clearSkinnedMeshRenderer3D(EntityId entity) noexcept
     }
     m_impl->setPresence<SkinnedMeshRenderer3D>(entity, false);
     entityRecord->skinnedMeshRenderer3D = {};
+    ++m_impl->renderRevision;
     return Core::success();
 }
 

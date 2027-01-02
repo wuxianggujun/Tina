@@ -4,6 +4,7 @@
 #include <tina/asset/TileChunkRender.hpp>
 #include <tina/asset/TileMapStream.hpp>
 #include <tina/audio/AudioEngine.hpp>
+#include <tina/audio/SpatialAudio.hpp>
 #include <tina/audio/EncodedPcmStreamer.hpp>
 #include <tina/core/error/Result.hpp>
 #include <tina/gameplay/Action.hpp>
@@ -16,6 +17,7 @@
 #include <tina/scene/Entity.hpp>
 #include <tina/scene/Fx2DFactory.hpp>
 #include <tina/scene/World.hpp>
+#include <tina/scene/SpriteAnimator2D.hpp>
 
 #include <memory_resource>
 #include <optional>
@@ -143,11 +145,18 @@ class Scene2DRuntime final {
 
     // Step 3. Advances particle and trail simulation for active Fx nodes.
     [[nodiscard]] Core::Status fixedUpdate(Core::Duration delta);
+    [[nodiscard]] Core::Status bindSpriteAnimator(const Scene::World& world, Scene::EntityId entity,
+                                                   Scene::SpriteAnimator2D animator);
+    [[nodiscard]] Core::Result<Scene::SpriteAnimator2DUpdate> advanceSpriteAnimator(
+        Scene::World& world, Scene::EntityId entity, Core::Duration delta);
+    [[nodiscard]] Core::Status setSpatialEmitter(const Scene::World& world, Scene::EntityId entity,
+                                                   Audio::Emitter3D emitter);
+    [[nodiscard]] Core::Status updateSpatialAudio(const Scene::World& world, Audio::Listener3D listener);
 
     // Step 3b, when build() was given a PhysicsWorld2D. Runs one simulation step
     // and republishes the hierarchy in the only order that is correct:
     //
-    //   step() -> applyTo(world) -> updateWorldTransforms()
+    //   synchronize() -> step() -> applyTo(world) -> updateWorldTransforms()
     //
     // Getting this wrong is silent. Reading transforms before applyTo renders a
     // frame behind; skipping updateWorldTransforms leaves children at their old
@@ -159,6 +168,11 @@ class Scene2DRuntime final {
     // catch-up policy belongs to whoever owns the frame loop (ADR 0015). Call it
     // once per substep. Returns Unsupported when no physics world was given.
     [[nodiscard]] Core::Status fixedUpdatePhysics(Scene::World& world);
+#if defined(TINA_HAS_PHYSICS2D)
+    struct Participant final { Scene2DRuntime& runtime; Scene::World& world; };
+    // All participants share one solver and have distinct scene worlds.
+    [[nodiscard]] static Core::Status stepTogether(std::span<const Participant> scenes);
+#endif
 
     // Step 4. Writes tile and particle sprites for active nodes into the frame.
     // Inactive nodes keep their leases but emit nothing.
@@ -316,9 +330,15 @@ class Scene2DRuntime final {
 
     struct TrackedVoice final {
         Audio::AudioVoiceId voice{};
+        Scene::EntityId entity{};
         bool stopQueued = false;
         std::optional<Audio::EncodedPcmStreamer> streamer{};
     };
+    struct SpriteCursor final {
+        Scene::EntityId entity{};
+        Scene::SpriteAnimator2D animator;
+    };
+    struct SpatialEmitter final { Scene::EntityId entity{}; Audio::Emitter3D value{}; };
 
     Scene2DRuntimeConfig m_config{};
     Asset::AssetSystemBorrow m_assetSystemBorrow{};
@@ -334,6 +354,9 @@ class Scene2DRuntime final {
     std::vector<FxEntry> m_fx{};
     std::vector<NavigationEntry> m_navigation{};
     std::vector<AudioEntry> m_audio_nodes{};
+    Core::GenerationOwnerToken m_worldOwner{};
+    std::vector<SpriteCursor> m_sprites{};
+    std::vector<SpatialEmitter> m_emitters{};
     // Voices whose bound clip borrows one of the leases above.
     std::optional<std::pmr::vector<TrackedVoice>> m_voices{};
     // Emplaced at build with the selected PMR; reset before its owner is released.

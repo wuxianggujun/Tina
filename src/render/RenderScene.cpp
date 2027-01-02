@@ -1,5 +1,6 @@
 #include <tina/render/RenderScene.hpp>
 
+#include <tina/math/Batch.hpp>
 #include <tina/math/Mat4.hpp>
 #include <tina/math/Quaternion.hpp>
 #include <tina/math/Vec.hpp>
@@ -43,7 +44,6 @@ struct RenderSceneLightingStorage final {
 
 namespace {
 
-inline constexpr float Pi = 3.14159265358979323846F;
 inline constexpr u64 FnvOffset = 14695981039346656037ULL;
 inline constexpr u64 FnvPrime = 1099511628211ULL;
 
@@ -1296,55 +1296,33 @@ bool RenderSceneBuilder::intersectsCamera(const Sprite2DQuad& quad,
 
 namespace {
 
-// Deliberately NOT Math::sphereIntersectsPerspectiveFrustum, for two reasons.
-//
-// It also returns the view depth, which the caller needs for depth bucketing and
-// transparent sorting — the shared helper only answers the visibility question.
-//
-// And it accumulates in float where the shared helper uses double. Switching this
-// one to double would reclassify spheres sitting within a float epsilon of a
-// frustum plane, changing published draw counts; that is a re-baselining exercise,
-// not a refactor. The two must stay as they are until it is done deliberately.
-[[nodiscard]] bool sphereIntersectsPerspectiveCamera(Math::Vec3 worldCenter, float radius,
-                                                     const RenderPerspectiveCamera& camera,
-                                                     float& cameraDepth) noexcept
+// Gather before compacting so writes cannot change the next bounds in this block.
+// This block size bounds stack usage only. The scene can contain any number of blocks.
+template<class Item, class Consume>
+void cullItems(const Math::PerspectiveCuller& camera, const Item* items, usize count, Consume consume)
 {
-    const Math::Vec3 cameraPosition{camera.positionX, camera.positionY, camera.positionZ};
-    const Math::Vec3 forward{camera.forwardX, camera.forwardY, camera.forwardZ};
-    const Math::Vec3 up{camera.upX, camera.upY, camera.upZ};
-    const Math::Vec3 right = Math::cross(forward, up);
-    const Math::Vec3 relative = worldCenter - cameraPosition;
-    const float x = Math::dot(relative, right);
-    const float y = Math::dot(relative, up);
-    const float depth = Math::dot(relative, forward);
-    cameraDepth = depth;
-
-    if (!finite(x) || !finite(y) || !finite(depth) || !finite(radius) ||
-        depth + radius < camera.nearPlaneMeters || depth - radius > camera.farPlaneMeters)
+    constexpr usize block = 32;
+    std::array<Math::Sphere, block> bounds;
+    std::array<Math::SphereVisibility, block> results;
+    for (usize start = 0; start < count;)
     {
-        return false;
+        const usize size = (std::min)(block, count - start);
+        for (usize i = 0; i < size; ++i)
+        {
+            const auto& item = items[start + i];
+            if constexpr (std::is_same_v<Item, RenderParticle3DItem>)
+                bounds[i] = {{item.worldX, item.worldY, item.worldZ}, item.worldBoundsRadius};
+            else
+                bounds[i] = {{item.worldBoundsCenterX, item.worldBoundsCenterY, item.worldBoundsCenterZ},
+                             item.worldBoundsRadius};
+        }
+        (void)Math::cullPerspectiveSpheres(camera, std::span{bounds}.first(size), std::span{results}.first(size));
+        for (usize i = 0; i < size; ++i) consume(start + i, results[i]);
+        start += size;
     }
-
-    const float tangentY = std::tan(camera.verticalFovDegrees * Pi / 360.0F);
-    const float tangentX = tangentY * camera.aspectRatio;
-    const float horizontalRadiusScale = std::sqrt(tangentX * tangentX + 1.0F);
-    const float verticalRadiusScale = std::sqrt(tangentY * tangentY + 1.0F);
-    return depth * tangentX + x >= -radius * horizontalRadiusScale &&
-           depth * tangentX - x >= -radius * horizontalRadiusScale &&
-           depth * tangentY + y >= -radius * verticalRadiusScale &&
-           depth * tangentY - y >= -radius * verticalRadiusScale;
 }
 
 } // namespace
-
-bool RenderSceneBuilder::intersectsPerspectiveCamera(const RenderMesh3DItem& mesh,
-                                                     const RenderPerspectiveCamera& camera,
-                                                     float& cameraDepth) const noexcept
-{
-    return sphereIntersectsPerspectiveCamera(
-        {mesh.worldBoundsCenterX, mesh.worldBoundsCenterY, mesh.worldBoundsCenterZ},
-        mesh.worldBoundsRadius, camera, cameraDepth);
-}
 
 Core::Status RenderSceneBuilder::finalizeMesh3DBatches()
 {
@@ -1563,33 +1541,30 @@ Core::Result<RenderSceneView> RenderSceneBuilder::commit()
 
     const bool shadows = m_mesh3DLighting && (m_mesh3DLighting->cascadedDirectionalShadow() ||
         m_mesh3DLighting->pointLightShadow() || m_mesh3DLighting->spotLightShadow());
+    Math::PerspectiveCuller culler{};
     if (m_perspectiveCamera.has_value())
     {
+        const auto& camera = *m_perspectiveCamera;
+        culler = Math::preparePerspectiveCuller({camera.positionX, camera.positionY, camera.positionZ},
+            {camera.forwardX, camera.forwardY, camera.forwardZ}, {camera.upX, camera.upY, camera.upZ},
+            camera.verticalFovDegrees, camera.aspectRatio, camera.nearPlaneMeters, camera.farPlaneMeters);
         usize writeIndex = 0;
-        for (usize readIndex = 0; readIndex < m_mesh3DCount; ++readIndex)
+        cullItems(culler, m_meshes3D, m_mesh3DCount, [&](usize readIndex, Math::SphereVisibility result)
         {
             RenderMesh3DItem candidate = m_meshes3D[readIndex];
-            float cameraDepth = 0.0F;
-            if (!intersectsPerspectiveCamera(candidate, *m_perspectiveCamera, cameraDepth))
+            float cameraDepth = result.depth;
+            if (!result.visible)
             {
                 ++m_candidateStatistics.culledMesh3DCount;
-                if (!shadows || candidate.alphaMode == Mesh3DAlphaMode::Blend) { continue; }
+                if (!shadows || candidate.alphaMode == Mesh3DAlphaMode::Blend) { return; }
                 candidate.shadowOnly = true;
                 ++m_candidateStatistics.shadowOnlyMesh3DCount;
                 cameraDepth = 0.0F;
             }
             candidate.cameraDepth = cameraDepth;
             candidate.depthBucket = depthBucket(cameraDepth, *m_perspectiveCamera);
-            if (writeIndex != readIndex)
-            {
-                m_meshes3D[writeIndex] = candidate;
-            }
-            else
-            {
-                m_meshes3D[readIndex] = candidate;
-            }
-            ++writeIndex;
-        }
+            m_meshes3D[writeIndex++] = candidate;
+        });
         if (writeIndex < m_mesh3DCount)
         {
             std::destroy_n(m_meshes3D + writeIndex, m_mesh3DCount - writeIndex);
@@ -1600,23 +1575,20 @@ Core::Result<RenderSceneView> RenderSceneBuilder::commit()
         // back-to-front draw order is decided by finalizeTransparent3DDraws, so this
         // array only needs a deterministic, gap-free survivor sequence.
         usize particleWriteIndex = 0;
-        for (usize readIndex = 0; readIndex < m_particle3DCount; ++readIndex)
+        cullItems(culler, m_particles3D, m_particle3DCount, [&](usize readIndex, Math::SphereVisibility result)
         {
             const RenderParticle3DItem& candidate = m_particles3D[readIndex];
-            float particleCameraDepth = 0.0F;
-            if (!sphereIntersectsPerspectiveCamera(
-                    Math::Vec3{candidate.worldX, candidate.worldY, candidate.worldZ},
-                    candidate.worldBoundsRadius, *m_perspectiveCamera, particleCameraDepth))
+            if (!result.visible)
             {
                 ++m_candidateStatistics.culledParticle3DCount;
-                continue;
+                return;
             }
             if (particleWriteIndex != readIndex)
             {
                 m_particles3D[particleWriteIndex] = candidate;
             }
             ++particleWriteIndex;
-        }
+        });
         if (particleWriteIndex < m_particle3DCount)
         {
             std::destroy_n(m_particles3D + particleWriteIndex,
@@ -1701,16 +1673,14 @@ Core::Result<RenderSceneView> RenderSceneBuilder::commit()
         // Palette ranges are not compacted: culled items simply leave their
         // pool slots unused for the remainder of this frame.
         usize writeIndex = 0;
-        for (usize readIndex = 0; readIndex < m_skinnedMesh3DCount; ++readIndex)
+        cullItems(culler, m_skinnedMeshes3D, m_skinnedMesh3DCount, [&](usize readIndex, Math::SphereVisibility result)
         {
             RenderSkinnedMesh3DItem candidate = m_skinnedMeshes3D[readIndex];
-            float cameraDepth = 0.0F;
-            if (!sphereIntersectsPerspectiveCamera(
-                    {candidate.worldBoundsCenterX, candidate.worldBoundsCenterY, candidate.worldBoundsCenterZ},
-                    candidate.worldBoundsRadius, *m_perspectiveCamera, cameraDepth))
+            float cameraDepth = result.depth;
+            if (!result.visible)
             {
                 ++m_candidateStatistics.culledSkinnedMesh3DCount;
-                if (!shadows || candidate.alphaMode == Mesh3DAlphaMode::Blend) { continue; }
+                if (!shadows || candidate.alphaMode == Mesh3DAlphaMode::Blend) { return; }
                 candidate.shadowOnly = true;
                 ++m_candidateStatistics.shadowOnlySkinnedMesh3DCount;
                 cameraDepth = 0.0F;
@@ -1719,7 +1689,7 @@ Core::Result<RenderSceneView> RenderSceneBuilder::commit()
             candidate.depthBucket = depthBucket(cameraDepth, *m_perspectiveCamera);
             m_skinnedMeshes3D[writeIndex] = candidate;
             ++writeIndex;
-        }
+        });
         if (writeIndex < m_skinnedMesh3DCount)
         {
             std::destroy_n(m_skinnedMeshes3D + writeIndex, m_skinnedMesh3DCount - writeIndex);

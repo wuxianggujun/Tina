@@ -5,6 +5,8 @@ find_package(Tina 0.6.0 EXACT CONFIG REQUIRED COMPONENTS GameSDK)
 include("${CMAKE_CURRENT_LIST_DIR}/VerifyInstalledTargets.cmake")
 tina_verify_installed_targets(${Tina_PACKAGE_TARGETS})
 tina_verify_single_library_sdk()
+include("${CMAKE_CURRENT_LIST_DIR}/VerifyArchitectures.cmake")
+tina_verify_architectures()
 if("RenderBgfx" IN_LIST Tina_FEATURES)
     tina_verify_installed_shader_include_dirs(TRUE)
 else()
@@ -71,7 +73,9 @@ endif()
 # force all renderer, UI, physics and cooker code into the executable.
 add_executable(tina_sdk_archive_probe BuildInfoProbe.cpp)
 target_link_libraries(tina_sdk_archive_probe PRIVATE Tina::GameSDK)
+string(JOIN "," tina_architectures ${Tina_ARCHITECTURES})
 target_compile_definitions(tina_sdk_archive_probe PRIVATE
+    "TINA_EXPECTED_ARCHITECTURES=\"${tina_architectures}\""
     "TINA_EXPECTED_SDK_VERSION=\"${Tina_VERSION}\""
     "TINA_EXPECTED_SDK_BUILD_ID=\"${Tina_BUILD_ID}\"")
 if(WIN32)

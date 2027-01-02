@@ -66,6 +66,25 @@ TEST(UIControlGeometryTests, SliderGeometryUsesTrackAndThumbCenters)
               (UI::UILogicalRect{.x = 46.0F, .y = 6.0F, .width = 8.0F, .height = 8.0F}));
 }
 
+TEST(UIControlGeometryTests, VerticalSliderFillsFromBottomAndMovesThumbAlongHeight)
+{
+    UI::UISliderPaint paint{
+        .contentInset = 4.0F,
+        .thumbExtent = 8.0F,
+    };
+    const auto geometry = UI::Detail::sliderPaintGeometry(
+        UI::UILogicalRect{.x = 0.0F, .y = 0.0F, .width = 20.0F, .height = 100.0F},
+        0.0F, 10.0F, 5.0F, paint, UI::UISliderOrientation::Vertical);
+
+    EXPECT_FLOAT_EQ(geometry.fraction, 0.5F);
+    EXPECT_EQ(geometry.track,
+              (UI::UILogicalRect{.x = 8.0F, .y = 4.0F, .width = 4.0F, .height = 92.0F}));
+    EXPECT_EQ(geometry.filledTrack,
+              (UI::UILogicalRect{.x = 8.0F, .y = 50.0F, .width = 4.0F, .height = 46.0F}));
+    EXPECT_EQ(geometry.thumb,
+              (UI::UILogicalRect{.x = 6.0F, .y = 46.0F, .width = 8.0F, .height = 8.0F}));
+}
+
 TEST(UIControlGeometryTests, RangeFractionRejectsInvalidAndClampsFiniteValues)
 {
     EXPECT_FLOAT_EQ(UI::Detail::normalizedRangeFraction(-5.0F, 0.0F, 10.0F), 0.0F);
@@ -75,6 +94,21 @@ TEST(UIControlGeometryTests, RangeFractionRejectsInvalidAndClampsFiniteValues)
         UI::Detail::normalizedRangeFraction(
             (std::numeric_limits<float>::quiet_NaN)(), 0.0F, 10.0F),
         0.0F);
+}
+
+TEST(UIControlGeometryTests, ProgressBarFillSupportsBothAxes)
+{
+    const UI::UILogicalRect bounds{
+        .x = 10.0F, .y = 20.0F, .width = 40.0F, .height = 100.0F,
+    };
+    EXPECT_EQ(UI::Detail::progressBarFillGeometry(
+                  bounds, 0.25F, UI::UIProgressBarOrientation::Horizontal),
+              (UI::UILogicalRect{.x = 10.0F, .y = 20.0F,
+                                 .width = 10.0F, .height = 100.0F}));
+    EXPECT_EQ(UI::Detail::progressBarFillGeometry(
+                  bounds, 0.25F, UI::UIProgressBarOrientation::Vertical),
+              (UI::UILogicalRect{.x = 10.0F, .y = 95.0F,
+                                 .width = 40.0F, .height = 25.0F}));
 }
 
 TEST(UIControlGeometryTests, TreeDisclosureUsesLevelAndClampsToRowHeight)

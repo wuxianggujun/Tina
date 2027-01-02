@@ -24,7 +24,7 @@ Tina 的设计目标不是“功能最多”，而是让游戏 Runtime 的模块
 | Asset | Catalog/Cooked + cgltf Cooker | cgltf 不进入 Runtime/public header |
 | Audio | miniaudio 是可选真实 backend | backend-neutral AudioEngine 可独立测试 |
 | Physics | Box2D 2D、Jolt 3D，API 分离 | Box2D 已实现；Jolt 5.5.0 Physics3D rigid-body/floating-origin 首切片已落地，见 [Physics3D](physics3d.md) |
-| Math | `Tina::Math` 是几何类型的唯一定义点，不保留任何模块私有副本 | header-only、列主序右手系、失败用 `optional`/`bool` 故不占 `ErrorDomain`/`MemoryTag`；`Scene::Vec3`/`PhysicsVec2` 等旧重复定义已删除（[ADR 0035](adr/0035-math-module-boundaries.md)） |
+| Math | `Tina::Math` 统一几何类型和批量运算 | 列主序右手系，失败用 `optional` 或 `bool`。矩阵乘法与批量 SIMD 内核编入 GameSDK，见 [ADR 0035](adr/0035-math-module-boundaries.md) 和 [0072](adr/0072-math-batch-kernels.md) |
 | Gameplay | `Tina::Gameplay` 时序工具层只依赖 Core+Math，不引入 coroutine | `Easing`/`Scheduler`/`Action`/`Signal<T>`，按需稳定 registry、单 owner、显式 delta；保留追赶/迭代/延迟队列预算（[ADR 0036](adr/0036-gameplay-tooling-boundaries.md)、[0065](adr/0065-demand-grown-runtime-owners.md)） |
 | Animation3D | `Tina::Animation3D` pose 图建在 `Animator3D` **旁**，不替代也不迁移它 | pose 为 joint-local、root motion 从 pose 中移除并单独上报；SkinnedMesh wire v2 加骨骼名称；占 `ErrorDomain::Animation3D = 18`（[ADR 0037](adr/0037-animation3d-graph-boundaries.md)） |
 | AssetFormat | cooked wire 的 parse/encode 失败走自己的 domain，不再借用 `ErrorDomain::Asset` | `ErrorDomain::AssetFormat = 19`；历史 value 1–12 与 17 保留，Asset 仍从 13 起跳过 17 |
@@ -73,7 +73,7 @@ flowchart LR
     Network --> Tls["optional NetworkTls / private mbedTLS"]
 ```
 
-`Math` 是 header-only 的几何类型定义点，被 Scene/Render/Physics/Gameplay/Animation3D 共用，图中只画了主要消费者。
+Scene、Render、Physics、Gameplay 与 Animation3D 共用 Math 几何类型，Render 和 Animation3D 使用批量内核。
 `Gameplay`、`Animation3D`、`Network`、`Save` 由游戏代码在合法 frame phase 内自行驱动（delta 与 pump 由调用方给），
 `EngineHost` 不代为调度；`Animation3D` 建在 `Animator3D` 旁而非替代它。
 
@@ -161,7 +161,7 @@ layout candidate transaction 与 `ui_motion_layout_v1` 已落地并通过统一�
 | 3D / Physics3D / Gameplay3D | glTF 多 mesh/prim、PBR/IBL、static/skinned/透明与 MASK、三类 shadow、GPU retirement；内建 GPU 后处理与独立 PostProcess Shader（当前 payload v5）；Jolt rigid body/Character/contact/shape cast/floating origin 与 Scene3DRuntime | 当前链路的真实 GPU、installed consumer、Editor Play/Stop 与跨平台证据需对账；joint/compound/mesh shape/CCD 属后续扩展，不再把整个 Jolt gameplay 或 post 写成未实现 |
 | UI / Text / Accessibility | retained Element/事务/commit、Flex/Grid、虚拟控件、Style/Motion、Image/NineSlice/Line/Ellipse；HarfBuzz/FriBidi + MSDF/color 与回退字体；grapheme 编辑、Windows IMM32、Clipboard、Windows UIA bridge | Linux 原生 IME、Windows 真机候选窗与 Narrator/Inspect、AT-SPI、跨 DPI/GPU 仍需独立证据；圆角子树 clip/backdrop 是明确后置能力 |
 | Runtime / Task / Platform | State 栈、四相位 policy、输入扇出、FramePin、固定步长、Host/Task/Audio 可重试关闭；GLFW/Android/iOS/HTML5 adapter 与外驱 tick | F1 自动 worker 上限、F8 失败可观测性；移动手柄/恢复的真机证据。通用 GPU submission fence 未承诺；不因多 World 需求把所有产品 owner 塞入 Host |
-| Math | Vec/Quaternion/Mat4/包围体/视锥与几何查询统一到 header-only Tina::Math，旧别名/副本已删除 | F6 逆矩阵窄化范围；OBB/Mat3/SIMD 按 [ADR 0035](adr/0035-math-module-boundaries.md) 不在当前范围 |
+| Math | Vec/Quaternion/Mat4/包围体/视锥与几何查询统一到 Tina::Math，批量变换、插值、矩阵乘法与剔除已落地 | [ADR 0072](adr/0072-math-batch-kernels.md) 的跨架构等价性与性能对照待运行。OBB/Mat3 仍在范围外 |
 | Gameplay | Easing、Scheduler、Action/ActionRunner、Signal 已实现并安装；五组单测源码已接线 | F2/F4/F5：Signal 生命周期/顺序与工厂 OOM；优先真实 owner 消费，不再声称 Action 测试文件缺失 |
 | Animation3D | pose/blend tree/graph、crossfade/layer/mask/root motion/IK；已有 `samples/3d_animation_graph` 与 `samples/3d_ik_chain` | Editor 动画 authoring 与更复杂角色组合另验；retargeting/pose-aware bounds 不因示例存在就自动完成 |
 | AI / Navigation | 稀疏 typed Blackboard、BehaviorTree/FSM；Navigation2D 分步 A*/Agent/FlowField 与桥；Navigation3D 体素 volume/pathfinder | F7 析构重入与 NAV-GRID-PMR-001 已有源码修复、blocker 按需增长；运行和真实玩法 owner 验收待补，Navigation3D 不是 navmesh |

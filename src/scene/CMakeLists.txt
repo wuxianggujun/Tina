@@ -6,6 +6,7 @@ set(TINA_SCENE_PUBLIC_HEADERS
     ${PROJECT_SOURCE_DIR}/include/tina/scene/CameraFollow2D.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/scene/DirectionalLight3D.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/scene/Entity.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/scene/EntityRuntime.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/scene/EntityMetadata.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/scene/ExtractRenderScene.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/scene/Fx2DFactory.hpp
@@ -42,6 +43,7 @@ tina_add_runtime_module(tina_scene
     AnimationEvents3D.cpp
     BitmapText2D.cpp
     CameraFollow2D.cpp
+    EntityRuntime.cpp
     ExtractRenderScene.cpp
     Fx2DFactory.cpp
     ParticleSystem2D.cpp

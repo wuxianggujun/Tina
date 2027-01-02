@@ -21,6 +21,8 @@ struct AssetGpuUploadConfig final {
     // When true, completeGpu() on poll Ready and retire the ticket immediately (Null ledger path).
     // False retains the staging copy until cancelUpload or coordinator teardown.
     bool retireOnGpuReady = true;
+    // Zero disables the limit. A single oversized head item can run alone.
+    Core::u64 submitBytesPerPump = 0;
 };
 
 struct AssetGpuUploadStats final {
@@ -31,6 +33,7 @@ struct AssetGpuUploadStats final {
     Core::u32 retried = 0;
     Core::u32 pendingTickets = 0;
     Core::u32 readyCpuRemaining = 0;
+    Core::u64 submittedBytes = 0;
 };
 
 // Coordinates ReadyCpu → UploadQueued → ReadyGpu using an external NullUploadLedger.

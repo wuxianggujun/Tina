@@ -101,17 +101,39 @@ option(TINA_BUILD_BENCHMARKS "Build Tina benchmark executables" OFF)
 option(TINA_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(TINA_AUTOUPDATE_SUBMODULE "Check out the pinned Git submodules during configure" OFF)
 option(TINA_BUILD_WAYLAND "Build Wayland" OFF)
+option(TINA_ENABLE_CPU_SIMD "Use vectorized Core kernels when supported by this target" ON)
+option(TINA_ENABLE_AVX2 "Build the optional runtime-dispatched x86_64 AVX2 kernel" ON)
+option(TINA_WASM_SIMD128 "Require WebAssembly SIMD128 also for non-bgfx modules" OFF)
 
-# Emscripten keeps CMAKE_SYSTEM_PROCESSOR=x86 for compatibility. The bundled
-# bgfx.cmake/bx guard therefore adds -msse4.2 while compiling bx, but Emscripten
-# requires WebAssembly SIMD whenever an SSE flag is present. Keep the submodule
-# pristine and make the Tina-side contract explicit: the wasm bgfx product
-# requires browsers with WebAssembly SIMD support. Apply the flag to both compile
-# and link commands so callers cannot accidentally create a half-enabled graph.
-if(EMSCRIPTEN AND TINA_BUILD_RENDER_BGFX)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/TinaArchitecture.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/TinaSimd.cmake")
+tina_target_architectures(TINA_TARGET_ARCHITECTURES)
+message(STATUS "Tina target architectures: ${TINA_TARGET_ARCHITECTURES}")
+if(NOT TINA_TARGET_ARCHITECTURES)
+    message(FATAL_ERROR
+        "Tina cannot identify the target (processor=${CMAKE_SYSTEM_PROCESSOR}, target=${CMAKE_CXX_COMPILER_TARGET}, "
+        "id=${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}). Set CMAKE_OSX_ARCHITECTURES, "
+        "CMAKE_ANDROID_ARCH_ABI or the toolchain's target architecture explicitly.")
+endif()
+
+# Record whether the isolated AVX2 translation unit is actually part of this
+# build. The build ID, tests and Core target must agree even when the user enabled
+# the option on a target or compiler that cannot provide the kernel.
+set(TINA_CORE_AVX2_KERNEL_BUILT OFF)
+if(TINA_ENABLE_CPU_SIMD AND TINA_ENABLE_AVX2
+   AND "x86_64" IN_LIST TINA_TARGET_ARCHITECTURES
+   AND CMAKE_CXX_COMPILER_ID MATCHES "^(MSVC|GNU|Clang|AppleClang)$")
+    set(TINA_CORE_AVX2_KERNEL_BUILT ON)
+endif()
+
+# SIMD128 is a module-level requirement. Keep the existing bgfx requirement and
+# allow a separate scalar Web build for browsers without SIMD.
+set(TINA_WASM_SIMD128_KERNEL_BUILT OFF)
+if(EMSCRIPTEN AND (TINA_BUILD_RENDER_BGFX OR TINA_WASM_SIMD128))
+    set(TINA_WASM_SIMD128_KERNEL_BUILT ON)
     add_compile_options(-msimd128)
     add_link_options(-msimd128)
-    message(STATUS "Tina WebAssembly bgfx build enables -msimd128 (browser SIMD required)")
+    message(STATUS "Tina WebAssembly build enables -msimd128 (browser SIMD required)")
 endif()
 
 set(TINA_TRACE_BACKEND "none" CACHE STRING "Compile-time Tina trace backend")

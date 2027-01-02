@@ -1,5 +1,6 @@
 add_library(tina_gameplay3d_header_isolation OBJECT
     header_isolation/Scene3DRuntimeHeader.cpp
+    header_isolation/SceneSpatial3DHeader.cpp
 )
 target_compile_features(tina_gameplay3d_header_isolation PRIVATE cxx_std_23)
 target_include_directories(tina_gameplay3d_header_isolation PRIVATE

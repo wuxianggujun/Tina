@@ -9,6 +9,7 @@
 #include <tina/ui/UIColorField.hpp>
 #include <tina/ui/UIColorPicker.hpp>
 #include <tina/ui/UIComponentBuild.hpp>
+#include <tina/ui/UIControlRecipes.hpp>
 #include <tina/ui/UIContent.hpp>
 #include <tina/ui/UIDataGrid.hpp>
 #include <tina/ui/UIDialog.hpp>

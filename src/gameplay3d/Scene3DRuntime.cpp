@@ -29,10 +29,15 @@ struct Scene3DRuntime::Impl final {
         Asset::AssetLease clipLease;
         std::optional<Scene::Animator3D> animator;
         std::vector<float> bindPalette;
+        std::vector<float> graphPalette;
+        std::optional<Animation3D::Pose3D> graphPose;
+        Animation3D::AnimationGraph3D* graph = nullptr;
+        bool drivePlayer = false;
     };
     World3DSceneIndex index;
     Scene3DRuntimeConfig config;
     Scene3DRuntimeStats stats;
+    Core::GenerationOwnerToken worldOwner{};
     std::vector<PoseBinding> poses;
     std::vector<Scene3DAnimationEvent> events;
     std::thread::id ownerThread = std::this_thread::get_id();
@@ -68,9 +73,12 @@ try
         return Core::failure(Scene::SceneErrorCode::InvalidComponent, "Scene3D runtime is already built or has invalid configuration");
     if (!assets.store().onOwnerThread())
         return Core::failure(Asset::AssetErrorCode::WrongOwnerThread, "Scene3D build requires the asset owner thread");
+    if (!world.isOwnerThread())
+        return Core::failure(Scene::SceneErrorCode::WrongOwnerThread, "Scene3D build requires the World owner thread");
     if (config.memoryResource == nullptr) config.memoryResource = std::pmr::get_default_resource();
     auto candidate = std::make_unique<Impl>();
     candidate->config = config;
+    candidate->worldOwner = world.owner();
     if (auto status = candidate->index.build(world, prefab, entities); !status) return status;
     const bool hasPhysics = std::any_of(prefab.nodes.begin(), prefab.nodes.end(), [](const auto& node) {
         return node.physics.has_value();
@@ -160,40 +168,152 @@ try
 
 Core::Result<Scene3DStepResult> Scene3DRuntime::fixedUpdate(Scene::World& world)
 {
+    Scene3DStepResult result{};
+    const Participant self{*this, world};
+    if (auto status = stepTogether({&self, 1}, {&result, 1}); !status)
+        return Core::failure(std::move(status.error()));
+    return result;
+}
+
+Core::Status Scene3DRuntime::bindGraph(Scene::EntityId entity, Animation3D::AnimationGraph3D* graph, bool drivePlayer)
+try
+{
+    if (!m_impl || m_impl->stats.faulted || (drivePlayer && (!m_impl->player || !graph)))
+        return Core::failure(Scene::SceneErrorCode::InvalidComponent);
+    if (m_impl->ownerThread != std::this_thread::get_id()) return Core::failure(Scene::SceneErrorCode::WrongOwnerThread);
+    auto& poses = m_impl->poses;
+    const auto entry = std::ranges::find(poses, entity, &Impl::PoseBinding::entity);
+    if (entry == poses.end()) return Core::failure(Scene::SceneErrorCode::InvalidEntity);
+    for (const auto& other : poses)
+        if (other.entity != entity && ((graph && other.graph == graph) || (drivePlayer && other.drivePlayer)))
+            return Core::failure(Core::CoreErrorCode::AlreadyExists);
+    if (graph)
+    {
+        const auto count = entry->animator ? entry->animator->skinningMatrices().size() : entry->bindPalette.size();
+        auto scratch = Animation3D::Pose3D::Create(static_cast<Core::u16>(count / 16U), *m_impl->config.memoryResource);
+        if (!scratch) return Core::failure(std::move(scratch.error()));
+        std::vector<float> palette(count);
+        if (auto status = graph->evaluate(*scratch); !status) return status;
+        if (auto status = graph->writeSkinningMatrices(palette); !status) return status;
+        entry->graphPalette.swap(palette);
+        entry->graphPose.emplace(std::move(*scratch));
+    }
+    entry->graph = graph;
+    entry->drivePlayer = drivePlayer;
+    return Core::success();
+}
+catch (const std::bad_alloc&) { return Core::failure(Core::CoreErrorCode::OutOfMemory); }
+
+Core::Status Scene3DRuntime::prepareStep(Scene::World& world)
+{
     if (!m_impl || m_impl->stats.faulted)
         return Core::failure(Scene::SceneErrorCode::InvalidComponent, "Scene3D runtime is closed or faulted");
     if (m_impl->ownerThread != std::this_thread::get_id())
         return Core::failure(Asset::AssetErrorCode::WrongOwnerThread, "Scene3D update requires its owner thread");
+    if (!world.isOwnerThread()) return Core::failure(Scene::SceneErrorCode::WrongOwnerThread);
+    if (world.owner() != m_impl->worldOwner) return Core::failure(Scene::SceneErrorCode::WrongWorld);
     // Entity IDs retain their owner and generation when World is moved.
     for (const auto& entry : m_impl->index.entries())
         if (!world.contains(entry.entity))
             return Core::failure(Scene::SceneErrorCode::InvalidComponent, "Scene3D instance was structurally changed");
-    auto quarantine = Core::makeScopeExit([&]() noexcept { m_impl->stats.faulted = true; });
-    Scene3DStepResult result;
-    m_impl->events.clear();
 #if defined(TINA_HAS_PHYSICS3D)
-    if (m_impl->physics)
+    if (m_impl->physics) return m_impl->physics->validate(world);
+#endif
+    return Core::success();
+}
+
+Core::Status Scene3DRuntime::stepTogether(std::span<const Participant> scenes, std::span<Scene3DStepResult> results)
+{
+    if (scenes.empty() || results.size() != scenes.size()) return Core::failure(Core::CoreErrorCode::InvalidArgument);
+    for (Core::usize i = 0; i < scenes.size(); ++i)
     {
-        if (m_impl->player) {
-            const auto& input = m_impl->playerInput;
-            if (auto status = m_impl->physicsWorld->setCharacterInput(m_impl->physics->body(m_impl->player),
-                    {.horizontalVelocityMetersPerSecond = {input.moveX * m_impl->moveSpeed, 0.0F, input.moveZ * m_impl->moveSpeed},
-                     .jumpSpeedMetersPerSecond = input.jumpPressed ? m_impl->jumpSpeed : 0.0F}); !status)
-                return Core::failure(std::move(status.error()));
-            m_impl->playerInput.jumpPressed = false;
+        const auto& [runtime, world] = scenes[i];
+        if (auto status = runtime.prepareStep(world); !status) return status;
+        for (auto& previous : scenes.first(i))
+            if (&previous.runtime == &runtime || &previous.world == &world)
+                return Core::failure(Core::CoreErrorCode::AlreadyExists);
+        if (runtime.m_impl->config.fixedDeltaSeconds != scenes.front().runtime.m_impl->config.fixedDeltaSeconds)
+            return Core::failure(Core::CoreErrorCode::InvalidArgument);
+#if defined(TINA_HAS_PHYSICS3D)
+        if (runtime.m_impl->physicsWorld != scenes.front().runtime.m_impl->physicsWorld)
+            return Core::failure(Scene::SceneErrorCode::WrongWorld);
+#endif
+    }
+    auto quarantine = Core::makeScopeExit([&]() noexcept {
+        for (const auto& scene : scenes)
+        {
+            auto& impl = *scene.runtime.m_impl;
+            impl.stats.faulted = true;
+#if defined(TINA_HAS_PHYSICS3D)
+            if (impl.physics) impl.physics->quarantine();
+#endif
         }
-        if (auto status = m_impl->physics->fixedUpdate(world); !status) return Core::failure(std::move(status.error()));
-        saturatingAdd(m_impl->stats.physicsSteps, 1);
-        auto contacts = m_impl->physicsWorld->readContactEvents(m_impl->contacts);
+        std::ranges::fill(results, Scene3DStepResult{});
+    });
+    for (Core::usize i = 0; i < scenes.size(); ++i)
+    {
+        results[i] = {};
+        if (auto status = scenes[i].runtime.advanceAnimation(results[i]); !status) return status;
+    }
+#if defined(TINA_HAS_PHYSICS3D)
+    auto& first = *scenes.front().runtime.m_impl;
+    if (auto* physics = first.physicsWorld)
+    {
+        for (const auto& [runtime, world] : scenes)
+        {
+            auto& state = *runtime.m_impl;
+            if (state.player)
+            {
+                auto& input = state.playerInput;
+                Math::Vec3 velocity{input.moveX * state.moveSpeed, 0.0F, input.moveZ * state.moveSpeed};
+                for (const auto& pose : state.poses)
+                    if (pose.drivePlayer)
+                    {
+                        const auto rootVelocity = Math::rotate(world.worldTransform(state.player)->rotation,
+                            pose.graph->rootMotion().translation) / state.config.fixedDeltaSeconds;
+                        velocity = velocity + Math::Vec3{rootVelocity.x, 0.0F, rootVelocity.z};
+                    }
+                if (auto status = physics->setCharacterInput(state.physics->body(state.player),
+                        {.horizontalVelocityMetersPerSecond = velocity,
+                         .jumpSpeedMetersPerSecond = input.jumpPressed ? state.jumpSpeed : 0.0F}); !status) return status;
+                input.jumpPressed = false;
+            }
+            if (auto status = state.physics->submit(world); !status) return status;
+        }
+        if (auto status = physics->step(); !status) return status;
+        for (const auto& [runtime, world] : scenes)
+        {
+            if (auto status = runtime.m_impl->physics->publish(world); !status) return status;
+            saturatingAdd(runtime.m_impl->stats.physicsSteps, 1);
+        }
+        auto contacts = physics->readContactEvents(first.contacts);
         if (!contacts) return Core::failure(std::move(contacts.error()));
         if (contacts->remainingCount != 0)
             return Core::failure(Scene::SceneErrorCode::CapacityExceeded, "Scene3D contact read budget is smaller than the physical event batch");
-        result.contacts = std::span(m_impl->contacts).first(contacts->writtenCount);
-        result.droppedContacts = contacts->droppedCount;
+        for (auto& result : results)
+        {
+            result.contacts = std::span(first.contacts).first(contacts->writtenCount);
+            result.droppedContacts = contacts->droppedCount;
+        }
     }
 #endif
+    for (const auto& scene : scenes) saturatingAdd(scene.runtime.m_impl->stats.fixedSteps, 1);
+    quarantine.release();
+    return Core::success();
+}
+
+Core::Status Scene3DRuntime::advanceAnimation(Scene3DStepResult& result)
+{
+    m_impl->events.clear();
     for (auto& entry : m_impl->poses)
     {
+        if (entry.graph)
+        {
+            if (auto status = entry.graph->advance(Core::Duration{m_impl->config.fixedDeltaSeconds}); !status) return status;
+            if (auto status = entry.graph->evaluate(*entry.graphPose); !status) return status;
+            if (auto status = entry.graph->writeSkinningMatrices(entry.graphPalette); !status) return status;
+            continue;
+        }
         if (!entry.animator) continue;
         auto update = entry.animator->update(Core::Duration{m_impl->config.fixedDeltaSeconds});
         if (!update) return Core::failure(std::move(update.error()));
@@ -206,9 +326,7 @@ Core::Result<Scene3DStepResult> Scene3DRuntime::fixedUpdate(Scene::World& world)
         }
     }
     result.animationEvents = m_impl->events;
-    saturatingAdd(m_impl->stats.fixedSteps, 1);
-    quarantine.release();
-    return result;
+    return Core::success();
 }
 
 Core::Status Scene3DRuntime::setPlayerInput(Scene3DPlayerInput input) noexcept
@@ -257,9 +375,11 @@ Core::Status Scene3DRuntime::shutdown() noexcept
 std::span<const float> Scene3DRuntime::pose(Scene::EntityId entity) const noexcept
 {
     if (m_impl && !m_impl->stats.faulted && m_impl->ownerThread == std::this_thread::get_id())
-        for (const auto& pose : m_impl->poses)
+        for (const auto& pose : m_impl->poses) {
+            if (pose.entity == entity && pose.graph) return pose.graphPalette;
             if (pose.entity == entity)
                 return pose.animator ? pose.animator->skinningMatrices() : std::span<const float>(pose.bindPalette);
+        }
     return {};
 }
 Scene::SkinnedPose3DProvider Scene3DRuntime::poseProvider() noexcept

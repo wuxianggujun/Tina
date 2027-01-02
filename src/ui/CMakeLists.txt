@@ -1,6 +1,7 @@
 set(TINA_UI_PUBLIC_HEADERS
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UI.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIControlBinding.hpp
+    ${PROJECT_SOURCE_DIR}/include/tina/ui/UIControlRecipes.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIDockLayout.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIDragDrop.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/ui/UIPropertyGrid.hpp

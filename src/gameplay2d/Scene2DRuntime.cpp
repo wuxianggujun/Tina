@@ -1,4 +1,5 @@
 #include <tina/gameplay2d/Scene2DRuntime.hpp>
+#include <tina/audio/SpatialAudio.hpp>
 
 #include <tina/asset/AssetTypedViews.hpp>
 #include <tina/asset/TileChunkRender.hpp>
@@ -422,6 +423,7 @@ try
         return Core::failure(std::move(actions.error()));
     }
     m_actions = std::move(*actions);
+    m_worldOwner = world.owner();
     m_state = Scene2DRuntimeState::Ready;
     return Core::success();
 }
@@ -516,6 +518,22 @@ Core::Status Scene2DRuntime::fixedUpdate(Core::Duration delta)
     return Core::success();
 }
 
+Core::Status Scene2DRuntime::fixedUpdate(Scene::World& world, Core::Duration delta)
+{
+    if (auto status = requireReady(); !status) return status;
+    if (!world.isOwnerThread()) return Core::failure(Scene::SceneErrorCode::WrongOwnerThread);
+    if (world.owner() != m_worldOwner) return Core::failure(Scene::SceneErrorCode::WrongWorld);
+    if (auto status = fixedUpdate(delta); !status) return status;
+    std::erase_if(m_sprites, [&](const auto& entry) { return !world.contains(entry.entity); });
+    for (auto& entry : m_sprites) {
+        auto update = entry.animator.update(delta);
+        if (!update) return Core::failure(std::move(update.error()));
+        if (const auto* sprite = entry.animator.currentSprite())
+            if (auto status = world.setSpriteRenderer2D(entry.entity, *sprite); !status) return status;
+    }
+    return Core::success();
+}
+
 Core::Status Scene2DRuntime::fixedUpdatePhysics(Scene::World& world)
 {
     if (auto status = requireReady(); !status) { return status; }
@@ -524,31 +542,45 @@ Core::Status Scene2DRuntime::fixedUpdatePhysics(Scene::World& world)
     return Core::failure(Core::CoreErrorCode::Unsupported,
                          "Scene2DRuntime was built without a PhysicsWorld2D");
 #else
-    if (m_physics == nullptr)
-    {
-        return Core::failure(Core::CoreErrorCode::Unsupported,
-                             "Scene2DRuntime was built without a PhysicsWorld2D");
-    }
-    if (auto status = m_physics->step(); !status)
-    {
-        return status;
-    }
-    // Immediately after the step, before anything reads a transform: applyTo copies
-    // simulated position/angle into LocalTransform.
-    if (auto status = m_bridge.applyTo(world, *m_physics); !status)
-    {
-        return status;
-    }
-    // And republish, or children still sit at the world position their parent body
-    // occupied before the step.
-    if (auto status = world.updateWorldTransforms(); !status)
-    {
-        return status;
-    }
-    ++m_stats.physicsSteps;
-    return Core::success();
+    const Participant self{*this, world};
+    return stepTogether({&self, 1});
 #endif
 }
+
+#if defined(TINA_HAS_PHYSICS2D)
+Core::Status Scene2DRuntime::stepTogether(std::span<const Participant> scenes)
+{
+    if (scenes.empty()) return Core::failure(Core::CoreErrorCode::InvalidArgument);
+    auto* physics = scenes.front().runtime.m_physics;
+    if (!physics) return Core::failure(Core::CoreErrorCode::Unsupported, "Missing PhysicsWorld2D");
+    for (Core::usize i = 0; i < scenes.size(); ++i)
+    {
+        const auto& [runtime, world] = scenes[i];
+        if (auto status = runtime.requireReady(); !status) return status;
+        if (runtime.m_physics != physics) return Core::failure(Scene::SceneErrorCode::WrongWorld);
+        if (!world.isOwnerThread()) return Core::failure(Scene::SceneErrorCode::WrongOwnerThread);
+        if (world.owner() != runtime.m_worldOwner) return Core::failure(Scene::SceneErrorCode::WrongWorld);
+        for (const auto& previous : scenes.first(i))
+            if (&previous.runtime == &runtime || &previous.world == &world)
+                return Core::failure(Core::CoreErrorCode::AlreadyExists, "Duplicate 2D participant");
+    }
+    for (const auto& [runtime, world] : scenes)
+    {
+        if (auto status = world.updateWorldTransforms(); !status) return status;
+        if (auto status = runtime.m_bridge.synchronize(world, *physics); !status) return status;
+    }
+    if (auto status = physics->step(); !status) return status;
+    Core::Status result{};
+    for (const auto& [runtime, world] : scenes)
+    {
+        ++runtime.m_stats.physicsSteps;
+        auto status = runtime.m_bridge.applyTo(world, *physics);
+        if (status) status = world.updateWorldTransforms();
+        if (!status && result) result = std::move(status);
+    }
+    return result;
+}
+#endif
 
 Core::Status Scene2DRuntime::extract(const Scene::World& world, Render::RenderSceneWriter& writer,
                                      Render::FrameResourceSink& frameResources,
@@ -702,7 +734,7 @@ Core::Result<Audio::AudioVoiceId> Scene2DRuntime::playAudio(
             });
         if (!streamer) { return Core::failure(std::move(streamer.error())); }
         const auto voice = streamer->voice();
-        m_voices->push_back(TrackedVoice{.voice = voice, .streamer = std::move(*streamer)});
+        m_voices->push_back(TrackedVoice{.voice = voice, .entity = entity, .streamer = std::move(*streamer)});
         return voice;
     }
     auto clip = Audio::pcmClipViewFromAudioClipPayload(*payload);
@@ -714,8 +746,76 @@ Core::Result<Audio::AudioVoiceId> Scene2DRuntime::playAudio(
     if (!voice) {
         return voice;
     }
-    m_voices->push_back(TrackedVoice{.voice = *voice});
+    m_voices->push_back(TrackedVoice{.voice = *voice, .entity = entity});
     return voice;
+}
+
+Core::Status Scene2DRuntime::bindSpriteAnimator(const Scene::World& world, Scene::EntityId entity,
+                                                Scene::SpriteAnimator2D animator)
+try {
+    if (auto status = requireReady(); !status) return status;
+    if (!world.isOwnerThread()) return Core::failure(Scene::SceneErrorCode::WrongOwnerThread);
+    if (world.owner() != m_worldOwner) return Core::failure(Scene::SceneErrorCode::WrongWorld);
+    if (!world.contains(entity)) return Core::failure(Scene::SceneErrorCode::StaleEntity);
+    if (std::ranges::any_of(m_sprites, [entity](const auto& entry) { return entry.entity == entity; }))
+        return Core::failure(Core::CoreErrorCode::AlreadyExists);
+    m_sprites.push_back({entity, std::move(animator)});
+    return Core::success();
+} catch (const std::bad_alloc&) { return Core::failure(Core::CoreErrorCode::OutOfMemory); }
+
+Core::Result<Scene::SpriteAnimator2DUpdate> Scene2DRuntime::advanceSpriteAnimator(
+    Scene::World& world, Scene::EntityId entity, Core::Duration delta)
+{
+    if (auto status = requireReady(); !status) return Core::failure(std::move(status.error()));
+    if (!world.isOwnerThread()) return Core::failure(Scene::SceneErrorCode::WrongOwnerThread);
+    if (world.owner() != m_worldOwner) return Core::failure(Scene::SceneErrorCode::WrongWorld);
+    const auto found = std::ranges::find(m_sprites, entity, &SpriteCursor::entity);
+    if (found == m_sprites.end() || !world.contains(entity)) return Core::failure(Scene::SceneErrorCode::StaleEntity);
+    auto update = found->animator.update(delta);
+    if (!update) return Core::failure(std::move(update.error()));
+    const auto* sprite = found->animator.currentSprite();
+    if (sprite) if (auto status = world.setSpriteRenderer2D(entity, *sprite); !status)
+        return Core::failure(std::move(status.error()));
+    return *update;
+}
+
+Core::Status Scene2DRuntime::setSpatialEmitter(const Scene::World& world, Scene::EntityId entity, Audio::Emitter3D emitter)
+try {
+    if (auto status = requireReady(); !status) return status;
+    if (!m_audio) return Core::failure(Core::CoreErrorCode::Unsupported);
+    if (!world.isOwnerThread()) return Core::failure(Scene::SceneErrorCode::WrongOwnerThread);
+    if (world.owner() != m_worldOwner) return Core::failure(Scene::SceneErrorCode::WrongWorld);
+    if (!world.contains(entity)) return Core::failure(Scene::SceneErrorCode::StaleEntity);
+    emitter.position = {};
+    if (auto mix = Audio::spatialMix({}, emitter); !mix) return Core::failure(std::move(mix.error()));
+    const auto it = std::ranges::lower_bound(m_emitters, entity, {}, &SpatialEmitter::entity);
+    if (it != m_emitters.end() && it->entity == entity) it->value = emitter;
+    else m_emitters.insert(it, SpatialEmitter{entity, emitter});
+    return Core::success();
+} catch (const std::bad_alloc&) { return Core::failure(Core::CoreErrorCode::OutOfMemory); }
+
+Core::Status Scene2DRuntime::updateSpatialAudio(const Scene::World& world, Audio::Listener3D listener)
+{
+    if (auto status = requireReady(); !status) return status;
+    if (!m_audio) return Core::failure(Core::CoreErrorCode::Unsupported);
+    if (world.owner() != m_worldOwner)
+        return Core::failure(Scene::SceneErrorCode::WrongWorld);
+    if (!world.isOwnerThread())
+        return Core::failure(Scene::SceneErrorCode::WrongOwnerThread);
+    std::erase_if(m_emitters, [&](const auto& entry) { return !world.contains(entry.entity); });
+    if (!m_voices) return Core::success();
+    for (const auto& voice : *m_voices) {
+        const auto emitter = std::ranges::lower_bound(m_emitters, voice.entity, {}, &SpatialEmitter::entity);
+        const auto* transform = world.worldTransform(voice.entity);
+        if (emitter == m_emitters.end() || emitter->entity != voice.entity || !transform) continue;
+        auto live = m_audio->isVoiceLive(voice.voice);
+        if (!live) return Core::failure(std::move(live.error()));
+        if (!*live) continue;
+        auto source = emitter->value;
+        source.position = {transform->position.x, transform->position.y, 0};
+        if (auto status = Audio::spatialize(*m_audio, voice.voice, listener, source); !status) return status;
+    }
+    return Core::success();
 }
 
 Core::Status Scene2DRuntime::pumpAudioStreams()
@@ -870,6 +970,8 @@ Core::Status Scene2DRuntime::shutdown() noexcept
     m_fx.clear();
     m_navigation.clear();
     m_audio_nodes.clear();
+    m_sprites.clear();
+    m_emitters.clear();
     m_voices.reset();
     m_actions.reset();
     m_tileScratch.reset();
@@ -877,6 +979,7 @@ Core::Status Scene2DRuntime::shutdown() noexcept
     m_assets = nullptr;
     m_assetSystemBorrow = {};
     m_audio = nullptr;
+    m_worldOwner = {};
 #if defined(TINA_HAS_PHYSICS2D)
     m_physics = nullptr;
 #endif

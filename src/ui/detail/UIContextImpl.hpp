@@ -225,6 +225,7 @@ struct UIContext::Impl final {
     std::pmr::vector<UICheckboxPaint> checkboxPaintsByNodeIndex;
     // Slider-specific visuals remain kind-owned; RangeInput values live in the behavior side store.
     std::pmr::vector<UISliderPaint> sliderPaintsByNodeIndex;
+    std::pmr::vector<UISliderOrientation> sliderOrientationsByNodeIndex;
     Detail::UISliderChangeCallbackRegistry sliderChangeCallbackRegistry;
     Detail::UITextChangedCallbackRegistry textChangedCallbackRegistry;
     Detail::UITextSubmitCallbackRegistry textSubmitCallbackRegistry;

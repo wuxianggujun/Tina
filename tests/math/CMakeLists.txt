@@ -1,4 +1,5 @@
 set(TINA_MATH_HEADER_ISOLATION_SOURCES
+    header_isolation/BatchHeader.cpp
     header_isolation/ConstantsHeader.cpp
     header_isolation/FrustumHeader.cpp
     header_isolation/Geometry2DHeader.cpp
@@ -24,6 +25,7 @@ target_link_libraries(tina_math_header_isolation PRIVATE
 set_target_properties(tina_math_header_isolation PROPERTIES CXX_EXTENSIONS OFF)
 
 add_executable(tina_math_tests
+    BatchTests.cpp
     FrustumTests.cpp
     Geometry2DTests.cpp
     Geometry3DTests.cpp

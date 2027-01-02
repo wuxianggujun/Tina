@@ -1,4 +1,5 @@
 #include "UIBenchmarkWorkloads.hpp"
+#include "BenchmarkTiming.hpp"
 #include <tina/core/base/Types.hpp>
 
 #include <tina/core/diagnostics/Assert.hpp>
@@ -181,15 +182,6 @@ private:
     }
 
     u64 value_ = 14695981039346656037ULL;
-};
-
-struct TimingSummary final {
-    u64 p50 = 0;
-    u64 p95 = 0;
-    u64 p99 = 0;
-    u64 max = 0;
-    double mean = 0.0;
-    usize count = 0;
 };
 
 struct UIBenchmarkReport final {
@@ -478,53 +470,6 @@ findImageBenchmarkResolver(const void* userData, UI::UINodeId root) noexcept
 {
     const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(end - begin).count();
     return static_cast<u64>((std::max)(elapsed, Tina::Core::i64{0}));
-}
-
-[[nodiscard]] u64 nearestRank(std::span<const u64> sortedSamples, double quantile) noexcept
-{
-    if (sortedSamples.empty()) {
-        return 0;
-    }
-    const double rank = quantile * static_cast<double>(sortedSamples.size() - 1);
-    const usize index = static_cast<usize>(std::llround(rank));
-    return sortedSamples[(std::min)(index, sortedSamples.size() - 1)];
-}
-
-[[nodiscard]] TimingSummary summarize(const std::vector<u64>& samples)
-{
-    TimingSummary summary{.count = samples.size()};
-    if (samples.empty()) {
-        return summary;
-    }
-
-    std::vector<u64> sorted = samples;
-    std::sort(sorted.begin(), sorted.end());
-    summary.p50 = nearestRank(sorted, 0.50);
-    summary.p95 = nearestRank(sorted, 0.95);
-    summary.p99 = nearestRank(sorted, 0.99);
-    long double sum = 0.0L;
-    for (const u64 sample : samples) {
-        sum += static_cast<long double>(sample);
-        summary.max = (std::max)(summary.max, sample);
-    }
-    summary.mean = static_cast<double>(sum / static_cast<long double>(samples.size()));
-    return summary;
-}
-
-// Writes the members of one timing object. The caller opens and closes the scope, because the key
-// it hangs under differs per call site ("timing_ns", "build", "commit", ...).
-void writeTimingSummary(Core::JsonWriter& writer, const TimingSummary& summary,
-                        std::optional<u64> wall = std::nullopt)
-{
-    writer.member("p50", summary.p50);
-    writer.member("p95", summary.p95);
-    writer.member("p99", summary.p99);
-    writer.member("max", summary.max);
-    writer.member("mean", summary.mean);
-    writer.member("count", summary.count);
-    if (wall.has_value()) {
-        writer.member("wall", *wall);
-    }
 }
 
 [[nodiscard]] UI::UILayoutStyle fixedLayout(float width, float height) noexcept

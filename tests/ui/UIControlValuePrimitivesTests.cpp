@@ -59,6 +59,27 @@ TEST(UIControlValuePrimitivesTests, SliderPointerUsesCommittedTrackCentersAndRej
         paint, 4.0F, 0.0F, 10.0F, 2.0F));
 }
 
+TEST(UIControlValuePrimitivesTests, VerticalSliderPointerMapsTopToMaximumAndBottomToMinimum)
+{
+    const UI::UILogicalRect rect{
+        .x = 0.0F, .y = 0.0F, .width = 20.0F, .height = 100.0F,
+    };
+    UI::UISliderPaint paint{};
+
+    EXPECT_FLOAT_EQ(*UI::Detail::resolveSliderValueFromPointer(
+                        rect, paint, 4.0F, 0.0F, 10.0F, 2.0F,
+                        UI::UISliderOrientation::Vertical),
+                    10.0F);
+    EXPECT_FLOAT_EQ(*UI::Detail::resolveSliderValueFromPointer(
+                        rect, paint, 50.0F, 0.0F, 10.0F, 2.0F,
+                        UI::UISliderOrientation::Vertical),
+                    6.0F);
+    EXPECT_FLOAT_EQ(*UI::Detail::resolveSliderValueFromPointer(
+                        rect, paint, 96.0F, 0.0F, 10.0F, 2.0F,
+                        UI::UISliderOrientation::Vertical),
+                    0.0F);
+}
+
 TEST(UIControlValuePrimitivesTests, ScrollAxisAccessorsUseIndependentAxes)
 {
     UI::UIScrollOffset offset{.x = 4.0F, .y = 7.0F};

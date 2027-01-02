@@ -3,8 +3,9 @@
 `Tina::Math` 是引擎中**唯一**的向量、四元数、矩阵与几何类型定义点。公共头位于
 `include/tina/math`，不暴露 bx、GLM 或任何第三方类型。
 
-它是 header-only `INTERFACE` target（形态同 `Tina::AssetTypes`）：全部入口都是值类型上的纯函数，
-没有 owner、没有状态、没有分配，因此没有 `.cpp`、没有 `Create`、没有 `MemoryTag`。
+值类型与单项几何查询留在公开头。矩阵乘法与批量运算在 `src/math` 编译，内部 OBJECT 模块
+`tina_math` 随 `Tina::GameSDK` 归档。游戏包含所需头并链接这个 SDK 即可。计算只借用调用方的数据，
+无需创建 owner 或分配工作区。指令集的选择见 [ADR 0072](adr/0072-math-batch-kernels.md)。
 
 ## 当前能力
 
@@ -17,9 +18,41 @@
 | `Geometry2D.hpp` | `Aabb2`、`Rect`：`contains`/`intersects`/`merge`/`expand`/`intersection`/`clamped`、`rotatedBounds`（保守旋转包围盒）、`toAabb2`/`toRect` |
 | `Geometry3D.hpp` | `Aabb3`、`Sphere`、`Plane`、`Ray`、`RayHit`：`corners`/`transformed`/`emptyAabb3`、`signedDistance`/`projectOnto`/`nearestSignedDistance`、`makeRay`、`raycast`（三种形状） |
 | `Frustum.hpp` | `Frustum`（6 个内向 `Plane`）：`frustumFromPerspective`、`frustumFromViewProjection`、`intersects(Sphere)`/`intersects(Aabb3)`/`contains`、`sphereIntersectsPerspectiveFrustum` |
+| `Batch.hpp` | 批量点、方向与四维向量变换，三维向量插值，矩阵调色板乘法，球与 AABB 剔除，相机空间可见性与深度 |
 
-**不在当前 Math 的能力：** `OBB`、`Mat3`/`Mat2`、双精度类型、SIMD 特化、`Transform` 复合类型、
+当前未提供 `OBB`、`Mat3`/`Mat2`、公开双精度类型、`Transform` 复合类型、
 曲线/样条、随机数、噪声、凸包与 GJK/SAT 碰撞。这些没有现有消费者，按下面的原则不预先发布。
+
+## 批量运算
+
+`<tina/math/Batch.hpp>` 接受连续的 `std::span`。输入和输出仅在调用期间有效。每个输入与输出的元素数
+必须相等，空批次成功。按类型自然对齐即可，末尾无需填充。相同类型的输出可以与任一输入完全重合。
+若输出与输入部分重叠、跨类型重叠、长度不符或矩阵不完整，函数在写入前返回 `false`。
+成功返回 `true` 表示已经写完全部结果，单个物体的可见性由输出给出。
+
+| 入口 | 数据与约定 |
+| --- | --- |
+| `transformPoints`、`transformDirections` | 一个列主序矩阵作用于整组 `Vec3`。点计入平移，方向忽略平移，均不做透视除法 |
+| `transformVectors` | 完整变换每个 `Vec4` 的四个分量，包含 w |
+| `lerpVectors` | 按元素计算 `from + (to - from) * alpha`，调用方决定是否限制 alpha |
+| `multiplyMatrices` | 每 16 个连续 float 为一列主序矩阵，按索引计算 `left[i] * right[i]`。与单矩阵 `multiply` 共用内核，按列顺序在 double 中积累，最后窄化一次 |
+| `cullSpheres`、`cullBoxes` | 对合法有限的 `Sphere`、`Aabb3` 按 `intersects` 的保守边界判断，依次写入 0 或 1。与平面相切视为可见 |
+| `preparePerspectiveCuller`、`cullPerspectiveSpheres` | 调用方须先传入有限的正交单位基、角度制垂直视场、宽高比和有效裁剪参数。预计算后按输入顺序写入 `SphereVisibility{depth, visible}`。无效球体，或投影坐标、深度非有限时标记不可见 |
+
+例如下面的函数原地变换顶点，数组长度不需要是 SIMD 宽度的倍数。
+
+```cpp
+#include <tina/math/Batch.hpp>
+
+bool toWorld(const Tina::Math::Mat4& world, std::span<Tina::Math::Vec3> positions)
+{
+    return Tina::Math::transformPoints(world, positions, positions);
+}
+```
+
+Render 一次处理最多 32 个包围球并按原顺序压紧可见项。Animation3D 按掩码收集每组最多 16 个关节的
+位置与缩放，旋转使用最短路径 `slerp`。骨骼全局矩阵仍按父子顺序生成，随后整组原地乘以逆绑定矩阵，
+再用 `Core::Simd::allFinite` 检查结果。分组只限制临时栈空间，处理完一组就继续处理下一组。
 
 ## 五条设计约定
 
@@ -106,23 +139,18 @@ product-2d schema 29 的 navigation blocker 计数等）由这些算式产生；
 | `MathQuaternionTest.SlerpMatchesTheReplacedAnimatorImplementation` | `Animator3D.cpp` 的 `shortestPathSlerp` |
 | `MathGeometry2DTest.RotatedBoundsMatchTheReplacedPhysicsNavigationArithmetic` | `PhysicsNavigationSync2D.cpp` 的旋转保守 AABB |
 
-**一处刻意的例外：** `RenderScene.cpp:1041` 保留自己的 `sphereIntersectsPerspectiveCamera`。它同时
-返回 view depth（深度分桶与透明排序需要），且在 **float** 中累加而共享 helper 用 double。改成
-double 会重新分类落在 float epsilon 内的球体并改变已发布 draw count —— 那是一次需要重新基线化的
-决定，不是重构。
-
-**别被同名函数误导（2026-09-05 补）：** `src/scene/ExtractRenderScene.cpp:185` 也有一个
-`sphereIntersectsPerspectiveCamera`，但它是**薄 wrapper**，直接转调 `Math::sphereIntersectsPerspectiveFrustum`
-（`:192`）。上表所说「`ExtractRenderScene.cpp` 的球-视锥剔除已删除」指的是那份**实现**已删，
-函数名仍在。按名字搜会在两个文件命中，容易误判迁移没做完；真正的判据是函数体里有没有自己算平面。
+静态网格、蒙皮网格和粒子统一调用 `cullPerspectiveSpheres`。`RenderScene.cpp` 的私有剔除函数已删除，
+批量内核沿用 float 算式和深度，保留分桶与透明排序所需的输入。Scene 提取灯光时仍使用
+`sphereIntersectsPerspectiveFrustum` 的 double 计算。两处精度各自保留，以免翻转临界球的可见性。
 
 `RenderScene.cpp` 的旧局部 `rotate` 用 twice-cross 优化，`Math::rotate` 用 sandwich 乘积：
-代数等价但可能相差约 1 ULP。这是本轮唯一有意接受的舍入变化，由 3D 产品 gate 确认。
+代数等价但可能相差约 1 ULP。原几何迁移的 3D 产品记录见 `MATH-001`。批量内核的验收单独记录在
+[Backlog](backlog.md) 的 `PLATFORM-SIMD-001`。
 
 ## 依赖方向
 
-`Tina::Math` 只依赖 `Tina::Core`（取固定宽度类型）。它不依赖 Render、Scene、Physics 或
-Platform，因此可被任意模块使用而不引入循环。
+`Tina::Math` 的公开依赖只有 `Tina::Core`。私有实现复用 Core 的指令集选择，按构建和运行能力使用
+Scalar、SSE2、AVX2、NEON 或 WASM SIMD128。xsimd 仅参与编译。AVX2 指令集选项限于 `BatchAvx2.cpp`。
 
 链接可见性按公共面区分：`Tina::Scene`、`Tina::Physics2D`、`Tina::Asset`、`Tina::Gameplay2D`、
 `Tina::Animation3D`（`src/animation3d/CMakeLists.txt:39`）与 `Tina::Gameplay`（`src/gameplay/CMakeLists.txt:34`）

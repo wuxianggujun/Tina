@@ -1,6 +1,7 @@
 #include <tina/gameplay2d/Scene2DPhysicsBridge.hpp>
 
 #include <tina/scene/SceneErrors.hpp>
+#include <tina/core/base/ScopeExit.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -78,49 +79,94 @@ try
         return Core::failure(Core::CoreErrorCode::InvalidArgument,
                              "Scene2DPhysicsBridge capacities must be non-zero");
     }
-    if (!m_bodies.empty() || !m_shapes.empty())
+    if (m_physics)
     {
         return Core::failure(Core::CoreErrorCode::AlreadyExists,
                              "Scene2DPhysicsBridge is already built; shutdown first");
     }
-    m_stats = {};
+    m_config = config;
+    m_owner = world.owner();
+    m_physics = &physicsWorld;
+    auto result = synchronize(world, physicsWorld);
+    if (!result) (void)shutdown(physicsWorld);
+    return result;
+}
+catch (const std::bad_alloc&)
+{
+    (void)shutdown(physicsWorld);
+    return Core::failure(Core::CoreErrorCode::OutOfMemory);
+}
 
-    // Anything created before a failure is destroyed, so a failed build never
-    // leaves half a simulation wired up.
-    const auto rollback = [this, &physicsWorld]() noexcept {
-        for (const Physics2D::PhysicsShapeId shape : m_shapes)
-        {
-            static_cast<void>(physicsWorld.destroyShape(shape));
-        }
-        for (const BodyEntry& entry : m_bodies)
-        {
-            static_cast<void>(physicsWorld.destroyBody(entry.body));
-        }
-        m_shapes.clear();
-        m_bodies.clear();
-        m_stats = {};
-    };
-
-    // Reserve before creating external objects so push_back cannot strand a body.
+Core::Status Scene2DPhysicsBridge::synchronize(const Scene::World& world,
+                                               Physics2D::PhysicsWorld2D& physicsWorld)
+try
+{
+    if (!world.isOwnerThread()) return Core::failure(Scene::SceneErrorCode::WrongOwnerThread);
+    if (world.owner() != m_owner || &physicsWorld != m_physics || !physicsWorld.isOpen())
+        return Core::failure(Scene::SceneErrorCode::WrongWorld);
+    if (!m_dirty && world.physicsRevision2D() == m_revision) return Core::success();
+    m_dirty = true;
+    const auto config = m_config;
     m_bodies.reserve((std::min)(world.liveEntities().size(), config.bodyCapacity));
     m_shapes.reserve((std::min)(world.liveEntities().size(), config.shapeCapacity));
+    // Release obsolete shapes before their owners. This also allows replacement
+    // in a completely full physics pool without reserving an extra slot.
+    for (auto& entry : m_shapes)
+    {
+        const auto* current = world.physicsShape2D(entry.entity);
+        auto ancestor = entry.entity;
+        while (ancestor && !world.physicsBody2D(ancestor)) ancestor = world.parent(ancestor);
+        const auto* body = world.physicsBody2D(ancestor);
+        const auto previous = std::ranges::lower_bound(m_bodies, ancestor, {}, &BodyEntry::entity);
+        if (current && *current == entry.authored && body && previous != m_bodies.end() &&
+            previous->entity == ancestor && previous->body == entry.owner && previous->authored == *body &&
+            physicsWorld.contains(entry.shape)) continue;
+        if (physicsWorld.contains(entry.shape))
+            if (auto status = physicsWorld.destroyShape(entry.shape); !status) return status;
+        entry.shape = {};
+    }
+    std::erase_if(m_shapes, [](const auto& item) { return !item.shape; });
+    for (auto& entry : m_bodies)
+    {
+        const auto* current = world.physicsBody2D(entry.entity);
+        if (current && entry.authored == *current && physicsWorld.contains(entry.body)) continue;
+        if (physicsWorld.contains(entry.body))
+            if (auto status = physicsWorld.destroyBody(entry.body); !status) return status;
+        entry.body = {};
+    }
+    std::erase_if(m_bodies, [](const auto& item) { return !item.body; });
+    m_stats.bodyCount = m_bodies.size();
+    m_stats.shapeCount = m_shapes.size();
+    m_stats.orphanShapeCount = 0;
+    auto rollback = Core::makeScopeExit([this, &physicsWorld]() noexcept {
+        while (m_shapes.size() > m_stats.shapeCount)
+        {
+            (void)physicsWorld.destroyShape(m_shapes.back().shape);
+            m_shapes.pop_back();
+        }
+        while (m_bodies.size() > m_stats.bodyCount)
+        {
+            (void)physicsWorld.destroyBody(m_bodies.back().body);
+            m_bodies.pop_back();
+        }
+    });
+    const auto existingBodies = std::span{m_bodies};
+    const auto existingShapes = std::span{m_shapes};
     for (const Scene::EntityId entity : world.liveEntities())
     {
         const Scene::PhysicsBody2D* body = world.physicsBody2D(entity);
-        if (body == nullptr)
+        if (body == nullptr || std::ranges::binary_search(existingBodies, entity, {}, &BodyEntry::entity))
         {
             continue;
         }
         const Scene::WorldTransform* transform = world.worldTransform(entity);
         if (transform == nullptr || !planar(*transform))
         {
-            rollback();
             return Core::failure(Scene::SceneErrorCode::InvalidTransform,
                                  "Physics2D requires planar transforms with positive uniform XY scale");
         }
         if (m_bodies.size() == config.bodyCapacity)
         {
-            rollback();
             return Core::failure(Scene::SceneErrorCode::CapacityExceeded,
                                  "Scene2DPhysicsBridge body capacity is exhausted");
         }
@@ -141,22 +187,23 @@ try
         });
         if (!created)
         {
-            rollback();
             return Core::failure(std::move(created.error()));
         }
         m_bodies.push_back(BodyEntry{
             .entity = entity,
             .body = *created,
+            .authored = *body,
         });
     }
 
-    // The table is immutable until shutdown. Use the full generation ID to
-    // find an ancestor without scanning every body at every hierarchy level.
-    std::ranges::sort(m_bodies, {}, &BodyEntry::entity);
+    // Keep new entries in a sorted suffix until every allocation succeeds.
+    const auto added = std::span{m_bodies}.subspan(m_stats.bodyCount);
+    std::ranges::sort(added, {}, &BodyEntry::entity);
     for (const Scene::EntityId entity : world.liveEntities())
     {
         const Scene::PhysicsShape2D* shape = world.physicsShape2D(entity);
-        if (shape == nullptr || !shape->enabled)
+        if (shape == nullptr || !shape->enabled ||
+            std::ranges::binary_search(existingShapes, entity, {}, &ShapeEntry::entity))
         {
             continue;
         }
@@ -166,7 +213,13 @@ try
         for (Scene::EntityId candidate = entity; candidate.hasValue();
              candidate = world.parent(candidate))
         {
-            owner = bodyFor(candidate);
+            const auto old = std::ranges::lower_bound(existingBodies, candidate, {}, &BodyEntry::entity);
+            if (old != existingBodies.end() && old->entity == candidate) owner = old->body;
+            else
+            {
+                const auto fresh = std::ranges::lower_bound(added, candidate, {}, &BodyEntry::entity);
+                if (fresh != added.end() && fresh->entity == candidate) owner = fresh->body;
+            }
             if (owner.hasValue())
             {
                 break;
@@ -179,7 +232,6 @@ try
         }
         if (m_shapes.size() == config.shapeCapacity)
         {
-            rollback();
             return Core::failure(Scene::SceneErrorCode::CapacityExceeded,
                                  "Scene2DPhysicsBridge shape capacity is exhausted");
         }
@@ -204,25 +256,30 @@ try
                    });
         if (!created)
         {
-            rollback();
             return Core::failure(std::move(created.error()));
         }
-        m_shapes.push_back(*created);
+        m_shapes.push_back({entity, owner, *created, *shape});
     }
 
+    rollback.release();
+    std::ranges::sort(m_bodies, {}, &BodyEntry::entity);
+    std::ranges::sort(m_shapes, {}, &ShapeEntry::entity);
     m_stats.bodyCount = m_bodies.size();
     m_stats.shapeCount = m_shapes.size();
+    m_revision = world.physicsRevision2D();
+    m_dirty = false;
     return Core::success();
 }
 catch (const std::bad_alloc&)
 {
-    static_cast<void>(shutdown(physicsWorld));
-    return Core::failure(Core::CoreErrorCode::OutOfMemory, "Scene2DPhysicsBridge build allocation failed");
+    return Core::failure(Core::CoreErrorCode::OutOfMemory);
 }
 
 Core::Status Scene2DPhysicsBridge::applyTo(Scene::World& world,
                                            const Physics2D::PhysicsWorld2D& physicsWorld)
 {
+    if (m_physics && (m_physics != &physicsWorld || m_owner != world.owner()))
+        return Core::failure(Scene::SceneErrorCode::WrongWorld);
     if (m_bodies.empty()) { return Core::success(); }
     if (auto status = world.updateWorldTransforms(); !status) { return status; }
     for (BodyEntry& entry : m_bodies)
@@ -294,25 +351,26 @@ Core::Status Scene2DPhysicsBridge::applyTo(Scene::World& world,
 
 Core::Status Scene2DPhysicsBridge::shutdown(Physics2D::PhysicsWorld2D& physicsWorld) noexcept
 {
-    Core::Status result = Core::success();
-    for (const Physics2D::PhysicsShapeId shape : m_shapes)
+    if (m_physics && m_physics != &physicsWorld) return Core::failure(Scene::SceneErrorCode::WrongWorld);
+    while (!m_shapes.empty())
     {
-        if (Core::Status status = physicsWorld.destroyShape(shape); !status && result)
-        {
-            result = status;
-        }
+        const auto id = m_shapes.back().shape;
+        if (physicsWorld.contains(id))
+            if (auto status = physicsWorld.destroyShape(id); !status) return status;
+        m_shapes.pop_back();
     }
-    for (const BodyEntry& entry : m_bodies)
+    while (!m_bodies.empty())
     {
-        if (Core::Status status = physicsWorld.destroyBody(entry.body); !status && result)
-        {
-            result = status;
-        }
+        const auto id = m_bodies.back().body;
+        if (physicsWorld.contains(id))
+            if (auto status = physicsWorld.destroyBody(id); !status) return status;
+        m_bodies.pop_back();
     }
-    m_shapes.clear();
-    m_bodies.clear();
+    m_physics = nullptr;
+    m_owner = {};
+    m_dirty = true;
     m_stats = {};
-    return result;
+    return Core::success();
 }
 
 Physics2D::PhysicsBodyId Scene2DPhysicsBridge::bodyFor(Scene::EntityId entity) const noexcept

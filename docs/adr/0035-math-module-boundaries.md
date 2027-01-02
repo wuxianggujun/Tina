@@ -1,6 +1,6 @@
 # ADR 0035：`Tina::Math` 作为唯一几何类型定义点
 
-- 状态：Accepted
+- 状态：Accepted（D1 与 SIMD 范围由 [0072](0072-math-batch-kernels.md) 部分替代）
 - 日期：2026-08-30
 - 决策者：Tina maintainers
 

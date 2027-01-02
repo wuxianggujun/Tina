@@ -1892,6 +1892,7 @@ Core::Status AssetSystem::mergeGpuStats(AssetPumpStats& stats) noexcept
         return Core::failure(std::move(gpu.error()).withContext("AssetSystem::pump", "pumpUploads"));
     }
     stats.gpuSubmitted += gpu->submitted;
+    stats.gpuSubmittedBytes += gpu->submittedBytes;
     stats.becameGpuReady += gpu->becameGpuReady;
     stats.gpuFailed += gpu->failed;
     stats.gpuBackpressure += gpu->backpressure;

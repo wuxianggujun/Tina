@@ -1,4 +1,5 @@
 set(TINA_MATH_PUBLIC_HEADERS
+    ${PROJECT_SOURCE_DIR}/include/tina/math/Batch.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/math/Constants.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/math/Frustum.hpp
     ${PROJECT_SOURCE_DIR}/include/tina/math/Geometry2D.hpp
@@ -8,15 +9,11 @@ set(TINA_MATH_PUBLIC_HEADERS
     ${PROJECT_SOURCE_DIR}/include/tina/math/Vec.hpp
 )
 
-# Header-only by construction, not by accident: every entry point is a pure
-# function over value types, so there is nothing to place in a translation unit.
-# Same shape as Tina::AssetTypes.
-add_library(tina_math INTERFACE)
+tina_add_runtime_module(tina_math ${TINA_MATH_PUBLIC_HEADERS}
+    Batch.cpp BatchKernels.hpp MatrixProduct.hpp VectorKernels.hpp CullingKernels.hpp)
 add_library(Tina::Math ALIAS tina_math)
-
-target_sources(tina_math INTERFACE
-    "$<BUILD_INTERFACE:${TINA_MATH_PUBLIC_HEADERS}>"
-)
-target_compile_features(tina_math INTERFACE cxx_std_23)
-target_include_directories(tina_math INTERFACE ${PROJECT_SOURCE_DIR}/include)
-target_link_libraries(tina_math INTERFACE Tina::Core)
+target_compile_features(tina_math PUBLIC cxx_std_23)
+target_include_directories(tina_math PUBLIC ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(tina_math PUBLIC Tina::Core PRIVATE "$<BUILD_INTERFACE:Tina::ProjectOptions>")
+set_target_properties(tina_math PROPERTIES CXX_EXTENSIONS OFF)
+tina_simd_sources(tina_math Batch.cpp BatchAvx2.cpp)

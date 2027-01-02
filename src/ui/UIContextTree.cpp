@@ -410,6 +410,16 @@ UIContext::Impl::findComponentBuildReservation(UINodeId componentRoot) const noe
     themeBindingsByNodeIndex[node.index()] = nextBindings;
     applyProductChromeTransition(node.index(), descriptor.visual.styleRole, productTheme,
                                  previousBindings | nextBindings, nextBindings);
+    if (descriptor.sliderOrientation.has_value() && kind == BuiltinElementKind::Slider)
+    {
+        sliderOrientationsByNodeIndex[node.index()] = *descriptor.sliderOrientation;
+    }
+    if (descriptor.progressBarOrientation.has_value() &&
+        kind == BuiltinElementKind::ProgressBar)
+    {
+        progressBarStatesByNodeIndex[node.index()].orientation =
+            *descriptor.progressBarOrientation;
+    }
     if (Core::Status semantics = initializeSemantics(
             node.index(), kind, descriptor.semantics, descriptor.behaviors);
         !semantics)
@@ -625,6 +635,20 @@ UIContext::Impl::findComponentBuildReservation(UINodeId componentRoot) const noe
         return Core::failure(kindResult.error());
     }
     const BuiltinElementKind kind = *kindResult;
+    if (descriptor.sliderOrientation.has_value() &&
+        (!isValidUISliderOrientation(*descriptor.sliderOrientation) ||
+         kind != BuiltinElementKind::Slider))
+    {
+        return fail(UIErrorCode::InvalidElementDescriptor,
+                    "UI slider orientation requires a Slider with a recognized orientation");
+    }
+    if (descriptor.progressBarOrientation.has_value() &&
+        (!isValidUIProgressBarOrientation(*descriptor.progressBarOrientation) ||
+         kind != BuiltinElementKind::ProgressBar))
+    {
+        return fail(UIErrorCode::InvalidElementDescriptor,
+                    "UI progress orientation requires a ProgressBar with a recognized orientation");
+    }
 
     auto normalizedLayout = normalizeLayoutStyle(descriptor.layout);
     if (!normalizedLayout)

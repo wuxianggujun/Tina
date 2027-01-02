@@ -6,7 +6,7 @@ if(NOT EXISTS "${prefix}/${relative_archive}")
 endif()
 file(SHA256 "${prefix}/${relative_archive}" archive_hash)
 set(manifest "{}")
-string(JSON manifest SET "${manifest}" schemaVersion 1)
+string(JSON manifest SET "${manifest}" schemaVersion 2)
 foreach(pair IN ITEMS "version=@PROJECT_VERSION@" "buildId=@TINA_SDK_BUILD_ID@"
         "compiler=@CMAKE_CXX_COMPILER_ID@" "compilerVersion=@CMAKE_CXX_COMPILER_VERSION@"
         "platform=@CMAKE_SYSTEM_NAME@" "configuration=${CMAKE_INSTALL_CONFIG_NAME}"
@@ -18,6 +18,13 @@ foreach(pair IN ITEMS "version=@PROJECT_VERSION@" "buildId=@TINA_SDK_BUILD_ID@"
     string(JSON manifest SET "${manifest}" "${key}" "\"${value}\"")
 endforeach()
 string(JSON manifest SET "${manifest}" pointerBytes @CMAKE_SIZEOF_VOID_P@)
+set(architectures "[]")
+set(architecture_list "@TINA_TARGET_ARCHITECTURES@")
+foreach(arch IN LISTS architecture_list)
+    string(JSON count LENGTH "${architectures}")
+    string(JSON architectures SET "${architectures}" ${count} "\"${arch}\"")
+endforeach()
+string(JSON manifest SET "${manifest}" architectures "${architectures}")
 set(features "[]")
 set(feature_list "@TINA_SDK_FEATURES@")
 foreach(feature IN LISTS feature_list)

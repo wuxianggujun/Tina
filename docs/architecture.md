@@ -128,8 +128,8 @@ flowchart TD
 
 | Target | 职责 | 关键边界 |
 | --- | --- | --- |
-| `tina_core` | Result/Status、ID、时间、文件、受限 `JsonDocument`/`JsonValue` DOM、nlohmann-backed `JsonWriter`、日志/Trace 与 opt-in 最后故障报告 | xxHash、nlohmann/json、Windows DbgHelp 仅 PRIVATE；`EngineHost` 不隐式安装进程 handler |
-| `tina_math` | 引擎唯一的 `Vec2/3/4`、`Quaternion`、列主序 `Mat4`、`Aabb2/3`、`Rect`、`Sphere`、`Plane`、`Ray`、`Frustum` 与几何查询 | header-only INTERFACE；只依赖 Core；不占 `ErrorDomain`/`MemoryTag`，查询失败返回 `optional`/`bool`（见 [Math](math.md)、[ADR 0035](adr/0035-math-module-boundaries.md)） |
+| `tina_core` | Result/Status、CPU 能力与 SIMD 分派、ID、时间、文件、JSON DOM 与写入、日志/Trace 与 opt-in 最后故障报告 | xsimd、xxHash、nlohmann/json、Windows DbgHelp 仅 PRIVATE。`EngineHost` 不隐式安装进程 handler |
+| `tina_math` | 统一向量、四元数、列主序矩阵与几何类型，提供批量变换、插值、矩阵乘法和剔除 | Runtime OBJECT 模块。公开依赖 Core，私有内核复用 Core 分派，失败返回 `optional` 或 `bool`。见 [Math](math.md) 和 [ADR 0072](adr/0072-math-batch-kernels.md) |
 | `tina_platform` | 窗口/输入/生命周期的 backend-neutral 契约 | 不含 GLFW 类型 |
 | `tina_task` | 有界 IO/CPU/Main 执行域与 `TaskGroup` | 禁止 detach/强杀 |
 | `tina_animation3d` | `Skeleton3D`/`Pose3D`/`JointMask`、pose 混合、`ClipSampler3D`、`BlendTree3D`、`AnimationGraph3D`、两骨 IK | pose 为 joint-local；不链接 Asset（只消费 payload view）也不链接 Render（palette 写进调用方 span）；建在 `Animator3D` 旁而非替代它（见 [3D 动画图](animation-3d.md)、[ADR 0037](adr/0037-animation3d-graph-boundaries.md)） |
@@ -138,27 +138,27 @@ flowchart TD
 | `tina_gameplay2d` | authored 2D 场景资源 owner、Physics2D bridge 与 NavigationAgentComponent2D | 组合 Scene/Asset/Audio/Navigation2D；Transform authority 仅允许无父且无 PhysicsBody2D 实体 |
 | `tina_gameplay3d` | 一个 Prefab v5 实例的 World index、Animator/AssetLease 生命周期与可选 Physics3D bridge | 组合 Scene/Asset/Animation3D；Physics 打开时先同步/step 再推进动画，借用事件 span 到下一 fixed step；不拥有 Render、Editor document 或 EngineHost |
 | `tina_render` | RenderDevice SPI、RenderScene、UI DisplayList、GPU 资源句柄、WaterWaveUniforms 打包器 | 不含 bgfx 类型 |
-| `tina_audio` | AudioEngine、voice/bus/command/completion | 不含 miniaudio 类型 |
+| `tina_audio` | AudioEngine、voice/bus/command/completion 与面向 listener/emitter 的衰减、左右声道定位和 Doppler pitch helper | helper 只算 mix 并更新现有 voice，不拥有 listener、scene 或设备状态；不含 miniaudio 类型 |
 | `tina_asset_format` | Cooked wire format 与 typed payload | Runtime 不读取源资产 |
 | `tina_navigation2d` | weighted grid、dynamic blocker、确定性 A*、世界坐标/路径平滑/跟随/Agent、共享 Flow field | 只依赖 Core+Math；不创建线程，不进入 Scene World、不写 Physics |
-| `tina_navigation3d` | Y-up 体素 occupancy 体积、dynamic 实心 blocker、按 agent profile 派生的可站立性、含台阶/坠落的确定性 A* | 只依赖 Core+Math；与 `tina_navigation2d` **互不依赖**，只共享 `src/navigation/NavigationIndexHeap.hpp`。体素栅格，不是 navmesh：无任意三角面几何、无多格占地 agent、无 crowd（见 [ADR 0048](adr/0048-navigation3d-voxel-volume-boundaries.md)） |
+| `tina_navigation3d` | Y-up 体素 occupancy 体积、dynamic 实心 blocker、按 agent profile 派生的可站立性、含台阶/坠落的确定性 A*；另提供 caller-owned 三角导航网格/Agent 路径和无全局状态的 neighbor steering | 只依赖 Core+Math；与 `tina_navigation2d` **互不依赖**，只共享 `src/navigation/NavigationIndexHeap.hpp`。两种导航输入独立，三角网格 helper 不改写 voxel volume，也不移动 Scene/Physics 实体 |
 | `tina_localization` | 单 locale immutable 字符串表、`LocalizedTextId` O(1) 解析、缺失翻译与未知 key 分开报 | 只依赖 Core。cook producer 是 recipe 的 `localization <id> <localeTag> <file>`（字符串在外部 `key=value` 文件里，因为 recipe 分词器按空白切分），runtime 侧经 `Tina::Asset` 的 `LocalizationTableLoad.hpp` 桥接；两侧共用 `Core::stringKeyHash`，否则表结构完好而每次查询静默 miss |
 
 ### 产品模块
 
 | Target | 职责 | 当前状态 |
 | --- | --- | --- |
-| `tina_runtime` | `EngineHost`、帧阶段、Input→Action、Runtime→UI、Render submit | 唯一正式主循环 |
+| `tina_runtime` | `EngineHost`、帧阶段、Input→Action、Runtime→UI、Render submit、有限容量 SimulationReplay 与 State-owned SceneStack | 唯一正式主循环；SceneStack 先在候选 World 完成资源与 Populate，再 commit 替换/叠加场景 |
 | `tina_asset_types` | `AssetHandle` 弱 generation identity、borrowed frame-resource resolver | header-only；只传递 Core/Render，不传递完整 Asset/Task/Physics |
-| `tina_scene` | generation entity、Transform、封闭 typed read view、runtime metadata、2D/3D component/extraction 与 allocation-free `CameraFollow2D` | 仅通过 AssetTypes 引用弱 Handle；当前不链接 EnTT/GLM |
-| `tina_asset` | Catalog、AssetSystem、Handle/Lease、Cooker、upload/retirement、Sprite2D/Mesh3D binding registry | cgltf/stb_image 只在 Cooker TU；两类 registry 都借用 AssetSystem/device，并唯一拥有各自 resident Lease/GPU/binding |
+| `tina_scene` | generation entity、Transform、封闭 typed read view、runtime metadata、2D/3D component/extraction、`GameComponents<T>`、entity change polling、transform history、generation-safe `PrefabPool` 与 allocation-free `CameraFollow2D` | 仅通过 AssetTypes 引用弱 Handle；游戏数据由各自 State/World owner 持有；当前不链接 EnTT/GLM |
+| `tina_asset` | Catalog、AssetSystem、Handle/Lease、Cooker、upload/retirement、Sprite2D/Mesh3D binding registry 与 `AssetBundles` 优先级 admission、依赖进度及 LRU trim | cgltf/stb_image 只在 Cooker TU；bundles 借用 AssetSystem 并明确持有 bundle leases；两类 registry 都借用 AssetSystem/device，并唯一拥有各自 resident Lease/GPU/binding |
 | `tina_ui` | retained Element tree、layout/hit/route/paint/semantics、文本/Glyph、accessibility action | 当前产品 UI 位于 `src/ui`；UI-004/UI-005 已完成，框架演进见 [UI 框架设计](ui-framework.md) |
 | `tina_physics2d` | Box/Circle/Capsule/ConvexPolygon/Chain、Distance/Revolute/Prismatic 与查询边界 | 可选，Box2D 3.x PRIVATE |
 | `tina_physics3d` | Box/Sphere/Capsule rigid body、Character、fixed-step contact event、ray/shape cast/AABB 与显式 floating origin | 可选，Jolt 5.5.0 PRIVATE；game-owned，经 `tina_gameplay3d` 的显式 bridge 接入 Scene；见 [Physics3D](physics3d.md) |
 | `tina_save` | 存档 slot 的原子写入/读取与 `SaveMigrationPipeline` schema 迁移 | 只依赖 Core+Task；进 `Tina::GameSDK` 聚合 |
-| `tina_network` | backend-neutral 传输：UDP/TCP、`IByteStream`、HTTP/1.1、WebSocket、DNS | 只依赖 Core+Task；不含 socket 平台类型（Windows `ws2_32` PRIVATE）；DNS 是模块内唯一用 worker 的部分。见 [Network](network.md)、[ADR 0033](adr/0033-network-module-boundaries.md) |
+| `tina_network` | backend-neutral 传输：UDP/TCP、`IByteStream`、HTTP/1.1、WebSocket、DNS；header-only 固定 tick `Prediction<State, Input>` 与完整快照 `ReplicatedSet<State>` | 只依赖 Core+Task；预测 step 由游戏传入且必须保持确定性，网络状态不绑定本地 Scene generation；不含 socket 平台类型（Windows `ws2_32` PRIVATE）；DNS 是模块内唯一用 worker 的部分。见 [Network](network.md)、[ADR 0033](adr/0033-network-module-boundaries.md) |
 | `tina_gameplay2d` | authored 2D 场景的运行时所有者：`Scene2DRuntime` 实例化 TileMap/Fx/Navigation/Audio，并在启用 Physics2D 时拥有 `Scene2DPhysicsBridge` | 始终构建；物理桥仅在 `TINA_BUILD_PHYSICS2D` 时编译（`TINA_HAS_PHYSICS2D`）；单向权威，层级决定 shape 归属 |
-| `tina_gameplay3d` | authored 3D Prefab 的运行时所有者：`Scene3DRuntime` 建立 index、保活 SkinnedMesh/AnimationClip lease、输出 palette/event，并在启用 Physics3D 时拥有 `Scene3DPhysicsBridge` | 始终构建；物理桥仅在 `TINA_BUILD_PHYSICS3D` 时编译（`TINA_HAS_PHYSICS3D`）；动态/Character 物理位姿单向回写 local TRS，Kinematic 从 Scene 同步 |
+| `tina_gameplay3d` | authored 3D Prefab 的运行时所有者：`Scene3DRuntime` 建立 index、保活 SkinnedMesh/AnimationClip lease、输出 palette/event、融合玩家输入与水平 root motion；另外提供 revision-checked 3D spatial BVH 与 per-instance hysteretic mesh LOD | 始终构建；物理桥仅在 `TINA_BUILD_PHYSICS3D` 时编译（`TINA_HAS_PHYSICS3D`）；动态/Character 物理位姿单向回写 local TRS，Kinematic 从 Scene 同步；BVH rebuild/query 不持有 World 或 Asset lease |
 
 ### 工具模块（`editor/`，引擎之上）
 

@@ -27,6 +27,11 @@ class Scene3DPhysicsBridge final {
     [[nodiscard]] Scene::EntityId entity(Physics3D::PhysicsBodyId body) const noexcept;
     [[nodiscard]] Core::Status shutdown() noexcept;
   private:
+    friend class Scene3DRuntime;
+    [[nodiscard]] Core::Status validate(Scene::World& world);
+    [[nodiscard]] Core::Status submit(Scene::World& world);
+    [[nodiscard]] Core::Status publish(Scene::World& world);
+    void quarantine() noexcept;
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };
