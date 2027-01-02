@@ -308,8 +308,10 @@ storage：Box 容器写入现有 Flex/Grid style；图片和九宫格进入既�
 TextEdit 共用 Unicode 编辑及 IME 行为；H/VSlider 共享 RangeInput、键盘、语义和绘制路径，只改变主轴。
 
 `VSlider` / `VScrollBar` 使用垂直范围几何，最小值位于底部，最大值位于顶部。`VProgressBar` 从底部向上填充。水平版本仍从左向右增长。
-这批 recipes 让公开命名入口数量与 Godot 常见 Control 清单处于同一量级，Godot 的 RichText BBCode、视频
-播放和编辑器 GraphNode 等产品专用能力仍属于后续独立功能。现有 `buildNumberField()` 可承担 SpinBox 数值
+这些入口中包含已有行为的 authoring 预设，不能按入口数量推断与 Godot 的控件能力等量。当前 H/VScrollBar
+仍是 Slider 的尺寸预设，尚未实现按可见页面比例计算滑块或点击轨道翻页。CenterContainer 使用 Flex 居中，
+AspectRatioContainer 约束自身宽高比，均不保证与 Godot 对多个子项的布局行为一致。RichText BBCode、视频
+播放和完整 GraphNode 控件仍需独立实现。现有 `buildNumberField()` 可承担 SpinBox 数值
 编辑，`buildColorPicker()` 提供颜色通道编辑，`UIZoomCanvas` 提供节点图画布和连接编辑能力。
 
 ### 桌面多节点 composition profile

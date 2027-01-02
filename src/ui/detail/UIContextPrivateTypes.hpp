@@ -211,6 +211,7 @@ using ::Tina::UI::Detail::makeTreeViewDisclosureRect;
 using ::Tina::UI::Detail::makeTreeViewScrollBarGeometry;
 using ::Tina::UI::Detail::makeVirtualGridViewScrollBarGeometry;
 using ::Tina::UI::Detail::normalizedRangeFraction;
+using ::Tina::UI::Detail::progressBarFillGeometry;
 using ::Tina::UI::Detail::normalizeBoxPaint;
 using ::Tina::UI::Detail::normalizeDropdownPaint;
 using ::Tina::UI::Detail::normalizeFloat;

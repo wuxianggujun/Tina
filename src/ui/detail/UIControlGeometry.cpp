@@ -155,7 +155,9 @@ UILogicalRect progressBarFillGeometry(
     UILogicalRect worldRect, float fraction,
     UIProgressBarOrientation orientation) noexcept
 {
-    const float clampedFraction = std::clamp(fraction, 0.0F, 1.0F);
+    const float clampedFraction = std::isfinite(fraction)
+                                      ? std::clamp(fraction, 0.0F, 1.0F)
+                                      : 0.0F;
     if (orientation == UIProgressBarOrientation::Vertical)
     {
         const float fillHeight = worldRect.height * clampedFraction;
